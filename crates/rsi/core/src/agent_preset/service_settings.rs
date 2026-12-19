@@ -15,6 +15,7 @@ struct Selection {
 }
 impl Selection {
     fn store(&self) -> rsi_agent_presets::Result<Arc<AgentPresetDefaults>> {
+        rsi_counters::observe!(Locking);
         self.current
             .lock()
             .expect("preset selection poisoned")
@@ -80,16 +81,14 @@ impl PluginFactory for ServicePresetSettingsFactory {
         });
         plan.context()
             .provide_local::<AgentPresetDefaultsContract>(store.clone())?;
-        *self
-            .selection
-            .current
-            .lock()
+        *rsi_counters::observe!(Locking, self.selection.current.lock())
             .expect("preset selection poisoned") = Some(store);
         let selection = self.selection.clone();
         plan.defer(
             "withdraw Service preset selection",
             Box::new(move || {
                 Box::pin(async move {
+                    rsi_counters::observe!(Locking);
                     let mut current = selection.current.lock().expect("preset selection poisoned");
                     if current
                         .as_ref()

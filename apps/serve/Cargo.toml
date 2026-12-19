@@ -6,7 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi/parity-counters",
+    "rsi-api-http/parity-counters",
+    "rsi-api-protocol/parity-counters",
+    "rsi-service-host/parity-counters",
+    "rsi-web-assets/parity-counters",
+]
+
 [dependencies]
+rsi-counters.workspace = true
 rsi-dev-control = { path = "../dev-control" }
 rsi-process = { path = "../../crates/rsi-process/core" }
 rsi-process-local = { path = "../../crates/rsi-process/local" }

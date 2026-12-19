@@ -49,6 +49,7 @@ impl LocalSessionService {
             if !state.reminders.iter().any(|r| r.id == task.id) {
                 return Ok(false);
             }
+            rsi_counters::observe!(Hashing);
             let mut hash = Sha256::new();
             hash.update(control_seq.to_be_bytes());
             hash.update([u8::from(notify)]);

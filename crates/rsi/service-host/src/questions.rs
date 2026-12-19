@@ -43,6 +43,7 @@ impl Drop for Registration<'_> {
         if self.receiver.is_terminated() {
             return;
         }
+        rsi_counters::observe!(Locking);
         let mut state = self
             .broker
             .inner
@@ -63,9 +64,7 @@ impl QuestionBroker {
     /// Cancels pending waiters and rejects new operations.
     pub fn stop(&self) {
         self.stopped.cancel();
-        *self
-            .inner
-            .lock()
+        *rsi_counters::observe!(Locking, self.inner.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = State::default();
         self.changes.notify_all();
     }
@@ -80,6 +79,7 @@ impl UserQuestions for QuestionBroker {
     ) -> Result<QuestionAnswer> {
         let key = (request.session_id().to_owned(), request.id().to_owned());
         let receiver = {
+            rsi_counters::observe!(Locking);
             let mut state = self
                 .inner
                 .lock()
@@ -90,6 +90,7 @@ impl UserQuestions for QuestionBroker {
             if state.pending.contains_key(&key) || state.receipts.contains_key(&key) {
                 return Err(QuestionError::Conflict);
             }
+            rsi_counters::observe!(Budgets);
             if state.pending.len() >= CAPACITY {
                 return Err(QuestionError::Capacity);
             }
@@ -126,6 +127,7 @@ impl UserQuestions for QuestionBroker {
     }
     async fn pending(&self, session_id: &str) -> Result<Vec<QuestionRequest>> {
         validate_identity(session_id)?;
+        rsi_counters::observe!(Locking);
         let state = self
             .inner
             .lock()
@@ -144,6 +146,7 @@ impl UserQuestions for QuestionBroker {
         &self,
         sessions: &[&str],
     ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>> {
+        rsi_counters::observe!(Locking);
         let state = self
             .inner
             .lock()
@@ -168,6 +171,7 @@ impl UserQuestions for QuestionBroker {
         validate_identity(session_id)?;
         validate_identity(request_id)?;
         let key = (session_id.to_owned(), request_id.to_owned());
+        rsi_counters::observe!(Locking);
         let mut state = self
             .inner
             .lock()

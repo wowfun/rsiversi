@@ -295,6 +295,7 @@ impl LocalBrowserHttpFactory {
     /// # Panics
     /// Panics if another thread poisoned the diagnostic mutex.
     pub fn take_diagnostic(&self) -> Option<String> {
+        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .expect("HTTP diagnostic poisoned")
@@ -324,7 +325,8 @@ impl PluginFactory for LocalBrowserHttpFactory {
         )
         .await
         .inspect_err(|error| {
-            *self.diagnostic.lock().expect("HTTP diagnostic poisoned") = Some(error.to_string());
+            *rsi_counters::observe!(Locking, self.diagnostic.lock())
+                .expect("HTTP diagnostic poisoned") = Some(error.to_string());
         })
     }
 }

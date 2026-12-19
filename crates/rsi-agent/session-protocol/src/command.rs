@@ -37,12 +37,14 @@ fn read_command_message<'de, D: serde::Deserializer<'de>>(
 impl CommandMessage {
     /// Checks the aggregate encoded size with the actual scheduling intents.
     pub fn validate_size(inputs: &[Self]) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::bounded_compact_json_len(inputs, MAXIMUM_COMMAND_INPUT_BYTES)
             .map(|_| ())
             .map_err(|_| SessionError::Invalid("command input byte capacity".into()))
     }
     /// Checks an unpublished draft with only held next-Step inputs.
     pub fn validate_held(inputs: &[Self]) -> Result<()> {
+        rsi_counters::observe!(Verification);
         Self::validate_batch(inputs, None, None)
     }
 
@@ -51,6 +53,8 @@ impl CommandMessage {
         invocation: Option<&SessionCommandInvocation>,
         starter: Option<&CommandMessageSource>,
     ) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if inputs.len() > MAXIMUM_COMMAND_INPUTS {
             return Err(SessionError::Invalid("command input capacity".into()));
         }
@@ -66,7 +70,7 @@ impl CommandMessage {
             if let Some((invocation, digest)) = &binding {
                 if source.command != invocation.command
                     || source.request_id != invocation.request_id
-                    || source.invocation_sha256 != *digest
+                    || rsi_counters::observe!(Verification, source.invocation_sha256 != *digest)
                     || source.ordinal as usize != index
                 {
                     return Err(SessionError::Invalid(
@@ -144,10 +148,12 @@ const COMMAND_MESSAGE_PREFIX: &str = "command-";
 impl CommandMessageSource {
     /// Checks digest and ordinal at the durable boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if let Some(attribution) = &self.attribution {
             attribution.validate()?;
         }
         crate::validate_sha256("command invocation", &self.invocation_sha256)?;
+        rsi_counters::observe!(Budgets);
         if self.ordinal as usize >= MAXIMUM_COMMAND_INPUTS {
             return Err(SessionError::Invalid(
                 "command input ordinal exceeds its bound".into(),
@@ -174,10 +180,12 @@ impl CommandMessageSource {
         let (digest, ordinal) = message_id
             .strip_prefix(COMMAND_MESSAGE_PREFIX)?
             .rsplit_once('-')?;
+        rsi_counters::observe!(Verification);
         (digest == self.invocation_sha256).then_some(ordinal)
     }
 
     pub(super) fn matches_message_id(&self, id: &crate::MessageId) -> Result<bool> {
+        rsi_counters::observe!(Verification);
         self.validate()?;
         Ok(self
             .ordinal_text(id.as_str())
@@ -240,6 +248,7 @@ impl CommandArguments {
         rsi_ai_protocol::validate_json_structure(&value)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let actual = compact_json_len(&value)?;
+        rsi_counters::observe!(Budgets);
         if actual > MAXIMUM_COMMAND_ARGUMENT_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "command arguments",
@@ -281,9 +290,12 @@ pub struct SessionCommandInvocation {
 impl SessionCommandInvocation {
     /// Returns the exact bounded canonical invocation digest, including JSON order and CAS.
     pub fn digest(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         use sha2::{Digest as _, Sha256};
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi-session-command-v1\0");
+        rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut hash, self)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         Ok(format!("{:x}", hash.finalize()))
@@ -366,7 +378,7 @@ impl SessionCommandDescriptor {
         let name = name.into();
         let description = description.into();
         if name.is_empty()
-            || name.len() > 64
+            || rsi_counters::observe!(Budgets, name.len() > 64)
             || !name
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -378,6 +390,7 @@ impl SessionCommandDescriptor {
         crate::validate_safe_diagnostic("command description", &description)?;
         if let Some(ComposerCommandInput::Text { hint, .. }) = &composer_input {
             crate::validate_safe_diagnostic("command input hint", hint)?;
+            rsi_counters::observe!(Budgets);
             if hint.len() > 256 {
                 return Err(SessionError::Invalid(
                     "command input hint exceeds 256 bytes".into(),
@@ -451,6 +464,7 @@ pub struct SessionCommandsView {
 impl SessionCommandsView {
     /// Validates finite, distinct command metadata at the discovery boundary.
     pub fn new(revision: CommandRevision, commands: Vec<SessionCommandDescriptor>) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if commands.len() > MAXIMUM_SESSION_COMMANDS {
             return Err(SessionError::TooLarge {
                 kind: "Session commands",

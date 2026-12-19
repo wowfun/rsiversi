@@ -43,6 +43,8 @@ impl MuxPreface {
 
     /// Parses the closed subprotocol token; malformed or legacy `rsi-mux-v1` inputs uniformly fail as unauthorized.
     pub fn parse(value: &str) -> Result<Self> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if value.len() > MUX_PREFACE_BYTES {
             return Err(ApiError::Unauthorized);
         }
@@ -277,6 +279,7 @@ pub enum MuxServerTextFrame<'a> {
 }
 
 fn parse_mux_id(raw: &str) -> Result<u32> {
+    rsi_counters::observe!(Verification);
     let mux_id = raw
         .parse::<u32>()
         .map_err(|_| ApiError::Invalid("invalid mux_id in text frame".into()))?;
@@ -288,6 +291,7 @@ fn parse_mux_id(raw: &str) -> Result<u32> {
 
 /// Parses one `rsi-mux-v2` client-to-server WebSocket Text frame without copying payloads.
 pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>> {
+    rsi_counters::observe!(Verification);
     let (head, body) = text
         .split_once('\n')
         .ok_or_else(|| ApiError::Invalid("missing newline in mux text frame".into()))?;
@@ -297,9 +301,9 @@ pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>
     let kind = MuxFrameKind::from_hex(kind_hex)?;
     match kind {
         MuxFrameKind::OpenCall => {
-            let (id_str, path) = rest
-                .split_once(':')
-                .ok_or_else(|| ApiError::Invalid("missing OpenCall path in mux text frame".into()))?;
+            let (id_str, path) = rest.split_once(':').ok_or_else(|| {
+                ApiError::Invalid("missing OpenCall path in mux text frame".into())
+            })?;
             let mux_id = parse_mux_id(id_str)?;
             if path.is_empty() {
                 return Err(ApiError::Invalid("empty OpenCall path".into()));
@@ -314,15 +318,14 @@ pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>
                 .split_once(':')
                 .ok_or_else(|| ApiError::Invalid("missing BeginCall path".into()))?;
             let mux_id = parse_mux_id(id_str)?;
-            let content_length = if len_str.is_empty() {
-                None
-            } else {
-                Some(
-                    len_str
-                        .parse::<u32>()
-                        .map_err(|_| ApiError::Invalid("invalid BeginCall content_length".into()))?,
-                )
-            };
+            let content_length =
+                if len_str.is_empty() {
+                    None
+                } else {
+                    Some(len_str.parse::<u32>().map_err(|_| {
+                        ApiError::Invalid("invalid BeginCall content_length".into())
+                    })?)
+                };
             if path.is_empty() {
                 return Err(ApiError::Invalid("empty BeginCall path".into()));
             }
@@ -361,7 +364,9 @@ pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>
                 mux_id: parse_mux_id(rest)?,
             })
         }
-        _ => Err(ApiError::Invalid("invalid client mux text frame kind".into())),
+        _ => Err(ApiError::Invalid(
+            "invalid client mux text frame kind".into(),
+        )),
     }
 }
 
@@ -416,12 +421,13 @@ pub fn encode_mux_server_frames<'a>(
 
 /// Parses one `rsi-mux-v2` server-to-client WebSocket Text frame without copying payloads.
 pub fn decode_mux_server_text_frame(text: &str) -> Result<MuxServerTextFrame<'_>> {
+    rsi_counters::observe!(Verification);
     let (head, body) = text
         .split_once('\n')
         .ok_or_else(|| ApiError::Invalid("missing newline in server mux text frame".into()))?;
-    let (kind_hex, rest) = head
-        .split_once(':')
-        .ok_or_else(|| ApiError::Invalid("missing kind separator in server mux text frame".into()))?;
+    let (kind_hex, rest) = head.split_once(':').ok_or_else(|| {
+        ApiError::Invalid("missing kind separator in server mux text frame".into())
+    })?;
     let kind = MuxFrameKind::from_hex(kind_hex)?;
     match kind {
         MuxFrameKind::TextBegin => {
@@ -436,7 +442,9 @@ pub fn decode_mux_server_text_frame(text: &str) -> Result<MuxServerTextFrame<'_>
                 .next()
                 .ok_or_else(|| ApiError::Invalid("missing TextBegin binary_len".into()))?;
             if parts.next().is_some() {
-                return Err(ApiError::Invalid("unexpected trailing TextBegin field".into()));
+                return Err(ApiError::Invalid(
+                    "unexpected trailing TextBegin field".into(),
+                ));
             }
             let orig_kind = MuxFrameKind::from_hex(orig_hex)?;
             let mux_id = parse_mux_id(id_str)?;
@@ -483,14 +491,20 @@ pub fn decode_mux_server_text_frame(text: &str) -> Result<MuxServerTextFrame<'_>
                 json: body,
             })
         }
-        _ => Err(ApiError::Invalid("invalid server mux text frame kind".into())),
+        _ => Err(ApiError::Invalid(
+            "invalid server mux text frame kind".into(),
+        )),
     }
 }
 
 /// Decodes one `rsi-mux-v2` outbound raw binary attachment chunk without copying.
 pub fn decode_mux_binary_chunk(bytes: &[u8]) -> Result<(u32, &[u8])> {
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Budgets);
     if bytes.len() < MUX_BINARY_CHUNK_HEADER_BYTES {
-        return Err(ApiError::Invalid("truncated mux binary chunk header".into()));
+        return Err(ApiError::Invalid(
+            "truncated mux binary chunk header".into(),
+        ));
     }
     if bytes[0] != MuxFrameKind::BinaryChunk as u8 {
         return Err(ApiError::Invalid("expected BinaryChunk frame kind".into()));
@@ -532,6 +546,8 @@ pub fn encode_mux_frame(
 
 /// Decodes and bounds-checks one `/api/v2/mux` 13-byte binary frame without copying payloads.
 pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Budgets);
     if bytes.len() < MUX_HEADER_BYTES {
         return Err(ApiError::Invalid("truncated mux frame header".into()));
     }
@@ -554,6 +570,7 @@ pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
         ));
     }
     let json = &bytes[MUX_HEADER_BYTES..json_end];
+    rsi_counters::observe!(Encoding);
     if std::str::from_utf8(json).is_err() {
         return Err(ApiError::Invalid(
             "mux JSON slice must be valid UTF-8".into(),

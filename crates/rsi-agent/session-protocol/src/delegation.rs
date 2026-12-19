@@ -26,7 +26,9 @@ pub struct DelegationRole {
 impl DelegationRole {
     /// Validates bounded role configuration before spawn work.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         validate_identifier("delegation role", &self.name)?;
+        rsi_counters::observe!(Budgets);
         if self.name.len() > 64 {
             return Err(invalid("role name exceeds 64 bytes"));
         }
@@ -118,8 +120,10 @@ impl DelegationPolicy {
     }
     /// Checks durable shape and aggregate limits.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if let Some(role) = &self.role {
             validate_identifier("delegation role", role)?;
+            rsi_counters::observe!(Budgets);
             if role.len() > 64 {
                 return Err(invalid("role name exceeds 64 bytes"));
             }
@@ -143,7 +147,10 @@ impl DelegationPolicy {
         if let Some(role) = role {
             role.validate()?;
         }
-        Ok(self.role_sha256 == role_digest(role)?)
+        Ok(rsi_counters::observe!(
+            Verification,
+            self.role_sha256 == role_digest(role)?
+        ))
     }
     /// Returns the selected role name.
     pub fn role(&self) -> Option<&str> {
@@ -163,20 +170,25 @@ impl DelegationPolicy {
     }
 }
 fn role_digest(role: Option<&DelegationRole>) -> Result<String> {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Serialization);
     serde_json::to_vec(&role)
-        .map(|bytes| hex::encode(Sha256::digest(bytes)))
+        .map(|bytes| hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(bytes))))
         .map_err(|e| SessionError::Encoding(e.to_string()))
 }
 fn validate_persona(persona: Option<&str>) -> Result<()> {
-    if persona
-        .is_some_and(|text| text.len() > MAXIMUM_DELEGATION_PERSONA_BYTES || text.contains('\0'))
-    {
+    rsi_counters::observe!(Verification);
+    if persona.is_some_and(|text| {
+        rsi_counters::observe!(Budgets, text.len() > MAXIMUM_DELEGATION_PERSONA_BYTES)
+            || text.contains('\0')
+    }) {
         return Err(invalid("invalid delegation persona"));
     }
     Ok(())
 }
 fn validate_names(names: &BTreeSet<String>) -> Result<()> {
-    if names.len() > MAXIMUM_DELEGATION_TOOLS
+    rsi_counters::observe!(Verification);
+    if rsi_counters::observe!(Budgets, names.len() > MAXIMUM_DELEGATION_TOOLS)
         || names.iter().any(|name| {
             rsi_tools_protocol::ToolCall::validate_fields("role", name, &serde_json::json!({}))
                 .is_err()

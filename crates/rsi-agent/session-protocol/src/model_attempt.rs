@@ -81,6 +81,7 @@ impl io::Write for CountingWriter {
 
 fn compact_json_len<T: Serialize>(value: &T) -> Result<usize> {
     let mut counter = CountingWriter(0);
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut counter, value).map_err(|error| invalid(error.to_string()))?;
     Ok(counter.0)
 }
@@ -366,6 +367,7 @@ impl<'de> Deserialize<'de> for ModelAttemptLog {
 
 impl ModelAttemptLog {
     fn validate_data(data: StreamData) -> Result<Self> {
+        rsi_counters::observe!(Verification);
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
@@ -466,6 +468,7 @@ impl ModelAttemptLog {
                     let call = &mut calls[positions[*i as usize]];
                     for fragment in s {
                         let actual = call.arguments.len() + fragment.len();
+                        rsi_counters::observe!(Budgets);
                         if actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES {
                             return Err(SessionError::TooLarge {
                                 kind: "model Tool arguments",
@@ -525,6 +528,7 @@ impl ModelAttemptLog {
             }
             for part in parts {
                 let left = maximum - field.len();
+                rsi_counters::observe!(Budgets);
                 if part.len() > left {
                     field.push_str(&part[..part.floor_char_boundary(left)]);
                     *more = true;
@@ -800,7 +804,9 @@ struct LivePages {
 
 impl LivePages {
     fn push(&mut self, record: ModelLiveRecord, bytes: usize) {
-        if self.pages.is_empty() || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES {
+        if self.pages.is_empty()
+            || rsi_counters::observe!(Budgets, self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES)
+        {
             self.pages.push(Vec::new());
             self.used = 2; // JSON array delimiters
         }
@@ -816,6 +822,7 @@ impl LivePages {
         let mut bytes = 0;
         for (i, ch) in text.char_indices() {
             let width = char_json_len(ch);
+            rsi_counters::observe!(Budgets);
             if bytes + width > MAX_LIVE_FRAGMENT_JSON_BYTES {
                 self.push(make(text[start..i].into(), true), HEADER + bytes);
                 start = i;
@@ -827,6 +834,7 @@ impl LivePages {
     }
 
     fn append(&mut self, sealed: &PrefixRecord, offset: usize) {
+        rsi_counters::observe!(Budgets);
         let whole_fits = sealed.json_bytes + 2 <= MAX_LIVE_PAGE_RECORD_BYTES;
         if let ModelStreamRecord::Event { t, e } = &sealed.record {
             if whole_fits {
@@ -838,6 +846,7 @@ impl LivePages {
                     sealed.json_bytes,
                 );
             } else {
+                rsi_counters::observe!(Serialization);
                 let json = serde_json::to_string(e).expect("event already measured as JSON");
                 self.parts(&json, |s, more| ModelLiveRecord::EventPart {
                     t: *t,
@@ -996,6 +1005,7 @@ impl ModelPrefixDecoder {
                 }
                 ModelLiveRecord::Event { t, e } => self.append_event(t, e)?,
             }
+            rsi_counters::observe!(Budgets);
             if self.builder.encoded_len() > max_encoded_bytes {
                 return Err(invalid("prefix capacity exceeded"));
             }
@@ -1023,6 +1033,7 @@ impl ModelPrefixDecoder {
             return Err(invalid("empty live part"));
         }
         let received = self.partial.as_ref().map_or(0, |part| part.text.len()) + slice.len();
+        rsi_counters::observe!(Budgets);
         if self.builder.encoded_len() + received > max_encoded_bytes.min(STREAM_BYTES) {
             return Err(invalid("prefix capacity exceeded"));
         }
@@ -1041,6 +1052,7 @@ impl ModelPrefixDecoder {
         } else if let Some((kind, index)) = delta {
             self.builder.push_delta(t, index, kind, text)
         } else {
+            rsi_counters::observe!(Serialization);
             let event = serde_json::from_str(&text)
                 .map_err(|_| invalid("invalid structural event JSON"))?;
             self.append_event(t, event)
@@ -1122,6 +1134,7 @@ pub struct ModelAttemptBuilder {
 }
 
 fn check_capacity(actual: usize, maximum: usize) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if actual > maximum {
         return Err(SessionError::TooLarge {
             kind: "model_output.capacity",
@@ -1238,7 +1251,8 @@ impl ModelAttemptBuilder {
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
         if self.open.as_ref().is_some_and(|run| {
-            run.json_bytes >= MAX_OPEN_RUN_BYTES || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
+            rsi_counters::observe!(Budgets, run.json_bytes >= MAX_OPEN_RUN_BYTES)
+                || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
         }) {
             self.seal_open();
         }

@@ -5,9 +5,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { desktopPage, fitDesktopView } from './desktop-workbench.mjs';
+import { desktopPage, fitDesktopView, prepareDesktop } from './desktop-workbench.mjs';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
-import { closeReferenceDesktop, configureReferenceWorkspace, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
+import { closeReferenceDesktop, configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 
 test('the native shell starts directly with an isolated default configuration', async t => {
   const home = await mkdtemp(join(tmpdir(), 'paired-defaults-'));
@@ -33,7 +33,12 @@ test('the native shell starts directly with an isolated default configuration', 
   }
 });
 
-test('reference Web and Desktop opt out of telemetry at launch', async t => {
+async function referenceConfig(home) {
+  const config = (await readdir(home)).find(file => file.endsWith('.yml'));
+  return readFile(join(home, config), 'utf8');
+}
+
+test('paired launches opt out of telemetry and isolate the development desktop', async t => {
   const home = await mkdtemp(join(tmpdir(), 'paired-launch-'));
   t.after(() => rm(home, {recursive:true, force:true}));
   const cli = join(home, 'apps', 'cli', 'lib');
@@ -45,11 +50,14 @@ test('reference Web and Desktop opt out of telemetry at launch', async t => {
   const web = launchShell({product:'reference', home, reference:home});
   try {
     await web.ticket;
-    const {options} = referenceDesktopLaunch(home, home, join(home, 'profile'), 'en');
+    const {options} = await prepareDesktop(home, home, {locale:'en', theme:'light'});
     for (const env of [web.env, options.env]) {
       assert.equal(env.HOME, home);
       assert.equal(Object.entries(env).find(([name]) => name.endsWith('_TELEMETRY_DISABLED'))?.[1], '1');
     }
+    assert.equal(Object.entries(options.env).find(([name]) => name.endsWith('_OPEN_DEVTOOLS'))?.[1], '0');
+    assert.ok(options.args.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]'));
+    assert.match(await referenceConfig(home), /^- id: remote-config\n  disabled: true$/m);
   } finally {
     await web.close();
   }
@@ -59,8 +67,9 @@ test('the Simplified Chinese document requests the matching reference locale', a
   const home = await mkdtemp(join(tmpdir(), 'paired-locale-'));
   t.after(() => rm(home, {recursive:true, force:true}));
   await configureReferenceWorkspace(home, {locale:'zh-CN'});
-  const config = (await readdir(home)).find(file => file.endsWith(".yml"));
-  assert.match(await readFile(join(home, config), 'utf8'), /^    preference: "zh"$/m);
+  const config = await referenceConfig(home);
+  assert.match(config, /^    preference: "zh"$/m);
+  assert.doesNotMatch(config, /remote-config/);
 });
 
 test('reference shutdown confirms only the isolated application quit prompt', async () => {

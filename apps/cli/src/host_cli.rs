@@ -30,6 +30,7 @@ fn validate_launcher_homes(
     selected: &rsi_host::HostPaths,
     paths: &rsi_host::HostPaths,
 ) -> rsi::Result<()> {
+    rsi_counters::observe!(Verification);
     if selected.config() != paths.config()
         || selected.data() != paths.data()
         || selected.state() != paths.state()
@@ -54,6 +55,8 @@ pub(super) async fn run_host(command: HostCommand) -> u8 {
         HostOperation::Stop => stop_host_daemon(command.force).await,
         HostOperation::Status => status_host_daemon().await,
         HostOperation::Reload => reload_host_daemon().await,
+        #[cfg(feature = "parity-counters")]
+        HostOperation::ParityCounters { reset } => print_counters(reset).await,
     };
     result.map_or_else(|error| report_error(&error), |()| 0)
 }
@@ -717,6 +720,13 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
 
 pub(super) async fn reload_host_daemon() -> rsi::Result<()> {
     let reply = rsi::reload_service_host(&standard_paths()?).await?;
+    println!("{}", serde_json::to_string(&reply).map_err(boot)?);
+    Ok(())
+}
+
+#[cfg(feature = "parity-counters")]
+async fn print_counters(reset: bool) -> rsi::Result<()> {
+    let reply = rsi::parity_counters_snapshot(&standard_paths()?, reset).await?;
     println!("{}", serde_json::to_string(&reply).map_err(boot)?);
     Ok(())
 }

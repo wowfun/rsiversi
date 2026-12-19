@@ -1,0 +1,2 @@
+- Keep observation dependency-free. The disabled build must compile out the observation and any work used only to collect it.
+- Keep the counters independent of the measured owners. Calibration and comparison belong to the paired fixture.

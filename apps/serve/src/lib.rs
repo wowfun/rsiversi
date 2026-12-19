@@ -94,15 +94,14 @@ impl BootDiagnostic {
     fn record(&self, error: impl std::fmt::Display) -> String {
         let mut message = error.to_string();
         message.truncate(message.floor_char_boundary(4096));
-        *self
-            .0
-            .lock()
+        *rsi_counters::observe!(Locking, self.0.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(RsiError::Boot(message.clone()));
         message
     }
 
     fn take(&self) -> Option<RsiError> {
+        rsi_counters::observe!(Locking);
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -353,6 +352,7 @@ impl PluginFactory for ServeFactory {
                 if self.local_web.is_some() {
                     serde_json::json!(config.bind.port())
                 } else {
+                    rsi_counters::observe!(Serialization);
                     serde_json::to_value(&config).map_err(|error| self.failure(error))?
                 },
             )
@@ -420,6 +420,7 @@ fn publish_runner(plan: &ActivationPlan, runner: Arc<Runner>) -> rsi_meta::Resul
         Box::new(move || {
             Box::pin(async move {
                 {
+                    rsi_counters::observe!(Locking);
                     let _started = runner.started.lock().expect("Serve entry poisoned");
                     runner.stop.cancel();
                     runner.tasks.close();
@@ -446,6 +447,7 @@ struct Runner {
 }
 impl ApplicationRun for Runner {
     fn run(self: Arc<Self>) -> BoxFuture<'static, rsi_application::Result<u8>> {
+        rsi_counters::observe!(Locking);
         let mut started = self.started.lock().expect("Serve entry poisoned");
         if self.stop.is_cancelled() {
             return Box::pin(async { Err(ApplicationError::ShuttingDown) });
@@ -472,6 +474,7 @@ impl Runner {
         let result: Result<(), String> = async {
             let mut signals = service::Signals::new()?;
             let mut reloading: Option<BoxFuture<'static, Result<(), String>>> = None;
+            rsi_counters::observe!(Locking);
             let launch = self.launch_link.lock().expect("launch link poisoned").take();
             let open = async {
                 if let Some(ticket) = launch {

@@ -29,6 +29,9 @@ export async function configureReferenceWorkspace(home, options = {}) {
   if (options.theme) {
     lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
   }
+  if (options.desktop) {
+    lines.push('- id: remote-config', '  disabled: true');
+  }
   if (options.disableTitleLlm || options.enableHistorySearch) {
     lines.push('- id: session-title-llm', '  disabled: true');
   }
@@ -322,13 +325,13 @@ function isolate(env, home, product) {
   }
 }
 
-export function launchShell({ product, home, reference, binary, assets, environment = {} }) {
+export function launchShell({ product, home, reference, binary, assets, environment = {}, collector }) {
   const native = product === 'native';
   const homes = ['data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG)$/i.test(key)));
   if (!native && process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
-  Object.assign(env, environment);
+  Object.assign(env, environment, collector?.environment);
   isolate(env, home, product);
   const command = native ? binary : process.execPath;
   const args = native ? [...homes, 'web', '--port', '0', '--no-open', '--assets', assets]
@@ -336,6 +339,7 @@ export function launchShell({ product, home, reference, binary, assets, environm
   const started = performance.now();
   const commandOptions = { env, cwd: home, windowsHide: true };
   const child = spawn(command, args, { ...commandOptions, stdio: ['ignore', 'pipe', 'pipe'] });
+  collector?.launched(child.pid);
   const exited = new Promise(resolve => child.once('close', resolve));
   let announced = false;
   let lastDiagnostic = '';
@@ -404,12 +408,15 @@ export function referenceDesktopLaunch(reference, home, profile, locale) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)$/i.test(key)));
   isolate(env, home, 'reference');
-  Object.assign(env, {DSH_DESKTOP_USER_DATA_DIR:profile,
+  Object.assign(env, {DSH_DESKTOP_USER_DATA_DIR:profile, DSH_DESKTOP_OPEN_DEVTOOLS:'0',
     DSH_DESKTOP_PRIMARY_RUNTIME_DIR:join(app,'.desktop-build','targets',
       process.platform === 'win32' ? 'win-x64' : 'linux-x64', 'runtime','primary-runtime')});
   return {
     options: {executablePath:createRequire(join(app,'package.json'))('electron'), cwd:app,
-      args:['--user-data-dir=' + profile, '--lang=' + locale, app], env, chromiumSandbox:true, timeout:120000},
+      args:[
+        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]',
+        '--user-data-dir=' + profile, '--lang=' + locale, app,
+      ], env, chromiumSandbox:true, timeout:120000},
     hostEntry:'/dsh-desktop-host/lib/index.js',
   };
 }

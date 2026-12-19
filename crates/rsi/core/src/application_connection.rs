@@ -67,6 +67,7 @@ impl ConnectionFactory {
 
     fn diagnosed(&self, error: impl std::fmt::Display) -> MetaError {
         let mut message = error.to_string();
+        rsi_counters::observe!(Budgets);
         if message.len() > 4096 {
             let mut end = 4096;
             while !message.is_char_boundary(end) {
@@ -74,9 +75,7 @@ impl ConnectionFactory {
             }
             message.truncate(end);
         }
-        *self
-            .diagnostic
-            .lock()
+        *rsi_counters::observe!(Locking, self.diagnostic.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(RsiError::Boot(message.clone()));
         MetaError::Activation(message)
@@ -85,6 +84,7 @@ impl ConnectionFactory {
 #[async_trait]
 impl PluginFactory for ConnectionFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        rsi_counters::observe!(Serialization);
         let config: Configuration =
             serde_json::from_value(config.clone()).map_err(|error| self.diagnosed(error))?;
         if self.composition.host_launcher.is_some() {
@@ -186,6 +186,7 @@ impl ApplicationDiagnostics {
 }
 impl rsi_application::ApplicationDiagnostic for ConnectionFactory {
     fn take_diagnostic(&self) -> Option<RsiError> {
+        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -151,6 +151,7 @@ impl HostLaunchKey {
         agent_presets: &rsi_agent_presets::AgentPresetLaunchIdentity,
         coding_tools: Option<CodingToolsLaunchIdentity<'_>>,
     ) -> Result<Self, ProfileCatalogError> {
+        rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         hash_component(&mut digest, b"domain", b"rsi.session-host.launch-key.v1");
         hash_component(
@@ -351,6 +352,7 @@ impl ProfileCatalog {
             });
         }
         let contents = read_regular_file(&path, MAXIMUM_PROFILE_DOCUMENT_BYTES)?;
+        rsi_counters::observe!(Serialization);
         let table: toml::Table =
             toml::from_slice(&contents).map_err(|error| ProfileCatalogError::InvalidDocument {
                 path: path.clone(),
@@ -545,6 +547,7 @@ fn list_user_ids<I: CatalogId>(
     };
     let mut ids = BTreeSet::new();
     for (index, entry) in entries.enumerate() {
+        rsi_counters::observe!(Budgets);
         if index >= MAXIMUM_PROFILE_ENTRIES {
             return Err(ProfileCatalogError::CapacityExceeded {
                 maximum: MAXIMUM_PROFILE_ENTRIES,
@@ -577,8 +580,9 @@ fn list_user_ids<I: CatalogId>(
 }
 
 fn validate_id(kind: &'static str, value: &str) -> Result<(), ProfileCatalogError> {
+    rsi_counters::observe!(Verification);
     let valid = !value.is_empty()
-        && value.len() <= 255
+        && rsi_counters::observe!(Budgets, value.len() <= 255)
         && (value.as_bytes()[0].is_ascii_lowercase() || value.as_bytes()[0].is_ascii_digit());
     let grammar = value
         .bytes()
@@ -668,6 +672,7 @@ pub(super) fn read_open_document(
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io("read", path, error))?;
+    rsi_counters::observe!(Budgets);
     if bytes.len() > maximum {
         return Err(too_large());
     }
@@ -675,6 +680,7 @@ pub(super) fn read_open_document(
 }
 
 fn create_new_document(path: &Path, bytes: &[u8]) -> Result<(), ProfileCatalogError> {
+    rsi_counters::observe!(Budgets);
     if bytes.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
         return Err(ProfileCatalogError::DocumentTooLarge {
             path: path.to_path_buf(),

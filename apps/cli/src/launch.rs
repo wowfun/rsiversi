@@ -84,21 +84,14 @@ pub(super) fn maintain() -> rsi::Result<()> {
 }
 
 pub(super) fn validate_command(options: &Options, command: &super::Parse) -> rsi::Result<()> {
+    rsi_counters::observe!(Verification);
     if !(options.reset_config || options.reset_state) {
         return Ok(());
     }
     let refused = matches!(command, super::Parse::WebControl(_));
     #[cfg(any(target_os = "linux", windows))]
-    let refused = refused
-        || matches!(
-            command,
-            super::Parse::Host(super::HostCommand {
-                operation: super::HostOperation::Stop
-                    | super::HostOperation::Status
-                    | super::HostOperation::Reload,
-                ..
-            })
-        );
+    let refused =
+        refused || matches!(command, super::Parse::Host(host) if !host.operation.selects_profile());
     if refused {
         return Err(RsiError::Boot(
             "reset requires an application, config command, or host start/serve/restart".into(),
@@ -195,9 +188,14 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
                 value["legacy_credentials"] =
                     serde_json::json!(rsi_installation::legacy_credentials());
             }
-            println!("{}", serde_json::to_string_pretty(&value).map_err(boot)?);
+            println!(
+                "{}",
+                rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
+                    .map_err(boot)?
+            );
             return Ok(());
         }
+        rsi_counters::observe!(Budgets);
         if arguments.len() > 1 {
             return Err(super::cli::usage(
                 "config accepts one operation: init, show, validate or paths [--legacy]",
@@ -228,7 +226,11 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
                     "tmp_home": startup.paths.tmp(),
                     "configuration": document,
                 });
-                println!("{}", serde_json::to_string_pretty(&value).map_err(boot)?);
+                println!(
+                    "{}",
+                    rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
+                        .map_err(boot)?
+                );
             }
             "validate" => {
                 startup.configuration()?;

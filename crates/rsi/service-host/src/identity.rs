@@ -78,6 +78,7 @@ async fn load_endpoint(
     facility: &dyn DomainFacility,
     backend: &str,
 ) -> rsi_meta::Result<EndpointId> {
+    rsi_counters::observe!(Locking);
     let mut pinned = owner.endpoint.lock().await;
     if pinned.as_ref().is_some_and(|(route, _)| route != backend) {
         return Err(MetaError::Activation(

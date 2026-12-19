@@ -523,6 +523,9 @@ fn is_recognized_package_path(repository: &Path, package: &Path) -> bool {
     let Ok(relative) = package.strip_prefix(repository) else {
         return false;
     };
+    if relative == Path::new("crates/rsi-counters") {
+        return true;
+    }
     let components = relative.components().collect::<Vec<_>>();
     match components.as_slice() {
         [Component::Normal(first), Component::Normal(_)]
@@ -1144,6 +1147,14 @@ mod tests {
     #[test]
     fn active_package_locations_use_their_documentation_classes() {
         let repository = Path::new("/repo");
+        assert!(is_recognized_package_path(
+            repository,
+            Path::new("/repo/crates/rsi-counters")
+        ));
+        assert!(!is_recognized_package_path(
+            repository,
+            Path::new("/repo/crates/other")
+        ));
         assert!(is_recognized_package_path(
             repository,
             Path::new("/repo/crates/rsi-agent/turn-protocol")

@@ -46,6 +46,7 @@ pub struct OperationKey {
 impl OperationKey {
     /// Validates a decoded key at its owning transport or configuration boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.protocol.validate()
     }
 }
@@ -138,6 +139,7 @@ impl OperationCall {
     /// Decodes canonical paths only, including bounded, validated identities.
     pub fn from_path(path: &str) -> Result<Self> {
         let invalid = || ApiError::Invalid("invalid operation path".into());
+        rsi_counters::observe!(Budgets);
         if path.len() > 300 {
             return Err(invalid());
         }

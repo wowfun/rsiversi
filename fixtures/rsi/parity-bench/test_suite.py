@@ -7,26 +7,41 @@ import unittest
 from unittest.mock import patch
 
 from cold_workflow import evaluate_cold, evaluate_milestones
-from paired_evidence import CEREMONY_CATEGORIES, paired_timing
+from paired_evidence import CEREMONY_CATEGORIES, evaluate_lifecycle, paired_timing
 from process_family import browser_diagnostics, family_comparison
-from suite import LIFECYCLE_OWNERS, MEMORY_CASES, REQUIRED_SURFACES, WORKLOADS, run_all
+from run import check_binary
+from suite import LIFECYCLE_OWNERS, MEMORY_CASES, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
 
 
 def complete_case(name, _captures):
     if name in MEMORY_CASES.values():
-        return {"passed": True, "runs": {product: {"memory_samples": [
+        runs = {product: {"browser": "same", "memory_samples": [
             {"bytes": total, "browser_bytes": total - 3, "processes": 3} for _ in range(5)]}
-            for product, total in (("native", 100), ("reference", 1000))}}
-    totals = {f"lifecycle_{n}": dict.fromkeys(CEREMONY_CATEGORIES, 0)
-              for n, owner in enumerate(LIFECYCLE_OWNERS, 1) if owner == name}
-    return {"passed": True, "ceremony_runs": {product: {"lifecycle_totals": totals}
-                                              for product in ("native", "reference")}}
+            for product, total in (("native", 100), ("reference", 1000))}
+        if name in ("shell", "active-web-memory"):
+            runs["blank"] = {"browser": "same", "memory_samples": [{"browser_bytes": 50}] * 5}
+        return {"passed": True, "runs": runs}
+    return {"passed": True}
+
+
+def observation(count=0, realms=("document:1", "host:1")):
+    return {"count": count, "coverage": {"expected_realms": list(realms),
+            "observed_realms": list(realms), "missing_realms": [], "out_of_scope": []}}
+
+
+def instrumented_case(name, captures):
+    assert captures is None
+    return {"ceremony_runs": {
+        product: {"lifecycle_totals": {
+            key: {category: observation() for category in CEREMONY_CATEGORIES}
+            for key, owner in LIFECYCLE_OWNERS.items() if owner == name}}
+        for product in ("native", "reference")}}
 
 
 class SuiteTest(unittest.TestCase):
     def test_cold_workflow_requires_both_durable_timing_and_reopen(self):
         runs = {
-            "native": [{"times": {"driver": 2, "settled": 1, "durable": 2},
+            "native": [{"times": {"driver": 0.5, "settled": 1, "durable": 2},
                         "durable": {"source": "session/history", "terminal_seq": 22, "reopened": True}}
                        for _ in range(3)],
             "reference": [{"times": {"settled": 80, "durable": 90},
@@ -36,8 +51,18 @@ class SuiteTest(unittest.TestCase):
         }
         report = evaluate_cold(runs)
         self.assertTrue(report["milestones"]["settled"]["passed"])
+        self.assertFalse(report["driver_exceeds_target"]["durable"])
+        self.assertTrue(report["blank_adjusted"]["durable"]["passed"])
+        self.assertFalse(report["milestones"]["durable"]["passed"])
+        self.assertTrue(report["passed"])
+        for sample in runs["native"]:
+            sample["times"]["driver"] = 2
+        report = evaluate_cold(runs)
         self.assertTrue(report["driver_exceeds_target"]["durable"])
+        self.assertIsNone(report["blank_adjusted"]["durable"]["ratio"])
         self.assertFalse(report["passed"])
+        for sample in runs["native"]:
+            sample["times"]["driver"] = 0.5
         for sample in runs["reference"]:
             sample["times"]["durable"] = 110
         self.assertTrue(evaluate_cold(runs)["passed"])
@@ -72,7 +97,40 @@ class SuiteTest(unittest.TestCase):
         runs["blank"] = sample([8] * 5, 0)
         self.assertGreater(browser_diagnostics(runs)["browser_delta_ratio"], 10)
 
-    def test_all_known_surfaces_and_calibrated_counts_can_pass(self):
+    def test_web_memory_subtracts_matching_blank_statistics_and_keeps_host(self):
+        runs = complete_case("shell", None)["runs"]
+        for row in runs["reference"]["memory_samples"]:
+            row.update(bytes=550, browser_bytes=547)
+        result = family_comparison(runs, web=True)
+        self.assertFalse(result["full_family_passed"])
+        self.assertTrue(result["memory_passed"])
+        self.assertEqual(result["blank_adjusted"]["mean_bytes"]["ratio"], 10)
+        self.assertEqual(result["blank_adjusted"]["mean_bytes"]["native"], 50)
+        self.assertFalse(family_comparison(runs)["memory_passed"])
+        runs["blank"]["memory_samples"][-1] = {"browser_bytes": 60}
+        runs["native"]["memory_samples"][-1]["bytes"] = 112
+        result = family_comparison(runs, web=True)
+        self.assertEqual(result["blank_adjusted"]["sampled_peak_bytes"]["native"], 52)
+        self.assertFalse(result["memory_passed"])
+        runs["blank"]["memory_samples"].pop()
+        self.assertFalse(family_comparison(runs, web=True)["memory_passed"])
+
+    def test_suite_recomputes_web_gates_and_requires_matching_builds(self):
+        def below_raw(name, output):
+            case = complete_case(name, output)
+            if name == "shell":
+                for row in case["runs"]["reference"]["memory_samples"]:
+                    row.update(bytes=550, browser_bytes=547)
+            return case
+        self.assertTrue(run_all(below_raw, None)["passed"])
+        def mismatched(name, output):
+            case = below_raw(name, output)
+            if name == "shell":
+                case["runs"]["blank"]["browser"] = "other"
+            return case
+        self.assertFalse(run_all(mismatched, None)["passed"])
+
+    def test_all_runs_each_ordinary_case_once_without_operation_probes(self):
         captures = []
         def measure(name, output):
             self.assertEqual(output, Path("captures", name))
@@ -80,10 +138,69 @@ class SuiteTest(unittest.TestCase):
             return complete_case(name, output)
         report = run_all(measure, Path("captures"))
         self.assertEqual(len(set(captures)), len(captures))
-        self.assertEqual(len(report["ceremony"]), 9)
-        self.assertTrue(all(len(row) == 8 for row in report["ceremony"].values()))
+        self.assertNotIn("browser-operations", captures)
+        self.assertNotIn("ceremony", report)
         self.assertEqual(report["missing_surfaces"], [])
         self.assertTrue(report["passed"])
+
+    def test_ceremony_only_has_five_drivers_nine_lifecycles_and_terminal(self):
+        cases = []
+        def measure(name, captures):
+            cases.append(name)
+            return instrumented_case(name, captures)
+        report = run_ceremony(measure)
+        self.assertCountEqual(cases, ["browser-operations", "conversation-scale", "session-scale",
+                                      "file-preview", "terminal-throughput"])
+        self.assertEqual(report["mode"], "ceremony_only")
+        self.assertIs(report["timings_excluded"], True)
+        self.assertEqual(set(report["ceremony"]), {"terminal", *(f"lifecycle_{i}" for i in range(1, 10))})
+        self.assertTrue(all(len(row) == 8 for row in report["ceremony"].values()))
+        self.assertTrue(report["passed"])
+
+    def test_incomplete_or_asymmetric_coverage_cannot_certify_zero(self):
+        def check(native, reference):
+            runs = {product: {"lifecycle_totals": {"test": {"locking": value}}}
+                    for product, value in (("native", native), ("reference", reference))}
+            return evaluate_lifecycle(runs, "test")[0]["locking"]
+
+        for role in ("worker:unhooked", "frame:detached", "host:restarted"):
+            missing = observation()
+            missing["coverage"]["missing_realms"].append(role)
+            missing["coverage"]["out_of_scope"].append(role)
+            dropped = observation(realms=("document:1", "host:1", role))
+            dropped["coverage"]["observed_realms"].pop()
+            for invalid in (missing, dropped):
+                cell = check(invalid, observation())
+                self.assertEqual(cell["native"], "unknown")
+                self.assertFalse(cell["passed"])
+        lost = observation()
+        lost["coverage"]["observed_realms"].pop()
+        for invalid in (None, 0, {}, lost, observation(-1), observation(True), observation(0.0),
+                        observation(realms=()), observation(realms=("document:1",)),
+                        observation(realms=("document:1", "host:1", "host:1"))):
+            self.assertEqual(check(observation(), invalid)["reference"], "unknown")
+        self.assertTrue(check(observation(), observation(1, ("host:2", "document:9")))["passed"])
+
+        asymmetric = observation(realms=("host:1", "document:1", "worker:1"))
+        self.assertEqual(check(asymmetric, observation())["native"], "unknown")
+
+    def test_binary_marker_is_required_only_in_count_mode(self):
+        for probe, version in ((True, "rsi 0.0.1+parity-counters\n"), (False, "rsi 0.0.1")):
+            check_binary(version, probe)
+            with self.assertRaises(ValueError):
+                check_binary(version, not probe)
+
+    def test_excess_counts_fail_each_driver_even_with_full_coverage(self):
+        for key, owner in LIFECYCLE_OWNERS.items():
+            with self.subTest(key=key):
+                def regression(name, captures):
+                    result = instrumented_case(name, captures)
+                    if name == owner:
+                        result["ceremony_runs"]["native"]["lifecycle_totals"][key]["serialization"]["count"] += 1
+                    return result
+                report = run_ceremony(regression)
+                self.assertFalse(report["passed"])
+                self.assertFalse(report["ceremony"][key]["serialization"]["passed"])
 
     def test_unmeasured_desktop_or_partial_family_cannot_pass_from_a_child_status(self):
         without_desktop = tuple(case for case in WORKLOADS if case != "active-desktop-memory")
@@ -108,11 +225,11 @@ class SuiteTest(unittest.TestCase):
         self.assertIn("session-panel", report["missing_surfaces"])
         self.assertFalse(report["passed"])
         def incomplete(name, output):
-            result = complete_case(name, output)
+            result = instrumented_case(name, output)
             if name == "conversation-scale":
                 del result["ceremony_runs"]["native"]["lifecycle_totals"]["lifecycle_3"]["hashing"]
             return result
-        report = run_all(incomplete, None)
+        report = run_ceremony(incomplete)
         self.assertEqual(report["ceremony"]["lifecycle_3"]["hashing"]["native"], "unknown")
         self.assertEqual(report["status"], "failed")
 

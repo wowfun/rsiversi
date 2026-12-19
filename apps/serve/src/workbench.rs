@@ -30,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 const PREFERENCES_TAG: &str = "<!doctype html>\n<html data-rsi-preferences";
 
 fn preferences_tag(snapshot: &SettingsSnapshot) -> String {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Serialization);
     let json = serde_json::to_string(snapshot).expect("Settings snapshots contain JSON values");
     let mut tag = String::with_capacity(PREFERENCES_TAG.len() + json.len() + 24);
     tag.push_str(PREFERENCES_TAG);
@@ -273,19 +275,16 @@ impl WorkbenchDocumentHandler {
         &self,
         updated_lease: Option<Arc<PackageLease>>,
     ) -> std::result::Result<PublishAttempt, String> {
+        rsi_counters::observe!(Locking);
         let _staging_guard = self.staging_lock.lock().await;
         let candidate_input = match updated_lease {
             Some(lease) => {
                 let next = RetainedWorkbenchInput::Package(lease);
-                *self
-                    .input
-                    .lock()
+                *rsi_counters::observe!(Locking, self.input.lock())
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
                 next
             }
-            None => self
-                .input
-                .lock()
+            None => rsi_counters::observe!(Locking, self.input.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };
@@ -452,18 +451,19 @@ impl rsi_api_http::BrowserSessionBootstrap for WorkbenchDocumentHandler {
     async fn bootstrap_data(&self) -> rsi_api_http::BrowserBootstrapData {
         let profile_preferences =
             if let Some(settings) = self.context.lookup_local::<SettingsAccessContract>() {
-                settings
-                    .read("rsi.client")
-                    .await
-                    .ok()
-                    .and_then(|snapshot| serde_json::to_value(snapshot).ok())
+                settings.read("rsi.client").await.ok().and_then(|snapshot| {
+                    rsi_counters::observe!(Serialization, serde_json::to_value(snapshot)).ok()
+                })
             } else {
                 None
             };
-        let boot_manifest = self
-            .graph
-            .current()
-            .and_then(|generation| serde_json::to_value(generation.boot_manifest()).ok());
+        let boot_manifest = self.graph.current().and_then(|generation| {
+            rsi_counters::observe!(
+                Serialization,
+                serde_json::to_value(generation.boot_manifest())
+            )
+            .ok()
+        });
         rsi_api_http::BrowserBootstrapData {
             profile_preferences,
             boot_manifest,

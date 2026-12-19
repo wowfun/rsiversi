@@ -63,9 +63,10 @@ pub struct OperationSpec {
 impl OperationSpec {
     /// Rejects contradictory ownership or impossible configured reservations.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.protocol.validate()?;
-        if self.maximum_request_bytes > MAXIMUM_API_BYTES
-            || self.maximum_response_bytes > MAXIMUM_API_BYTES
+        if rsi_counters::observe!(Budgets, self.maximum_request_bytes > MAXIMUM_API_BYTES)
+            || rsi_counters::observe!(Budgets, self.maximum_response_bytes > MAXIMUM_API_BYTES)
         {
             return Err(ApiError::Invalid(
                 "operation bytes exceed the 64 MiB API ceiling".into(),
@@ -173,6 +174,7 @@ impl From<ByteReservation> for FiniteResponseCapacity {
 impl FiniteResponseCapacity {
     /// Acquires the entire remaining ceiling before unknown-length reception.
     pub fn reserve(self) -> Result<ByteReservation> {
+        rsi_counters::observe!(Budgets);
         match self {
             Self::Reserved(reservation) => Ok(reservation),
             Self::Measured { budget, maximum } => budget.reserve(maximum),
@@ -204,6 +206,7 @@ impl FiniteResponseCapacity {
         match self {
             Self::Reserved(reservation) => reservation.copy(bytes),
             Self::Measured { budget, maximum } => {
+                rsi_counters::observe!(Budgets);
                 if bytes.len() > maximum {
                     return Err(ApiError::Invalid("payload exceeds response maximum".into()));
                 }
@@ -298,6 +301,7 @@ pub trait ApiDispatch: fmt::Debug + Send + Sync + 'static {
         operation: &crate::OperationCall,
         origin: CallOrigin,
     ) -> Result<Box<dyn ApiInvocation>> {
+        rsi_counters::observe!(Verification);
         self.admit_with_browser_owner(operation, origin, None)
     }
     /// Admits once, selecting the shared browser principal only for operations that use it.

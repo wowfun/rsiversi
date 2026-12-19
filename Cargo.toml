@@ -1,7 +1,8 @@
 [workspace]
-members = ["crates/*/*", "apps/cli", "apps/catalog", "apps/terminal", "apps/serve", "apps/acp", "apps/desktop", "apps/devtools", "apps/dev-control", "apps/ssh-helper", "apps/uninstall"]
+members = ["crates/*/*", "crates/rsi-counters/Cargo.toml", "apps/cli", "apps/catalog", "apps/terminal", "apps/serve", "apps/acp", "apps/desktop", "apps/devtools", "apps/dev-control", "apps/ssh-helper", "apps/uninstall"]
 exclude = [
     "vendor/pulldown-cmark",
+    "crates/rsi-counters/src",
     "crates/rsi/terminal-native",
     "crates/rsi/docs",
     "crates/rsi-agent/docs",
@@ -17,6 +18,7 @@ rust-version = "1.97"
 license = "MIT"
 
 [workspace.dependencies]
+rsi-counters = { path = "crates/rsi-counters" }
 agent-client-protocol-schema = { version = "=1.9.1", default-features = false, features = ["schemars"] }
 schemars = "1.2.2"
 web-time = "1.1.0"

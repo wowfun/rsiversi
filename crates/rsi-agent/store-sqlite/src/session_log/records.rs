@@ -47,6 +47,7 @@ fn start_line(seq: u64, fact_seq: Option<u64>, ms: u64, reserve: usize) -> Vec<u
 }
 
 fn write_body(line: &mut Vec<u8>, body: &impl serde::Serialize) -> Result<()> {
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut *line, body)
         .map_err(|error| StoreError::Invalid(error.to_string()))?;
     line.extend_from_slice(b"}\n");
@@ -100,6 +101,7 @@ fn field_number(input: &mut &[u8]) -> Option<u64> {
     if !digits.first()?.is_ascii_digit() || (digits.len() > 1 && digits[0] == b'0') {
         return None;
     }
+    rsi_counters::observe!(Encoding);
     let value = std::str::from_utf8(digits).ok()?.parse().ok()?;
     *input = &input[comma + 1..];
     Some(value)
@@ -107,6 +109,7 @@ fn field_number(input: &mut &[u8]) -> Option<u64> {
 
 impl<'a> FrameRecord<'a> {
     fn parse(line: &'a [u8]) -> Option<Self> {
+        rsi_counters::observe!(Verification);
         let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
         } else {
@@ -155,6 +158,66 @@ pub(super) fn iter_frame_records<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parity_observer_equivalence() {
+        use crate::session_log::{compress, decompress_frame, session_digest_hex};
+        use rsi_agent_session_protocol::SessionId;
+        use rsi_api_protocol::mux::{
+            MuxFrameKind, MuxServerFrame, MuxServerTextFrame, decode_mux_binary_chunk,
+            decode_mux_server_text_frame, encode_mux_server_frames,
+        };
+        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+        struct Reply {
+            text: String,
+        }
+        let reply = Reply {
+            text: "line\n界".into(),
+        };
+        let mut line = start_line(7, None, 123, 32);
+        write_body(&mut line, &reply).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let digest = session_digest_hex(&SessionId::new("example").unwrap());
+        let path = home.path().join(format!("{digest}.log.zst"));
+        std::fs::write(&path, compress(&line, false).unwrap()).unwrap();
+        let saved = std::fs::read(path).unwrap();
+        let raw = decompress_frame(&saved, line.len()).unwrap();
+        assert_eq!(raw, line);
+        let record = FrameRecord::parse(raw.strip_suffix(b"\n").unwrap()).unwrap();
+        let json = std::str::from_utf8(record.body).unwrap();
+        assert_eq!(
+            crate::cas::decode_json::<Reply>("reply", json).unwrap(),
+            reply
+        );
+        let mut frames = encode_mux_server_frames(MuxFrameKind::ReplyOk, 7, json, &saved).unwrap();
+        let Some(MuxServerFrame::Text(head)) = frames.next() else {
+            panic!("missing head")
+        };
+        let Some(MuxServerFrame::Binary(body)) = frames.next() else {
+            panic!("missing body")
+        };
+        assert!(frames.next().is_none());
+        assert!(matches!(
+            decode_mux_server_text_frame(&head).unwrap(),
+            MuxServerTextFrame::Complete { mux_id: 7, json: data, .. } if data == json
+        ));
+        assert_eq!(
+            decode_mux_binary_chunk(&body).unwrap(),
+            (7, saved.as_slice())
+        );
+        #[cfg(feature = "parity-counters")]
+        {
+            let [_, _, hashes, codecs, encodings, checks, _, _] = rsi_counters::snapshot(false);
+            assert!(hashes >= 1 && codecs >= 2 && encodings >= 4 && checks >= 2);
+        }
+        println!(
+            "parity-bytes {} {} {} {}",
+            hex::encode(&saved),
+            hex::encode(json),
+            hex::encode(&head),
+            hex::encode(&body)
+        );
+    }
 
     #[test]
     fn frame_coordinates_are_decimal_and_bodies_are_borrowed_verbatim() {

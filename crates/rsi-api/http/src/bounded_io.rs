@@ -24,6 +24,7 @@ impl<T> WriteBound<T> {
         }
     }
     fn check(&mut self, context: &mut Context<'_>, writing: bool) -> io::Result<()> {
+        rsi_counters::observe!(Verification);
         if writing && self.deadline.is_none() {
             self.deadline = Some(
                 self.execution

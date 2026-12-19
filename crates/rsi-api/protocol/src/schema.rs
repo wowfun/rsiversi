@@ -13,14 +13,15 @@ pub struct ProtocolDescriptor {
 impl ProtocolDescriptor {
     /// Validates a descriptor at a decoded catalog or manifest boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.name.is_empty()
-            || self.name.len() > 128
+            || rsi_counters::observe!(Budgets, self.name.len() > 128)
             || !self.name.as_bytes()[0].is_ascii_lowercase()
             || !self
                 .name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-            || self.version == 0
+            || rsi_counters::observe!(Verification, self.version == 0)
         {
             return Err(ApiError::Invalid("invalid protocol descriptor".into()));
         }

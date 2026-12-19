@@ -27,9 +27,13 @@ pub struct SessionFilesClient {
 }
 impl FileMutationReceipt {
     fn matches_upload(&self, path: &str, kind: CreateEntryKind, encoded: &str) -> bool {
+        rsi_counters::observe!(Verification);
         self.path == path
             && self.kind == kind
-            && self.version.is_some() == (kind == CreateEntryKind::File)
+            && rsi_counters::observe!(
+                Verification,
+                self.version.is_some() == (kind == CreateEntryKind::File)
+            )
             && self.bytes == (encoded.trim_end_matches('=').len() * 3 / 4) as u64
     }
 }
@@ -137,9 +141,16 @@ impl SessionFilesClient {
             target,
             &input,
             |receipt: &RenameEntryReceipt| {
-                receipt.from == input.from
-                    && receipt.to == input.to
-                    && receipt.version.is_some() == (receipt.kind == CreateEntryKind::File)
+                rsi_counters::observe!(Verification, receipt.from == input.from)
+                    && rsi_counters::observe!(Verification, receipt.to == input.to)
+                    && rsi_counters::observe!(
+                        Verification,
+                        receipt.version.is_some()
+                            == (rsi_counters::observe!(
+                                Verification,
+                                receipt.kind == CreateEntryKind::File
+                            ))
+                    )
             },
         )
         .await
@@ -157,7 +168,9 @@ impl SessionFilesClient {
             FilesOperation::Delete,
             target,
             &input,
-            |receipt: &DeleteEntryReceipt| receipt.path == input.path,
+            |receipt: &DeleteEntryReceipt| {
+                rsi_counters::observe!(Verification, receipt.path == input.path)
+            },
         )
         .await
     }
@@ -213,6 +226,7 @@ impl SessionFilesClient {
                 }
             })),
             Err(ApiError::Domain(reason)) => {
+                rsi_counters::observe!(Serialization);
                 let domain = serde_json::from_slice::<FilesMutationError>(reason.as_bytes())
                     .map_err(|_| {
                         ApiError::Invalid("invalid workspace watch domain error".into())
@@ -251,20 +265,31 @@ impl SessionFiles for SessionFilesClient {
         )?;
         match self.api.call(&spec, input).await {
             Ok(ApiOutput::Reply(message)) => {
+                rsi_counters::observe!(Serialization);
                 let mime = serde_json::from_slice::<String>(message.json.as_bytes())
                     .map_err(|_| malformed())?;
                 let bytes = message.binary.ok_or_else(malformed)?;
                 let valid = match file {
                     crate::DisplayFile::Document(_) => {
-                        mime == "text/plain" && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
+                        mime == "text/plain"
+                            && rsi_counters::observe!(
+                                Budgets,
+                                bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
+                            )
                     }
                     crate::DisplayFile::WorkspaceBody(_) => {
                         mime == "application/octet-stream"
-                            && bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
+                            && rsi_counters::observe!(
+                                Budgets,
+                                bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
+                            )
                     }
                     crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => {
                         !bytes.is_empty()
-                            && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
+                            && rsi_counters::observe!(
+                                Budgets,
+                                bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
+                            )
                             && matches!(
                                 mime.as_str(),
                                 "image/png"
@@ -282,11 +307,12 @@ impl SessionFiles for SessionFilesClient {
                 }
                 Ok((mime, bytes))
             }
-            Err(ApiError::Domain(reason)) => {
-                Err(serde_json::from_slice::<FilesError>(reason.as_bytes())
-                    .map_err(|_| malformed())?
-                    .into())
-            }
+            Err(ApiError::Domain(reason)) => Err(rsi_counters::observe!(
+                Serialization,
+                serde_json::from_slice::<FilesError>(reason.as_bytes())
+            )
+            .map_err(|_| malformed())?
+            .into()),
             Err(error) => Err(error.into()),
             _ => Err(malformed()),
         }

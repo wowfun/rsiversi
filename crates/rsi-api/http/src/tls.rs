@@ -44,7 +44,7 @@ async fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         .metadata()
         .await
         .map_err(|_| ApiError::Invalid("cannot inspect TLS asset".into()))?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+    if !metadata.is_file() || rsi_counters::observe!(Budgets, metadata.len() > 1024 * 1024) {
         return Err(ApiError::Invalid(
             "TLS asset must be a regular file of at most 1 MiB".into(),
         ));
@@ -54,6 +54,7 @@ async fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| ApiError::Invalid("cannot read TLS asset".into()))?;
+    rsi_counters::observe!(Budgets);
     if bytes.len() > 1024 * 1024 {
         return Err(ApiError::Invalid("TLS asset grew beyond its bound".into()));
     }

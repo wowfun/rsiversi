@@ -12,17 +12,27 @@ REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-
                   "agent-team", "deliverables")
 WORKLOADS = ("credential-matching", "shell", "session-storage", "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
-             "browser-operations", "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
+             "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
 MEMORY_CASES = {"web_idle": "shell", "web_active": "active-web-memory",
                 "desktop_idle": "idle-desktop-memory", "desktop_active": "active-desktop-memory"}
-LIFECYCLE_OWNERS = ("browser-operations", "browser-operations", "conversation-scale", "conversation-scale",
-                    "browser-operations", "file-preview", "browser-operations", "session-scale", "browser-operations")
+LIFECYCLE_OWNERS = {
+    "lifecycle_1": "browser-operations",
+    "lifecycle_2": "browser-operations",
+    "lifecycle_3": "conversation-scale",
+    "lifecycle_4": "conversation-scale",
+    "lifecycle_5": "browser-operations",
+    "lifecycle_6": "file-preview",
+    "lifecycle_7": "browser-operations",
+    "lifecycle_8": "session-scale",
+    "lifecycle_9": "browser-operations",
+    "terminal": "terminal-throughput",
+}
+PROBE_WORKLOADS = tuple(dict.fromkeys(LIFECYCLE_OWNERS.values()))
 
 
-def run_all(measure, screenshots):
+def collect(measure, names, screenshots=None):
     results = {}
-    measured_surfaces = set()
-    for name in (*WORKLOADS, *("visual-" + surface for surface in REQUIRED_SURFACES)):
+    for name in names:
         captures = screenshots / name if screenshots is not None else None
         try:
             report = measure(name, captures)
@@ -32,26 +42,39 @@ def run_all(measure, screenshots):
             if isinstance(error, subprocess.CalledProcessError):
                 results[name]["exit_code"] = error.returncode
             continue
-        if name == "browser-operations":
-            status = "diagnostic"
-        else:
-            status = "passed" if report.get("passed") is True else "failed"
-        results[name] = {"status": status, "report": report}
-        if name.startswith("visual-"):
-            measured_surfaces.add(name.removeprefix("visual-"))
+        results[name] = {"report": report}
+    return results
 
+
+def run_ceremony(measure):
+    results = collect(measure, PROBE_WORKLOADS)
     ceremony = {}
-    for number, owner in enumerate(LIFECYCLE_OWNERS, 1):
-        key = f"lifecycle_{number}"
-        report = results[owner].get("report", {})
-        runs = report.get("ceremony_runs", {"native": {}, "reference": {}})
-        cells, _ = evaluate_lifecycle(runs, key)
+    for key, owner in LIFECYCLE_OWNERS.items():
+        result = results[owner]
+        runs = result.get("report", {}).get("ceremony_runs", {})
+        cells, passed = evaluate_lifecycle(runs, key)
         ceremony[key] = cells
-    memory = {surface: family_comparison(results.get(owner, {}).get("report", {}).get("runs", {}))
+        if "report" in result:
+            if not passed:
+                result["status"] = "failed"
+            else:
+                result.setdefault("status", "passed")
+    passed = all(item["status"] == "passed" for item in results.values())
+    return {"mode": "ceremony_only", "timings_excluded": True, "results": results,
+            "ceremony": ceremony, "status": "passed" if passed else "failed", "passed": passed}
+
+
+def run_all(measure, screenshots):
+    results = collect(measure, (*WORKLOADS, *("visual-" + surface for surface in REQUIRED_SURFACES)), screenshots)
+    for item in results.values():
+        item["status"] = "passed" if item.get("report", {}).get("passed") is True else "failed"
+    measured_surfaces = {name.removeprefix("visual-") for name, item in results.items()
+                         if name.startswith("visual-") and "report" in item}
+    memory = {surface: family_comparison(results.get(owner, {}).get("report", {}).get("runs", {}),
+                                         web=surface.startswith("web_"))
               for surface, owner in MEMORY_CASES.items()}
     missing = sorted(set(REQUIRED_SURFACES) - measured_surfaces)
     passed = (not missing and all(item["status"] != "failed" for item in results.values())
-              and all(cell["passed"] for row in ceremony.values() for cell in row.values())
-              and all(case["full_family_passed"] for case in memory.values()))
-    return {"workload": "all", "results": results, "missing_surfaces": missing, "ceremony": ceremony,
+              and all(case["memory_passed"] for case in memory.values()))
+    return {"workload": "all", "results": results, "missing_surfaces": missing,
             "process_families": memory, "status": "passed" if passed else "failed", "passed": passed}

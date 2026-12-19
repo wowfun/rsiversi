@@ -107,6 +107,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             (ProfileKind::Application, ProfileOperationKind::Show) => {
                 let id = application_profile_id(&command.ids[0])?;
                 let document = catalog.application(&id).map_err(boot)?;
+                rsi_counters::observe!(Encoding);
                 let contents = String::from_utf8(document.contents).map_err(boot)?;
                 write_profile_document(
                     command.output,
@@ -120,6 +121,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             (ProfileKind::Host, ProfileOperationKind::Show) => {
                 let id = host_profile_id(&command.ids[0])?;
                 let document = catalog.host(&id).map_err(boot)?;
+                rsi_counters::observe!(Encoding);
                 let contents = std::str::from_utf8(&document.contents)
                     .map_err(|_| RsiError::Boot("Host Profile source is not valid UTF-8".into()))?;
                 write_profile_document(
@@ -632,6 +634,7 @@ pub(super) fn trust_name(trust: AgentPresetTrust) -> &'static str {
 
 pub(super) fn write_roster_text(presets: &[PresetOutput]) -> rsi::Result<()> {
     let stdout = std::io::stdout();
+    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
     writeln!(stdout, "DEFAULT\tID\tSOURCE\tTRUST\tHEALTH\tNAME").map_err(output_error)?;
     for preset in presets {
@@ -656,6 +659,7 @@ pub(super) fn write_roster_text(presets: &[PresetOutput]) -> rsi::Result<()> {
 
 pub(super) fn write_show_text(preset: &PresetOutput, composition: Option<&str>) -> rsi::Result<()> {
     let stdout = std::io::stdout();
+    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
     writeln!(stdout, "id: {}", preset.id).map_err(output_error)?;
     writeln!(stdout, "source: {}", preset.source).map_err(output_error)?;
@@ -723,7 +727,9 @@ pub(super) fn write_default(
 
 pub(super) fn write_json(value: &impl Serialize) -> rsi::Result<()> {
     let stdout = std::io::stdout();
+    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut stdout, value)
         .map_err(|error| RsiError::Boot(format!("stdout JSON write failed: {error}")))?;
     stdout

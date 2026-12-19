@@ -44,6 +44,7 @@ impl PackageProcessConfig {
     /// # Errors
     /// Rejects invalid package identities, runtime paths or environment entries.
     pub fn validate(&self, root: &Path) -> rsi_meta::Result<()> {
+        rsi_counters::observe!(Verification);
         rsi_packages::validate_identifier(&self.package).map_err(meta)?;
         rsi_packages::validate_identifier(&self.export).map_err(meta)?;
         rsi_packages::validate_digest(&self.digest).map_err(meta)?;

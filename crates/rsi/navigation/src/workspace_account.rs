@@ -56,15 +56,19 @@ impl Document {
         })
     }
     pub(super) fn validate_orders(&self) -> Result<usize> {
+        rsi_counters::observe!(Verification);
         let mut known = HashSet::new();
         for order in self.workspace_orders.values() {
-            if order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS
-                || order.members.iter().any(|id| !known.insert(id))
+            if rsi_counters::observe!(
+                Budgets,
+                order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS
+            ) || order.members.iter().any(|id| !known.insert(id))
             {
                 return Err(ApiError::Invalid(
                     "invalid Workspace Session account order".into(),
                 ));
             }
+            rsi_counters::observe!(Budgets);
             if known.len() > 8192 {
                 return Err(ApiError::Invalid(
                     "at most 8192 workspace order references".into(),
@@ -204,6 +208,7 @@ impl Navigation {
                 let admission = owner.admit_metadata(&header, &origin)?;
                 let (reply, result) = tokio::sync::oneshot::channel();
                 let first = {
+                    rsi_counters::observe!(Locking);
                     let mut pending = owner
                         .pending_attaches
                         .lock()
@@ -221,9 +226,7 @@ impl Navigation {
                 if first {
                     let permit = owner.writer.acquire().await;
                     let batch = std::mem::take(
-                        &mut *owner
-                            .pending_attaches
-                            .lock()
+                        &mut *rsi_counters::observe!(Locking, owner.pending_attaches.lock())
                             .expect("attachment queue poisoned"),
                     );
                     match permit {

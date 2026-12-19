@@ -142,7 +142,7 @@ fn prepare_launch(
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let input = std::thread::spawn(move || {
             let _ = sender.send(rsi_web_control::DesktopLaunch::read(
-                &mut std::io::stdin().lock(),
+                &mut rsi_counters::observe!(Locking, std::io::stdin().lock()),
             ));
         });
         let launch = receiver
@@ -225,6 +225,7 @@ fn create_window(
                 "remote":{"urls":[root.as_str()]}, "windows":["main"],
                 "permissions":["allow-rsi-bridge"]
             }).to_string())?;
+            rsi_counters::observe!(Serialization);
             let token_json = serde_json::to_string(&setup_owner.token_hex())
                 .expect("hex bridge token serializes cleanly");
             let init_script = format!(

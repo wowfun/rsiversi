@@ -129,6 +129,7 @@ impl DomainStateValue {
         rsi_ai_protocol::validate_json_structure(value)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let encoded_len = compact_json_len(value)?;
+        rsi_counters::observe!(Budgets);
         if encoded_len > MAXIMUM_DOMAIN_STATE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "domain state",
@@ -144,6 +145,7 @@ impl DomainStateValue {
         let mut bytes = Vec::new();
         crate::write_bounded_compact_json(&mut bytes, value, MAXIMUM_DOMAIN_STATE_BYTES)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
+        rsi_counters::observe!(Serialization);
         let value = serde_json::from_slice(&bytes)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         Self::new(value)
@@ -317,6 +319,7 @@ impl DomainMutationSource {
     }
 
     fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::Baseline
             | Self::Turn { .. }
@@ -476,7 +479,7 @@ impl DomainFactSpan {
     fn new(first_seq: u64, count: u64, bodies_sha256: String) -> Result<Self> {
         if first_seq == 0
             || count == 0
-            || count > crate::MAXIMUM_FACTS_PER_READ as u64
+            || rsi_counters::observe!(Budgets, count > crate::MAXIMUM_FACTS_PER_READ as u64)
             || first_seq.checked_add(count - 1).is_none()
             || bodies_sha256.len() != 64
             || !bodies_sha256
@@ -519,6 +522,7 @@ pub struct DomainFactSpanBuilder {
 
 impl Default for DomainFactSpanBuilder {
     fn default() -> Self {
+        rsi_counters::observe!(Hashing);
         let mut writer = Sha256::new();
         writer.update(b"rsi-agent-domain-facts-v1\0[");
         Self {
@@ -533,7 +537,7 @@ impl DomainFactSpanBuilder {
     /// Adds the next canonical Fact without retaining or copying its body.
     pub fn push(&mut self, fact: &crate::SessionFact) -> Result<()> {
         let first = self.first_seq.unwrap_or(fact.seq());
-        if self.count >= crate::MAXIMUM_FACTS_PER_READ as u64
+        if rsi_counters::observe!(Budgets, self.count >= crate::MAXIMUM_FACTS_PER_READ as u64)
             || first.checked_add(self.count) != Some(fact.seq())
         {
             return Err(SessionError::Invalid(
@@ -543,6 +547,7 @@ impl DomainFactSpanBuilder {
         if self.count > 0 {
             self.writer.update(b",");
         }
+        rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut self.writer, fact.body())
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         self.first_seq = Some(first);
@@ -674,13 +679,15 @@ impl DomainStateCommit {
                 "command and domain request identities differ".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         if updates.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(SessionError::Invalid(
                 "domain commit exceeds 64 complete replacements".into(),
             ));
         }
         if let DomainMutationSource::Continuation { domain, .. } = &source
-            && (updates.len() != 1 || updates[0].snapshot().identity() != domain)
+            && (updates.len() != 1
+                || rsi_counters::observe!(Verification, updates[0].snapshot().identity() != domain))
         {
             return Err(SessionError::Invalid(
                 "continuation commit must replace exactly its owning domain".into(),
@@ -688,7 +695,10 @@ impl DomainStateCommit {
         }
         if matches!(&source, DomainMutationSource::PluginRecords { .. })
             && (updates.len() != 1
-                || updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity())
+                || rsi_counters::observe!(
+                    Verification,
+                    updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity()
+                ))
         {
             return Err(SessionError::Invalid(
                 "plugin-records commit must replace exactly rsi.plugin-records".into(),
@@ -728,12 +738,14 @@ impl DomainStateCommit {
             bytes += update.snapshot.encoded_len();
             edges += update.snapshot.references().iter().len();
         }
+        rsi_counters::observe!(Budgets);
         if edges > crate::MAXIMUM_RECORD_REFERENCES {
             crate::ReferenceCollector::check_union(
                 updates.iter().map(|update| update.snapshot.references()),
             )
             .map_err(SessionError::Invalid)?;
         }
+        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "domain replacement set",
@@ -765,9 +777,10 @@ impl DomainStateCommit {
 
 impl DomainRequest {
     fn validate_removed(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let removed = &self.removed;
         if (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
-            || removed.len() > MAXIMUM_SESSION_DOMAINS
+            || rsi_counters::observe!(Budgets, removed.len() > MAXIMUM_SESSION_DOMAINS)
             || removed.windows(2).any(|pair| pair[0].id() >= pair[1].id())
         {
             return Err(SessionError::Invalid(
@@ -793,6 +806,7 @@ impl DomainRequest {
         Ok(())
     }
     fn validate_command_inputs(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let inputs = &self.command_inputs;
         if self.updates.is_empty() && inputs.is_empty() && !self.source.is_generation() {
             return Err(SessionError::Invalid(
@@ -823,6 +837,7 @@ impl DomainRequest {
     }
 
     fn request_digest(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         #[derive(Serialize)]
         struct Payload<'a> {
             source: &'a DomainMutationSource,
@@ -914,8 +929,10 @@ impl<'de> Deserialize<'de> for DomainStateCommit {
 }
 
 fn payload_digest(domain: &[u8], payload: &impl Serialize) -> Result<String> {
+    rsi_counters::observe!(Hashing);
     let mut writer = Sha256::new();
     writer.update(domain);
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut writer, payload)
         .map_err(|error| SessionError::Encoding(error.to_string()))?;
     Ok(hex::encode(writer.finalize()))

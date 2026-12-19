@@ -80,6 +80,7 @@ impl SharedAssetPool {
     }
 
     fn candidates(&self, size: usize) -> Vec<Arc<RetainedBytes>> {
+        rsi_counters::observe!(Locking);
         let mut table = self
             .by_size
             .lock()
@@ -112,10 +113,12 @@ impl SharedAssetPool {
     }
 
     fn register(&self, bytes: RetainedBytes) -> Arc<RetainedBytes> {
+        rsi_counters::observe!(Locking);
         let mut table = self
             .by_size
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rsi_counters::observe!(Budgets);
         if table.len() > 4096 {
             table.retain(|_, entries| {
                 entries.retain(|entry| entry.strong_count() != 0);
@@ -213,15 +216,16 @@ fn kind(name: &str) -> Option<AssetType> {
 }
 impl Config {
     fn validate(&self) -> rsi_meta::Result<()> {
+        rsi_counters::observe!(Verification);
         let mut unique = BTreeSet::new();
         if !self.directory.is_absolute()
-            || self.directory.as_os_str().len() > 16 * 1024
+            || rsi_counters::observe!(Budgets, self.directory.as_os_str().len() > 16 * 1024)
             || self.files.is_empty()
-            || self.files.len() > 4096
+            || rsi_counters::observe!(Budgets, self.files.len() > 4096)
             || !self.files.iter().any(|file| file == "index.html")
             || self.files.iter().any(|file| {
                 file.is_empty()
-                    || file.len() > 512
+                    || rsi_counters::observe!(Budgets, file.len() > 512)
                     || file.starts_with('/')
                     || file.ends_with('/')
                     || file.split('/').any(|seg| {
@@ -251,6 +255,7 @@ pub struct WebAssetsFactory;
 #[async_trait]
 impl PluginFactory for WebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        rsi_counters::observe!(Serialization);
         let config: Config = serde_json::from_value(desired.clone())
             .map_err(|_| MetaError::InvalidInput("invalid Web assets configuration".into()))?;
         config.validate()?;
@@ -366,6 +371,7 @@ fn parse_desktop_bridge_meta(
     let Some(asset) = index_html else {
         return Ok(None);
     };
+    rsi_counters::observe!(Encoding);
     let html = std::str::from_utf8(asset.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("Web launcher index.html must be UTF-8".into()))?;
     let marker = r#"name="rsi-desktop-bridge""#;
@@ -451,7 +457,9 @@ fn read_asset_bytes(
     stop: Option<&CancellationToken>,
 ) -> AssetResult<Arc<RetainedBytes>> {
     let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
+    if !metadata.is_file()
+        || rsi_counters::observe!(Budgets, metadata.len() > MAXIMUM_API_BYTES as u64)
+    {
         return Err(AssetError::Invalid(
             "Web asset must be a regular file within 64 MiB".into(),
         ));
@@ -515,6 +523,7 @@ fn read_new_asset(
 }
 
 fn check_eof(file: &mut File) -> AssetResult<()> {
+    rsi_counters::observe!(Verification);
     if file.read(&mut [0; 1]).map_err(io_error)? != 0 {
         return Err(AssetError::Invalid("Web asset grew while loading".into()));
     }
@@ -531,7 +540,7 @@ fn discover_public_files(root: &Path, discovered: &mut Vec<String>) -> AssetResu
         depth: usize,
         discovered: &mut Vec<String>,
     ) -> AssetResult<()> {
-        if depth > 16 || discovered.len() >= 4096 {
+        if depth > 16 || rsi_counters::observe!(Budgets, discovered.len() >= 4096) {
             return Err(AssetError::Invalid(
                 "Web bundle public assets exceed directory depth or file count limit".into(),
             ));
@@ -554,6 +563,7 @@ fn discover_public_files(root: &Path, discovered: &mut Vec<String>) -> AssetResu
             if ft.is_dir() {
                 walk_assets_subdir(&entry.path(), &rel, depth + 1, discovered)?;
             } else if ft.is_file() && kind(&name).is_some() {
+                rsi_counters::observe!(Budgets);
                 if discovered.len() >= 4096 {
                     return Err(AssetError::Invalid(
                         "Web bundle exceeds maximum file count".into(),
@@ -588,6 +598,7 @@ fn discover_public_files(root: &Path, discovered: &mut Vec<String>) -> AssetResu
         if !ft.is_file() || kind(&name).is_none() {
             continue;
         }
+        rsi_counters::observe!(Budgets);
         if discovered.len() >= 4096 {
             return Err(AssetError::Invalid(
                 "Web bundle exceeds maximum file count".into(),

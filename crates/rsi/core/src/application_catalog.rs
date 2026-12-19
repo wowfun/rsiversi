@@ -25,9 +25,9 @@ impl ApplicationCatalogMetadata {
         let failure = |message: &str| rsi_host::HostError::Bootstrap(message.into());
         let mut ids = BTreeSet::new();
         for id in plugins {
-            if ids.len() >= 4096
+            if rsi_counters::observe!(Budgets, ids.len() >= 4096)
                 || id.is_empty()
-                || id.len() > 256
+                || rsi_counters::observe!(Budgets, id.len() > 256)
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -42,8 +42,11 @@ impl ApplicationCatalogMetadata {
         let mut total = 0_usize;
         for (id, bytes) in profiles {
             total = total.saturating_add(bytes.len());
-            if documents.len() >= 4096
-                || bytes.len() > crate::MAXIMUM_PROFILE_DOCUMENT_BYTES
+            if rsi_counters::observe!(Budgets, documents.len() >= 4096)
+                || rsi_counters::observe!(
+                    Budgets,
+                    bytes.len() > crate::MAXIMUM_PROFILE_DOCUMENT_BYTES
+                )
                 || total > 16 * 1024 * 1024
                 || id.as_str() == "session"
             {
@@ -51,6 +54,7 @@ impl ApplicationCatalogMetadata {
                     "invalid or excessive built-in Application Profiles",
                 ));
             }
+            rsi_counters::observe!(Serialization);
             let _: toml::Table = toml::from_slice(&bytes)
                 .map_err(|e| failure(&format!("invalid built-in Application Profile: {e}")))?;
             if documents.insert(id, bytes).is_some() {
@@ -76,6 +80,7 @@ impl ApplicationCatalogMetadata {
     ) -> rsi_host::Result<Self> {
         let mut names = BTreeSet::new();
         let core = crate::product_protocols();
+        rsi_counters::observe!(Budgets);
         if protocols.len() > 128 {
             return Err(rsi_host::HostError::Bootstrap(
                 "too many application interfaces".into(),
@@ -113,6 +118,8 @@ impl ApplicationCatalogMetadata {
 
     /// Stable identity for Service-side Profile management and plugin reservations.
     pub fn digest(&self) -> String {
+        rsi_counters::observe!(Fingerprinting);
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.application.catalog.v1");
         for id in self.plugins.iter() {

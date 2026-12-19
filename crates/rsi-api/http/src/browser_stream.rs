@@ -49,7 +49,7 @@ pub(crate) async fn prepare(
 ) -> Result<(Response<Body>, Pending)> {
     state.access.fence(&request)?;
     if !matches!(&state.access, Access::Remote { policy, .. } if !policy.secure)
-        || request.version() != http::Version::HTTP_11
+        || rsi_counters::observe!(Verification, request.version() != http::Version::HTTP_11)
         || request.method() != http::Method::GET
         || request.uri().query().is_some()
         || !request.body().is_end_stream()
@@ -95,6 +95,7 @@ pub(crate) async fn prepare(
     let caller = state
         .access
         .authenticate_socket(request.headers(), &preface.device)?;
+    rsi_counters::observe!(Verification);
     if preface.epoch != state.epoch {
         return Err(ApiError::ShuttingDown);
     }

@@ -5,6 +5,7 @@ use rsi_agent_store_protocol::SessionValidationLease;
 
 impl StoreInner {
     pub(super) fn touch_validated_session(&self, id: &SessionId) -> bool {
+        rsi_counters::observe!(Locking);
         self.validated_sessions
             .lock()
             .is_ok_and(|mut cache| cache.has_proof(id))
@@ -15,6 +16,7 @@ impl SqliteStore {
     pub(super) async fn pin_session(&self, id: &SessionId) -> Result<SessionValidationLease> {
         self.ensure_session_validated(id).await?;
         self.ensure_not_retired(id).await?;
+        rsi_counters::observe!(Locking);
         let mut cache =
             self.inner.validated_sessions.lock().map_err(|_| {
                 StoreError::Io("SQLite Session proof cache mutex was poisoned".into())

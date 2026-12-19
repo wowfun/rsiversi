@@ -109,6 +109,7 @@ impl StandardAddonSet {
                 // Tool metadata can exceed a page's narrower limit. Reject the capture;
                 // do not truncate a schema or produce an unreachable continuation.
                 let bytes = encoded_len(&(&key, &value))?;
+                rsi_counters::observe!(Budgets);
                 if bytes + 2 > MAXIMUM_ADDON_DISCOVERY_BYTES {
                     return Err(invalid("discovery entry exceeds 256 KiB"));
                 }
@@ -146,7 +147,7 @@ impl AddonDiscoverySnapshot {
         for entry in &self.0.entries[offset..] {
             let next_bytes = bytes + entry.bytes + usize::from(!entries.is_empty());
             if entries.len() == MAXIMUM_ADDON_DISCOVERY_ITEMS
-                || next_bytes > MAXIMUM_ADDON_DISCOVERY_BYTES
+                || rsi_counters::observe!(Budgets, next_bytes > MAXIMUM_ADDON_DISCOVERY_BYTES)
             {
                 break;
             }
@@ -173,7 +174,9 @@ fn encoded_len(value: &impl Serialize) -> rsi_host::Result<usize> {
             self.0 = self
                 .0
                 .checked_add(bytes.len())
-                .filter(|length| *length <= MAXIMUM_ADDON_DISCOVERY_BYTES)
+                .filter(|length| {
+                    rsi_counters::observe!(Budgets, *length <= MAXIMUM_ADDON_DISCOVERY_BYTES)
+                })
                 .ok_or_else(|| std::io::Error::other("discovery entry too large"))?;
             Ok(bytes.len())
         }
@@ -182,6 +185,7 @@ fn encoded_len(value: &impl Serialize) -> rsi_host::Result<usize> {
         }
     }
     let mut counter = Counter(0);
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut counter, value)
         .map_err(|_| invalid("discovery entry exceeds 256 KiB"))?;
     Ok(counter.0)

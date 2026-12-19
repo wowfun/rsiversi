@@ -101,20 +101,23 @@ fn storage_error(error: StorageError) -> StoreError {
     match error {
         StorageError::InvalidInput(message) => StoreError::Invalid(message),
         StorageError::Unsupported(message) => StoreError::Unsupported(message),
-        StorageError::Corrupt(message) | StorageError::DomainVersionMismatch { domain: message, .. } => {
-            StoreError::Corrupt(message)
-        }
+        StorageError::Corrupt(message)
+        | StorageError::DomainVersionMismatch {
+            domain: message, ..
+        } => StoreError::Corrupt(message),
         other => StoreError::Io(other.to_string()),
     }
 }
 
 fn template_hash_hex(encoded: &[u8]) -> String {
+    rsi_counters::observe!(Hashing);
     let digest = Sha256::digest(encoded);
     hex::encode(digest)
 }
 
 impl BlankTemplate {
     fn matches(&self, header: &SessionHeader) -> bool {
+        rsi_counters::observe!(Verification);
         self.c == *header.coordinates()
             && self.p == *header.agent_preset_id()
             && self.s == *header.settings()
@@ -233,6 +236,7 @@ fn matches_scope(
     locations: &ExecutionLocations,
     coordinates: Option<&ExecutionCoordinates>,
 ) -> bool {
+    rsi_counters::observe!(Verification);
     if let Some(required) = coordinates
         && header.coordinates() != required
     {
@@ -330,8 +334,9 @@ impl BlankStore {
         }
 
         for (id_str, BlankStub(created_at_ms, template_key)) in raw_stubs {
-            let session_id = SessionId::new(id_str)
-                .map_err(|error| StoreError::Corrupt(format!("invalid blank session id: {error}")))?;
+            let session_id = SessionId::new(id_str).map_err(|error| {
+                StoreError::Corrupt(format!("invalid blank session id: {error}"))
+            })?;
             let template_entry = state.templates.get_mut(&template_key).ok_or_else(|| {
                 StoreError::Corrupt("blank stub references a missing template".into())
             })?;
@@ -342,7 +347,9 @@ impl BlankStore {
                 template_entry.template.p.clone(),
                 template_entry.template.s.clone(),
             )
-            .map_err(|error| StoreError::Corrupt(format!("invalid blank session header: {error}")))?;
+            .map_err(|error| {
+                StoreError::Corrupt(format!("invalid blank session header: {error}"))
+            })?;
             template_entry.refcount += 1;
             state.sessions.insert(
                 session_id,
@@ -377,6 +384,7 @@ impl BlankStore {
 
     pub(super) fn view(&self) -> BlankView<'_> {
         BlankView(self.unit.as_ref().map(|_| {
+            rsi_counters::observe!(Locking);
             self.state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -415,6 +423,7 @@ impl BlankStore {
         if self.unit.is_none() {
             return Ok(false);
         }
+        rsi_counters::observe!(Locking);
         let state = self
             .state
             .read()
@@ -437,6 +446,7 @@ impl BlankStore {
         if promoted.is_empty() {
             return Ok(pending);
         }
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .write()
@@ -452,10 +462,12 @@ impl BlankStore {
                 "blank-session storage backend is not configured".into(),
             ));
         };
+        rsi_counters::observe!(Locking);
         let _gate = self.write_gate.lock().await;
         let session_id = header.session_id().clone();
         let address = Address::record(TABLE_BLANKS, session_id.as_str()).map_err(storage_error)?;
         let (template_key, new_template, changes) = {
+            rsi_counters::observe!(Locking);
             let state = self
                 .state
                 .read()
@@ -496,6 +508,7 @@ impl BlankStore {
 
         // Writer admission excludes promotion until the new rows are visible.
         // The unit gate also excludes an older cleanup still writing to disk.
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .write()
@@ -559,6 +572,7 @@ impl BlankStore {
             transaction.commit()?;
             return Ok(false);
         }
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .write()
@@ -572,8 +586,10 @@ impl BlankStore {
         let Some(unit) = self.unit.as_ref() else {
             return;
         };
+        rsi_counters::observe!(Locking);
         let _gate = self.write_gate.lock().await;
         let to_prune: Vec<Address> = {
+            rsi_counters::observe!(Locking);
             let state = self
                 .state
                 .read()
@@ -592,6 +608,7 @@ impl BlankStore {
             })
             .collect();
         if unit.write(mutations).await.is_ok() {
+            rsi_counters::observe!(Locking);
             let mut guard = self
                 .state
                 .write()
@@ -627,6 +644,7 @@ impl BlankView<'_> {
             if after.is_some_and(|cursor| key >= cursor) {
                 continue;
             }
+            rsi_counters::observe!(Budgets);
             if page.len() < count {
                 page.push(Reverse(key));
             } else if let Some(mut oldest) = page.peek_mut()
@@ -715,10 +733,13 @@ impl BlankView<'_> {
         let Some(state) = &self.0 else {
             return StoreOrderSeed::from_members(members);
         };
-        if members.len() > MAXIMUM_ORDER_MEMBERS
+        if rsi_counters::observe!(Budgets, members.len() > MAXIMUM_ORDER_MEMBERS)
             || (coordinates.is_none()
                 && locations.selected().is_none()
-                && state.sessions.len() + members.len() > MAXIMUM_ORDER_MEMBERS)
+                && rsi_counters::observe!(
+                    Budgets,
+                    state.sessions.len() + members.len() > MAXIMUM_ORDER_MEMBERS
+                ))
         {
             return Ok(StoreOrderSeed::TooLarge);
         }
@@ -726,6 +747,7 @@ impl BlankView<'_> {
             if !matches_scope(&entry.header, locations, coordinates) {
                 continue;
             }
+            rsi_counters::observe!(Budgets);
             if members.len() >= MAXIMUM_ORDER_MEMBERS {
                 return Ok(StoreOrderSeed::TooLarge);
             }

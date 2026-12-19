@@ -21,6 +21,7 @@ pub struct ContinuationInput {
 impl ContinuationInput {
     /// Revalidates durable input bounds before encoding or admission.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.round == 0 {
             return Err(SessionError::Invalid(
                 "continuation round must be positive".into(),
@@ -30,7 +31,10 @@ impl ContinuationInput {
     }
     /// Exact UTF-8 payload digest, independent of controller incarnation.
     pub fn text_sha256(&self) -> String {
-        format!("{:x}", Sha256::digest(self.text.as_bytes()))
+        format!(
+            "{:x}",
+            rsi_counters::observe!(Hashing, Sha256::digest(self.text.as_bytes()))
+        )
     }
 }
 
@@ -53,6 +57,7 @@ pub enum ContinuationProvenance {
 impl ContinuationProvenance {
     /// Checks digest shape without asserting live or semantic authority.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if let Self::Baseline { snapshot_sha256 } = self {
             crate::validate_sha256("continuation baseline digest", snapshot_sha256)?;
         }
@@ -81,8 +86,14 @@ pub struct ContinuationSource {
 impl ContinuationSource {
     /// Checks one exact frozen text body without copying potentially oversized input.
     pub fn validate_text(&self, text: &str) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::validate_safe_text("continuation input", text, 16 * 1024, false)?;
-        if format!("{:x}", Sha256::digest(text.as_bytes())) != self.text_sha256 {
+        rsi_counters::observe!(Verification);
+        if format!(
+            "{:x}",
+            rsi_counters::observe!(Hashing, Sha256::digest(text.as_bytes()))
+        ) != self.text_sha256
+        {
             return Err(SessionError::Invalid(
                 "continuation text changed its frozen digest".into(),
             ));
@@ -91,6 +102,7 @@ impl ContinuationSource {
     }
     /// Validates durable shape without granting execution authority.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.round == 0 || self.reserved_revision.get() == 0 {
             return Err(SessionError::Invalid(
                 "continuation source lacks a positive reservation".into(),

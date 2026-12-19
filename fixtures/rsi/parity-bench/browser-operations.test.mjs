@@ -20,8 +20,9 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   await page.goto('https://benchmark.invalid/');
   const created = page.waitForEvent('worker');
   await page.evaluate(() => {
-    const script = new Blob(['self.onmessage = () => {}'], {type:'text/javascript'});
+    const script = new Blob(['JSON.parse("1");self.postMessage(1);self.onmessage = () => {}'], {type:'text/javascript'});
     window.worker = new Worker(URL.createObjectURL(script));
+    return new Promise(resolve => {window.worker.onmessage = () => resolve();});
   });
   const worker = await created;
   const initial = await readBrowserCalls(page);
@@ -29,7 +30,7 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   assert.equal(initial.frames[0]['TextEncoder.encode'], 1);
   assert.equal(initial.document['TextEncoder.encode'], 0);
   assert.equal(initial.workers[0]['Storage.setItem'], null);
-  assert.equal(initial.workers[0]['JSON.parse'], 0);
+  assert.equal(initial.workers[0]["JSON.parse"], 1);
 
   assert.equal(await page.evaluate(() => JSON.parse(JSON.stringify('界'))), '界');
   assert.equal(await page.frames()[1].evaluate(() => atob(btoa('roundtrip'))), 'roundtrip');
@@ -46,10 +47,20 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   }));
   await page.frames()[1].evaluate(() => crypto.subtle.digest('SHA-256', new ArrayBuffer(7)));
   await worker.evaluate(() => crypto.subtle.digest('SHA-256', new DataView(new ArrayBuffer(11), 2, 3)));
+  await page.evaluate(async () => {
+    const db = await new Promise(resolve => {
+      const open = indexedDB.open("probe");
+      open.onupgradeneeded = () => open.result.createObjectStore("messages");
+      open.onsuccess = () => resolve(open.result);
+    });
+    db.transaction("messages").objectStore("messages").get("none");
+    db.close();
+  });
   const {document, frames: [frame], workers: [calls]} = await readBrowserCalls(page);
   assert.deepEqual([document, frame, calls].map(r => r['SubtleCrypto.digest']), [1, 1, 1]);
   assert.deepEqual([document, frame, calls].map(r => r['SubtleCrypto.digestBytes']), [5, 7, 3]);
   assert.equal(document['SubtleCrypto.verify'], 1);
+  assert.equal(document["IDBDatabase.transaction"], 1);
   assert.equal(document['LockManager.request'], 2);
   assert.equal(document['LockManager.acquired'], 1);
   assert.equal(document['JSON.stringify'], 1);

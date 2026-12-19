@@ -5,6 +5,7 @@ use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCover
 use rusqlite::Row;
 
 fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
+    rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     let visible = sources.iter().map(|(_, source)| {
         (
@@ -13,8 +14,11 @@ fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
             source.reference_allowed,
         )
     });
-    serde::Serializer::collect_seq(&mut serde_json::Serializer::new(&mut hasher), visible)
-        .map_err(invalid)?;
+    serde::Serializer::collect_seq(
+        &mut rsi_counters::observe!(Serialization, serde_json::Serializer::new(&mut hasher)),
+        visible,
+    )
+    .map_err(invalid)?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -36,6 +40,7 @@ pub(super) struct Candidate<'a> {
 
 impl Candidate<'_> {
     fn preview(&self, text: &str) -> Result<String> {
+        rsi_counters::observe!(Budgets);
         if text.len() <= 240 {
             return Ok(text.to_owned());
         }
@@ -75,6 +80,7 @@ impl Candidate<'_> {
             .map_err(sql)?
             .as_bytes()
             .map_err(invalid)?;
+        rsi_counters::observe!(Budgets);
         if metadata.len() > 16384 {
             return Err(invalid("invalid cached hit length"));
         }
@@ -84,9 +90,11 @@ impl Candidate<'_> {
             .map_err(sql)?
             .as_bytes()
             .map_err(invalid)?;
+        rsi_counters::observe!(Budgets);
         if bytes.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
             return Err(invalid("invalid cached body length"));
         }
+        rsi_counters::observe!(Encoding);
         let text = std::str::from_utf8(bytes).map_err(invalid)?;
         let (source, original) = crate::source::indexed_selection(metadata, text, expected)?;
         let preview = self.preview(text)?;
@@ -172,6 +180,7 @@ fn register<K: AsRef<str> + Into<String>>(
         return Ok(());
     }
 
+    rsi_counters::observe!(Locking);
     let tx = db.connection.transaction().map_err(sql)?;
     let mut totals = None;
     let mut additions = Vec::new();
@@ -182,6 +191,7 @@ fn register<K: AsRef<str> + Into<String>>(
             )
             .map_err(sql)?;
         for (source_key, scope) in scopes {
+            rsi_counters::observe!(Serialization);
             let encoded = serde_json::to_string(&scope).map_err(invalid)?;
             if insert
                 .execute(params![catalog_key(source_key.as_ref()), encoded])
@@ -285,12 +295,13 @@ impl Cache {
                     while let Some(row) = rows.next().map_err(sql)? {
                         let text = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
                         retained += text.len();
-                        if entries.len() >= 4096
+                        if rsi_counters::observe!(Budgets, entries.len() >= 4096)
                             || !(1..=8192).contains(&text.len())
                             || retained > 2 * 1024 * 1024
                         {
                             return Err(ApiError::Capacity);
                         }
+                        rsi_counters::observe!(Serialization);
                         let scope = serde_json::from_str(text).map_err(invalid)?;
                         let coverage = row
                             .get_ref(2)
@@ -335,9 +346,9 @@ impl Cache {
         self.run(stop, move |db| {
             let revision = db.meta.revision;
             let start = if let Some(cursor) = &after {
-                if cursor.generation != db.meta.generation
+                if rsi_counters::observe!(Verification, cursor.generation != db.meta.generation)
                     || cursor.revision != revision.to_string()
-                    || cursor.caller != caller.digest()
+                    || rsi_counters::observe!(Verification, cursor.caller != caller.digest())
                     || cursor.visibility != compute_visibility(&sources)?
                 {
                     return Ok(Reply::Stale {

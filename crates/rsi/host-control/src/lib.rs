@@ -23,6 +23,12 @@ pub struct Request {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Read the fixture's process counters on an instrumented Host.
+    #[cfg(feature = "parity-counters")]
+    ParityCountersSnapshot {
+        /// Exchange each reported value for zero.
+        reset: bool,
+    },
     /// Reload the current Service source through its existing Profile controller.
     Reload {},
     /// Hold automatic configuration observation until this connection closes.
@@ -59,6 +65,14 @@ pub enum ReloadResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// An observation of one resident process without application payloads.
+    #[cfg(feature = "parity-counters")]
+    ParityCounters {
+        /// Process that owns this counter array.
+        pid: u32,
+        /// Array in paired fixture order.
+        counts: [u64; 8],
+    },
     /// One configuration observer is now owned by the connection.
     Watching {},
     /// Latest state of the connection's shared source build.
@@ -134,6 +148,42 @@ pub enum BuildUpdate {
 pub fn protocol_descriptor() -> ProtocolDescriptor {
     rsi_api_protocol::wire_contract!()
 }
+
+/// Management extension available only to the measurement build.
+#[cfg(feature = "parity-counters")]
+pub fn parity_counters_descriptor() -> ProtocolDescriptor {
+    ProtocolDescriptor {
+        name: "rsi.host.parity-counters".into(),
+        version: 1,
+    }
+}
+
+impl Command {
+    /// Interface required by this operation on the authenticated stream.
+    pub fn protocol(&self) -> ProtocolDescriptor {
+        #[cfg(feature = "parity-counters")]
+        if matches!(self, Self::ParityCountersSnapshot { .. }) {
+            return parity_counters_descriptor();
+        }
+        protocol_descriptor()
+    }
+}
+struct Frame(Vec<u8>);
+
+impl io::Write for Frame {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > MAX_FRAME + 4 - self.0.len() {
+            return Err(io::Error::other("oversized Host control frame"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Bounds encoded output before writing the length prefix.
 ///
 /// # Errors
@@ -142,11 +192,17 @@ pub async fn encode_frame<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &T,
 ) -> io::Result<()> {
-    let bytes = rsi_api_protocol::ByteBudget::default()
-        .encode(value, MAX_FRAME)
-        .map_err(io::Error::other)?;
-    let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-    stream.write_u32(length).await?;
+    let encode = || {
+        let mut frame = Frame(vec![0; 4]);
+        serde_json::to_writer(&mut frame, value).map_err(io::Error::other)?;
+        let length = u32::try_from(frame.0.len() - 4).expect("frame length bounded by MAX_FRAME");
+        frame.0[..4].copy_from_slice(&length.to_be_bytes());
+        Ok::<_, io::Error>(frame.0)
+    };
+    #[cfg(feature = "parity-counters")]
+    let bytes = rsi_counters::suppressed(encode)?;
+    #[cfg(not(feature = "parity-counters"))]
+    let bytes = encode()?;
     stream.write_all(&bytes).await?;
     stream.flush().await
 }
@@ -168,6 +224,49 @@ pub async fn decode_frame<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn counter_frames_preserve_bytes_and_exclude_the_whole_write() {
+        let mut bytes = Vec::new();
+        for value in ["界\n\"".to_owned(), "a".repeat(MAX_FRAME - 2)] {
+            bytes.clear();
+            encode_frame(&mut bytes, &value).await.unwrap();
+            let json = serde_json::to_vec(&value).unwrap();
+            assert_eq!(bytes[..4], u32::try_from(json.len()).unwrap().to_be_bytes());
+            assert_eq!(bytes[4..], json);
+            assert_eq!(
+                decode_frame::<String>(&mut &bytes[..]).await.unwrap(),
+                value
+            );
+        }
+        bytes.clear();
+        assert!(
+            encode_frame(&mut bytes, &"x".repeat(MAX_FRAME - 1))
+                .await
+                .is_err()
+        );
+        assert!(bytes.is_empty());
+        #[cfg(feature = "parity-counters")]
+        assert_eq!(rsi_counters::snapshot(false), [0; 8]);
+    }
+    #[test]
+    fn counter_operation_and_descriptor_exist_only_on_instrumented_hosts() {
+        let command = serde_json::from_str::<Command>(
+            r#"{"operation":"parity_counters_snapshot","reset":true}"#,
+        );
+        assert_eq!(Command::Reload {}.protocol(), protocol_descriptor());
+        assert_ne!(protocol_descriptor().name, "rsi.host.parity-counters");
+        #[cfg(not(feature = "parity-counters"))]
+        assert!(command.is_err());
+        #[cfg(feature = "parity-counters")]
+        {
+            let command = command.unwrap();
+            assert_eq!(command.protocol(), parity_counters_descriptor());
+            assert!(matches!(
+                command,
+                Command::ParityCountersSnapshot { reset: true }
+            ));
+        }
+    }
     #[tokio::test]
     async fn rejects_oversized_frames_and_unknown_operation_fields() {
         for size in [0, u32::try_from(MAX_FRAME).unwrap() + 1] {

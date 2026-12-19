@@ -149,6 +149,7 @@ impl<'host> ProfileEdit<'host> {
         path: PathBuf,
         contents: &[u8],
     ) -> Result<Self, ProfileEditError> {
+        rsi_counters::observe!(Budgets);
         if contents.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
             return Err(ProfileEditError::TooLarge);
         }
@@ -172,6 +173,7 @@ impl<'host> ProfileEdit<'host> {
             Some(runtime) => host.prepare_file_edit(runtime, &path, &proposed)?,
             None => host.preview_file_edit(&path, &proposed)?,
         };
+        rsi_counters::observe!(Hashing);
         let mut review = Sha256::new();
         super::hash_component(&mut review, b"domain", b"rsi.profile.edit.v2");
         super::hash_path(&mut review, b"path", &path);
@@ -255,6 +257,7 @@ impl<'host> ProfileEdit<'host> {
 
     /// Stable comparison key for the root, proposal and frozen composition, not a credential.
     pub fn review_digest(&self) -> &str {
+        rsi_counters::observe!(Fingerprinting);
         &self.review_digest
     }
 
@@ -304,7 +307,7 @@ impl<'host> ProfileEdit<'host> {
         let stamp = open_root(&self.directory, &self.path)
             .ok()
             .and_then(|file| file_stamp(&file).ok())
-            .filter(|stamp| stamp.file_id == staged_id);
+            .filter(|stamp| rsi_counters::observe!(Verification, stamp.file_id == staged_id));
         let digest = self.effective.proposed.source_digest();
         Ok(ProfileEditReceipt {
             path: self.path,
@@ -337,6 +340,7 @@ impl<'host> ProfileEdit<'host> {
     }
 
     fn check_root(&self) -> Result<u32, ProfileEditError> {
+        rsi_counters::observe!(Verification);
         let parent = self.path.parent().ok_or(ProfileEditError::InvalidSource)?;
         let current = open_edit_directory(parent).map_err(|_| ProfileEditError::Conflict)?;
         #[cfg(unix)]
@@ -363,7 +367,9 @@ impl<'host> ProfileEdit<'host> {
             }
         }
         let current = read_root(&self.directory, &self.path)?;
-        if current.stamp != self.original_stamp || current.bytes != self.original {
+        if rsi_counters::observe!(Verification, current.stamp != self.original_stamp)
+            || current.bytes != self.original
+        {
             return Err(ProfileEditError::Conflict);
         }
         Ok(current.mode)
@@ -405,6 +411,7 @@ fn strip_verbatim_disk_prefix(path: &Path) -> PathBuf {
 }
 
 fn hash_stamp(hash: &mut Sha256, stamp: &FileStamp) {
+    rsi_counters::observe!(Fingerprinting);
     hash.update(stamp.file_id);
     for (secs, sub) in [stamp.modified, stamp.changed] {
         hash.update(secs.to_le_bytes());
@@ -413,6 +420,8 @@ fn hash_stamp(hash: &mut Sha256, stamp: &FileStamp) {
 }
 
 fn source_version(digest: &str, stamp: &FileStamp) -> String {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Hashing);
     let mut hash = Sha256::new();
     hash.update(b"rsi.profile.version.v1\0");
     hash.update(digest);
@@ -460,6 +469,7 @@ fn read_root(directory: &EditDirectory, path: &Path) -> Result<RootFile, Profile
             ProfileEditError::Io(error)
         }
     })?;
+    rsi_counters::observe!(Budgets);
     if stamp.len > MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 {
         return Err(ProfileEditError::TooLarge);
     }
@@ -471,6 +481,7 @@ fn read_root(directory: &EditDirectory, path: &Path) -> Result<RootFile, Profile
         Vec::with_capacity(usize::try_from(stamp.len).map_err(|_| ProfileEditError::TooLarge)?);
     file.take(MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
+    rsi_counters::observe!(Budgets);
     if bytes.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
         return Err(ProfileEditError::TooLarge);
     }

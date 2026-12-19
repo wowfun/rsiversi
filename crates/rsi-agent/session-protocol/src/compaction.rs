@@ -28,6 +28,7 @@ pub struct PluginCheckpoint {
 impl PluginCheckpoint {
     /// Checks externally supplied provenance, coordinates and replacement content.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::validate_plugin_name(&self.plugin)?;
         if self.through_seq == 0 || self.start > self.end {
             return Err(SessionError::Invalid(
@@ -47,6 +48,7 @@ impl PluginCheckpoint {
 
     /// A checkpoint may contribute text with user authority.
     pub fn validate_message(message: &rsi_ai_protocol::Message) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if message.role() != rsi_ai_protocol::MessageRole::User
             || !message
                 .content()
@@ -257,6 +259,7 @@ impl ModelPurpose {
         &self,
         snapshot: &rsi_ai_protocol::PreparedCallSnapshot,
     ) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::validate_snapshot_capability(
             snapshot,
             rsi_ai_protocol::AiCapability::Language,
@@ -394,13 +397,14 @@ pub struct ContextCompactionPlan {
 impl ContextCompactionPlan {
     /// Validates bounded durable data without reading source Facts or live services.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let prior_only = matches!(self.trigger, CompactionTrigger::Region { start: 0, end: 0 })
             && self.prior.is_some()
             && self.selections.is_empty();
         if matches!(self.trigger, CompactionTrigger::Region { start, end } if start > end) {
             return Err(SessionError::Invalid("reversed compaction region".into()));
         }
-        if self.version == 0
+        if rsi_counters::observe!(Verification, self.version == 0)
             || self.through_seq == 0
             || self.original_bytes == 0
             || self.maximum_text_bytes == 0
@@ -408,9 +412,9 @@ impl ContextCompactionPlan {
             || self.maximum_output_tokens == 0
             || self.maximum_output_tokens > 8192
             || (self.sources.is_empty() && !prior_only)
-            || self.sources.len() > 1024
+            || rsi_counters::observe!(Budgets, self.sources.len() > 1024)
             || (self.selections.is_empty() && !prior_only)
-            || self.selections.len() > 4096
+            || rsi_counters::observe!(Budgets, self.selections.len() > 4096)
         {
             return Err(SessionError::Invalid(
                 "invalid compaction plan version or bounds".into(),
@@ -421,7 +425,7 @@ impl ContextCompactionPlan {
             (&self.builder.semantic_version, 64),
         ] {
             if value.is_empty()
-                || value.len() > maximum
+                || rsi_counters::observe!(Budgets, value.len() > maximum)
                 || !value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
@@ -473,7 +477,8 @@ impl ContextCompactionPlan {
                 "compaction Usage is outside its horizon".into(),
             ));
         }
-        if serde_json::to_vec(self)
+        rsi_counters::observe!(Budgets);
+        if rsi_counters::observe!(Serialization, serde_json::to_vec(self))
             .map_err(|error| SessionError::Invalid(error.to_string()))?
             .len()
             > MAXIMUM_COMPACTION_PLAN_BYTES

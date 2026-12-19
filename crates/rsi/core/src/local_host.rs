@@ -629,6 +629,7 @@ impl StandardServiceDaemon {
                             "local API listener stopped without a Profile replacement".into(),
                         ));
                     }
+                    rsi_counters::observe!(Verification);
                     if self.metadata.service_revision.as_deref() != Some(status.source_digest()) {
                         self.metadata.service_revision = Some(status.source_digest().into());
                         drop(status);

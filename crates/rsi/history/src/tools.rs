@@ -28,7 +28,8 @@ impl PluginFactory for HistoryToolsFactory {
         let declaration=ToolOutputDeclaration::new("rsi.history",2,json!({"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["coverage","hits","original","frozen","matches","progress","stale"]},"progress":{"type":"object"},"sources":{"type":"array"},"matches":{"type":"array"},"reason":{"type":"string"},"coverage":{"type":"object"},"hits":{"type":"array"},"next":{},"hit":{"type":"object"},"offset":{"type":"integer"},"next_offset":{"type":"integer"},"has_more":{"type":"boolean"},"text":{"type":"string"},"reference":{"type":"object"}},"additionalProperties":false})).map_err(meta)?;
         let output = TypedToolOutput::new(declaration, |reply: &Reply| {
             vec![ToolContent::Text {
-                text: serde_json::to_string(reply).expect("bounded history reply"),
+                text: rsi_counters::observe!(Serialization, serde_json::to_string(reply))
+                    .expect("bounded history reply"),
             }]
         });
         let definition = ToolDefinition::new("history_search", "Search saved history in the caller's workspace without knowing conversation IDs. All arguments are top-level: operation, conversation, query, after, hit, offset, start, end. discover advances one finite metadata/source batch; reuse progress.continuation as after on discover. query searches the partial index; progress reports coverage. Do not wait for every live source to catch up before querying. conversation optionally narrows discover/query/progress, and is required for read/freeze/rebuild. For read, copy ONLY matches[].hit unchanged, and set conversation to matches[].scope.conversation; offset defaults to 0. Do not copy the whole match object into hit. freeze saves an exact original range for this Session. Sources exclude reasoning and provider requests. Never claim unindexed history has no matches.", json!({
@@ -90,7 +91,8 @@ impl ToolExecutor for Executor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("history requires a native Agent caller".into())
             })?;
-        if serde_json::to_vec(&arguments)
+        rsi_counters::observe!(Budgets);
+        if rsi_counters::observe!(Serialization, serde_json::to_vec(&arguments))
             .map_err(|e| ToolError::InvalidInput(e.to_string()))?
             .len()
             > 16384
@@ -193,6 +195,7 @@ fn request(
     if operation == "freeze" {
         object.insert("target".into(), json!(target));
     }
+    rsi_counters::observe!(Serialization);
     serde_json::from_value(input).map_err(|e| ToolError::InvalidInput(e.to_string()))
 }
 

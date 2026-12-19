@@ -86,7 +86,9 @@ impl State {
     fn make_room(&mut self, budget: &ByteBudget) -> Result<()> {
         let mut size = self.entries.len() + 1;
         let mut bytes = budget.used() + MAXIMUM_REQUEST_EVIDENCE_BYTES;
-        if size > MAXIMUM_ENTRIES || bytes > budget.limit() {
+        if rsi_counters::observe!(Budgets, size > MAXIMUM_ENTRIES)
+            || rsi_counters::observe!(Budgets, bytes > budget.limit())
+        {
             let mut candidates = self
                 .entries
                 .iter()
@@ -104,17 +106,21 @@ impl State {
             candidates.sort_by_key(|(used, ..)| *used);
             let mut victims = Vec::new();
             for (_, key, weight) in candidates {
-                if size <= MAXIMUM_ENTRIES && bytes <= budget.limit() {
+                if rsi_counters::observe!(Budgets, size <= MAXIMUM_ENTRIES)
+                    && rsi_counters::observe!(Budgets, bytes <= budget.limit())
+                {
                     break;
                 }
-                if size <= MAXIMUM_ENTRIES && weight == 0 {
+                if rsi_counters::observe!(Budgets, size <= MAXIMUM_ENTRIES) && weight == 0 {
                     continue;
                 }
                 size -= 1;
                 bytes -= weight;
                 victims.push(key.clone());
             }
-            if size > MAXIMUM_ENTRIES || bytes > budget.limit() {
+            if rsi_counters::observe!(Budgets, size > MAXIMUM_ENTRIES)
+                || rsi_counters::observe!(Budgets, bytes > budget.limit())
+            {
                 return Err(SessionError::Capacity);
             }
             for victim in victims {
@@ -146,6 +152,7 @@ impl Default for EvidenceReader {
 }
 impl EvidenceReader {
     pub(super) fn remove(&self, session: &SessionId) {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("evidence cache")
@@ -208,7 +215,7 @@ impl EvidenceReader {
                             ..
                         } => current.compare(
                             seq,
-                            if sha256 == prior_digest {
+                            if rsi_counters::observe!(Verification, sha256 == prior_digest) {
                                 None
                             } else {
                                 Some(ToolCatalog::read(prior)?)
@@ -241,6 +248,7 @@ impl EvidenceReader {
         guard: G,
     ) -> Loaded {
         let mut receiver = {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("evidence admission");
             if self.stopped.is_cancelled() || retiring.is_cancelled() {
                 return Err(SessionError::ShuttingDown);
@@ -290,6 +298,7 @@ impl EvidenceReader {
                     })
                     .map(Arc::new);
                     let result = {
+                        rsi_counters::observe!(Locking);
                         let mut state = owner.state.lock().expect("evidence completion");
                         if owner.stopped.is_cancelled() || retiring.is_cancelled() {
                             state.entries.remove(&key);
@@ -334,6 +343,7 @@ impl EvidenceReader {
         }
     }
     pub(super) fn close(&self) {
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("evidence close");
         // Admission and completion use this lock: cancelled implies an empty map.
         self.stopped.cancel();

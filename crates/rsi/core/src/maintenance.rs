@@ -90,6 +90,7 @@ impl Home {
             .take(MAX_JOURNAL as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(error)?;
+        rsi_counters::observe!(Budgets);
         if bytes.len() > MAX_JOURNAL {
             return Err(error("maintenance journal exceeds 64 KiB"));
         }
@@ -213,6 +214,7 @@ pub fn maintain_product_homes(
     let mut receipts = Vec::new();
     let mut recovered = None;
     if let Some(bytes) = existing {
+        rsi_counters::observe!(Serialization);
         let journal: Journal = serde_json::from_slice(&bytes).map_err(error)?;
         validate(&journal, paths)?;
         recovered = Some(journal.selection);
@@ -260,6 +262,7 @@ pub fn maintain_product_homes(
                 }
             }
         }
+        rsi_counters::observe!(Serialization);
         let bytes = serde_json::to_vec(&journal).map_err(error)?;
         receipts.push(complete(
             &journal,
@@ -275,6 +278,7 @@ pub fn maintain_product_homes(
 }
 
 fn validate(journal: &Journal, paths: &HostPaths) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if journal.format != 2
         || journal.config != paths.config()
         || journal.data != paths.data()
@@ -285,7 +289,10 @@ fn validate(journal: &Journal, paths: &HostPaths) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || !(journal.selection.config || journal.selection.state)
-        || journal.entries.len() > CONFIG_ENTRIES.len() + DATA_ENTRIES.len() + STATE_ENTRIES.len()
+        || rsi_counters::observe!(
+            Budgets,
+            journal.entries.len() > CONFIG_ENTRIES.len() + DATA_ENTRIES.len() + STATE_ENTRIES.len()
+        )
     {
         return Err(error("pending reset does not describe these homes"));
     }

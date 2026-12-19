@@ -30,12 +30,12 @@ pub(super) async fn read(path: String) -> Result<Identity, ()> {
         file.take(64 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| ())?;
-        if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        if bytes.is_empty() || rsi_counters::observe!(Budgets, bytes.len() > 64 * 1024) {
             return Err(());
         }
         Ok(Identity {
             path: path.to_str().ok_or(())?.into(),
-            digest: hex::encode(Sha256::digest(&bytes)),
+            digest: hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&bytes))),
             bytes,
         })
     })

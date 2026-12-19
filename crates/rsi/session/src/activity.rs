@@ -55,17 +55,21 @@ impl Default for Managed {
 }
 impl Managed {
     pub(super) fn remove(&self, id: &SessionId) {
+        rsi_counters::observe!(Locking);
         self.ids
             .lock()
             .expect("managed Session identities")
             .retain(|current| current != id);
+        rsi_counters::observe!(Locking);
         let mut cache = self.cached.lock().expect("Session activity cache");
         Arc::make_mut(&mut cache.rows).remove(id);
     }
     pub(super) fn opened(&self, id: &SessionId) {
+        rsi_counters::observe!(Locking);
         let mut ids = self.ids.lock().expect("managed Session identities");
         ids.retain(|current| current != id);
         ids.push_back(id.clone());
+        rsi_counters::observe!(Budgets);
         if ids.len() > 64 {
             ids.pop_front();
         }
@@ -107,6 +111,7 @@ impl LocalSessionService {
         {
             // Protection policy is caller-owned. Consult it outside the cache lock.
             let current = revision.and_then(|revision| {
+                rsi_counters::observe!(Locking);
                 let cache = self.activity.cached.lock().expect("activity cache");
                 (cache.revision == revision).then(|| cache.rows.clone())
             });
@@ -161,12 +166,14 @@ impl LocalSessionService {
             && let Some(revision) = revision
             && self.projection_service.activity_revision() == Some(revision)
         {
+            rsi_counters::observe!(Locking);
             let mut cache = self.activity.cached.lock().expect("activity cache");
             if cache.revision != revision {
                 cache.revision = revision;
                 cache.rows = Arc::default();
             }
             let rows = Arc::make_mut(&mut cache.rows);
+            rsi_counters::observe!(Budgets);
             if rows.len() + missing.len() > 128 {
                 rows.retain(|id, _| selected.contains_key(id));
             }
@@ -227,6 +234,7 @@ impl LocalSessionService {
         sessions: &[SessionId],
     ) -> Result<Vec<SessionId>> {
         self.check_origin()?;
+        rsi_counters::observe!(Budgets);
         if sessions.len() > 64 {
             return Err(SessionError::Invalid(
                 "at most 64 activity identities".into(),
@@ -302,6 +310,7 @@ impl LocalSessionService {
             .projection_service
             .resident_activity()
             .map_err(map_turn_error)?;
+        rsi_counters::observe!(Locking);
         let mut selected: BTreeMap<SessionId, bool> = self
             .activity
             .ids

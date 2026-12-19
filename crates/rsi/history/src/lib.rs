@@ -38,6 +38,7 @@ fn session_error(error: rsi_session_protocol::SessionError) -> ApiError {
     }
 }
 fn check(stop: &CancellationToken) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if stop.is_cancelled() {
         Err(ApiError::ShuttingDown)
     } else {
@@ -135,6 +136,7 @@ impl ProductHistorySearch {
         };
         let worker_stop = stop.clone();
         let task = {
+            rsi_counters::observe!(Locking);
             let _lock = self.admission.lock().expect("history admission");
             check(&self.stop)?;
             check(&cancellation)?;
@@ -171,6 +173,7 @@ impl ProductHistorySearch {
     /// Panics if an earlier panic poisoned admission state.
     pub async fn close(&self) {
         {
+            rsi_counters::observe!(Locking);
             let _lock = self.admission.lock().expect("history admission");
             self.stop.cancel();
             self.slots.close();
@@ -203,7 +206,7 @@ impl ProductHistorySearch {
         let source = self.authorize(&mut access, scope, stop).await?;
         source::check_protection(source.protection.as_ref())?;
         if let Request::Read { hit, .. } | Request::Freeze { hit, .. } = &request
-            && hit.source != source.identity
+            && rsi_counters::observe!(Verification, hit.source != source.identity)
         {
             return Err(invalid("history source Header or observed epoch changed"));
         }

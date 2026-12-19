@@ -30,7 +30,8 @@ impl QueueSlot {
     }
     /// Validates durable ordering metadata against its owning acceptance horizon.
     pub fn validate(&self, accepted_control_seq: u64) -> Result<()> {
-        if self.timestamp_ms == 0
+        rsi_counters::observe!(Verification);
+        if rsi_counters::observe!(Verification, self.timestamp_ms == 0)
             || self.control_seq == 0
             || self.control_seq > accepted_control_seq
         {
@@ -91,6 +92,7 @@ pub struct QueueMutationRequest {
 impl QueueMutationRequest {
     /// Validates external/durable input shape before admission.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.validate_shape()?;
         if matches!(self.mutation, QueueMutation::Replace { .. }) {
             crate::bounded_compact_json_len(self, crate::MAXIMUM_SESSION_FACT_BYTES)?;
@@ -98,6 +100,7 @@ impl QueueMutationRequest {
         Ok(())
     }
     fn validate_shape(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.mutation.new_message_id() == Some(&self.expected_message_id) {
             return Err(SessionError::Invalid(
                 "queue successor must have a new MessageId".into(),
@@ -110,7 +113,9 @@ impl QueueMutationRequest {
     }
     /// Canonical closed-envelope digest without a second retained payload buffer.
     pub fn fingerprint(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         self.validate_shape()?;
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.queue-mutation.v1\0");
         crate::write_bounded_compact_json(&mut hash, self, crate::MAXIMUM_SESSION_FACT_BYTES)
@@ -193,6 +198,7 @@ pub struct QueueMutationReceipt {
 impl QueueMutationReceipt {
     /// Checks a reply against the complete frozen caller intent, including its outcome shape.
     pub fn validate_for(&self, request: &QueueMutationRequest) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.validate()?;
         let outcome_matches = match (&request.mutation, &self.outcome) {
             (_, QueueMutationOutcome::Rejected { .. })
@@ -216,7 +222,10 @@ impl QueueMutationReceipt {
         };
         if !outcome_matches
             || self.operation_id != request.operation_id
-            || self.request_fingerprint != request.fingerprint()?
+            || rsi_counters::observe!(
+                Verification,
+                self.request_fingerprint != request.fingerprint()?
+            )
             || self.slot_id != request.slot_id
             || self.expected_message_id != request.expected_message_id
         {
@@ -228,6 +237,7 @@ impl QueueMutationReceipt {
     }
     /// Revalidates a decoded receipt independently of Store graph checks.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::validate_sha256("queue request fingerprint", &self.request_fingerprint)?;
         if self.control_seq == 0 {
             return Err(SessionError::Invalid(

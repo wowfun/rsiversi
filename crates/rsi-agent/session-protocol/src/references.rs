@@ -44,6 +44,7 @@ impl ReferenceCollector {
         mut output: Option<&mut Self>,
         duplicate: &'static str,
     ) -> Result<(), String> {
+        rsi_counters::observe!(Verification);
         // Session edges are unique per producer, even when the output spans producers.
         let mut seen = BTreeSet::new();
         for session in sessions {
@@ -65,6 +66,7 @@ impl ReferenceCollector {
         byte_len: u64,
         output: Option<&mut Self>,
     ) -> Result<(), String> {
+        rsi_counters::observe!(Verification);
         crate::validate_sha256("durable CAS reference", sha256).map_err(|e| e.to_string())?;
         if byte_len == 0 || byte_len > 64 * 1024 * 1024 {
             return Err("durable CAS reference length exceeds its bound".into());
@@ -108,9 +110,11 @@ impl ReferenceCollector {
         bytes
     }
     pub(crate) fn check_union<'a>(sets: impl Iterator<Item = &'a Self>) -> Result<(), String> {
+        rsi_counters::observe!(Verification);
         let mut unique = BTreeSet::new();
         for edge in sets.flat_map(Self::iter) {
             unique.insert(edge);
+            rsi_counters::observe!(Budgets);
             if unique.len() > MAXIMUM_RECORD_REFERENCES {
                 return Err(TOO_MANY_REFERENCES.into());
             }

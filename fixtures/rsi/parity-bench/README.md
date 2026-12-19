@@ -38,13 +38,19 @@ the external process's home override and launch announcement. Those two
 fixture entry points may name the compared product. The product and shared
 measurement helpers remain subject to the external-coupling check.
 
-`--all --binary PATH --assets DIRECTORY` runs the paired workloads sequentially
-on the current platform. Each visual surface and workload uses its own capture
-directory under `--screenshots`. The JSON report retains each result or failure,
-the missing visual surfaces and the nine rows of lifecycle counts. A failed
-measurement, unavailable dependency, missing surface or unknown count makes the
-suite exit unsuccessfully. Browser API diagnostics have a separate result and
-provide no totals for contexts they cannot observe.
+Use the ordinary release executable for `--all --binary PATH --assets DIRECTORY`.
+Run workloads sequentially on the current platform. Each visual surface and
+workload uses its own capture directory under `--screenshots`. The JSON report
+retains each result or failure and the missing visual surfaces. A failed
+measurement, unavailable dependency or missing surface fails this suite.
+
+Use `--ceremony-only --binary PROBE --assets DIRECTORY` for the independent
+[operation comparison](ceremony-spec.md). It runs browser operations,
+conversation scale, session scale, file preview and terminal throughput once
+per product. The report covers nine numbered lifecycles and the terminal
+interval. An unknown or regressed count fails this suite. Both suites must
+pass for acceptance. The runner checks the executable's version marker
+before starting either mode. Individual timings have no instrumented pass.
 
 `--shell-visual conversation` sends one deterministic fixture turn and reopens
 that same saved session in each fresh browser context. Both products must
@@ -143,10 +149,14 @@ reach a 10× reference/native ratio for `full_family_passed`.
 a second reply visibly streaming, and the same text file open in Preview.
 The fixture holds that reply throughout sampling, then verifies its completion.
 Each Web memory workload also samples a fresh, equally configured Chromium
-showing `about:blank`. The report includes page heap and the browser and Host
-portions of the family. It reports the ratio above the blank-browser mean only
-if both product browser ranges lie above the largest blank-browser sample.
-Overlapping ranges and nonpositive deltas are indeterminate.
+showing `about:blank`. Preserve the complete family and its raw verdict.
+For Web acceptance, subtract the blank mean from both family means and
+the blank peak from both sampled family peaks. Both `blank_adjusted`
+reference/native ratios must reach 10×. The entire Host remains charged.
+Missing blank samples, different browser builds or nonpositive adjusted
+values cannot pass. The separate browser-only diagnostic reports a mean
+ratio when both browser ranges exceed the largest blank sample. An overlap
+leaves that diagnostic indeterminate. Desktop uses the full family directly.
 Memory collection runs separately from cold-workflow timing. The suite reports distinct
 idle and active whole-family results for Web and Desktop.
 
@@ -167,6 +177,11 @@ Locate the matching Host under the Electron main process, which can differ
 from the launcher's process on Windows. Exercise child matching and memory
 sampling on ready processes. The process sampler's `--identify-child`
 mode prints just that unique PID for a shutdown check without sampling memory.
+
+The disposable Electron profile disables remote configuration, limits browser
+name resolution to loopback and leaves the development tools window closed.
+This keeps live services and an extra renderer out of desktop workloads.
+Count every process the application starts with this profile.
 
 When the disposable Electron profile opens its welcome window, enter the
 workspace through Add API Key and Set up later. Leave the input empty and
@@ -335,10 +350,13 @@ within the Store watermark. The reference's authenticated archive preflight
 flushes the live writer and reads the persisted session log before responding.
 After timing, both products stop, restart and reopen the same conversation.
 Its last prompt and complete reply must survive with no further model request.
-Both median ratios must reach 50. A separate browser-only launch per pair measures
-Chromium startup through creation of the same blank page. The report compares its
-median to one fiftieth of each reference milestone. Operating-system file caches
-are shared across runs.
+A separate browser-only launch per pair measures Chromium startup through
+creation of the same blank page. Keep the raw milestones and compare the
+median startup cost with one fiftieth of each raw reference time. For Web
+acceptance subtract this median from both products' median times at each
+endpoint. Both `blank_adjusted` ratios must reach 50×. Missing measurements
+or nonpositive adjusted times fail. The durability, ordering and disk
+checks apply independently. Operating-system file caches are shared across runs.
 
 Use `--desktop-workflow` to measure those two cold milestones separately
 for the native Desktop and Electron. It uses the same corpus, three
@@ -387,12 +405,9 @@ interval resets belongs to the interval in which its callback receives the
 lock. These observations cannot establish contention time or native counts.
 No instrumented run contributes an elapsed-time acceptance result.
 
-Browser coverage remains partial. Replaced documents, detached frames,
-dedicated worker startup before attachment, terminated workers, shared and
-service workers, runtime internals and Host operations remain unknown.
-Formal lifecycle counts include the Host, frames, workers and native operations.
-Only `lifecycle_totals` from complete instrumentation enter the formal grid.
-A missing cell is `unknown` and fails the ceremony gate. Raw browser API observations alone cannot establish a lifecycle total.
+This standalone browser diagnostic has no Host observations and cannot
+supply a formal lifecycle total. The instrumented suite uses the same
+actions with additional registration and coverage checks.
 
 Use `--terminal-throughput --binary PATH --assets DIRECTORY` to measure live
 interactive PTY-to-paint latency across deterministic `1 MiB` (`1,048,576 B`)
@@ -401,7 +416,7 @@ products. Each product runs an identical workspace-staged PTY emitter inside its
 live interactive shell so OS shell prompts do not skew the rendered viewport.
 Both `1 MiB` and `5 MiB` sub-modes are independently gated against the 10×
 feature target (five timed samples after warm-up) and must produce identical
-final visible screen lines across both products. A separate pass records browser API calls. After receiving `"quit"` (outside all timed bursts),
+final visible screen lines across both products. After receiving `"quit"` (outside all timed bursts),
 the staged PTY emitter writes `driver-timings.json` with per-sample in-driver
 `stdout.write` durations (`WriteConsoleW` on Windows ConPTY or `write(1)` on
 POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`

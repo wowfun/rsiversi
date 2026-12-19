@@ -29,6 +29,7 @@ fn path_text(path: &Path) -> Result<String> {
     Ok(value)
 }
 fn check(stop: &CancellationToken) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if stop.is_cancelled() {
         Err(Failure::Cancelled)
     } else {
@@ -261,7 +262,10 @@ fn identity(directory: &Dir, path: &Path) -> Result<()> {
         owned.dev() == named.dev() && owned.ino() == named.ino()
     };
     #[cfg(windows)]
-    let same = directory.version().map_err(io)?.identity == named.version().map_err(io)?.identity;
+    let same = rsi_counters::observe!(
+        Verification,
+        directory.version().map_err(io)?.identity == named.version().map_err(io)?.identity
+    );
     if !same {
         return Err(Failure::Io {
             message: "directory changed; read it again".into(),
@@ -335,6 +339,7 @@ pub(super) fn list(
         if let Some(bytes) = &mut encoded {
             *bytes += usize::from(!listing.entries.is_empty())
                 + measure_json(&row, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
+            rsi_counters::observe!(Budgets);
             if *bytes > MAXIMUM_REPLY {
                 listing.truncated = true;
                 break;
@@ -365,7 +370,7 @@ fn window(
             continue;
         };
         #[cfg(unix)]
-        if name.len() > rsi_directory_picker_api::MAXIMUM_NAME {
+        if rsi_counters::observe!(Budgets, name.len() > rsi_directory_picker_api::MAXIMUM_NAME) {
             listing.unrepresentable = true;
             continue;
         }
@@ -373,7 +378,7 @@ fn window(
         if !entry.is_valid_component() {
             continue;
         }
-        if kind.is_dir() && prefix + name.len() > MAXIMUM_PATH {
+        if kind.is_dir() && rsi_counters::observe!(Budgets, prefix + name.len() > MAXIMUM_PATH) {
             listing.unrepresentable = true;
             continue;
         }
@@ -403,6 +408,7 @@ fn window(
             continue;
         }
         entries.insert(name, link);
+        rsi_counters::observe!(Budgets);
         if entries.len() > MAXIMUM_ENTRIES {
             entries.pop_last();
             listing.truncated = true;

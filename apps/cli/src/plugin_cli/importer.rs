@@ -37,7 +37,7 @@ fn parse(arguments: &[OsString]) -> rsi::Result<Invocation> {
                 .ok_or_else(|| error("invalid import specification"))
         })
         .collect::<rsi::Result<Vec<_>>>()?;
-    if specifications.len() > 128
+    if rsi_counters::observe!(Budgets, specifications.len() > 128)
         || specifications.iter().map(String::len).sum::<usize>() > 64 * 1024
     {
         return Err(error("import specification capacity"));

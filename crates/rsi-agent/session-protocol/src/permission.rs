@@ -59,6 +59,7 @@ impl SessionPermission {
 
     /// Validates a catalog name crossing the command or persistence boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         validate_safe_diagnostic("permission preset", &self.preset)
     }
 
@@ -96,8 +97,8 @@ impl SessionPermission {
 
     /// Reads a versioned snapshot. An unselected Session retains its configured policy.
     pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Option<Self>> {
-        if snapshot.identity().id() != Self::DOMAIN
-            || snapshot.identity().version() != Self::VERSION
+        if rsi_counters::observe!(Verification, snapshot.identity().id() != Self::DOMAIN)
+            || rsi_counters::observe!(Verification, snapshot.identity().version() != Self::VERSION)
         {
             return Err(SessionError::Invalid(
                 "unsupported Session permission domain".into(),

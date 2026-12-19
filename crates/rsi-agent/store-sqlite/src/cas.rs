@@ -14,7 +14,7 @@ impl PreparedCandidate {
     pub(super) fn new(bytes: Arc<[u8]>) -> Self {
         Self {
             reference: CasObjectRef {
-                sha256: hex::encode(Sha256::digest(&bytes)),
+                sha256: hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&bytes))),
                 byte_len: bytes.len() as u64,
             },
             bytes,
@@ -405,6 +405,7 @@ pub(super) fn decode_context_checkpoint(
     let header: SessionHeader =
         decode_projected_json("session header", header_json, MAXIMUM_SESSION_HEADER_BYTES)?;
     let expected_fingerprint = header.fingerprint();
+    rsi_counters::observe!(Verification);
     if checkpoint.header_fingerprint != expected_fingerprint {
         return Err(StoreError::Corrupt(
             "checkpoint header fingerprint differs from the durable session".into(),
@@ -419,6 +420,7 @@ pub(super) fn decode_context_checkpoint(
 }
 
 pub(super) fn validate_sha256(label: &str, value: &str) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
             .bytes()
@@ -440,11 +442,13 @@ pub(super) fn decode_sha256(label: &str, value: &str) -> Result<[u8; 32]> {
 }
 
 pub(super) fn encode_json(label: &str, value: &impl serde::Serialize) -> Result<String> {
+    rsi_counters::observe!(Serialization);
     serde_json::to_string(value)
         .map_err(|error| StoreError::Invalid(format!("cannot encode {label}: {error}")))
 }
 
 pub(super) fn decode_json<T: serde::de::DeserializeOwned>(label: &str, json: &str) -> Result<T> {
+    rsi_counters::observe!(Serialization);
     serde_json::from_str(json)
         .map_err(|error| StoreError::Corrupt(format!("invalid {label}: {error}")))
 }
@@ -538,11 +542,16 @@ impl VerifiedCasCache {
         digest: &str,
         stamp: &rsi_files_native_fs::FileStamp,
     ) -> Option<Arc<[u8]>> {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = state.entries.iter().position(|(sha, _, _)| sha == digest)?;
+        let idx = state
+            .entries
+            .iter()
+            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == digest))?;
+        rsi_counters::observe!(Verification);
         if &state.entries[idx].1 != stamp {
             if let Some((_, _, old)) = state.entries.remove(idx) {
                 state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -565,6 +574,7 @@ impl VerifiedCasCache {
         stamp: rsi_files_native_fs::FileStamp,
         bytes: Arc<[u8]>,
     ) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
@@ -574,16 +584,23 @@ impl VerifiedCasCache {
             state.misses = state.misses.saturating_add(1);
         }
         let len = bytes.len();
+        rsi_counters::observe!(Budgets);
         if len > MAXIMUM_VERIFIED_CAS_BYTES {
             return;
         }
-        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == &digest)
+        if let Some(existing) = state
+            .entries
+            .iter()
+            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == &digest))
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());
         }
-        while state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES
-            || state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
+        while rsi_counters::observe!(Budgets, state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES)
+            || rsi_counters::observe!(
+                Budgets,
+                state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
+            )
         {
             let Some((_, _, evicted)) = state.entries.pop_front() else {
                 break;
@@ -595,11 +612,15 @@ impl VerifiedCasCache {
     }
 
     pub(super) fn evict(&self, digest: &str) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == digest)
+        if let Some(existing) = state
+            .entries
+            .iter()
+            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == digest))
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -647,13 +668,15 @@ pub(super) fn read_cas_file_cached(
         )));
     }
     #[cfg(any(unix, windows))]
-    let stamp = rsi_files_native_fs::file_stamp(&file).map_err(|error| cas_read_error(digest, error))?;
+    let stamp =
+        rsi_files_native_fs::file_stamp(&file).map_err(|error| cas_read_error(digest, error))?;
     #[cfg(any(unix, windows))]
     if let Some(cached) = cache.get(digest, &stamp) {
         return Ok(AdmittedCasBytes::Cached(cached));
     }
     let bytes = read_admitted_cas_body(&mut file, length)?;
-    if Sha256::digest(&bytes)[..] != expected {
+    rsi_counters::observe!(Verification);
+    if rsi_counters::observe!(Hashing, Sha256::digest(&bytes))[..] != expected {
         cache.evict(digest);
         return Err(StoreError::Corrupt(
             "CAS body does not match its digest".into(),
@@ -839,8 +862,8 @@ mod admitted_tests {
             let _created =
                 rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&cas_dir)
                     .unwrap();
-            let dir = rsi_files_native_fs::set_private_directory_permissions_no_follow(&cas_dir)
-                .unwrap();
+            let dir =
+                rsi_files_native_fs::set_private_directory_permissions_no_follow(&cas_dir).unwrap();
             let mut f = rsi_files_native_fs::create_relative_private_file_no_follow(
                 &dir,
                 Path::new(&digest),

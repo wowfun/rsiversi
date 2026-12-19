@@ -15,6 +15,7 @@ pub(super) fn from_profile(desired: &rsi_meta::ConfigValue) -> Result<HttpConfig
     let paths = config.tls.as_ref().map_or(0, |files| {
         files.certificate.as_os_str().len() + files.key.as_os_str().len()
     });
+    rsi_counters::observe!(Budgets);
     if paths + config.public_origin.len() > 64 * 1024 {
         return Err(invalid("Serve HTTP configuration exceeds 64 KiB"));
     }
@@ -41,7 +42,7 @@ fn parse_inner(
     arguments: &[OsString],
     allow_assets: bool,
 ) -> Result<(HttpConfig, Option<rsi_web_control::Assets>), RsiError> {
-    if arguments.len() > 32
+    if rsi_counters::observe!(Budgets, arguments.len() > 32)
         || arguments
             .iter()
             .map(|arg| arg.as_encoded_bytes().len())
@@ -61,7 +62,9 @@ fn parse_inner(
         match utf8(arg)?.as_str() {
             "--assets" if allow_assets => {
                 let path = path_value(&mut args, "--assets")?;
-                if !path.is_absolute() || path.as_os_str().len() > 16 * 1024 {
+                if !path.is_absolute()
+                    || rsi_counters::observe!(Budgets, path.as_os_str().len() > 16 * 1024)
+                {
                     return Err(invalid("--assets requires an absolute bounded directory"));
                 }
                 set_option(

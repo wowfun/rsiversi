@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled", "rsi-service-host/parity-counters"]
+
 [dependencies]
+rsi-counters.workspace = true
 rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
 rsi-packages = { path = "../../crates/rsi/packages" }
 rsi-web-control = { path = "../../crates/rsi/web-control" }

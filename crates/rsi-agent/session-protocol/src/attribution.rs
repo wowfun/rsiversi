@@ -33,6 +33,7 @@ impl<'de> Deserialize<'de> for MessageAttribution {
 impl MessageAttribution {
     /// Validates attribution at the input and durable boundaries.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         crate::validate_safe_text("message attribution ID", &self.id, 256, false)?;
         rsi_ai_protocol::validate_json_structure(&self.source)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;

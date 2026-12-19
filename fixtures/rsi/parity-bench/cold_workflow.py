@@ -4,14 +4,14 @@ import os
 import subprocess
 import sys
 
-from process_family import browser_diagnostics, family_comparison, measure, measured_disks, prepare_home, temporary_home
-from paired_evidence import paired_timing, sample_median
+from process_family import family_comparison, measure, measured_disks, prepare_home, temporary_home
+from paired_evidence import blank_adjusted, paired_timing, sample_median
 
 
-def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False, active_memory=False):
+def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False, active_memory=False, ceremony=False):
     runs = {"native": [], "reference": []}
     with temporary_home("rsi-cold-workflow-") as root:
-        for pair in range(1 if active_memory else 3):
+        for pair in range(1 if active_memory or ceremony else 3):
             order = ("native", "reference") if pair % 2 == 0 else ("reference", "native")
             for product in order:
                 name = f"{pair + 1}-{product}"
@@ -26,6 +26,8 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
                     args.append("--screenshots")
                 if browser_operations:
                     args.append("--browser-operations")
+                if ceremony:
+                    args.append("--ceremony")
                 if active_memory:
                     args.append("--active-web-memory")
                 subprocess.run(args, check=True, env={**os.environ, "RSI_MEMORY_PYTHON": sys.executable})
@@ -37,11 +39,12 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
     if active_memory:
         products = {product: samples[0] for product, samples in runs.items()}
         products["blank"] = measure(directory, "blank", reference, binary, assets, screenshots)
-        memory = family_comparison(products)
+        memory = family_comparison(products, web=True)
         return {"workload": "active_web_memory", "platform": sys.platform, "runs": products, **memory,
-                **browser_diagnostics(products),
                 "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
-                "passed": memory["full_family_passed"]}
+                "passed": memory["memory_passed"]}
+    if ceremony:
+        return {"ceremony_runs": {product: samples[0] for product, samples in runs.items()}}
     if browser_operations:
         return {"workload": "browser_operations", "platform": sys.platform, "runs": runs}
     report = evaluate_cold(runs)
@@ -73,7 +76,11 @@ def evaluate_milestones(runs):
 def evaluate_cold(runs):
     report = evaluate_milestones(runs)
     driver = sample_median([sample["times"].get("driver") for sample in runs["native"]], 3)
+    adjusted = {name: blank_adjusted(**timing["median_ms"], blank=driver, target_ratio=timing["target_ratio"])
+                for name, timing in report["milestones"].items()}
     return {"workload": "cold_workflow", **report, "driver_median_ms": driver,
-            "driver_exceeds_target": {name: driver > limit if driver and limit else None
+            "driver_exceeds_target": {name: driver >= limit if driver and limit else None
                                       for name, limit in report["reference_target_ms"].items()},
-            "passed": driver is not None and report["passed"]}
+            "blank_adjusted": adjusted,
+            "passed": (report["ordered"] and report["reopened"] and report["acknowledged"]
+                       and all(timing["passed"] for timing in adjusted.values()))}

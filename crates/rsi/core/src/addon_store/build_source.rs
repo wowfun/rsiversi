@@ -63,6 +63,7 @@ impl NativeAddonBuild {
     }
     /// Hashes the current bounded explicit inputs, rejecting a changed manifest or root.
     pub fn fingerprint(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         self.check_root()?;
         let current = rsi_files_native_fs::open_relative_file_no_follow(
             &self.source.manifest_directory,
@@ -77,9 +78,13 @@ impl NativeAddonBuild {
         {
             return Err(NativeAddonError::Conflict);
         }
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.native-build-inputs/v1\0");
-        hash.update(Sha256::digest(&self.source.bytes));
+        hash.update(rsi_counters::observe!(
+            Hashing,
+            Sha256::digest(&self.source.bytes)
+        ));
         let inputs = crate::source_inputs::fingerprint(&self.source.directory, &self.build().watch)
             .map_err(|error| {
                 use crate::source_inputs::InputError;
@@ -127,7 +132,9 @@ impl NativeAddonBuild {
         cancelled: impl Fn() -> bool,
     ) -> Result<NativeAddonReceipt> {
         let check = || {
-            if cancelled() || self.fingerprint()? != fingerprint {
+            if cancelled()
+                || rsi_counters::observe!(Verification, self.fingerprint()? != fingerprint)
+            {
                 return Err(NativeAddonError::Conflict);
             }
             Ok(())
@@ -147,6 +154,7 @@ impl NativeAddonBuild {
             .expect("validated build declaration")
     }
     fn check_root(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let manifest_parent = self
             .source
             .path

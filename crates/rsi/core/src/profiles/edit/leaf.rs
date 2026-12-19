@@ -34,6 +34,7 @@ impl ProfileCatalog {
         let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
         let opened = open_absolute_directory_no_follow(parent)?;
         let snapshot = host.snapshot_file(&path)?;
+        rsi_counters::observe!(Verification);
         if opened.stamp()?.file_id != open_absolute_directory_no_follow(parent)?.stamp()?.file_id {
             return Err(ProfileEditError::Conflict);
         }
@@ -61,6 +62,7 @@ impl ProfileCatalog {
         let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
         let original = read_root(&directory, &path)?;
         let proposed = patch(&original.bytes, instance, change)?;
+        rsi_counters::observe!(Budgets);
         if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
             return Err(ProfileEditError::TooLarge);
         }
@@ -149,12 +151,13 @@ fn patch(
         HostLeafEdit::Configuration(value) => {
             rsi_configuration_api::leaf::validate_configuration(value)
                 .map_err(|_| ProfileEditError::ConfigurationBounds)?;
+            rsi_counters::observe!(Serialization);
             let json =
                 serde_json::to_string(value).map_err(|_| ProfileEditError::ConfigurationBounds)?;
             ("config_json", toml_edit::Value::from(json))
         }
     };
-    let mut document = std::str::from_utf8(bytes)
+    let mut document = rsi_counters::observe!(Encoding, std::str::from_utf8(bytes))
         .map_err(|_| ProfileEditError::InvalidSource)?
         .parse::<DocumentMut>()
         .map_err(|_| ProfileEditError::InvalidSource)?;

@@ -267,6 +267,7 @@ async fn start_process(
             .request("application.open", payload, disconnected.clone())
             .await
             .map_err(failure)?;
+        rsi_counters::observe!(Serialization);
         let ready: Ready = serde_json::from_value(reply).map_err(failure)?;
         if ready.protocol != APPLICATION_PROTOCOL {
             return Err(failure("incompatible application endpoint"));

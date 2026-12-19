@@ -136,6 +136,7 @@ pub(super) struct Open {
 }
 impl Input for Open {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         Ok(())
     }
 }
@@ -148,9 +149,10 @@ pub(super) struct Read {
 }
 impl Input for Read {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         if self.file.kind != FileKind::File
             || self.maximum == 0
-            || self.maximum > MAXIMUM_FILE_PAGE_BYTES
+            || rsi_counters::observe!(Budgets, self.maximum > MAXIMUM_FILE_PAGE_BYTES)
             || self.offset > self.file.length
         {
             return Err(FilesError::Invalid);
@@ -167,10 +169,11 @@ pub(super) struct List {
 }
 impl Input for List {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         if self.file.kind != FileKind::Directory
-            || self.file.length > MAXIMUM_DIRECTORY_ENTRIES as u64
+            || rsi_counters::observe!(Budgets, self.file.length > MAXIMUM_DIRECTORY_ENTRIES as u64)
             || self.maximum == 0
-            || self.maximum > MAXIMUM_DIRECTORY_PAGE_ENTRIES
+            || rsi_counters::observe!(Budgets, self.maximum > MAXIMUM_DIRECTORY_PAGE_ENTRIES)
             || self.offset as u64 > self.file.length
         {
             return Err(FilesError::Invalid);
@@ -185,16 +188,19 @@ pub(super) struct Release {
 }
 impl Input for Release {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         Ok(())
     }
 }
 impl Input for crate::TreeOptions {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         Self::validate(self)
     }
 }
 impl Input for crate::SearchOptions {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         Self::validate(self)
     }
 }
@@ -205,7 +211,12 @@ pub(super) struct CompleteReference {
 }
 impl Input for CompleteReference {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
-        if self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES || self.query.contains('\0') {
+        rsi_counters::observe!(Verification);
+        if rsi_counters::observe!(
+            Budgets,
+            self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES
+        ) || self.query.contains('\0')
+        {
             return Err(FilesError::Invalid);
         }
         Ok(())

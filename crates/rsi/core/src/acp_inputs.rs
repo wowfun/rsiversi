@@ -104,8 +104,10 @@ impl Claims {
                 Err(Failure::Busy)
             };
         }
+        rsi_counters::observe!(Budgets);
         if self.0.len() >= MAX_ROOTS {
             self.0.retain(|_, owner| owner.strong_count() != 0);
+            rsi_counters::observe!(Budgets);
             if self.0.len() >= MAX_ROOTS {
                 return Err(Failure::Busy);
             }
@@ -127,6 +129,7 @@ impl Claims {
 
 impl PrivateInputs {
     pub(crate) fn claim(&self, id: &SessionId, owner: &Arc<()>) -> Result<(), Failure> {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("private ACP inputs")
@@ -134,6 +137,7 @@ impl PrivateInputs {
             .claim(id, owner)
     }
     pub(crate) fn release_claim(&self, id: &SessionId, owner: &Arc<()>) {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("private ACP inputs")
@@ -175,6 +179,7 @@ impl PrivateInputs {
         let root = header
             .fork_origin()
             .map_or(header.session_id(), |origin| &origin.root_session_id);
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("private ACP inputs");
         let binding = state
             .roots
@@ -197,11 +202,13 @@ impl PrivateInputs {
         servers: Vec<schema::McpServer>,
         seed: Option<AgentGenerationSeed>,
     ) -> Result<(), Failure> {
+        rsi_counters::observe!(Budgets);
         if cwd.len() > rsi_acp_protocol::MAX_CWD_BYTES {
             return Err(Failure::Parameters);
         }
         let servers_sha256 = server_digest(&servers)?;
         let (receive, accepted, cancel_on_drop) = {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("private ACP inputs");
             if self.stop.is_cancelled() {
                 return Err(Failure::Backend);
@@ -217,6 +224,7 @@ impl PrivateInputs {
                     Err(Failure::Parameters)
                 };
             }
+            rsi_counters::observe!(Budgets);
             if state.roots.len() >= MAX_ROOTS {
                 return Err(Failure::Busy);
             }
@@ -257,6 +265,7 @@ impl PrivateInputs {
             (receive, accepted, cancel_on_drop)
         };
         receive.await.map_err(|_| Failure::Backend)??;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("private ACP inputs");
         if cancel_on_drop.disarm().is_cancelled() {
             return Err(Failure::Backend);
@@ -285,8 +294,7 @@ impl PrivateInputs {
                 binding
             }
             Ok(binding) => {
-                self.state
-                    .lock()
+                rsi_counters::observe!(Locking, self.state.lock())
                     .expect("private ACP inputs")
                     .roots
                     .get_mut(id)
@@ -295,6 +303,7 @@ impl PrivateInputs {
                 if response.send(Ok(())).is_ok() && accepted(acknowledgment, &cancellation).await {
                     return;
                 }
+                rsi_counters::observe!(Locking);
                 self.state
                     .lock()
                     .expect("private ACP inputs")
@@ -310,6 +319,7 @@ impl PrivateInputs {
     }
 
     fn release_root(&self, id: &SessionId, result: Result<(), Failure>) {
+        rsi_counters::observe!(Locking);
         let root = self
             .state
             .lock()
@@ -354,7 +364,10 @@ impl PrivateInputs {
             }
             let manifest = mcp.manifest_snapshot().map_err(|_| Failure::Backend)?;
             if let Some(seed) = seed
-                && seed.find(manifest.identity()) != Some(&manifest)
+                && rsi_counters::observe!(
+                    Verification,
+                    seed.find(manifest.identity()) != Some(&manifest)
+                )
             {
                 return Err(Failure::Parameters);
             }
@@ -443,6 +456,7 @@ impl PrivateInputs {
     }
     pub(crate) async fn close(self: &Arc<Self>, id: &SessionId) -> Result<(), Failure> {
         let mut wait = {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("private ACP inputs");
             if self.stop.is_cancelled() {
                 return Err(Failure::Backend);
@@ -465,12 +479,17 @@ impl PrivateInputs {
     }
     pub(crate) async fn shutdown(&self) -> Result<(), Failure> {
         {
+            rsi_counters::observe!(Locking);
             let _state = self.state.lock().expect("private ACP inputs");
             self.stop.cancel();
             self.tasks.close();
         }
         self.tasks.wait().await;
-        let roots = std::mem::take(&mut self.state.lock().expect("private ACP inputs").roots);
+        let roots = std::mem::take(
+            &mut rsi_counters::observe!(Locking, self.state.lock())
+                .expect("private ACP inputs")
+                .roots,
+        );
         let mut clean = true;
         for root in roots.into_values() {
             let binding = root.binding.expect("all pending root tasks joined");
@@ -500,8 +519,12 @@ fn matches_seed(
     seed.is_none_or(|seed| {
         baseline
             .iter()
-            .filter(|domain| domain.identity().id() == "rsi.mcp.manifest")
-            .all(|domain| seed.find(domain.identity()) == Some(domain))
+            .filter(|domain| {
+                rsi_counters::observe!(Verification, domain.identity().id() == "rsi.mcp.manifest")
+            })
+            .all(|domain| {
+                rsi_counters::observe!(Verification, seed.find(domain.identity()) == Some(domain))
+            })
     })
 }
 async fn retire(binding: Binding) -> Result<(), Failure> {
@@ -549,10 +572,13 @@ impl CredentialsResolve for Secrets {
     }
 }
 fn server_digest(servers: &[schema::McpServer]) -> Result<Option<[u8; 32]>, Failure> {
+    rsi_counters::observe!(Fingerprinting);
     if servers.is_empty() {
         return Ok(None);
     }
+    rsi_counters::observe!(Hashing);
     let mut hash = Sha256::new();
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut hash, servers).map_err(|_| Failure::Parameters)?;
     Ok(Some(hash.finalize().into()))
 }
@@ -581,6 +607,7 @@ fn configuration(
                 );
                 continue;
             }
+            rsi_counters::observe!(Hashing);
             let digest = Sha256::new()
                 .chain_update(id.as_str())
                 .chain_update([0])

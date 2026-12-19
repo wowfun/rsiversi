@@ -248,6 +248,7 @@ fn fragment_page(
     binding: &rsi_agent_session_protocol::ProgramBlob,
     offset: usize,
 ) -> Result<WorkflowResultFragment> {
+    rsi_counters::observe!(Encoding);
     let source = std::str::from_utf8(bytes)
         .map_err(|_| SessionError::Invalid("workflow CAS data is not UTF-8".into()))?;
     let end = rsi_tools_protocol::bounded_json_fragment_end(

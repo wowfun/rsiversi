@@ -109,7 +109,7 @@ impl OperationId {
         let name = name.into();
         for value in [&domain, &name] {
             if value.is_empty()
-                || value.len() > 64
+                || rsi_counters::observe!(Budgets, value.len() > 64)
                 || !value.as_bytes()[0].is_ascii_lowercase()
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()

@@ -27,6 +27,7 @@ pub struct VerifiedWebAssetsFactory;
 #[async_trait]
 impl PluginFactory for VerifiedWebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        rsi_counters::observe!(Serialization);
         let mut config: Config = serde_json::from_value(desired.clone())
             .map_err(|_| MetaError::InvalidInput("invalid Web assets configuration".into()))?;
         config.validate()?;
@@ -120,6 +121,7 @@ impl PairedWebAssetsFactory {
     }
     fn diagnosed(&self, error: impl std::fmt::Display) -> MetaError {
         let mut message = error.to_string();
+        rsi_counters::observe!(Budgets);
         if message.len() > 4096 {
             let mut end = 4096;
             while !message.is_char_boundary(end) {
@@ -127,13 +129,14 @@ impl PairedWebAssetsFactory {
             }
             message.truncate(end);
         }
-        *self.diagnostic.lock().expect("pairing diagnostic poisoned") =
-            Some(RsiError::Boot(message.clone()));
+        *rsi_counters::observe!(Locking, self.diagnostic.lock())
+            .expect("pairing diagnostic poisoned") = Some(RsiError::Boot(message.clone()));
         MetaError::InvalidInput(message)
     }
 }
 impl ApplicationDiagnostic for PairedWebAssetsFactory {
     fn take_diagnostic(&self) -> Option<RsiError> {
+        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .expect("pairing diagnostic poisoned")
@@ -146,6 +149,7 @@ impl PluginFactory for PairedWebAssetsFactory {
         let Some(family) = self.family else {
             return Err(self.diagnosed(format!("Web bundle has no build family. {REBUILD}")));
         };
+        rsi_counters::observe!(Serialization);
         let mut config: Config = serde_json::from_value(desired.clone())
             .map_err(|_| self.diagnosed("invalid Web assets configuration"))?;
         config.validate().map_err(|e| self.diagnosed(e))?;
@@ -184,24 +188,26 @@ pub(super) fn read(
     let info = file
         .metadata()
         .map_err(|_| failure("cannot inspect receipt".into()))?;
-    if !info.is_file() || info.len() > MAXIMUM_RECEIPT_BYTES {
+    if !info.is_file() || rsi_counters::observe!(Budgets, info.len() > MAXIMUM_RECEIPT_BYTES) {
         return Err(failure("invalid receipt size or type".into()));
     }
     let mut bytes = Vec::new();
     file.take(MAXIMUM_RECEIPT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failure("cannot read receipt".into()))?;
+    rsi_counters::observe!(Budgets);
     if bytes.len() as u64 > MAXIMUM_RECEIPT_BYTES {
         return Err(failure("receipt exceeds limit".into()));
     }
+    rsi_counters::observe!(Serialization);
     let receipt: Receipt =
         serde_json::from_slice(&bytes).map_err(|_| failure("invalid receipt JSON".into()))?;
-    if receipt.format != 3
-        || receipt.family_sha256.len() != 64
+    if rsi_counters::observe!(Verification, receipt.format != 3)
+        || rsi_counters::observe!(Verification, receipt.family_sha256.len() != 64)
         || !receipt.family_sha256.bytes().all(|b| b.is_ascii_hexdigit())
         || matches!(identity, Identity::Exact(expected) if &receipt.family_sha256 != expected)
     {
-        let actual = if receipt.family_sha256.len() == 64
+        let actual = if rsi_counters::observe!(Verification, receipt.family_sha256.len() == 64)
             && receipt.family_sha256.bytes().all(|b| b.is_ascii_hexdigit())
         {
             receipt.family_sha256.as_str()
@@ -222,8 +228,10 @@ pub(super) fn verify(
     receipt: Receipt,
     files: &BTreeMap<String, StoredAsset>,
 ) -> AssetResult<rsi_api_protocol::ProtocolDescriptor> {
+    rsi_counters::observe!(Verification);
     let failure = |detail: String| AssetError::Invalid(format!("Web bundle: {detail}. {REBUILD}"));
     let bootstrap = receipt.native_bootstrap();
+    rsi_counters::observe!(Verification);
     if receipt.bootstrap.len() != bootstrap.len() {
         return Err(failure("bootstrap file set differs".into()));
     }
@@ -231,7 +239,11 @@ pub(super) fn verify(
         let asset = files
             .get(&format!("/{name}"))
             .ok_or_else(|| failure(format!("missing bootstrap file {name}")))?;
-        let actual = format!("{:x}", Sha256::digest(asset.bytes.as_bytes()));
+        let actual = format!(
+            "{:x}",
+            rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
+        );
+        rsi_counters::observe!(Verification);
         if receipt.bootstrap.get(*name) != Some(&actual) {
             return Err(failure(format!("bootstrap digest mismatch for {name}")));
         }
@@ -241,7 +253,12 @@ pub(super) fn verify(
             let asset = files
                 .get(&format!("/{name}"))
                 .ok_or_else(|| failure(format!("missing document asset {name}")))?;
-            if format!("{:x}", Sha256::digest(asset.bytes.as_bytes())) != *digest {
+            rsi_counters::observe!(Verification);
+            if format!(
+                "{:x}",
+                rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
+            ) != *digest
+            {
                 return Err(failure(format!(
                     "document asset digest mismatch for {name}"
                 )));
@@ -252,6 +269,7 @@ pub(super) fn verify(
         .desktop_bridge
         .validate()
         .map_err(|_| failure("invalid Desktop bridge descriptor".into()))?;
+    rsi_counters::observe!(Verification);
     if receipt.desktop_bridge.name != "rsi.desktop.bridge" {
         return Err(failure("unexpected Desktop bridge protocol".into()));
     }
@@ -350,7 +368,10 @@ fn build_receipt(
             .map(|(path, asset)| {
                 (
                     path.trim_start_matches('/').to_owned(),
-                    format!("{:x}", Sha256::digest(asset.bytes.as_bytes())),
+                    format!(
+                        "{:x}",
+                        rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
+                    ),
                 )
             })
             .collect(),
@@ -362,11 +383,15 @@ fn build_receipt(
                 (*name).to_owned(),
                 format!(
                     "{:x}",
-                    Sha256::digest(files.files[&format!("/{name}")].bytes.as_bytes())
+                    rsi_counters::observe!(
+                        Hashing,
+                        Sha256::digest(files.files[&format!("/{name}")].bytes.as_bytes())
+                    )
                 ),
             )
         })
         .collect();
+    rsi_counters::observe!(Serialization);
     serde_json::to_vec(&Receipt {
         format: 3,
         document,

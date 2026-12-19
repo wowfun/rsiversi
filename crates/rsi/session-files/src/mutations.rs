@@ -191,6 +191,7 @@ pub(crate) fn validate_workspace_relative_path(
     path: &str,
     allow_empty: bool,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     if path.is_empty() {
         return if allow_empty {
             Ok(())
@@ -200,6 +201,7 @@ pub(crate) fn validate_workspace_relative_path(
             })
         };
     }
+    rsi_counters::observe!(Budgets);
     if path.len() > MAXIMUM_FILE_PATH_BYTES {
         return Err(FilesMutationError::Invalid {
             message: "workspace path exceeds maximum length".into(),
@@ -239,6 +241,7 @@ pub(crate) fn validate_workspace_relative_path(
 pub(crate) fn validate_create_request(
     request: &CreateFileRequest,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     validate_workspace_relative_path(&request.path, false)?;
     if let Some(encoded) = &request.content_base64 {
         if request.kind != CreateEntryKind::File {
@@ -246,6 +249,7 @@ pub(crate) fn validate_create_request(
                 message: "directories cannot specify initial file content".into(),
             });
         }
+        rsi_counters::observe!(Budgets);
         if encoded.len() > MAXIMUM_WRITE_BASE64_BYTES {
             return Err(FilesMutationError::TooLarge {
                 maximum: MAXIMUM_WRITE_FILE_BYTES,
@@ -258,7 +262,9 @@ pub(crate) fn validate_create_request(
 pub(crate) fn validate_write_request(
     request: &WriteFileRequest,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     validate_workspace_relative_path(&request.path, false)?;
+    rsi_counters::observe!(Budgets);
     if request.content_base64.len() > MAXIMUM_WRITE_BASE64_BYTES {
         return Err(FilesMutationError::TooLarge {
             maximum: MAXIMUM_WRITE_FILE_BYTES,
@@ -270,6 +276,7 @@ pub(crate) fn validate_write_request(
 pub(crate) fn validate_rename_request(
     request: &RenameEntryRequest,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     validate_workspace_relative_path(&request.from, false)?;
     validate_workspace_relative_path(&request.to, false)?;
     if request.from == request.to {
@@ -290,5 +297,6 @@ pub(crate) fn validate_rename_request(
 pub(crate) fn validate_delete_request(
     request: &DeleteEntryRequest,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     validate_workspace_relative_path(&request.path, false)
 }

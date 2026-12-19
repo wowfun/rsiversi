@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Lifecycles(StdMutex<BTreeMap<SessionId, Weak<SessionLifecycle>>>);
 impl Lifecycles {
     pub(super) fn attached(&self, session: &SessionId) -> bool {
+        rsi_counters::observe!(Locking);
         self.0
             .lock()
             .expect("Session lifecycles poisoned")
@@ -16,6 +17,7 @@ impl Lifecycles {
             .is_some_and(|gate| gate.strong_count() > 0)
     }
     pub(super) fn has_hard_owners(&self, session: &SessionId) -> bool {
+        rsi_counters::observe!(Locking);
         self.0
             .lock()
             .expect("Session lifecycles poisoned")
@@ -24,11 +26,13 @@ impl Lifecycles {
             .is_some_and(|gate| gate.has_hard_owners())
     }
     pub(super) fn gate(&self, session: &SessionId) -> Result<Arc<SessionLifecycle>> {
+        rsi_counters::observe!(Locking);
         let mut entries = self.0.lock().expect("Session lifecycles poisoned");
         if let Some(gate) = entries.get(session).and_then(Weak::upgrade) {
             return Ok(gate);
         }
         entries.retain(|_, gate| gate.strong_count() != 0);
+        rsi_counters::observe!(Budgets);
         if entries.len() >= 1024 {
             return Err(SessionError::Capacity);
         }

@@ -33,6 +33,7 @@ pub fn local_compatibility_key(
     launch_key: &str,
 ) -> Result<LocalCompatibilityKey, ServiceHostError> {
     validate_launch_key(launch_key)?;
+    rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     digest.update(b"rsi.local.api.v1\0");
     digest.update(launch_key.as_bytes());

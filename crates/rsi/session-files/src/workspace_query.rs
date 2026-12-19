@@ -51,9 +51,10 @@ pub struct TreeOptions {
 impl TreeOptions {
     /// Validates request bounds before Session or execution admission.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.maximum == 0
-            || self.maximum > MAXIMUM_TREE_PAGE_ENTRIES
-            || self.offset > MAXIMUM_DIRECTORY_ENTRIES
+            || rsi_counters::observe!(Budgets, self.maximum > MAXIMUM_TREE_PAGE_ENTRIES)
+            || rsi_counters::observe!(Budgets, self.offset > MAXIMUM_DIRECTORY_ENTRIES)
         {
             return Err(FilesError::Invalid);
         }
@@ -90,10 +91,11 @@ pub struct TreePage {
 impl TreePage {
     /// Client-side structural validation against the originating request.
     pub fn validate_for(&self, request: &TreeOptions) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.offset != request.offset
-            || self.total > MAXIMUM_DIRECTORY_ENTRIES
+            || rsi_counters::observe!(Budgets, self.total > MAXIMUM_DIRECTORY_ENTRIES)
             || self.offset > self.total
-            || self.entries.len() > request.maximum
+            || rsi_counters::observe!(Budgets, self.entries.len() > request.maximum)
             || self.offset.saturating_add(self.entries.len()) > self.total
             || (self.offset < self.total && self.entries.is_empty())
         {
@@ -103,7 +105,7 @@ impl TreePage {
         let mut previous: Option<&[u8]> = None;
         for entry in &self.entries {
             if entry.name.is_empty()
-                || entry.name.len() > MAXIMUM_FILE_PATH_BYTES
+                || rsi_counters::observe!(Budgets, entry.name.len() > MAXIMUM_FILE_PATH_BYTES)
                 || entry.path.as_bytes().is_empty()
             {
                 return Err(FilesError::Invalid);
@@ -155,8 +157,9 @@ pub struct SearchOptions {
 impl SearchOptions {
     /// Validates query bounds before Session or execution admission.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.query.is_empty()
-            || self.query.len() > MAXIMUM_SEARCH_QUERY_BYTES
+            || rsi_counters::observe!(Budgets, self.query.len() > MAXIMUM_SEARCH_QUERY_BYTES)
             || self
                 .query
                 .chars()
@@ -201,20 +204,27 @@ pub struct SearchPage {
 impl SearchPage {
     /// Client-side structural validation of a search reply.
     pub fn validate_for(&self, request: &SearchOptions) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let _ = request;
-        if self.matches.len() > MAXIMUM_SEARCH_MATCHES
-            || self.scanned_files > MAXIMUM_SEARCH_SCAN_FILES
-            || self.scanned_bytes > MAXIMUM_SEARCH_SCAN_BYTES
+        if rsi_counters::observe!(Budgets, self.matches.len() > MAXIMUM_SEARCH_MATCHES)
+            || rsi_counters::observe!(Budgets, self.scanned_files > MAXIMUM_SEARCH_SCAN_FILES)
+            || rsi_counters::observe!(Budgets, self.scanned_bytes > MAXIMUM_SEARCH_SCAN_BYTES)
         {
             return Err(FilesError::Invalid);
         }
         for item in &self.matches {
             if item.path.as_bytes().is_empty()
                 || item.display_path.is_empty()
-                || item.display_path.len() > MAXIMUM_FILE_PATH_BYTES
+                || rsi_counters::observe!(
+                    Budgets,
+                    item.display_path.len() > MAXIMUM_FILE_PATH_BYTES
+                )
                 || item.line == 0
                 || item.column == 0
-                || item.preview.len() > MAXIMUM_SEARCH_PREVIEW_BYTES
+                || rsi_counters::observe!(
+                    Budgets,
+                    item.preview.len() > MAXIMUM_SEARCH_PREVIEW_BYTES
+                )
             {
                 return Err(FilesError::Invalid);
             }
@@ -248,6 +258,8 @@ pub struct ReferenceCompletionPage {
 impl ReferenceCompletionPage {
     /// Client-side structural validation of a completion reply.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.items.len() > MAXIMUM_REFERENCE_COMPLETIONS {
             return Err(FilesError::Invalid);
         }
@@ -255,7 +267,10 @@ impl ReferenceCompletionPage {
         for item in &self.items {
             if item.path.as_bytes().is_empty()
                 || item.display_path.is_empty()
-                || item.display_path.len() > MAXIMUM_FILE_PATH_BYTES
+                || rsi_counters::observe!(
+                    Budgets,
+                    item.display_path.len() > MAXIMUM_FILE_PATH_BYTES
+                )
                 || !seen.insert(&item.path)
             {
                 return Err(FilesError::Invalid);

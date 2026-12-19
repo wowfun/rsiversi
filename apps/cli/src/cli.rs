@@ -149,12 +149,22 @@ pub(super) struct ProfileCommand {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HostOperation {
+    #[cfg(feature = "parity-counters")]
+    ParityCounters {
+        reset: bool,
+    },
     Start,
     Serve,
     Restart,
     Stop,
     Status,
     Reload,
+}
+
+impl HostOperation {
+    pub(super) fn selects_profile(self) -> bool {
+        matches!(self, Self::Start | Self::Serve | Self::Restart)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -579,6 +589,7 @@ pub(super) fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> r
     {
         return Ok(Parse::Help(HOST_HELP));
     }
+    let mut index = 1;
     let operation = match arguments.first().map(String::as_str) {
         Some("start") => HostOperation::Start,
         Some("serve") => HostOperation::Serve,
@@ -586,6 +597,12 @@ pub(super) fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> r
         Some("stop") => HostOperation::Stop,
         Some("status") => HostOperation::Status,
         Some("reload") => HostOperation::Reload,
+        #[cfg(feature = "parity-counters")]
+        Some("parity-counters") => {
+            let reset = arguments.get(index).is_some_and(|arg| arg == "--reset");
+            index += usize::from(reset);
+            HostOperation::ParityCounters { reset }
+        }
         Some(value) => return Err(host_usage(format!("unknown Host command `{value}`"))),
         None => return Err(host_usage("missing Host command")),
     };
@@ -594,7 +611,6 @@ pub(super) fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> r
     let mut profile_set = false;
     let mut force = false;
     let mut detached_child = false;
-    let mut index = 1;
     while index < arguments.len() {
         match arguments[index].as_str() {
             "--profile" => {
@@ -617,12 +633,7 @@ pub(super) fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> r
         }
         index += 1;
     }
-    if profile_set
-        && matches!(
-            operation,
-            HostOperation::Stop | HostOperation::Status | HostOperation::Reload
-        )
-    {
+    if profile_set && !operation.selects_profile() {
         return Err(host_usage("this Host command does not select a Profile"));
     }
     if force && !matches!(operation, HostOperation::Stop | HostOperation::Restart) {

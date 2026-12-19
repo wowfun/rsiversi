@@ -10,6 +10,10 @@ log. The CLI supervises diagnostics alongside control signals until
 the daemon drops its generation publisher, including on task failure.
 Preset cleanup follows the final report and any pending reload cleanup.
 
+Only the isolated `parity-counters` binary has a `+parity-counters` version
+suffix and accepts `host parity-counters [--reset]`. It reads the already
+running Host through [local management](../../crates/rsi/host-control/README.md).
+
 Host status and restart use [one publication](../../crates/rsi/service-host/README.md)
 for lifecycle identity and product compatibility. Restart inspects workflow
 impact only on that compatible generation. It and core maintenance stop only

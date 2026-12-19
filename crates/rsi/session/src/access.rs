@@ -58,6 +58,7 @@ impl LocalSessionService {
     }
 
     pub(super) fn check_origin(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if let rsi_api_protocol::CallOrigin::Device(device) = &self.origin
             && device.revoked.is_cancelled()
         {
@@ -69,6 +70,7 @@ impl LocalSessionService {
         &self,
         location: &rsi_workspace_protocol::ExecutionLocation,
     ) -> Result<Option<rsi_execution::ExecutionOperation>> {
+        rsi_counters::observe!(Verification);
         admit_execution(self.resolver.as_ref(), &self.origin, location)
     }
     pub(super) fn bind_handle(
@@ -144,6 +146,7 @@ impl LocalSessionHandle {
         }
     }
     pub(super) fn admit_mutation(&self) -> Result<Option<rsi_execution::ExecutionOperation>> {
+        rsi_counters::observe!(Verification);
         if self.scope.is_some() && !self.private_owner {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
@@ -174,6 +177,7 @@ impl LocalSessionHandle {
             .map_err(super::map_turn_error)
     }
     pub(super) fn admit(&self) -> Result<Option<rsi_execution::ExecutionOperation>> {
+        rsi_counters::observe!(Verification);
         if !self.private_owner {
             self.protection_lease_for(&self.origin)?;
         }
@@ -189,6 +193,7 @@ pub(super) fn admit_execution(
     origin: &rsi_api_protocol::CallOrigin,
     location: &rsi_workspace_protocol::ExecutionLocation,
 ) -> Result<Option<rsi_execution::ExecutionOperation>> {
+    rsi_counters::observe!(Verification);
     if let rsi_api_protocol::CallOrigin::Device(device) = origin
         && device.revoked.is_cancelled()
     {
@@ -269,6 +274,7 @@ impl LocalSessionService {
     }
 
     fn cursor_book(&self) -> Result<std::sync::MutexGuard<'_, RecentCursors>> {
+        rsi_counters::observe!(Locking);
         self.recent_cursors
             .lock()
             .map_err(|_| SessionError::Backend("recent cursors unavailable".into()))
@@ -378,7 +384,7 @@ impl LocalSessionHandle {
             rsi_api_protocol::CallOrigin::Local => None,
             rsi_api_protocol::CallOrigin::Device(device) => Some(device.revoked.clone()),
         };
-        let activity = match self.lifecycle.read() {
+        let activity = match rsi_counters::observe!(Locking, self.lifecycle.read()) {
             Ok(activity) => activity,
             Err(error) => return Box::pin(futures_util::stream::once(async { Err(error) })),
         };
@@ -530,7 +536,12 @@ impl RecentCursors {
                 .enumerate()
                 .filter(|(_, c)| c.principal.as_ref() == principal);
             match own.next() {
-                Some((first, _)) if self.cuts.len() == 128 || 1 + own.count() >= 8 => Some(first),
+                Some((first, _))
+                    if self.cuts.len() == 128
+                        || 1 + rsi_counters::observe!(Counting, own.count()) >= 8 =>
+                {
+                    Some(first)
+                }
                 None if self.cuts.len() == 128 => return Err(SessionError::Capacity),
                 _ => None,
             }

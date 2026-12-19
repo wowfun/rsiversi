@@ -54,6 +54,7 @@ pub(super) fn read_heads(
                 StoreError::Corrupt("domain identity exceeds its stored byte bound".into())
             })?;
         let (_, domain_id) = split_session_suffix(&key, DH_PREFIX)?;
+        rsi_counters::observe!(Budgets);
         if domain_id.len() > 256 {
             return Err(StoreError::Corrupt(
                 "domain identity exceeds its stored byte bound".into(),
@@ -71,6 +72,7 @@ pub(super) fn read_heads(
             snapshot_bytes: record.4,
         });
     }
+    rsi_counters::observe!(Budgets);
     if heads.len() > MAXIMUM_SESSION_DOMAINS {
         return Err(StoreError::Corrupt(
             "domain head count exceeds its bound".into(),
@@ -518,11 +520,14 @@ impl Projection {
         session: &SessionId,
         index: &SessionIndex,
     ) -> Result<()> {
-        if index.domain_versions != self.versions
+        if rsi_counters::observe!(Verification, index.domain_versions != self.versions)
             || index.domain_removals != self.removals
             || index.domain_memberships != self.memberships
             || index.domain_requests != self.requests
-            || index.generation_selections != self.generations
+            || rsi_counters::observe!(
+                Verification,
+                index.generation_selections != self.generations
+            )
             || read_heads(connection, session)? != self.heads
         {
             return Err(StoreError::Corrupt(

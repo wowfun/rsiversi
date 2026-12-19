@@ -36,10 +36,13 @@ pub(super) async fn open<I: Serialize + Sync>(
 }
 pub(super) fn stream_error(operation: Operation, error: ApiError) -> SessionError {
     match error {
-        ApiError::Domain(body) => serde_json::from_slice::<Failure>(body.as_bytes())
-            .map_err(|_| client::malformed(operation))
-            .and_then(|failure| client::failure(operation, failure))
-            .unwrap_or_else(|error| error),
+        ApiError::Domain(body) => rsi_counters::observe!(
+            Serialization,
+            serde_json::from_slice::<Failure>(body.as_bytes())
+        )
+        .map_err(|_| client::malformed(operation))
+        .and_then(|failure| client::failure(operation, failure))
+        .unwrap_or_else(|error| error),
         error => SessionError::Api(error),
     }
 }
@@ -51,6 +54,7 @@ fn decode<T: DeserializeOwned>(
     if message.binary.is_some() {
         return Err(client::malformed(operation));
     }
+    rsi_counters::observe!(Serialization);
     let reply: HandleReply<T> = serde_json::from_slice(message.json.as_bytes())
         .map_err(|_| client::malformed(operation))?;
     if &reply.target != target {
@@ -90,7 +94,7 @@ pub(super) async fn scheduled_tasks(
         while let Some(message) = stream.next().await {
             let message = message.map_err(|reason| stream_error(operation, reason))?;
             if message.binary.is_some() { Err(client::malformed(operation))?; }
-            let update: ScheduleCatalogUpdate = serde_json::from_slice(message.json.as_bytes())
+            let update: ScheduleCatalogUpdate = rsi_counters::observe!(Serialization, serde_json::from_slice(message.json.as_bytes()))
                 .map_err(|_| client::malformed(operation))?;
             match &update {
                 ScheduleCatalogUpdate::Page { index, sessions } => {

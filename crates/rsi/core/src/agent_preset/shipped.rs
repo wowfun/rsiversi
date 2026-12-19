@@ -59,7 +59,8 @@ pub(crate) fn shipped_preset_config(
             AgentPresetId::new(id).expect("static preset ID"),
             root.join(id),
             bundle,
-            std::str::from_utf8(metadata).expect("shipped Agent metadata is UTF-8"),
+            rsi_counters::observe!(Encoding, std::str::from_utf8(metadata))
+                .expect("shipped Agent metadata is UTF-8"),
             publish.clone(),
         );
     }

@@ -76,6 +76,7 @@ pub fn installation_origin() -> Option<&'static InstallationOrigin> {
 impl InstallationOrigin {
     /// Checks structural bounds; the launcher owns record and executable admission.
     pub fn validate(&self) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         if self.id.len() != 32
             || !self
                 .id
@@ -86,7 +87,7 @@ impl InstallationOrigin {
                 .prefix
                 .components()
                 .any(|part| matches!(part, std::path::Component::ParentDir))
-            || self.prefix.as_os_str().len() > 4096
+            || rsi_counters::observe!(Budgets, self.prefix.as_os_str().len() > 4096)
         {
             return Err(ServiceHostError::Invalid(
                 "invalid installation origin".into(),
@@ -167,6 +168,7 @@ impl HostOwnerMetadata {
     /// executable. Lifecycle clients must be able to inspect an older live
     /// generation after their own binary has been replaced.
     pub fn validate(&self) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         if !matches!(
             (self.format, &self.endpoint_id),
             (1, None) | (2..=4, Some(_))
@@ -220,6 +222,7 @@ impl HostOwnerMetadata {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, ServiceHostError> {
+        rsi_counters::observe!(Serialization);
         let metadata: Self = serde_json::from_slice(bytes)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
         metadata.validate()?;
@@ -228,8 +231,9 @@ impl HostOwnerMetadata {
 }
 
 pub(crate) fn validate_process_identity(pid: u32, token: &str) -> Result<(), ServiceHostError> {
+    rsi_counters::observe!(Verification);
     let native = !token.is_empty()
-        && token.len() <= 20
+        && rsi_counters::observe!(Budgets, token.len() <= 20)
         && token.bytes().all(|byte| byte.is_ascii_digit())
         && token.parse::<u64>().is_ok();
     if pid == 0 || !(native || token == format!("process-{pid}")) {
@@ -239,6 +243,7 @@ pub(crate) fn validate_process_identity(pid: u32, token: &str) -> Result<(), Ser
 }
 
 pub(crate) fn validate_launch_key(value: &str) -> Result<(), ServiceHostError> {
+    rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
             .bytes()
@@ -271,10 +276,14 @@ pub(crate) fn process_generation_is_current(
             Err(error) if error.raw_os_error() == Some(87) => return Ok(false),
             Err(error) => return Err(io_error(error)),
         };
-        Ok(process.identity().start_token == process_start_token
-            && process.identity().user_sid
+        Ok(rsi_counters::observe!(
+            Verification,
+            process.identity().start_token == process_start_token
+        ) && rsi_counters::observe!(
+            Verification,
+            process.identity().user_sid
                 == rsi_process_native::current_user_sid().map_err(io_error)?
-            && process.is_running().map_err(io_error)?)
+        ) && process.is_running().map_err(io_error)?)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -376,6 +385,7 @@ fn canonical_home(directory: &Path) -> Result<PathBuf, ServiceHostError> {
 }
 
 fn home_authority(roots: &[PathBuf; 3]) -> String {
+    rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     digest.update(b"rsi.home-authority.v2\0");
     for root in roots {
@@ -525,6 +535,7 @@ impl ServiceHostPaths {
     /// endpoint, rather than the reader's environment-derived candidate, is
     /// authoritative.
     pub fn validate_daemon_endpoint(&self) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         validate_socket_path(&self.socket)
     }
 
@@ -571,6 +582,7 @@ impl ServiceHostPaths {
 
     #[cfg(any(unix, windows))]
     fn decode_lifecycle(&self, bytes: &[u8]) -> Result<crate::LifecycleIdentity, ServiceHostError> {
+        rsi_counters::observe!(Serialization);
         let identity: crate::LifecycleIdentity = serde_json::from_slice(bytes)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
         identity.validate()?;
@@ -579,6 +591,7 @@ impl ServiceHostPaths {
     }
 
     fn validate_home_authority(&self, authority: Option<&str>) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         if let Some(authority) = authority
             && self.home_authority()?.as_str() != authority
         {
@@ -631,6 +644,7 @@ impl ServiceHostPaths {
         file.take(16 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
+        rsi_counters::observe!(Budgets);
         if bytes.len() > 16 * 1024 {
             return Err(ServiceHostError::Invalid(
                 "owner metadata exceeds 16 KiB".into(),
@@ -655,7 +669,7 @@ pub(crate) fn lifecycle_endpoint(endpoint: &Path) -> PathBuf {
 
 pub(crate) fn sibling_endpoint(endpoint: &Path, name: &str) -> Result<PathBuf, ServiceHostError> {
     if name.is_empty()
-        || name.len() > 8
+        || rsi_counters::observe!(Budgets, name.len() > 8)
         || !name.bytes().all(|byte| byte.is_ascii_lowercase())
         || matches!(name, "control" | "host")
     {
@@ -702,6 +716,7 @@ impl HostOwnerLease {
     /// Checks for competing owners without retaining ownership or issuing an identity.
     /// The launching child still has to acquire its own lease.
     pub fn check_available(paths: &ServiceHostPaths) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         acquire_home_locks(paths, OWNER_LOCK_FILE).map(drop)
     }
 
@@ -722,6 +737,7 @@ impl HostOwnerLease {
                 "cannot publish owner metadata for an incompatible protocol or format".into(),
             ));
         }
+        rsi_counters::observe!(Locking);
         let mut published = self
             .published_epoch
             .lock()
@@ -740,6 +756,7 @@ impl HostOwnerLease {
         metadata.home_authority = Some(authority);
         #[cfg(not(windows))]
         create_private_directories(self.paths.owner_directory())?;
+        rsi_counters::observe!(Serialization);
         let bytes = serde_json::to_vec(metadata)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
         atomic_private_write(self.paths.owner_metadata(), &bytes)?;
@@ -833,7 +850,7 @@ impl HomeLock {
                 io_error(error)
             })?
         };
-        match file.try_lock() {
+        match rsi_counters::observe!(Locking, file.try_lock()) {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(ServiceHostError::OwnerActive),
             Err(std::fs::TryLockError::Error(error)) => return Err(io_error(error)),
@@ -860,7 +877,9 @@ impl Drop for HostOwnerLease {
                 .read_lifecycle_identity()
                 .ok()
                 .flatten()
-                .is_some_and(|metadata| metadata.host_epoch == *epoch)
+                .is_some_and(|metadata| {
+                    rsi_counters::observe!(Verification, metadata.host_epoch == *epoch)
+                })
         {
             let _ = fs::remove_file(self.paths.owner_metadata());
         }
@@ -953,6 +972,7 @@ fn process_start_token_from_stat(
 }
 
 pub(crate) fn validate_socket_path(path: &Path) -> Result<(), ServiceHostError> {
+    rsi_counters::observe!(Verification);
     if !path.is_absolute() || path.as_os_str().is_empty() {
         return Err(ServiceHostError::Invalid(
             "Service Host socket path must be absolute".into(),
@@ -1096,6 +1116,7 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
 
 #[cfg(not(windows))]
 fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError> {
+    rsi_counters::observe!(Verification);
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
     #[cfg(unix)]
@@ -1134,6 +1155,8 @@ fn set_file_mode(file: &File, mode: u32) -> Result<(), ServiceHostError> {
 }
 
 fn state_root_digest(path: &Path) -> String {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     #[cfg(unix)]
     {

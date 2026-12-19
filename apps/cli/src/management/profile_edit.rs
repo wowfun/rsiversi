@@ -15,9 +15,11 @@ pub(super) async fn run(command: &ProfileCommand) -> u8 {
         Ok(value) => {
             let output = match command.output {
                 ManagementOutput::Json => write_json(&value),
-                ManagementOutput::Text => serde_json::to_string_pretty(&value)
-                    .map_err(|_| RsiError::Boot("Profile edit output could not encode".into()))
-                    .and_then(|text| rsi_terminal::write_text_line(&text)),
+                ManagementOutput::Text => {
+                    rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
+                        .map_err(|_| RsiError::Boot("Profile edit output could not encode".into()))
+                        .and_then(|text| rsi_terminal::write_text_line(&text))
+                }
             };
             output.map_or_else(|error| report_error(&error), |()| 0)
         }
@@ -58,6 +60,7 @@ async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
         }
         .map_err(boot)?;
         if command.operation == ProfileOperationKind::CommitEdit {
+            rsi_counters::observe!(Verification);
             if command.ids[2] != edit.review_digest() {
                 return Err(RsiError::Boot(
                     "Profile edit differs from the reviewed digest; preview again".into(),
@@ -110,7 +113,7 @@ fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
         .open(path)
         .map_err(boot)?;
     let metadata = file.metadata().map_err(boot)?;
-    if !metadata.is_file() || metadata.len() > maximum as u64 {
+    if !metadata.is_file() || rsi_counters::observe!(Budgets, metadata.len() > maximum as u64) {
         return Err(RsiError::Boot(
             "Profile edit input must be a bounded regular file".into(),
         ));
@@ -119,6 +122,7 @@ fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(boot)?;
+    rsi_counters::observe!(Budgets);
     if bytes.len() > maximum {
         return Err(RsiError::Boot(
             "Profile edit input exceeds the document byte limit".into(),

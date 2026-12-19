@@ -46,6 +46,7 @@ impl DraftCommands {
         let session = session_id.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
+            rsi_counters::observe!(Locking);
             let _lock = self
                 .pending
                 .lock()
@@ -53,6 +54,7 @@ impl DraftCommands {
             if self.stopped.is_cancelled() {
                 return Err(SessionError::ShuttingDown);
             }
+            rsi_counters::observe!(Budgets);
             if self.tasks.len() >= 64 {
                 return Err(SessionError::Capacity);
             }
@@ -95,6 +97,7 @@ impl DraftCommands {
         let activity = handle.begin_activity()?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
+            rsi_counters::observe!(Locking);
             let _admission = self
                 .pending
                 .lock()
@@ -102,6 +105,7 @@ impl DraftCommands {
             if self.stopped.is_cancelled() {
                 return Err(SessionError::ShuttingDown);
             }
+            rsi_counters::observe!(Budgets);
             if self.tasks.len() >= 64 {
                 return Err(SessionError::Capacity);
             }
@@ -132,6 +136,7 @@ impl DraftCommands {
     }
     pub(super) async fn stop(&self) -> Result<()> {
         {
+            rsi_counters::observe!(Locking);
             let _admission = self
                 .pending
                 .lock()
@@ -152,7 +157,9 @@ impl DraftCommands {
         session: &SessionId,
         invocation: SessionCommandInvocation,
     ) -> Result<(Pending, Option<PendingGuard>)> {
+        rsi_counters::observe!(Verification);
         let key = (session.clone(), invocation.request_id.clone());
+        rsi_counters::observe!(Locking);
         let mut pending = self
             .pending
             .lock()
@@ -169,6 +176,7 @@ impl DraftCommands {
             }
             return Ok((active, None));
         }
+        rsi_counters::observe!(Budgets);
         if self.tasks.len() >= 64 {
             return Err(SessionError::Capacity);
         }
@@ -216,6 +224,7 @@ impl PendingGuard {
 }
 impl Drop for PendingGuard {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         self.owner
             .pending
             .lock()
@@ -341,6 +350,7 @@ impl LocalSessionHandle {
         if let HandleState::Fresh(draft) = &*state {
             if let Some(receipt) = draft.command_receipt(&invocation.request_id) {
                 drop(state);
+                rsi_counters::observe!(Verification);
                 if receipt.invocation_sha256()
                     != invocation
                         .digest()

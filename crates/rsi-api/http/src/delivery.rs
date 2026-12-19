@@ -50,6 +50,8 @@ impl Delivery {
         }))
     }
     pub fn admit(&self, admission: ApiAdmission) {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Locking);
         if let Some(retained) = self
             .admission
             .lock()
@@ -67,6 +69,7 @@ impl Delivery {
         });
     }
     fn update_activity(&self, change: impl FnOnce(&mut StreamDelivery)) {
+        rsi_counters::observe!(Locking);
         let retained = self
             .admission
             .lock()
@@ -136,6 +139,7 @@ struct FlushState {
 }
 impl Flush {
     pub fn retain_until_close(&self, delivery: Arc<Delivery>) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -145,6 +149,7 @@ impl Flush {
         }
     }
     fn defer(&self, admission: Retained) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -159,6 +164,7 @@ impl Flush {
     }
     fn release(&self, close: bool) {
         let (pending, upgraded) = {
+            rsi_counters::observe!(Locking);
             let mut state = self
                 .state
                 .lock()
@@ -169,9 +175,7 @@ impl Flush {
         };
         drop((pending, upgraded));
         if !close
-            && let Some(activity) = self
-                .activity
-                .lock()
+            && let Some(activity) = rsi_counters::observe!(Locking, self.activity.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .upgrade()
         {
@@ -279,9 +283,7 @@ impl Activity {
         })
     }
     pub fn track_flush(self: &Arc<Self>, flush: &Flush) {
-        *flush
-            .activity
-            .lock()
+        *rsi_counters::observe!(Locking, flush.activity.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(self);
     }
     fn publish_deadline(&self, state: &ActivityState) {
@@ -300,6 +302,7 @@ impl Activity {
         });
     }
     fn flushed(&self) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -315,6 +318,7 @@ impl Activity {
         }
     }
     fn start(self: &Arc<Self>) -> Option<(OwnedSemaphorePermit, ActivityLease)> {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -352,6 +356,7 @@ impl Activity {
         loop {
             let deadline = *deadlines.borrow_and_update();
             if deadline.is_some_and(|at| at <= tokio::time::Instant::now()) {
+                rsi_counters::observe!(Locking);
                 let _state = self
                     .state
                     .lock()
@@ -376,6 +381,7 @@ impl Activity {
 }
 impl ActivityLease {
     fn update(&self, change: impl FnOnce(&mut StreamDelivery)) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .activity
             .state
@@ -394,6 +400,7 @@ impl ActivityLease {
 }
 impl Drop for ActivityLease {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .activity
             .state

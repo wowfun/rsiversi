@@ -40,6 +40,7 @@ impl ApiHandler for Handler {
                 terminal_output(service.as_ref(), input, budget, maximum).await
             }
             Operation::ObserveBackgroundOutput => {
+                rsi_counters::observe!(Serialization);
                 let request: HandleRequest<rsi_session_protocol::BackgroundJobId> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| {
                         ApiError::Invalid("invalid background output request".into())
@@ -76,6 +77,7 @@ impl ApiHandler for Handler {
             Operation::Projections => projections(service.as_ref(), input, budget, maximum).await,
             Operation::ModelObserve => models(service.as_ref(), input, budget, maximum).await,
             Operation::Observe => {
+                rsi_counters::observe!(Serialization);
                 let request: wire::Observe = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| ApiError::Invalid("invalid Session observation request".into()))?;
                 let result = async {
@@ -104,6 +106,7 @@ impl ApiHandler for Handler {
                 )))
             }
             Operation::Interactions => {
+                rsi_counters::observe!(Serialization);
                 let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| ApiError::Invalid("invalid Session interaction request".into()))?;
                 let result = async {
@@ -142,6 +145,7 @@ async fn export(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<rsi_session_protocol::export::ExportOptions> =
         serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid Session export request".into()))?;
@@ -176,6 +180,7 @@ async fn scheduled_tasks(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     serde_json::from_slice::<()>(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Schedule catalog observation".into()))?;
     let mut source = match wire::domain(service.observe_scheduled_tasks().await)? {
@@ -204,6 +209,7 @@ async fn terminal_output(
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
     use rsi_session_protocol::terminal::{MAXIMUM_OUTPUT_PAGE_BYTES, Request};
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<wire::TerminalRead> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid terminal output request".into()))?;
     let read = Request::Operate {
@@ -271,6 +277,7 @@ async fn goal(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session Goal observation request".into()))?;
     let result = async { service.attach(&request.target).await?.observe_goal().await }.await;
@@ -298,6 +305,7 @@ async fn draft(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session draft observation request".into()))?;
     let result = async { service.attach(&request.target).await?.observe_draft().await }.await;
@@ -325,6 +333,7 @@ async fn projections(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session projection request".into()))?;
     let result = async {
@@ -362,6 +371,7 @@ async fn models(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid model observation request".into()))?;
     let result = async {

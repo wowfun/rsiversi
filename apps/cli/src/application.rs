@@ -331,7 +331,10 @@ pub(super) async fn web_control(stop: bool) -> u8 {
         } else {
             rsi_web_control::Reply::Stopped {}
         };
-        println!("{}", serde_json::to_string(&reply).map_err(boot)?);
+        println!(
+            "{}",
+            rsi_counters::observe!(Serialization, serde_json::to_string(&reply)).map_err(boot)?
+        );
         Ok::<(), RsiError>(())
     }
     .await;

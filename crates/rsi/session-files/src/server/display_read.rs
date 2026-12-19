@@ -44,6 +44,7 @@ fn media_type(bytes: &[u8]) -> rsi_files_protocol::Result<&'static str> {
             .then_some(mime)
             .ok_or(FilesError::Capacity);
     }
+    rsi_counters::observe!(Budgets);
     if bytes.len() > 256 * 1024 {
         return Err(FilesError::Invalid);
     }
@@ -84,6 +85,7 @@ impl ApiHandler for DisplayHandler {
         };
         let (target, path) = match kind {
             DisplayKind::Image => {
+                rsi_counters::observe!(Serialization);
                 let request: Request<ReadPath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
                 if !crate::is_local_image_path(request.input.as_bytes()) {
@@ -92,6 +94,7 @@ impl ApiHandler for DisplayHandler {
                 (request.target, BodyPath::Host(request.input))
             }
             DisplayKind::WorkspaceImage | DisplayKind::Document | DisplayKind::WorkspaceBody => {
+                rsi_counters::observe!(Serialization);
                 let request: Request<RelativePath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
                 (request.target, BodyPath::Workspace(request.input))
@@ -131,7 +134,9 @@ impl ApiHandler for DisplayHandler {
                     DisplayKind::WorkspaceBody => "application/octet-stream",
                     DisplayKind::Image | DisplayKind::WorkspaceImage => media_type(&body)?,
                     DisplayKind::Document
-                        if !body.contains(&0) && std::str::from_utf8(&body).is_ok() =>
+                        if !body.contains(&0)
+                            && rsi_counters::observe!(Encoding, std::str::from_utf8(&body))
+                                .is_ok() =>
                     {
                         "text/plain"
                     }

@@ -128,6 +128,7 @@ impl Drop for PendingRegistration<'_> {
         if self.receiver.is_terminated() {
             return;
         }
+        rsi_counters::observe!(Locking);
         let mut inner = self
             .broker
             .inner
@@ -161,6 +162,7 @@ impl ApprovalBroker {
     /// Cancels every pending request and rejects later admissions.
     pub fn stop(&self) {
         self.stopped.cancel();
+        rsi_counters::observe!(Locking);
         let mut inner = self
             .inner
             .lock()
@@ -191,6 +193,7 @@ impl ApprovalAnswerer for ApprovalBroker {
         }
         let key = (request.subject.session_id().to_owned(), request.id.clone());
         let receiver = {
+            rsi_counters::observe!(Locking);
             let mut inner = self
                 .inner
                 .lock()
@@ -198,8 +201,11 @@ impl ApprovalAnswerer for ApprovalBroker {
             if self.stopped.is_cancelled() || cancellation.is_cancelled() {
                 return Err(ApprovalError::Cancelled);
             }
-            if inner.pending.len() >= MAXIMUM_PENDING_APPROVALS
-                || encoded_len > MAXIMUM_PENDING_APPROVAL_BYTES - inner.pending_bytes
+            if rsi_counters::observe!(Budgets, inner.pending.len() >= MAXIMUM_PENDING_APPROVALS)
+                || rsi_counters::observe!(
+                    Budgets,
+                    encoded_len > MAXIMUM_PENDING_APPROVAL_BYTES - inner.pending_bytes
+                )
             {
                 return Err(ApprovalError::Answerer(
                     "Service Host pending approval capacity is exhausted".into(),
@@ -251,6 +257,7 @@ impl SessionApprovalControl for ApprovalBroker {
         &self,
         sessions: &[&str],
     ) -> SessionResult<Vec<rsi_user_questions_protocol::PendingIdentity>> {
+        rsi_counters::observe!(Locking);
         let state = self
             .inner
             .lock()
@@ -276,6 +283,7 @@ impl SessionApprovalControl for ApprovalBroker {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
+        rsi_counters::observe!(Budgets);
         if sessions.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES {
             return Err(SessionError::Capacity);
         }
@@ -283,9 +291,7 @@ impl SessionApprovalControl for ApprovalBroker {
             .iter()
             .map(SessionId::as_str)
             .collect::<std::collections::BTreeSet<_>>();
-        Ok(self
-            .inner
-            .lock()
+        Ok(rsi_counters::observe!(Locking, self.inner.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pending
             .iter()
@@ -304,13 +310,17 @@ impl SessionApprovalControl for ApprovalBroker {
             return Err(SessionError::ShuttingDown);
         }
         if approval_id.is_empty()
-            || approval_id.len() > rsi_approval_protocol::MAXIMUM_APPROVAL_FIELD_BYTES
+            || rsi_counters::observe!(
+                Budgets,
+                approval_id.len() > rsi_approval_protocol::MAXIMUM_APPROVAL_FIELD_BYTES
+            )
         {
             return Err(SessionError::Invalid(
                 "approval id is empty or exceeds its byte limit".into(),
             ));
         }
         let key = (session_id.as_str().to_owned(), approval_id.to_owned());
+        rsi_counters::observe!(Locking);
         let mut inner = self
             .inner
             .lock()

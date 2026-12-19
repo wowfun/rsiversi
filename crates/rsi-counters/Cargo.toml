@@ -1,0 +1,13 @@
+[package]
+name = "rsi-counters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+enabled = []
+
+[lints]
+workspace = true

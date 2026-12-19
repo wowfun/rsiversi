@@ -25,7 +25,9 @@ impl<'a> ToolCatalog<'a> {
             name: &'a str,
         }
         let corrupt = |_| SessionError::Backend("invalid recorded tool catalog".into());
+        rsi_counters::observe!(Serialization);
         let tools: Tools<'_> = serde_json::from_str(text).map_err(corrupt)?;
+        rsi_counters::observe!(Budgets);
         if tools.definitions.len() > rsi_ai_protocol::MAX_TOOLS {
             return Err(SessionError::Backend(
                 "too many recorded tool definitions".into(),
@@ -34,6 +36,7 @@ impl<'a> ToolCatalog<'a> {
         let mut definitions = BTreeMap::new();
         let mut names = Vec::with_capacity(tools.definitions.len());
         for raw in tools.definitions {
+            rsi_counters::observe!(Serialization);
             let Name { name } = serde_json::from_str(raw.get()).map_err(corrupt)?;
             if definitions.insert(name, raw.get()).is_some() {
                 return Err(SessionError::Backend(

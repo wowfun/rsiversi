@@ -21,6 +21,7 @@ impl EnvironmentFingerprint {
         credentials: &BTreeMap<String, SecretValue>,
         tools: Vec<(OsString, OsString)>,
     ) -> Self {
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.host.environment/v1\0");
         let mut component = |bytes: &[u8]| {
@@ -41,6 +42,7 @@ impl EnvironmentFingerprint {
         Self(hash.finalize().into())
     }
     pub(super) fn for_epoch(&self, epoch: &HostEpoch) -> String {
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(epoch.as_str().as_bytes());
         hash.update(self.0);

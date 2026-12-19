@@ -20,7 +20,7 @@ import {
 } from '../web-product/workbench-browser.mjs';
 import { sendReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, startCollector } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const { strToU8, zipSync, zlibSync } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('fflate');
@@ -29,6 +29,7 @@ const officeArchive = entries => zipSync(entries, { mtime: new Date(2000, 0, 1) 
 
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const ceremonyOnly = process.argv.includes('--ceremony');
+const collector = ceremonyOnly ? await startCollector(product) : null;
 const captureScreenshots = process.argv.includes('--screenshots');
 
 const WARMUP = 1;
@@ -1117,7 +1118,7 @@ async function runNative(page) {
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
 
     if (ceremonyOnly) {
-      await readBrowserCalls(page);
+      await collector.sample(page, service);
       await chooseConversationAction(page, 'button[data-dock-tab="files"]');
       const panel = page.locator('.rsi-file-preview');
       const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
@@ -1129,7 +1130,7 @@ async function runNative(page) {
       await closePreview.click();
       return {
         mode: 'ceremony',
-        browser_calls: await readBrowserCalls(page),
+        lifecycle_totals: { lifecycle_6: collector.totals([await collector.sample(page, service)]) },
       };
     }
 
@@ -1340,6 +1341,7 @@ async function runReference(page) {
   let shell;
   try {
     shell = launchShell({
+    collector,
       product,
       home,
       reference,
@@ -1369,7 +1371,7 @@ async function runReference(page) {
     await page.getByText('Reviewed: ' + seedPrompt, { exact: true }).last().waitFor();
 
     if (ceremonyOnly) {
-      await readBrowserCalls(page);
+      await collector.sample(page);
       await ensureReferenceFilesTree(page);
       await page.locator('[data-files-body]').getByText('engine-0.ts', { exact: true }).first().click();
       assert(await waitReferenceFormatReady(page, 'code', 0), 'reference ceremony code preview must render');
@@ -1380,7 +1382,7 @@ async function runReference(page) {
       await closeReferenceActiveTab(page);
       return {
         mode: 'ceremony',
-        browser_calls: await readBrowserCalls(page),
+        lifecycle_totals: { lifecycle_6: collector.totals([await collector.sample(page)]) },
       };
     }
 
@@ -1477,3 +1479,5 @@ try {
 } finally {
   await browser.close();
 }
+
+collector?.close();

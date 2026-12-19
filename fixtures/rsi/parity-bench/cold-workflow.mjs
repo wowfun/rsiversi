@@ -10,7 +10,7 @@ import { reviewedToolReply, startService, waitUntil } from '../web-product/servi
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import { chooseConversationAction, launchBrowserOptions, fixtureDefaultWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider, presentFile } from './messages-provider.mjs';
-import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls, startCollector } from './browser-operations.mjs';
 import { openSettings, waitForTheme } from './workbench-settings.mjs';
 import { sendReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
@@ -21,6 +21,8 @@ const [product, home, reference, binary, assets, report] = process.argv.slice(2)
 const native = product === 'native';
 const {seed, answer:savedAnswer, prompt, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 const times = {};
+const ceremonyOnly = process.argv.includes('--ceremony');
+const collector = ceremonyOnly ? await startCollector(product) : null;
 const operations = process.argv.includes('--browser-operations') ? {} : null;
 const scriptedTurn = operations ? {seed:'Present the workflow preview file.', tool:presentFile(file)} : undefined;
 const measuringMemory = process.argv.includes('--active-web-memory');
@@ -73,10 +75,10 @@ async function mark(stage) {
   if (!operations) {
     times[stage] = performance.now() - started;
   } else if (stage !== 'launch_link') {
-    operations[stage] = await readBrowserCalls(page);
+    operations[stage] = collector ? await collector.sample(page, service) : await readBrowserCalls(page);
   }
 }
-const launchReference = () => launchShell({ product, home, reference,
+const launchReference = () => launchShell({ product, home, reference, collector,
   environment: {DEEPSEEK_API_KEY:'isolated-fixture-secret', DEEPSEEK_BASE_URL:provider.origin} });
 
 async function verifyListenerStopped(ticket) {
@@ -93,6 +95,7 @@ async function restartProduct(beginTiming = false) {
   await browser.close();
   browser = page = undefined;
   if (native) {
+    collector?.launched();
     await service.restart(async () => {
       assert.equal(service.run(['host','status']).stdout.trim(), 'stopped');
       await verifyListenerStopped(service.launchUrl);
@@ -218,16 +221,20 @@ try {
     await observeBrowserOperations(observer);
     await observer.goto(new URL(page.url()).origin,{waitUntil:'domcontentloaded'});
     await waitForTheme(observer, native, 'light');
-    operations.observer_opened = await readBrowserCalls(observer);
+    operations.observer_opened = collector ? await collector.sample(page, service, observer) : await readBrowserCalls(observer);
     phase = 'write appearance preference';
     const settings = await openSettings(page, native, 'en');
     await waitForTheme(page, native, 'light');
-    await mark('settings_opened');
+    if (collector) operations.settings_opened = await collector.sample(page, service, observer);
+    else await mark('settings_opened');
     if (native) await settings.locator('label:has(#rsi-theme-dark)').click();
     else await settings.getByRole('button',{name:'Dark',exact:true}).click();
     await Promise.all([page, observer].map(tab => waitForTheme(tab, native, 'dark')));
-    await mark('appearance_selected');
-    operations.observer_changed = await readBrowserCalls(observer);
+    if (collector) operations.appearance_selected = await collector.sample(page, service, observer);
+    else {
+      await mark('appearance_selected');
+      operations.observer_changed = await readBrowserCalls(observer);
+    }
   }
   if (durable) {
     phase = 'reopen durable turn';
@@ -259,13 +266,23 @@ try {
   const requests = provider.requests.slice(seedRequests).map(promptOf);
   assert.deepEqual(requests, operations ? [prompt, scriptedTurn.seed, 'tool-result'] : [prompt],
     'the workflow must issue each expected model request exactly once');
+  const lifecycle_totals = collector && {
+    lifecycle_1: collector.totals([operations.authenticated_workbench]),
+    lifecycle_2: collector.totals([operations.opened]),
+    lifecycle_5: collector.totals([operations.searched]),
+    lifecycle_7: collector.totals([operations.streamed, operations.previewed, operations.settled,
+      operations.durable, operations.tool_settled]),
+    lifecycle_9: collector.totals([operations.observer_opened, operations.settings_opened,
+      operations.appearance_selected, operations.reopened, operations.appearance_restored]),
+  };
   await writeFile(join(report,'result.json'),JSON.stringify({
-    product,browser:browser.version(),...(memory ?? (operations ? {operations} : {times,durable})),seedRequests,requests:requests.length,
+    product,browser:browser.version(),...(collector ? {lifecycle_totals} : memory ?? (operations ? {operations} : {times,durable})),seedRequests,requests:requests.length,
   },null,2));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(()=>{});
   throw Error(product+' workflow failed during '+phase,{cause:error});
 } finally {
+  collector?.close();
   try { await browser?.close(); }
   finally {
     if (native) await service?.close();

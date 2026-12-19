@@ -148,6 +148,7 @@ impl AgentPresetManager {
         )
         .await
         .map_err(|error| {
+            rsi_counters::observe!(Locking);
             factory
                 .diagnostic
                 .lock()
@@ -163,6 +164,7 @@ impl AgentPresetManager {
     }
 
     pub(crate) fn composition_identity(&self) -> &str {
+        rsi_counters::observe!(Fingerprinting);
         &self.composition_identity
     }
 
@@ -226,10 +228,13 @@ pub(crate) fn native_agent_profile_compiler(
     }
     // Callers have checked the complete selection against this frozen base.
     // ABI metadata belongs to the independently frozen executable catalog.
+    rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     digest.update(b"rsi.native-agent-declarations/v1\0");
     digest.update(base.digest().map_err(host_boot)?.as_bytes());
-    digest.update(serde_json::to_vec(selected).map_err(host_boot)?);
+    digest.update(
+        rsi_counters::observe!(Serialization, serde_json::to_vec(selected)).map_err(host_boot)?,
+    );
     let compiler = agent_compiler(paths, coding_tools_enabled, hex::encode(digest.finalize()))?;
     Ok(AgentPresetProfileCompiler::new(
         compiler,
@@ -387,8 +392,10 @@ async fn boot_settings_host<C: rsi_meta::LocalContract>(
 }
 
 fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
+    rsi_counters::observe!(Verification);
     let wire = SettingsWire::deserialize(value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
+    rsi_counters::observe!(Budgets);
     if wire.roots.len() > MAX_ROOTS {
         return Err(SettingsError::InvalidInput(format!(
             "`{AGENT_PRESET_SETTINGS_NAMESPACE}.roots` exceeds {MAX_ROOTS} entries"

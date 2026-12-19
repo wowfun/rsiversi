@@ -132,6 +132,7 @@ impl ExecutionResolver for Resolver {
         location: &ExecutionLocation,
         kind: ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         match location {
             ExecutionLocation::Local => self.slots.local(origin, kind).map_err(process_error),
             ExecutionLocation::Ssh { .. } if self.slots.scopes.is_closed() => {
@@ -183,6 +184,7 @@ impl ExecutionSlots {
         self.operations.close();
     }
     fn check_local(&self, origin: &CallOrigin) -> rsi_process::Result<()> {
+        rsi_counters::observe!(Verification);
         if self.scopes.is_closed() {
             return Err(rsi_process::ProcessError::ShuttingDown);
         }
@@ -218,6 +220,7 @@ impl ExecutionSlots {
         kind: ExecutionAdmissionKind,
         grant: impl Send + Sync + 'static,
     ) -> rsi_process::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         let permit = match kind {
             ExecutionAdmissionKind::Scope => self.scope()?,
             ExecutionAdmissionKind::Operation => Self::acquire(&self.operations)?,
@@ -234,6 +237,7 @@ struct LocalAdmission {
 }
 impl ExecutionAdmission for LocalAdmission {
     fn admit(&self, kind: ExecutionAdmissionKind) -> rsi_process::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         self.slots.local(&self.origin, kind)
     }
 }

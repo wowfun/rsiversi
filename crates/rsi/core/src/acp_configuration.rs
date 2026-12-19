@@ -29,9 +29,11 @@ async fn selection(session: &dyn SessionHandle) -> Result<ModelSelection, Failur
         .find(|entry| entry.producer().as_str() == rsi_agent_model_selection::VIEW)
         .and_then(|entry| entry.view())
         .ok_or(Failure::Backend)?;
+    rsi_counters::observe!(Serialization);
     serde_json::from_value(value.value().clone()).map_err(|_| Failure::Backend)
 }
 fn model_value(model: &ModelRef) -> Result<String, Failure> {
+    rsi_counters::observe!(Serialization);
     serde_json::to_string(model).map_err(|_| Failure::Backend)
 }
 async fn directory(
@@ -57,6 +59,7 @@ async fn directory(
                 format!("{} / {}", model.deployment(), model.model()),
             ));
             after = Some(model.clone());
+            rsi_counters::observe!(Budgets);
             if choices.len() > MAX_MODEL_CHOICES {
                 return Err(Failure::Busy);
             }
@@ -104,6 +107,7 @@ fn configuration(
             .description("Current model is unavailable"),
         );
     }
+    rsi_counters::observe!(Budgets);
     if choices.len() > MAX_MODEL_CHOICES {
         return Err(Failure::Busy);
     }
@@ -152,6 +156,7 @@ fn configuration(
             .category(schema::SessionConfigOptionCategory::ThoughtLevel),
         );
     }
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut FrameSize(0), &options).map_err(|_| Failure::Busy)?;
     Ok(options)
 }
@@ -207,7 +212,8 @@ pub(super) async fn set(
             return Err(Failure::Parameters);
         }
         ModelSelection {
-            model: serde_json::from_str(value).map_err(|_| Failure::Parameters)?,
+            model: rsi_counters::observe!(Serialization, serde_json::from_str(value))
+                .map_err(|_| Failure::Parameters)?,
             reasoning_effort: None,
         }
     } else {

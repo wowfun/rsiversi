@@ -32,8 +32,8 @@ fn invalid(message: &'static str) -> InputError {
 pub(crate) fn relative(path: &Path) -> Result<()> {
     let components: Vec<_> = path.components().collect();
     if components.is_empty()
-        || components.len() > 32
-        || path.as_os_str().len() > 4096
+        || rsi_counters::observe!(Budgets, components.len() > 32)
+        || rsi_counters::observe!(Budgets, path.as_os_str().len() > 4096)
         || components
             .iter()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -52,7 +52,7 @@ pub(crate) fn layout(output: &Path, inputs: &[PathBuf]) -> Result<()> {
         .filter(|path| !path.as_os_str().is_empty())
         .filter(|_| output.file_name() == Some(std::ffi::OsStr::new("package.json")))
         .ok_or_else(|| invalid("source output needs a dedicated package.json directory"))?;
-    if inputs.is_empty() || inputs.len() > 256 {
+    if inputs.is_empty() || rsi_counters::observe!(Budgets, inputs.len() > 256) {
         return Err(invalid("source inputs exceed bounds"));
     }
     for input in inputs {
@@ -78,6 +78,7 @@ pub(crate) fn path_key(path: &Path) -> PathBuf {
 
 /// Reads only through the retained directory authority, with finite traversal and bytes.
 pub(crate) fn fingerprint(root: &Directory, inputs: &[PathBuf]) -> Result<String> {
+    rsi_counters::observe!(Fingerprinting);
     capture(root, inputs, true)
 }
 /// Cheap observation hint only; publication always requires a full fingerprint.
@@ -86,12 +87,14 @@ pub(crate) fn metadata_fingerprint(root: &Directory, inputs: &[PathBuf]) -> Resu
     capture(root, inputs, false)
 }
 fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String> {
+    rsi_counters::observe!(Budgets);
     if inputs.len() > MAX_ENTRIES {
         return Err(InputError::Capacity("build input entries"));
     }
     let mut pending = inputs.to_vec();
     pending.sort();
     let mut visited = BTreeSet::new();
+    rsi_counters::observe!(Hashing);
     let mut hash = Sha256::new();
     hash.update(b"rsi.source-inputs/v1\0");
     let mut total = 0;
@@ -101,6 +104,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
         if !visited.insert(path.clone()) {
             continue;
         }
+        rsi_counters::observe!(Budgets);
         if visited.len() > MAX_ENTRIES {
             return Err(InputError::Capacity("build input entries"));
         }
@@ -116,6 +120,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
                 }
                 let mut children = Vec::new();
                 for child in directory.entries()? {
+                    rsi_counters::observe!(Budgets);
                     if visited.len() + pending.len() + children.len() >= MAX_ENTRIES {
                         return Err(InputError::Capacity("build input entries"));
                     }
@@ -129,6 +134,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
                     }
                     children.push(path.join(child.file_name()));
                 }
+                rsi_counters::observe!(Verification);
                 if directory_stamp(&directory)? != before {
                     return Err(InputError::Changed);
                 }
@@ -150,6 +156,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
             return Err(invalid("regular build inputs required"));
         }
         let maximum = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total);
+        rsi_counters::observe!(Budgets);
         if metadata.len() > maximum {
             return Err(InputError::Capacity("build input bytes"));
         }
@@ -165,6 +172,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
             continue;
         }
         let mut reader = (&file).take(maximum + 1);
+        rsi_counters::observe!(Hashing);
         let mut content = Sha256::new();
         let mut count = 0;
         loop {
@@ -178,6 +186,7 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
             }
             content.update(&buffer[..length]);
         }
+        rsi_counters::observe!(Verification);
         if file_stamp(&file)? != before {
             return Err(InputError::Changed);
         }
@@ -194,6 +203,7 @@ type Stamp = (u64, u64, u64, i64, i64, i64, i64, u32);
 type Stamp = rsi_files_native_fs::FileVersion;
 #[cfg(unix)]
 fn metadata_stamp(metadata: &std::fs::Metadata) -> Stamp {
+    rsi_counters::observe!(Fingerprinting);
     use std::os::unix::fs::MetadataExt as _;
     (
         metadata.dev(),
@@ -207,6 +217,7 @@ fn metadata_stamp(metadata: &std::fs::Metadata) -> Stamp {
     )
 }
 fn file_stamp(file: &std::fs::File) -> io::Result<Stamp> {
+    rsi_counters::observe!(Fingerprinting);
     #[cfg(unix)]
     {
         Ok(metadata_stamp(&file.metadata()?))
@@ -217,6 +228,7 @@ fn file_stamp(file: &std::fs::File) -> io::Result<Stamp> {
     }
 }
 fn directory_stamp(directory: &Directory) -> io::Result<Stamp> {
+    rsi_counters::observe!(Fingerprinting);
     #[cfg(unix)]
     {
         Ok(metadata_stamp(&directory.dir_metadata()?))

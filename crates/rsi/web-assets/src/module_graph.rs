@@ -162,12 +162,14 @@ fn render_and_reserve_bootstrap_html(
     manifest
         .write_json(&mut json)
         .map_err(|e| AssetError::Invalid(format!("invalid WebBootManifest: {e}")))?;
+    rsi_counters::observe!(Encoding);
     let json = String::from_utf8(json).expect("serde_json writes UTF-8");
     let json = if json.contains('<') {
         json.replace('<', "\\u003c")
     } else {
         json
     };
+    rsi_counters::observe!(Encoding);
     let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("workbench index.html must be UTF-8".into()))?;
     let bytes = raw_html.len() + OPEN.len() + json.len() + CLOSE.len();
@@ -213,8 +215,9 @@ pub struct WebModuleGraph {
 }
 
 fn validate_portable_rel(path: &str) -> AssetResult<()> {
+    rsi_counters::observe!(Verification);
     if path.is_empty()
-        || path.len() > 512
+        || rsi_counters::observe!(Budgets, path.len() > 512)
         || !path.is_ascii()
         || path.starts_with('/')
         || path.ends_with('/')
@@ -245,9 +248,12 @@ fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
         .checked_add(header_len)
         .filter(|end| *end <= index_bytes.len())
         .ok_or_else(|| AssetError::Invalid("truncated workbench.tree header".into()))?;
+    rsi_counters::observe!(Serialization);
     let header: TreeHeader = serde_json::from_slice(&index_bytes[12..index_end])
         .map_err(|_| AssetError::Invalid("malformed workbench.tree JSON header".into()))?;
-    if header.format != 1 || header.files.is_empty() || header.files.len() > MAXIMUM_WORKBENCH_FILES
+    if header.format != 1
+        || header.files.is_empty()
+        || rsi_counters::observe!(Budgets, header.files.len() > MAXIMUM_WORKBENCH_FILES)
     {
         return Err(AssetError::Invalid(
             "workbench.tree file count or format out of bounds".into(),
@@ -284,7 +290,8 @@ fn parse_workbench_tree(
             })?;
         let slice = &tree_bytes[offset..end];
         offset = end;
-        if hex::encode(Sha256::digest(slice)) != entry.digest {
+        rsi_counters::observe!(Verification);
+        if hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(slice))) != entry.digest {
             return Err(AssetError::Invalid(format!(
                 "workbench.tree SHA-256 digest mismatch for {}",
                 entry.path
@@ -315,8 +322,9 @@ fn parse_workbench_tree(
 }
 
 fn validate_dir_segment(seg: &str) -> AssetResult<()> {
+    rsi_counters::observe!(Verification);
     if seg.is_empty()
-        || seg.len() > 255
+        || rsi_counters::observe!(Budgets, seg.len() > 255)
         || !seg.is_ascii()
         || seg == "."
         || seg == ".."
@@ -346,6 +354,7 @@ fn collect_directory_assets(
     workbench_inline_styles: Option<bool>,
     out: &mut BTreeMap<String, StoredAsset>,
 ) -> AssetResult<()> {
+    rsi_counters::observe!(Budgets);
     if depth > MAXIMUM_DIRECTORY_DEPTH {
         return Err(AssetError::Invalid(
             "web asset directory depth exceeds ceiling".into(),
@@ -355,6 +364,7 @@ fn collect_directory_assets(
         AssetError::Invalid(format!("read directory {}: {e}", current_path.display()))
     })? {
         *visited = visited.saturating_add(1);
+        rsi_counters::observe!(Budgets);
         if *visited > MAXIMUM_TRAVERSED_ENTRIES {
             return Err(AssetError::Invalid(
                 "web asset directory entry count exceeds ceiling".into(),
@@ -383,6 +393,7 @@ fn collect_directory_assets(
         };
         if file_type.is_dir() {
             validate_dir_segment(file_name)?;
+            rsi_counters::observe!(Budgets);
             if rel.len() > 512 {
                 return Err(AssetError::Invalid(format!(
                     "invalid module graph relative asset path: {rel}"
@@ -410,6 +421,7 @@ fn collect_directory_assets(
         let Some(asset_kind) = kind(&rel) else {
             continue;
         };
+        rsi_counters::observe!(Budgets);
         if out.len() >= MAXIMUM_WORKBENCH_FILES {
             return Err(AssetError::Invalid(
                 "web asset directory file count exceeds ceiling".into(),
@@ -478,7 +490,10 @@ fn load_workbench(
         ),
         WorkbenchSource::LeasedPackage(lease) => {
             if let Some(core) = previous
-                && core.package_digest.as_deref() == Some(lease.digest())
+                && rsi_counters::observe!(
+                    Verification,
+                    core.package_digest.as_deref() == Some(lease.digest())
+                )
                 && core.trusted_inline_styles == trusted_inline_styles
             {
                 return Ok((Arc::clone(core), Some(Arc::clone(lease))));
@@ -518,6 +533,8 @@ fn compute_module_digest(
     files: &BTreeMap<String, StoredAsset>,
     config_bytes: Option<&[u8]>,
 ) -> String {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     hasher.update(b"rsi-web-module-entry-v1\0");
     let abi_tag = match abi {
@@ -555,6 +572,7 @@ fn compute_core_sha256(
     trusted_inline_styles: bool,
     workbench_files: &BTreeMap<String, StoredAsset>,
 ) -> String {
+    rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     hasher.update(b"rsi-web-core-v1\0");
     hasher.update([u8::from(trusted_inline_styles)]);
@@ -569,6 +587,7 @@ fn compute_core_sha256(
 }
 
 fn validate_module_spec(spec: &EnabledWebModuleSpec) -> AssetResult<Option<Vec<u8>>> {
+    rsi_counters::observe!(Verification);
     rsi_packages::validate_identifier(&spec.export)
         .map_err(|e| AssetError::Invalid(e.to_string()))?;
     validate_portable_rel(&spec.entry)?;
@@ -578,6 +597,7 @@ fn validate_module_spec(spec: &EnabledWebModuleSpec) -> AssetResult<Option<Vec<u
             spec.entry
         )));
     }
+    rsi_counters::observe!(Budgets);
     if spec.styles.len() > MAXIMUM_MODULE_STYLES {
         return Err(AssetError::Invalid(
             "web_module stylesheet count exceeds ceiling".into(),
@@ -599,8 +619,10 @@ fn validate_module_spec(spec: &EnabledWebModuleSpec) -> AssetResult<Option<Vec<u
     }
     match &spec.config {
         Some(cfg) => {
+            rsi_counters::observe!(Serialization);
             let encoded = serde_json::to_vec(cfg)
                 .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
+            rsi_counters::observe!(Budgets);
             if encoded.len() > 256 * 1024 {
                 return Err(AssetError::Invalid(
                     "web_module config exceeds 256 KiB".into(),
@@ -648,7 +670,10 @@ fn load_module(
             spec.package, spec.entry
         ))
     })?;
-    let entry_sha256 = hex::encode(Sha256::digest(entry_asset.bytes.as_bytes()));
+    let entry_sha256 = hex::encode(rsi_counters::observe!(
+        Hashing,
+        Sha256::digest(entry_asset.bytes.as_bytes())
+    ));
     for style in &spec.styles {
         if !files.contains_key(style) {
             return Err(AssetError::Invalid(format!(
@@ -689,6 +714,7 @@ fn load_enabled_modules(
     shared_pool: &SharedAssetPool,
     previous_gen: Option<&ModuleGraphGeneration>,
 ) -> AssetResult<(EnabledModules, Vec<Arc<PackageLease>>)> {
+    rsi_counters::observe!(Budgets);
     if specs.len() > MAXIMUM_ENABLED_MODULES {
         return Err(AssetError::Invalid(
             "enabled web_module count exceeds ceiling".into(),
@@ -718,7 +744,7 @@ fn load_enabled_modules(
         );
         let prev_mod = previous_gen.and_then(|g| g.modules.get(&spec.package));
         if let Some(pm) = prev_mod
-            && pm.lease_digest == lease.digest()
+            && rsi_counters::observe!(Verification, pm.lease_digest == lease.digest())
             && pm.export == spec.export
             && pm.boot.abi == spec.abi
             && pm.entry_rel == spec.entry
@@ -738,6 +764,7 @@ fn load_enabled_modules(
 }
 
 fn compute_generation_revision(core_sha256: &str, modules: &EnabledModules) -> String {
+    rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     hasher.update(b"rsi-web-module-graph-v3\0");
     hasher.update(core_sha256.as_bytes());
@@ -784,6 +811,7 @@ impl WebModuleGraph {
     /// Current retained bytes across `current`, `retiring`, `candidate`, and escaped responses.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
+        rsi_counters::observe!(Budgets);
         self.shared_pool.used()
     }
 
@@ -802,6 +830,7 @@ impl WebModuleGraph {
     /// Current generation snapshot, if initialized.
     #[must_use]
     pub fn current(&self) -> Option<Arc<ModuleGraphGeneration>> {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -812,6 +841,7 @@ impl WebModuleGraph {
     /// Total active lease count across retiring generations (`> 0` means dropping retiring leases can reclaim capacity).
     #[must_use]
     pub fn retiring_lease_count(&self) -> usize {
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .state
             .lock()
@@ -828,6 +858,7 @@ impl WebModuleGraph {
     /// Returns `true` if `revision` is currently addressable (`current` or a leased `retiring` generation).
     #[must_use]
     pub fn has_retained_revision(&self, revision: &str) -> bool {
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .state
             .lock()
@@ -872,6 +903,7 @@ impl WebModuleGraph {
         trusted_inline_styles: bool,
     ) -> AssetResult<ModuleGraphCandidate> {
         let previous = {
+            rsi_counters::observe!(Locking);
             let guard = self
                 .state
                 .lock()
@@ -924,6 +956,7 @@ impl WebModuleGraph {
             (manifest, html)
         };
 
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .state
             .lock()
@@ -954,6 +987,7 @@ impl WebModuleGraph {
 
     /// Acquires a lease on `expected_revision` if it is `current` or an already leased `retiring` generation.
     pub fn acquire_retained_lease(&self, expected_revision: &str) -> AssetResult<ModuleGraphLease> {
+        rsi_counters::observe!(Locking);
         let state = self
             .state
             .lock()
@@ -974,6 +1008,7 @@ impl WebModuleGraph {
 
     /// Pins the current generation before releasing the graph lock.
     pub fn acquire_current_lease(&self) -> AssetResult<ModuleGraphLease> {
+        rsi_counters::observe!(Locking);
         let state = self
             .state
             .lock()
@@ -993,6 +1028,7 @@ impl WebModuleGraph {
 
     /// Serves the document and policy already admitted together during staging.
     pub fn document_html(&self) -> rsi_api_protocol::Result<HttpAsset> {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1004,6 +1040,7 @@ impl WebModuleGraph {
 
     /// Resolves workbench assets (`/document/<file>`) or digest-addressed module assets (`/document/modules/<module_digest>/<pkg>/<file>`).
     pub fn get_asset(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .state
             .lock()
@@ -1017,11 +1054,9 @@ impl WebModuleGraph {
             let Some((pkg, rel)) = pkg_and_rel.split_once('/') else {
                 return Ok(None);
             };
-            if let Some(m) = current
-                .modules
-                .get(pkg)
-                .filter(|m| m.boot.module_digest == mod_digest)
-            {
+            if let Some(m) = current.modules.get(pkg).filter(|m| {
+                rsi_counters::observe!(Verification, m.boot.module_digest == mod_digest)
+            }) {
                 return Ok(m.files.get(rel).map(StoredAsset::response));
             }
             for retiring_gen in guard
@@ -1030,11 +1065,9 @@ impl WebModuleGraph {
                 .filter_map(Weak::upgrade)
                 .filter(|g| g.leases.load(Ordering::Acquire) > 0)
             {
-                if let Some(m) = retiring_gen
-                    .modules
-                    .get(pkg)
-                    .filter(|m| m.boot.module_digest == mod_digest)
-                {
+                if let Some(m) = retiring_gen.modules.get(pkg).filter(|m| {
+                    rsi_counters::observe!(Verification, m.boot.module_digest == mod_digest)
+                }) {
                     return Ok(m.files.get(rel).map(StoredAsset::response));
                 }
             }
@@ -1066,6 +1099,7 @@ impl ModuleGraphCandidate {
     /// Atomically publishes this candidate if `expected_previous` matches `current` (`None` for cold start).
     pub fn publish(mut self, expected_previous: Option<&str>) -> AssetResult<PublishedModuleGraph> {
         let owner = self.owner.upgrade().ok_or(AssetError::Closed)?;
+        rsi_counters::observe!(Locking);
         let mut guard = owner
             .state
             .lock()
@@ -1089,14 +1123,10 @@ impl ModuleGraphCandidate {
             && prev_current.revision() == cand_arc.revision()
         {
             let fresh_leases = std::mem::take(
-                &mut *cand_arc
-                    .retained_leases
-                    .lock()
+                &mut *rsi_counters::observe!(Locking, cand_arc.retained_leases.lock())
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
-            *prev_current
-                .retained_leases
-                .lock()
+            *rsi_counters::observe!(Locking, prev_current.retained_leases.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh_leases;
             self.published = true;
             return Ok(PublishedModuleGraph {
@@ -1109,7 +1139,7 @@ impl ModuleGraphCandidate {
         // R30: Enforce at most MAX_RETIRING_GENERATIONS (2) leased retiring generations with a distinct backpressure error.
         if let Some(prev_current) = &guard.current
             && prev_current.leases.load(Ordering::Acquire) > 0
-            && guard.retiring.len() >= MAX_RETIRING_GENERATIONS
+            && rsi_counters::observe!(Budgets, guard.retiring.len() >= MAX_RETIRING_GENERATIONS)
         {
             self.published = true;
             return Err(AssetError::RetiringGenerationsFull);
@@ -1145,6 +1175,7 @@ impl Drop for ModuleGraphCandidate {
             return;
         }
         if let Some(owner) = self.owner.upgrade() {
+            rsi_counters::observe!(Locking);
             let mut guard = owner
                 .state
                 .lock()
@@ -1183,6 +1214,7 @@ impl ModuleGraphLease {
 
 impl Drop for ModuleGraphLease {
     fn drop(&mut self) {
+        rsi_counters::observe!(Verification);
         if self.generation.leases.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.lease_released.notify_waiters();
         }

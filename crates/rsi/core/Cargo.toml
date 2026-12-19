@@ -14,7 +14,25 @@ doctest = false
 name = "session-api-eval"
 path = "eval/session.rs"
 
+[features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi-agent-session-protocol/parity-counters",
+    "rsi-agent-store-sqlite/parity-counters",
+    "rsi-api-http/parity-counters",
+    "rsi-api-protocol/parity-counters",
+    "rsi-directory-picker/parity-counters",
+    "rsi-history/parity-counters",
+    "rsi-host-control/parity-counters",
+    "rsi-navigation/parity-counters",
+    "rsi-service-host/parity-counters",
+    "rsi-session/parity-counters",
+    "rsi-session-api/parity-counters",
+    "rsi-session-files/parity-counters",
+]
+
 [dependencies]
+rsi-counters.workspace = true
 rsi-spill-local = { path = "../../rsi-spill/local" }
 rsi-spill-policy = { path = "../../rsi-spill/policy" }
 rsi-spill = { path = "../../rsi-spill/core" }

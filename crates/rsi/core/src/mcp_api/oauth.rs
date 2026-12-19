@@ -79,6 +79,7 @@ async fn authorize(
     grant: &CancellationToken,
     caller: &CallOrigin,
 ) -> std::result::Result<SecretValue, Outcome> {
+    rsi_counters::observe!(Verification);
     let disconnected = async {
         match caller {
             CallOrigin::Device(device) => device.revoked.cancelled().await,
@@ -138,6 +139,7 @@ impl Flows {
         let (completed, result) = watch::channel(None);
         let cancel = self.stop.child_token();
         {
+            rsi_counters::observe!(Locking);
             let mut pending = self.pending.lock().expect("connector attempts");
             let std::collections::btree_map::Entry::Vacant(entry) = pending.entry(server.clone())
             else {
@@ -167,6 +169,7 @@ impl Flows {
                 }
                 Err(outcome) => outcome,
             };
+            rsi_counters::observe!(Locking);
             service
                 .pending
                 .lock()
@@ -208,6 +211,7 @@ impl Flows {
         cancel: bool,
     ) -> Result<Outcome> {
         let mut result = {
+            rsi_counters::observe!(Locking);
             let pending = self.pending.lock().expect("connector attempts");
             let attempt = pending
                 .get(&request.server)

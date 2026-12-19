@@ -209,7 +209,8 @@ async fn run_command(parsed: Parse, default_application: bool) -> u8 {
             0
         }
         Parse::Version => {
-            println!("rsi {}", env!("CARGO_PKG_VERSION"));
+            let suffix = if cfg!(feature = "parity-counters") { "+parity-counters" } else { "" };
+            println!("rsi {}{suffix}", env!("CARGO_PKG_VERSION"));
             0
         }
         Parse::Application(mut command) => {

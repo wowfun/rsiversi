@@ -63,9 +63,13 @@ impl PriceQuote {
 
     /// Whether this tariff belongs to exactly this prepared route.
     pub fn matches(&self, snapshot: &PreparedCallSnapshot) -> bool {
+        rsi_counters::observe!(Verification);
         self.model.deployment() == snapshot.deployment_id
             && self.model.model() == snapshot.model
-            && self.endpoint_fingerprint == snapshot.endpoint_fingerprint
+            && rsi_counters::observe!(
+                Verification,
+                self.endpoint_fingerprint == snapshot.endpoint_fingerprint
+            )
     }
 
     /// Exact cost. A missing differentiated subset and arithmetic overflow are distinct.
@@ -119,7 +123,9 @@ pub struct PriceTable(Vec<PriceQuote>);
 impl TryFrom<Vec<PriceQuote>> for PriceTable {
     type Error = SessionError;
     fn try_from(quotes: Vec<PriceQuote>) -> Result<Self> {
-        if quotes.len() > 256 || crate::compact_json_len(&quotes)? > 64 * 1024 {
+        if rsi_counters::observe!(Budgets, quotes.len() > 256)
+            || crate::compact_json_len(&quotes)? > 64 * 1024
+        {
             return Err(SessionError::Invalid(
                 "price table exceeds 256 quotes or 64 KiB".into(),
             ));
@@ -132,6 +138,7 @@ impl TryFrom<Vec<PriceQuote>> for PriceTable {
             }
             currencies.insert(quote.currency());
         }
+        rsi_counters::observe!(Budgets);
         if currencies.len() > 8 {
             return Err(SessionError::Invalid(
                 "price table exceeds eight currencies".into(),

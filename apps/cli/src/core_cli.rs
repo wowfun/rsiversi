@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use super::cli::CORE_HELP as HELP;
 
 pub(super) fn ensure_no_pending(detached_child: bool) -> rsi::Result<()> {
+    rsi_counters::observe!(Verification);
     let executable = std::env::current_exe().map_err(error)?;
     let bin = executable
         .parent()

@@ -40,6 +40,7 @@ impl Exports {
         let (completed, completion) = oneshot::channel();
         let (opened, opening) = oneshot::channel();
         {
+            rsi_counters::observe!(Locking);
             let mut active = self.active.lock().expect("export");
             if self.stopped.is_cancelled() || active.is_some() {
                 return Err("A native export is active or closing".into());
@@ -70,12 +71,14 @@ impl Exports {
 
     fn settle<T>(&self, waiter: oneshot::Sender<T>, result: T) {
         // Only the task that reserved the slot releases it. A woken caller may open again.
+        rsi_counters::observe!(Locking);
         self.active.lock().expect("export").take();
         let _ = waiter.send(result);
     }
 
     pub async fn write(&self, id: &str, event: ExportEvent) -> Result<(), String> {
         let sender = {
+            rsi_counters::observe!(Locking);
             let active = self.active.lock().expect("export");
             let active = active
                 .as_ref()
@@ -94,6 +97,7 @@ impl Exports {
     }
     pub async fn finish(&self, id: &str) -> Result<serde_json::Value, String> {
         let (sender, completion) = {
+            rsi_counters::observe!(Locking);
             let mut active = self.active.lock().expect("export");
             let active = active
                 .as_mut()
@@ -116,6 +120,7 @@ impl Exports {
             .map_err(|_| "Native persistence result unavailable")?
     }
     pub fn cancel(&self, id: &str) {
+        rsi_counters::observe!(Locking);
         if let Some(active) = self
             .active
             .lock()
@@ -128,6 +133,7 @@ impl Exports {
     }
     pub async fn shutdown(&self) {
         {
+            rsi_counters::observe!(Locking);
             let _active = self.active.lock().expect("export");
             self.stopped.cancel();
             self.tasks.close();

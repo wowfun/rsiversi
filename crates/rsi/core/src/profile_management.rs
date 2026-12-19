@@ -261,6 +261,7 @@ impl Manager {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("Profile leaf state");
         if state.closed {
             return Err(ApiError::ShuttingDown);
@@ -318,6 +319,7 @@ impl Manager {
         Ok(permit.map(Some).ok_or(Failure::Unauthorized))
     }
     fn grant_token(&self, grant: &Grant) -> Option<TaskTrackerToken> {
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("Profile leaf grants");
         if state.closed {
             return None;
@@ -334,11 +336,13 @@ impl Manager {
         origin: &CallOrigin,
         scope: impl FnOnce() -> wire::GrantScope,
     ) -> rsi_api_protocol::Result<TaskTrackerToken> {
+        rsi_counters::observe!(Verification);
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
         match origin {
             CallOrigin::Local => {
+                rsi_counters::observe!(Locking);
                 let state = self.state.lock().expect("Local scope admission");
                 if state.closed {
                     return Err(ApiError::ShuttingDown);
@@ -359,6 +363,7 @@ impl Manager {
     }
     async fn close(&self) {
         {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("Profile leaf retirement");
             state.closed = true;
             state.visibility_revision = state.visibility_revision.wrapping_add(1);

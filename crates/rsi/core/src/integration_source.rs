@@ -104,6 +104,7 @@ impl AgentCompositionSource for SeededSource {
                 .retrieval
                 .config()
                 .map_err(|_| "Web retrieval settings are unavailable; repair them in Settings")?;
+            rsi_counters::observe!(Locking);
             let mut cached = self.cached.lock().expect("integration seed poisoned");
             if let Some(cached) = cached.as_ref()
                 && cached.base == *base.sha256()

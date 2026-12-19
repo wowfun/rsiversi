@@ -338,6 +338,7 @@ pub(super) struct Catalog(OnceLock<Mutex<Apps>>);
 #[cfg(any(unix, windows))]
 impl Catalog {
     fn entries(&self) -> std::sync::MutexGuard<'_, Apps> {
+        rsi_counters::observe!(Locking);
         self.0
             .get_or_init(|| Mutex::new(Arc::new(discover_apps(None))))
             .lock()
@@ -451,6 +452,7 @@ async fn launch_native(target: &Path, intent: Intent, stop: &CancellationToken) 
         if !translated.status.success() {
             return Err(launch_failure());
         }
+        rsi_counters::observe!(Encoding);
         let path = std::str::from_utf8(&translated.stdout).map_err(|_| Failure::Invalid)?;
         explorer_command(
             Path::new("explorer.exe"),

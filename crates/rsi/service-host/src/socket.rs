@@ -116,6 +116,7 @@ fn create_directory(path: &Path) -> Result<(), ServiceHostError> {
 }
 
 fn validate_effective_user_directory(path: &Path, label: &str) -> Result<(), ServiceHostError> {
+    rsi_counters::observe!(Verification);
     let metadata = fs::symlink_metadata(path).map_err(io_error)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(ServiceHostError::Invalid(format!(

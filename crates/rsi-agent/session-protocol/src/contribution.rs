@@ -107,6 +107,7 @@ impl StepPrompt {
 
     /// Checks the durable representation at its owning boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::AppendToHeader { sections } => validate_step_instructions(sections),
             Self::Assembled {
@@ -124,6 +125,7 @@ impl StepPrompt {
 }
 
 fn validate_owner_count(count: usize) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if count > 64 {
         return Err(SessionError::Invalid(
             "too many attributed prompt digests".into(),
@@ -133,6 +135,7 @@ fn validate_owner_count(count: usize) -> Result<()> {
 }
 
 fn validate_assembled_sections(sections: &[StepInstruction]) -> Result<()> {
+    rsi_counters::observe!(Verification);
     validate_sections(
         sections,
         66,
@@ -148,6 +151,7 @@ fn validate_assembled_sections(sections: &[StepInstruction]) -> Result<()> {
 /// # Errors
 /// Rejects duplicate producers, empty sections or the aggregate byte bound.
 pub fn validate_step_instructions(sections: &[StepInstruction]) -> Result<()> {
+    rsi_counters::observe!(Verification);
     validate_sections(
         sections,
         64,
@@ -166,8 +170,10 @@ fn validate_sections(
     reject_blank: bool,
     label: &str,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let mut producers = std::collections::BTreeSet::new();
     let mut bytes = 0_usize;
+    rsi_counters::observe!(Budgets);
     if sections.len() > maximum_sections {
         return Err(SessionError::Invalid(format!("too many {label} sections")));
     }
@@ -210,6 +216,7 @@ pub enum ToolRejection {
 impl ToolRejection {
     /// Checks the denial and its durable diagnostic bounds.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::ApprovalDenied { outcome } => {
                 outcome

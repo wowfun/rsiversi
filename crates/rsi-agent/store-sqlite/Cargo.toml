@@ -7,10 +7,16 @@ license.workspace = true
 publish = false
 
 [features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi-agent-session-protocol/parity-counters",
+    "rsi-api-protocol/parity-counters",
+]
 default = []
 test-support = []
 
 [dependencies]
+rsi-counters.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 async-trait.workspace = true
 hex.workspace = true

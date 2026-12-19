@@ -26,12 +26,13 @@ import {
 import { navigateShell } from './idle-workbench.mjs';
 import { scaleSeed } from './messages-provider.mjs';
 import { seedNativeSessions, hydrateNativeDirectory, measureSearch, openNewestSession, resetHistoryIndex, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
-import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, startCollector } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const ceremonyOnly = process.argv.includes('--ceremony');
+const collector = ceremonyOnly ? await startCollector(product) : null;
 const captureScreenshots = process.argv.includes('--screenshots');
 
 const LIST_COUNT = 3000;
@@ -299,11 +300,11 @@ max_output_reserve_tokens = 16384
 
     if (ceremonyOnly) {
       await viewOptions();
-      await readBrowserCalls(page);
+      await collector.sample(page, service);
       await armFlatListTimer(page, 'native', newestKey, oldestKey);
       await toggleBtn.click();
       await page.evaluate(() => window.__flatListSample);
-      ceremony = await readBrowserCalls(page);
+      ceremony = await collector.sample(page, service);
     } else {
       const ensureWorkspaceMode = async () => {
         const mode = await toggleBtn.getAttribute('data-group-mode');
@@ -487,10 +488,10 @@ ${winAcpEnv}`,
       const input = search.getByRole('searchbox');
       await input.waitFor({ state: 'visible' });
 
-      await readBrowserCalls(page);
+      await collector.sample(page, service);
       await measureSearch(page, input, product, ftsRows[coldTarget.sessionNum - 1], coldTarget.token);
       await measureSearch(page, input, product, ftsRows[warmTarget.sessionNum - 1], warmTarget.token);
-      ceremony = await readBrowserCalls(page);
+      ceremony = await collector.sample(page, service);
     } else {
       // Measure search_1000_cold (each round resets the FTS5 index outside timing and indexes all 1,000 sessions fresh).
       for (let r = 0; r < ROUNDS; r++) {
@@ -753,6 +754,7 @@ async function runReferenceList3000() {
   seedReferenceCorpus(listHome, { cwd: workspace, sessions, writeProjectionCache: true });
 
   const shell = launchShell({
+    collector,
     product,
     home: listHome,
     reference,
@@ -776,11 +778,11 @@ async function runReferenceList3000() {
       await viewBtn.click();
       const flatItem = page.getByRole('menuitem', { name: 'In one list', exact: true });
       await flatItem.waitFor({ state: 'visible' });
-      await readBrowserCalls(page);
+      await collector.sample(page);
       await armFlatListTimer(page, 'reference', newestKey, oldestKey);
       await flatItem.click();
       await page.evaluate(() => window.__flatListSample);
-      ceremony = await readBrowserCalls(page);
+      ceremony = await collector.sample(page);
     } else {
       const ensureGroupedWorkspace = async () => {
         const currentCount = await page.locator('[data-row-key^="session:"]').count();
@@ -887,6 +889,7 @@ async function runReferenceFts1000(ftsRows) {
         await rm(dbPath + suffix, { force: true });
       }
       activeShell = launchShell({
+    collector,
         product,
         home: ftsHome,
         reference,
@@ -905,10 +908,10 @@ async function runReferenceFts1000(ftsRows) {
       const { context, page, input } = await startFreshRef();
       const coldTarget = COLD_TARGETS[0];
       const warmTarget = WARM_TARGETS[0];
-      await readBrowserCalls(page);
+      await collector.sample(page);
       await measureSearch(page, input, product, ftsRows[coldTarget.sessionNum - 1], coldTarget.token);
       await measureSearch(page, input, product, ftsRows[warmTarget.sessionNum - 1], warmTarget.token);
-      ceremony = await readBrowserCalls(page);
+      ceremony = await collector.sample(page);
       await context.close();
     } else {
       let lastContext;
@@ -957,11 +960,12 @@ async function runReferenceFts1000(ftsRows) {
 
 const native = product === 'native';
 const list = await (native ? runNativeList3000() : runReferenceList3000());
+collector?.launched();
 const ftsRows = buildFtsBodyMap();
 const search = await (native ? runNativeFts1000(ftsRows) : runReferenceFts1000(ftsRows));
 const output = ceremonyOnly ? {
   product,
-  browser_calls: { lifecycle_8: { list_3000: list.ceremony, search_1000: search.ceremony } },
+  lifecycle_totals: { lifecycle_8: collector.totals([list.ceremony, search.ceremony]) },
 } : {
   product,
   list_sessions: LIST_COUNT,
@@ -983,3 +987,5 @@ const output = ceremonyOnly ? {
 
 const outFile = join(report, ceremonyOnly ? 'ceremony.json' : 'result.json');
 await writeFile(outFile, JSON.stringify(output, null, 2) + '\n', 'utf8');
+
+collector?.close();

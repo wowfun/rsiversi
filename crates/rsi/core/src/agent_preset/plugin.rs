@@ -37,7 +37,8 @@ impl CatalogFactory {
             end -= 1;
         }
         message.truncate(end);
-        *self.diagnostic.lock().expect("catalog diagnostic poisoned") = Some(message.clone());
+        *rsi_counters::observe!(Locking, self.diagnostic.lock())
+            .expect("catalog diagnostic poisoned") = Some(message.clone());
         MetaError::Activation(message)
     }
 }

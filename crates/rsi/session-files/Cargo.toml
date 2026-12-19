@@ -6,7 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi-api-protocol/parity-counters",
+    "rsi-agent-session-protocol/parity-counters",
+]
+
 [dependencies]
+rsi-counters.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true

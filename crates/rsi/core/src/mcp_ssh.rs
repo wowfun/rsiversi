@@ -35,6 +35,7 @@ impl Owner {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("MCP SSH state");
         if state.closed {
             return Err(ApiError::ShuttingDown);
@@ -47,6 +48,7 @@ impl Owner {
         target: &wire::Target,
         config: Option<&SshServer>,
     ) -> Result<tokio_util::task::task_tracker::TaskTrackerToken> {
+        rsi_counters::observe!(Verification);
         if config.is_some_and(|server| server.transport.target != target.target) {
             return Err(ApiError::Unauthorized);
         }
@@ -129,7 +131,9 @@ impl Owner {
                 .set(Arc::unwrap_or_clone(document))
                 .await
                 .map_err(rsi_storage_domain::storage_error)?;
-            self.state.lock().expect("MCP SSH publication").document = document.clone();
+            rsi_counters::observe!(Locking, self.state.lock())
+                .expect("MCP SSH publication")
+                .document = document.clone();
             self.mcp
                 .set_remote_stdio(document.servers.clone())
                 .await
@@ -156,6 +160,7 @@ impl Owner {
             .map_err(rsi_storage_domain::storage_error)?;
         let (send, receive) = oneshot::channel();
         {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("MCP SSH admission");
             if state.closed {
                 return Err(ApiError::ShuttingDown);
@@ -175,6 +180,7 @@ impl Owner {
     }
     pub(crate) async fn close(&self) {
         {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("MCP SSH retirement");
             state.closed = true;
             self.tasks.close();
@@ -333,8 +339,11 @@ rsi_persistence_testkit::payload_contract!(
         samples
     },
     |path, _| {
-        let fixture: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let fixture: serde_json::Value = rsi_counters::observe!(
+            Serialization,
+            serde_json::from_slice(&std::fs::read(path).unwrap())
+        )
+        .unwrap();
         for sample in fixture["payload"]["samples"].as_array().unwrap() {
             assert!(serde_json::from_str::<Document>(sample.as_str().unwrap()).is_err());
         }

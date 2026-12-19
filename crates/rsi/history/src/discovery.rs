@@ -65,6 +65,7 @@ pub(super) struct Pass {
 
 impl Pass {
     fn matches(&self, caller: &Principal, scope: &QueryScope) -> bool {
+        rsi_counters::observe!(Verification);
         self.caller == *caller && self.scope == *scope
     }
 
@@ -113,11 +114,13 @@ impl Visibility {
         QueryProgress {
             metadata_unavailable: self.metadata_unavailable,
             visible_sources: self.sources.len(),
-            pending_sources: self
-                .sources
-                .iter()
-                .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
-                .count(),
+            pending_sources: rsi_counters::observe!(
+                Counting,
+                self.sources
+                    .iter()
+                    .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
+                    .count()
+            ),
             ..Default::default()
         }
     }
@@ -229,6 +232,7 @@ impl ProductHistorySearch {
             }
         }
         if let Some(epoch) = warm_native_epoch {
+            rsi_counters::observe!(Locking);
             let cache = self.native_meta.lock().expect("native history metadata");
             missing.retain(|&id| {
                 let Some(meta) = cache
@@ -280,6 +284,7 @@ impl ProductHistorySearch {
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<Visibility> {
+        rsi_counters::observe!(Verification);
         let metadata = self
             .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
@@ -323,7 +328,11 @@ impl ProductHistorySearch {
                 }
             };
             let mut coverage = match cached {
-                Some(cov) if cov.source == source.identity => cov,
+                Some(cov)
+                    if rsi_counters::observe!(Verification, cov.source == source.identity) =>
+                {
+                    cov
+                }
                 _ => cache::initial(source.identity.clone()),
             };
             let indexed = rsi_history_api::decimal(&coverage.indexed_through)?;
@@ -373,6 +382,7 @@ impl ProductHistorySearch {
                 self.store.history_write_epoch()
             };
             let (unavailable, warm_epoch) = {
+                rsi_counters::observe!(Locking);
                 let guard = self.discovery.lock().expect("history discovery");
                 guard
                     .iter()
@@ -401,6 +411,7 @@ impl ProductHistorySearch {
                 self.cache.rebuild_sources(keys, stop.clone()).await?;
             }
             let mut progress = view.progress();
+            rsi_counters::observe!(Locking);
             let mut passes = self.discovery.lock().expect("history discovery");
             if let Some(pass) = passes.iter_mut().rfind(|p| p.matches(&caller, range)) {
                 pass.report(&mut progress)?;
@@ -488,6 +499,7 @@ impl ProductHistorySearch {
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
         let (mut cursor, pass_start_epoch) = if let Some(token) = after {
+            rsi_counters::observe!(Locking);
             let (cur, prev_epoch) = self
                 .discovery
                 .lock()
@@ -500,6 +512,7 @@ impl ProductHistorySearch {
             (cur, kept_epoch)
         } else {
             let (index_after, reuse_native_epoch) = {
+                rsi_counters::observe!(Locking);
                 let guard = self.discovery.lock().expect("history discovery");
                 let prev = guard.iter().rev().find(|p| p.matches(caller, range));
                 let idx_after = prev.and_then(|p| p.cursor.index_after.clone());
@@ -682,6 +695,7 @@ impl ProductHistorySearch {
             let mut last_index = None;
             let mut windows = Vec::new().into_iter();
             for (position, &idx) in pending_indices.iter().enumerate() {
+                rsi_counters::observe!(Budgets);
                 if indexed_bytes >= MAXIMUM_REFERENCE_SCAN_BYTES {
                     break;
                 }
@@ -809,6 +823,7 @@ impl ProductHistorySearch {
         };
         let mut progress = result.progress();
         pass.report(&mut progress)?;
+        rsi_counters::observe!(Locking);
         let mut passes = self.discovery.lock().expect("history discovery");
         passes.retain(|p| !p.matches(caller, range));
         if passes.len() == 64 {

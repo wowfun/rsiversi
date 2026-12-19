@@ -40,6 +40,7 @@ pub struct ExtensionJournal {
 impl ExtensionJournal {
     /// Checks mechanical bounds before canonical admission or reference maintenance.
     pub fn validate(&self) -> Result<(), String> {
+        rsi_counters::observe!(Verification);
         self.check_references(None)
     }
 
@@ -48,8 +49,9 @@ impl ExtensionJournal {
         &self,
         mut output: Option<&mut ReferenceCollector>,
     ) -> Result<(), String> {
-        if self.segments.len() > 256
-            || self.sessions.len() > 64
+        rsi_counters::observe!(Verification);
+        if rsi_counters::observe!(Budgets, self.segments.len() > 256)
+            || rsi_counters::observe!(Budgets, self.sessions.len() > 64)
             || self.checkpoint.encoded_len() > 64 * 1024
         {
             return Err("extension journal capacity exceeded".into());
@@ -75,6 +77,7 @@ impl ExtensionJournal {
                 output.as_deref_mut(),
             )?;
             bytes += segment.byte_len;
+            rsi_counters::observe!(Budgets);
             if bytes > MAXIMUM_EXTENSION_JOURNAL_BYTES as u64 {
                 return Err("extension journal byte capacity exceeded".into());
             }

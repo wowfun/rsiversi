@@ -73,6 +73,7 @@ impl SqliteStore {
         MaintenanceOperationId::validate_str(operation)?;
         target.validate()?;
         if let Some(receipt) = self.gc_status(operation).await? {
+            rsi_counters::observe!(Verification);
             if receipt.target != target {
                 return Err(StoreError::Invalid("CAS collection identity reused".into()));
             }
@@ -96,6 +97,7 @@ impl SqliteStore {
     }
     async fn gc_owned(&self, operation: String, target: CasGcTarget) -> Result<CasGcReceipt> {
         if let Some(receipt) = self.gc_status(&operation).await? {
+            rsi_counters::observe!(Verification);
             if receipt.target != target {
                 return Err(StoreError::Invalid("CAS collection identity reused".into()));
             }
@@ -108,28 +110,63 @@ impl SqliteStore {
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
             let audit = owner.track_references(connection)?;
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
-            if let Some(receipt)=status(&transaction,&id)? {
-                if receipt.target!=selected { return Err(StoreError::Invalid("CAS collection identity reused".into())); }
+            rsi_counters::observe!(Locking);
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql_error)?;
+            if let Some(receipt) = status(&transaction, &id)? {
+                rsi_counters::observe!(Verification);
+                if receipt.target != selected {
+                    return Err(StoreError::Invalid("CAS collection identity reused".into()));
+                }
                 return Ok(());
             }
             audit.ensure(&owner, &transaction)?;
-            cas_ownership::available(&transaction,&selected.object.sha256)?;
-            let current=transaction.query_row("SELECT byte_len,generation FROM cas_objects WHERE sha256=?1",[&selected.object.sha256],|row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).optional().map_err(sql_error)?.ok_or_else(|| StoreError::NotFound(selected.object.sha256.clone()))?;
-            if decode_u64("CAS bytes",current.0)?!=selected.object.byte_len || decode_u64("CAS generation",current.1)?!=selected.generation { return Err(StoreError::Invalid("CAS publication changed".into())); }
+            cas_ownership::available(&transaction, &selected.object.sha256)?;
+            let current = transaction
+                .query_row(
+                    "SELECT byte_len,generation FROM cas_objects WHERE sha256=?1",
+                    [&selected.object.sha256],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()
+                .map_err(sql_error)?
+                .ok_or_else(|| StoreError::NotFound(selected.object.sha256.clone()))?;
+            if decode_u64("CAS bytes", current.0)? != selected.object.byte_len
+                || rsi_counters::observe!(
+                    Verification,
+                    decode_u64("CAS generation", current.1)? != selected.generation
+                )
+            {
+                return Err(StoreError::Invalid("CAS publication changed".into()));
+            }
             let target_key = ref_target_cas(&selected.object.sha256);
-            let referenced=transaction.query_row("SELECT EXISTS(SELECT 1 FROM reference_edges WHERE target_key=?1)",[&target_key],|row| row.get::<_,bool>(0)).map_err(sql_error)?;
-            if referenced { return Err(StoreError::Invalid("CAS object is referenced".into())); }
+            let referenced = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM reference_edges WHERE target_key=?1)",
+                    [&target_key],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?;
+            if referenced {
+                return Err(StoreError::Invalid("CAS object is referenced".into()));
+            }
             let record = CasDeletionRecord {
                 sha: selected.object.sha256.clone(),
                 len: selected.object.byte_len,
                 generation: selected.generation,
                 st: "deleting".into(),
             };
-            transaction.execute("INSERT INTO store_records(record_key,payload) VALUES(?1,?2)",params![cd_key(&id), record.encode()?]).map_err(sql_error)?;
+            transaction
+                .execute(
+                    "INSERT INTO store_records(record_key,payload) VALUES(?1,?2)",
+                    params![cd_key(&id), record.encode()?],
+                )
+                .map_err(sql_error)?;
             transaction.commit().map_err(sql_error)?;
             Ok(())
-        }).await?;
+        })
+        .await?;
         let directory = self.inner.cas_dir.clone();
         let verified_cas = self.inner.verified_cas.clone();
         let object = target.object.clone();
@@ -139,6 +176,7 @@ impl SqliteStore {
         })
         .await?;
         self.with_writer(move |connection| {
+            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;

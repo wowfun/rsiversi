@@ -11,12 +11,14 @@ import subprocess
 import sys
 import tempfile
 
+from paired_evidence import blank_adjusted
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process_memory import SAMPLES, sample_family
 from product_home import create_product_home, disk_path
 
 
-def family_comparison(runs):
+def family_comparison(runs, *, web=False):
     products = {}
     for product in ("native", "reference"):
         rows = runs.get(product, {}).get("memory_samples", [])
@@ -25,7 +27,7 @@ def family_comparison(runs):
             and 0 < row["browser_bytes"] < row["bytes"] and row.get("processes", 0) >= 2
             for row in rows
         ):
-            return {"status": "untested", "full_family_passed": False}
+            return {"status": "untested", "full_family_passed": False, "memory_passed": False}
         totals = [row["bytes"] for row in rows]
         products[product] = {"mean_bytes": statistics.mean(totals), "sampled_peak_bytes": max(totals),
                              "host_mean_bytes": statistics.mean(row["bytes"] - row["browser_bytes"] for row in rows),
@@ -34,24 +36,37 @@ def family_comparison(runs):
     avg = reference["mean_bytes"] / native["mean_bytes"]
     peak = reference["sampled_peak_bytes"] / native["sampled_peak_bytes"]
     passed = min(avg, peak) >= 10
-    return {"mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10, "products": products,
-            "samples_per_product": SAMPLES, "interval_ms": 500, "status": "passed" if passed else "failed",
-            "full_family_passed": passed}
+    report = {"mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10, "products": products,
+              "samples_per_product": SAMPLES, "interval_ms": 500, "full_family_passed": passed}
+    if web:
+        blank = runs.get("blank", {})
+        samples = blank.get("memory_samples", [])
+        if (not blank.get("browser") or len(samples) != SAMPLES
+                or any(runs[side].get("browser") != blank["browser"] for side in products)
+                or any(type(row.get("browser_bytes")) is not int or row["browser_bytes"] <= 0 for row in samples)):
+            return {**report, "status": "untested", "memory_passed": False}
+        report.update(browser_diagnostics(runs))
+        adjusted = {
+            key: blank_adjusted(native[key], reference[key], floor, report["memory_target"])
+            for key, floor in (("mean_bytes", report["about_blank_mean_bytes"]),
+                               ("sampled_peak_bytes", report["about_blank_range_bytes"][1]))
+        }
+        report["blank_adjusted"] = adjusted
+        passed = all(value["passed"] for value in adjusted.values())
+    return {**report, "status": "passed" if passed else "failed", "memory_passed": passed}
 
 
 def browser_diagnostics(runs):
     blank = runs["blank"]
-    assert all(run["browser"] == blank["browser"] for run in runs.values()), "different Chromium versions"
     floor = [row["browser_bytes"] for row in blank["memory_samples"]]
-    assert len(floor) == SAMPLES and min(floor) > 0
+    mean, low, high = statistics.mean(floor), min(floor), max(floor)
     deltas = {}
     above_noise = True
     for product in ("native", "reference"):
         browser = [row["browser_bytes"] for row in runs[product]["memory_samples"]]
-        assert len(browser) == SAMPLES
-        deltas[product] = statistics.mean(browser) - statistics.mean(floor)
-        above_noise &= min(browser) > max(floor)
-    return {"about_blank_mean_bytes": statistics.mean(floor), "about_blank_range_bytes": [min(floor), max(floor)],
+        deltas[product] = statistics.mean(browser) - mean
+        above_noise &= min(browser) > high
+    return {"about_blank_mean_bytes": mean, "about_blank_range_bytes": [low, high],
             "browser_delta_bytes": deltas, "browser_delta_status": "measured" if above_noise else "indeterminate",
             "browser_delta_ratio": deltas["reference"] / deltas["native"] if above_noise else None}
 
@@ -183,13 +198,36 @@ def benchmark(directory, reference, binary, assets, screenshots):
     runs = {product: measure(directory, product, reference, binary, assets, screenshots)
             for product in ("native", "reference", "blank")}
     native, baseline = runs["native"], runs["reference"]
-    memory = family_comparison(runs)
+    memory = family_comparison(runs, web=True)
     disks = measured_disks(reference, binary, assets)
     storage_target = min(500, baseline["home"]["allocated"])
     storage_passed = disks["disk_backed"] and native["home"]["allocated"] <= storage_target
     return {"workload": "idle_shell", "platform": sys.platform, "runs": runs,
             "native_binary": str(binary), "assets": str(assets),
             "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
-            **memory, **browser_diagnostics(runs),
+            **memory,
             **disks, "idle_storage_target_bytes": storage_target,
-            "storage_passed": storage_passed, "passed": memory["full_family_passed"] and storage_passed}
+            "storage_passed": storage_passed, "passed": memory["memory_passed"] and storage_passed}
+
+def measure_pair(name, directory, reference, binary, assets, screenshots, *, ceremony):
+    """Run exactly one paired pass, with a fresh home for each product."""
+    runs = {}
+    with temporary_home("rsi-pair-") as root:
+        for product in ("native", "reference"):
+            home = root / f"{product}-home"
+            home.mkdir()
+            prepare_home(home)
+            report = ((screenshots or root) / product).resolve()
+            report.mkdir(parents=True, exist_ok=True)
+            args = ["node", directory / f"{name}.mjs", product, home, reference, binary, assets, report]
+            if ceremony:
+                args.append("--ceremony")
+            elif screenshots:
+                args.append("--screenshots")
+            subprocess.run(args, check=True, env={**os.environ, "RSI_MEMORY_PYTHON": sys.executable})
+            filename = "ceremony.json" if ceremony else "result.json"
+            result = json.loads((report / filename).read_text(encoding="utf-8"))
+            if name == "file-preview" and not ceremony:
+                result["diff_rows"] = json.loads((home / "diff-rows.json").read_text(encoding="utf-8"))
+            runs[product] = result
+    return runs

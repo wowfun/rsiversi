@@ -85,6 +85,7 @@ impl ToolExecutor for OutputReadTool {
         arguments: Value,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
+        rsi_counters::observe!(Serialization);
         let arguments = serde_json::from_value::<Arguments>(arguments);
         let result = match arguments {
             Ok(arguments) => tokio::select! {
@@ -123,6 +124,7 @@ impl ToolExecutor for OutputReadTool {
 }
 
 pub(crate) fn safe_text(bytes: &[u8]) -> String {
+    rsi_counters::observe!(Encoding);
     String::from_utf8_lossy(bytes)
         .chars()
         .map(|character| {

@@ -49,8 +49,9 @@ pub struct PluginRecord {
 impl PluginRecord {
     /// Validates kind identifier, JSON structure, and per-record byte ceiling.
     pub fn validate(&self) -> std::result::Result<(), String> {
+        rsi_counters::observe!(Verification);
         if self.kind.is_empty()
-            || self.kind.len() > 128
+            || rsi_counters::observe!(Budgets, self.kind.len() > 128)
             || self.kind.starts_with('/')
             || self.kind.ends_with('/')
             || self.kind.contains("//")
@@ -63,6 +64,7 @@ impl PluginRecord {
         }
         rsi_ai_protocol::validate_json_structure(&self.payload).map_err(|e| e.to_string())?;
         let encoded = compact_json_len(self).map_err(|e| e.to_string())?;
+        rsi_counters::observe!(Budgets);
         if encoded > MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES {
             return Err("plugin record exceeds 1 MiB limit".into());
         }
@@ -78,10 +80,11 @@ pub fn decode_plugin_record_segment(
     if bytes.len() as u64 != descriptor.byte_len {
         return Err("plugin record segment byte length mismatch".into());
     }
-    let actual_sha = hex::encode(Sha256::digest(bytes));
+    let actual_sha = hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(bytes)));
     if actual_sha != descriptor.sha256 {
         return Err("plugin record segment SHA-256 mismatch".into());
     }
+    rsi_counters::observe!(Serialization);
     let records: Vec<PluginRecord> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if records.len() as u64 != descriptor.count || records.is_empty() {
         return Err("plugin record segment count mismatch".into());
@@ -166,6 +169,7 @@ impl PluginRecords {
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
     pub fn domain_identity() -> DomainIdentity {
+        rsi_counters::observe!(Fingerprinting);
         DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION)
             .expect("static plugin-records domain identity")
     }
@@ -173,6 +177,7 @@ impl PluginRecords {
     /// Validates producer count, per-producer `16 MiB` / `16 KiB` bounds, session-wide `64 MiB`
     /// bound, contiguous indices, monotone `fact_anchor` ranges, and explicit references.
     pub fn validate(&self) -> std::result::Result<(), String> {
+        rsi_counters::observe!(Verification);
         self.check_references(None)
     }
 
@@ -181,6 +186,8 @@ impl PluginRecords {
         &self,
         mut output: Option<&mut ReferenceCollector>,
     ) -> std::result::Result<(), String> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.producers.len() > MAXIMUM_PLUGIN_PRODUCERS {
             return Err("plugin-records exceeds 16 producers".into());
         }
@@ -190,7 +197,10 @@ impl PluginRecords {
 
         for state in self.producers.values() {
             if let Some(checkpoint) = &state.checkpoint
-                && checkpoint.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES
+                && rsi_counters::observe!(
+                    Budgets,
+                    checkpoint.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES
+                )
             {
                 return Err("plugin-records producer checkpoint exceeds 16 KiB".into());
             }
@@ -204,6 +214,7 @@ impl PluginRecords {
                 "duplicate Session reference in plugin-records producer",
             )?;
             total_segments += state.segments.len();
+            rsi_counters::observe!(Budgets);
             if total_segments > MAXIMUM_PLUGIN_RECORD_SEGMENTS {
                 return Err("plugin-records total segment count exceeds 256".into());
             }
@@ -213,7 +224,7 @@ impl PluginRecords {
             for seg in &state.segments {
                 if seg.first != cursor
                     || seg.count == 0
-                    || seg.count > MAXIMUM_PLUGIN_SEGMENT_RECORDS
+                    || rsi_counters::observe!(Budgets, seg.count > MAXIMUM_PLUGIN_SEGMENT_RECORDS)
                     || (seg.byte_len > PLUGIN_RECORD_SEGMENT_TARGET_BYTES as u64 && seg.count != 1)
                     || seg.first_fact_anchor > seg.last_fact_anchor
                     || seg.first_fact_anchor < prev_anchor
@@ -224,17 +235,20 @@ impl PluginRecords {
                 }
                 // The segment and per-segment record limits bound the cursor.
                 cursor += seg.count;
+                rsi_counters::observe!(Budgets);
                 if cursor > MAXIMUM_PRODUCER_PLUGIN_RECORDS {
                     return Err("plugin-records producer record limit exceeded".into());
                 }
                 prev_anchor = seg.last_fact_anchor;
                 ReferenceCollector::check_cas(&seg.sha256, seg.byte_len, output.as_deref_mut())?;
                 producer_bytes += seg.byte_len;
+                rsi_counters::observe!(Budgets);
                 if producer_bytes > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES as u64 {
                     return Err("plugin-records producer exceeds 16 MiB limit".into());
                 }
             }
             total_bytes += producer_bytes;
+            rsi_counters::observe!(Budgets);
             if total_bytes > MAXIMUM_SESSION_PLUGIN_RECORD_BYTES as u64 {
                 return Err("plugin-records session exceeds 64 MiB limit".into());
             }
@@ -253,6 +267,7 @@ impl PluginRecords {
 
     /// Decodes the producers and verifies their bounds and declared reference edges.
     pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Self> {
+        rsi_counters::observe!(Verification);
         if snapshot.identity() != &Self::domain_identity() {
             return Err(SessionError::Invalid(
                 "unexpected domain identity for plugin-records".into(),
@@ -321,14 +336,17 @@ fn flush_packed_segment(
         return Ok(());
     }
     buf.push(b']');
+    rsi_counters::observe!(Budgets);
     if buf.len() > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES {
         return Err("plugin record segment exceeds producer byte limit".into());
     }
-    if buf.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES && *count != 1 {
+    if rsi_counters::observe!(Budgets, buf.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES)
+        && *count != 1
+    {
         return Err("multi-record plugin segment exceeds 256 KiB packing target".into());
     }
     let finished = std::mem::take(buf);
-    let sha256 = hex::encode(Sha256::digest(&finished));
+    let sha256 = hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&finished)));
     segments.push(PackedPluginRecordSegment {
         count: *count,
         first_fact_anchor: first_fa,
@@ -366,6 +384,7 @@ pub fn pack_plugin_record_segments(
             current_bytes.push(b',');
             current_bytes.len()
         };
+        rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut current_bytes, record).map_err(|e| e.to_string())?;
         let item_len = current_bytes.len() - item_start;
         if current_count == 0 {
@@ -384,7 +403,7 @@ pub fn pack_plugin_record_segments(
             continue;
         }
         if current_bytes.len() + 1 > PLUGIN_RECORD_SEGMENT_TARGET_BYTES
-            || current_count >= MAXIMUM_PLUGIN_SEGMENT_RECORDS
+            || rsi_counters::observe!(Budgets, current_count >= MAXIMUM_PLUGIN_SEGMENT_RECORDS)
         {
             // Move the already-serialized item into the start of the next segment without re-serializing!
             let item_only = current_bytes.split_off(item_start);
@@ -437,8 +456,10 @@ impl AppendPluginRecordsRequest {
             "checkpoint": &self.checkpoint,
         });
         canonical.sort_all_objects();
+        rsi_counters::observe!(Hashing);
         let mut hasher = Sha256::new();
         hasher.update(b"rsi-plugin-records-append-v1\0");
+        rsi_counters::observe!(Serialization);
         let bytes =
             serde_json::to_vec(&canonical).map_err(|e| SessionError::Encoding(e.to_string()))?;
         hasher.update(&bytes);
@@ -447,23 +468,26 @@ impl AppendPluginRecordsRequest {
 
     /// Validates structural bounds before Session or Store admission.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.records.is_empty() && self.sessions.is_empty() && self.checkpoint.is_none() {
             return Err(SessionError::Invalid(
                 "plugin-records append must supply records, sessions or a checkpoint".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         if self.records.len() > MAXIMUM_APPEND_PLUGIN_RECORDS {
             return Err(SessionError::Invalid(
                 "plugin-records append exceeds 512 records per call".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         if self.sessions.len() > 64 {
             return Err(SessionError::Invalid(
                 "plugin-records append exceeds 64 session references".into(),
             ));
         }
         if let Some(cp) = &self.checkpoint
-            && cp.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES
+            && rsi_counters::observe!(Budgets, cp.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES)
         {
             return Err(SessionError::Invalid(
                 "plugin-records checkpoint exceeds 16 KiB".into(),
@@ -499,6 +523,7 @@ pub struct PluginRecordsView {
 impl PluginRecordsView {
     /// Revalidates structural bounds on a decoded wire view.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.state.validate().map_err(SessionError::Invalid)?;
         if self.revision.get() == 0 && !self.state.producers.is_empty() {
             return Err(SessionError::Invalid(
@@ -530,6 +555,7 @@ pub enum PluginRecordsAppendOutcome {
 impl PluginRecordsAppendOutcome {
     /// Revalidates a wire reply.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::Committed { control_seq, view } => {
                 if *control_seq == 0 || view.revision.get() == 0 {
@@ -570,6 +596,7 @@ pub struct PluginRecordSegmentPage {
 impl PluginRecordSegmentPage {
     /// Validates segment consistency on the client.
     pub fn validate_for(&self, request: &PluginRecordSegmentRequest) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.producer != request.producer
             || self.segment.first != request.first
             || self.records.len() as u64 != self.segment.count

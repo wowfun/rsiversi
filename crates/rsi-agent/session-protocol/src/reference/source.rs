@@ -29,12 +29,13 @@ pub enum ReferenceSource {
 impl ReferenceSource {
     /// Validates external or durable source identity without invoking its owner.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::Native { binding } => binding.validate(),
             Self::Observed { owner, id, epoch } => {
                 for value in [owner, id] {
                     if value.is_empty()
-                        || value.len() > 256
+                        || rsi_counters::observe!(Budgets, value.len() > 256)
                         || value.chars().any(|c| c.is_control() || c.is_whitespace())
                     {
                         return Err(SessionError::Invalid(
@@ -96,6 +97,7 @@ pub struct ReferenceRecord {
 impl ReferenceRecord {
     /// Bounds the coordinate before any source owner read.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.sequence == 0 || self.content_index >= 1024 {
             return Err(SessionError::Invalid(
                 "invalid selected reference record".into(),
@@ -126,13 +128,14 @@ pub struct ReferenceSelection {
 impl ReferenceSelection {
     /// Validates finite ranges; the source owner separately checks text boundaries.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.record.validate()?;
         validate_sha256("selected reference original", &self.text_sha256)?;
         if self.record.sequence > self.through_seq
             || self.start >= self.end
-            || self.end > MAXIMUM_REFERENCE_TEXT_BYTES
+            || rsi_counters::observe!(Budgets, self.end > MAXIMUM_REFERENCE_TEXT_BYTES)
             || self.scanned_bytes == 0
-            || self.scanned_bytes > MAXIMUM_REFERENCE_SCAN_BYTES
+            || rsi_counters::observe!(Budgets, self.scanned_bytes > MAXIMUM_REFERENCE_SCAN_BYTES)
         {
             return Err(SessionError::Invalid(
                 "invalid selected reference range".into(),
@@ -183,15 +186,19 @@ pub struct ReferenceSuffix {
 }
 impl ReferenceSuffix {
     fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.through_seq == 0
             || self.scanned_after_seq >= self.through_seq
-            || self.through_seq - self.scanned_after_seq > MAXIMUM_REFERENCE_SCAN_FACTS as u64
+            || rsi_counters::observe!(
+                Budgets,
+                self.through_seq - self.scanned_after_seq > MAXIMUM_REFERENCE_SCAN_FACTS as u64
+            )
             || self.retained_after_seq < self.scanned_after_seq
             || self.retained_after_seq >= self.retained_through_seq
             || self.retained_through_seq > self.through_seq
             || self.scanned_bytes == 0
-            || self.scanned_bytes > MAXIMUM_REFERENCE_SCAN_BYTES
-            || self.omissions.len() > 3
+            || rsi_counters::observe!(Budgets, self.scanned_bytes > MAXIMUM_REFERENCE_SCAN_BYTES)
+            || rsi_counters::observe!(Budgets, self.omissions.len() > 3)
             || self
                 .omissions
                 .iter()
@@ -221,9 +228,12 @@ pub struct ReferenceMetadata {
 impl ReferenceMetadata {
     /// Validates source/capture correlation and all durable bounds.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.source.validate()?;
         self.target.validate()?;
-        if self.text_bytes == 0 || self.text_bytes > MAXIMUM_REFERENCE_TEXT_BYTES {
+        if self.text_bytes == 0
+            || rsi_counters::observe!(Budgets, self.text_bytes > MAXIMUM_REFERENCE_TEXT_BYTES)
+        {
             return Err(SessionError::Invalid(
                 "invalid frozen reference text length".into(),
             ));

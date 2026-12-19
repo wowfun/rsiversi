@@ -838,7 +838,7 @@ impl SessionService for LocalSessionService {
         after: Option<&RecentSessionCursor>,
         limit: usize,
     ) -> Result<RecentSessionPage> {
-        if limit == 0 || limit > MAXIMUM_SESSIONS_PER_READ {
+        if limit == 0 || rsi_counters::observe!(Budgets, limit > MAXIMUM_SESSIONS_PER_READ) {
             return Err(SessionError::Invalid(format!(
                 "recent-session limit must be within 1..={MAXIMUM_SESSIONS_PER_READ}"
             )));
@@ -1159,6 +1159,7 @@ impl LocalSessionHandle {
         let id = if let Some(id) = self.background_scope_id.get() {
             id.clone()
         } else {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().await;
             let HandleState::Attached(header) = &*state else {
                 return Err(SessionError::NotFound("published session".into()));
@@ -1195,6 +1196,7 @@ impl LocalSessionHandle {
 
     async fn header_snapshot(&self) -> Result<Arc<SessionHeader>> {
         self.lifecycle.check()?;
+        rsi_counters::observe!(Locking);
         self.state.lock().await.header().cloned()
     }
 
@@ -1204,7 +1206,10 @@ impl LocalSessionHandle {
         rsi_session_protocol::SessionLifecycleActivity,
         Option<drafts::Activity>,
     )> {
-        Ok((self.lifecycle.read()?, self.begin_draft_activity()?))
+        Ok((
+            rsi_counters::observe!(Locking, self.lifecycle.read())?,
+            self.begin_draft_activity()?,
+        ))
     }
     fn begin_activity(
         &self,
@@ -1240,6 +1245,7 @@ impl LocalSessionHandle {
         if self.published.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .try_lock()
@@ -1330,6 +1336,7 @@ impl LocalSessionHandle {
 
     /// Captures a live state under the same lock that reconciles external publication.
     async fn reconciled_state(&self) -> Result<tokio::sync::MutexGuard<'_, HandleState>> {
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().await;
         let draft = match &*state {
             HandleState::Attached(_) => return Ok(state),
@@ -1379,6 +1386,7 @@ impl LocalSessionHandle {
         header: &SessionHeader,
         execution: Option<&rsi_execution::ExecutionLease>,
     ) -> Result<rsi_workspace_protocol::ExecutionCoordinates> {
+        rsi_counters::observe!(Verification);
         let selected =
             if header.coordinates().location() == &rsi_execution::ExecutionLocation::Local {
                 self.turns
@@ -1442,6 +1450,7 @@ impl LocalSessionHandle {
         Option<rsi_execution::ExecutionLease>,
         Vec<rsi_agent_store_protocol::PreparedCasObject>,
     )> {
+        rsi_counters::observe!(Verification);
         let mut media_bytes: usize = 0;
         for block in content {
             if let AgentMessageContent::Image { media, .. } = block {
@@ -1451,6 +1460,7 @@ impl LocalSessionHandle {
                 media_bytes = media_bytes
                     .checked_add(bytes)
                     .filter(|&total| {
+                        rsi_counters::observe!(Budgets);
                         total <= rsi_session_protocol::MAXIMUM_SESSION_INPUT_MEDIA_BYTES
                     })
                     .ok_or_else(|| {
@@ -2002,6 +2012,7 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().await;
         let expected = expected_draft_revision.map(|revision| CommandRevision::Draft { revision });
         let control_seq = if let HandleState::Fresh(draft) = &*state {
@@ -2332,6 +2343,7 @@ impl SessionHandle for LocalSessionHandle {
             };
             self.validate_model_selection(&selected)?;
         }
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().await;
         if let HandleState::Attached(header) = &*state {
             let header = Arc::clone(header);
@@ -2483,6 +2495,7 @@ impl SessionHandle for LocalSessionHandle {
         self.image
             .describe(&request.model)
             .map_err(|error| map_ai_error(&error))?;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().await;
         if let HandleState::Attached(header) = &*state {
             let header = Arc::clone(header);
@@ -2653,7 +2666,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<SessionHistoryPage> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
-            if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
+            if limit == 0 || rsi_counters::observe!(Budgets, limit > MAXIMUM_FACTS_PER_READ) {
                 return Err(SessionError::Invalid(format!(
                     "history limit must be within 1..={MAXIMUM_FACTS_PER_READ}"
                 )));
@@ -2687,7 +2700,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<Arc<rsi_session_protocol::ConversationHistoryPage>> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
-            if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
+            if limit == 0 || rsi_counters::observe!(Budgets, limit > MAXIMUM_FACTS_PER_READ) {
                 return Err(SessionError::Invalid(format!(
                     "history limit must be within 1..={MAXIMUM_FACTS_PER_READ}"
                 )));
@@ -2722,6 +2735,7 @@ impl SessionHandle for LocalSessionHandle {
                     .read_watermarks(self.session_id())
                     .await
                     .map_err(map_store_error)?;
+                rsi_counters::observe!(Locking);
                 if let Some(cached) = self
                     .conversation_tails
                     .lock()
@@ -2750,6 +2764,7 @@ impl SessionHandle for LocalSessionHandle {
                 window, is_root,
             ));
             if exclusive_before_seq.is_none() {
+                rsi_counters::observe!(Locking);
                 self.conversation_tails
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2808,6 +2823,7 @@ impl SessionHandle for LocalSessionHandle {
 
     async fn observe_draft(&self) -> Result<rsi_session_protocol::DraftRevisionStream> {
         let _admission = self.admit()?;
+        rsi_counters::observe!(Locking);
         let _read = self.lifecycle.read()?;
         let mut changes = self.projection_changes.subscribe();
         let published = self.published.clone();

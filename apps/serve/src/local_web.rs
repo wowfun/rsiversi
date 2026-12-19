@@ -115,7 +115,7 @@ impl WebLaunch {
         &self,
     ) -> Result<(Option<u16>, Option<PathBuf>, bool), crate::RsiError> {
         use rsi_application::arguments::{path_value, set_flag, set_option, string_value, utf8};
-        if self.arguments.len() > 16
+        if rsi_counters::observe!(Budgets, self.arguments.len() > 16)
             || self
                 .arguments
                 .iter()
@@ -159,10 +159,9 @@ impl WebLaunch {
                 }
             }
         }
-        if assets
-            .as_ref()
-            .is_some_and(|p| !p.is_absolute() || p.as_os_str().len() > 16 * 1024)
-        {
+        if assets.as_ref().is_some_and(|p| {
+            !p.is_absolute() || rsi_counters::observe!(Budgets, p.as_os_str().len() > 16 * 1024)
+        }) {
             return Err(crate::RsiError::Boot(
                 "--assets requires an absolute bounded directory".into(),
             ));

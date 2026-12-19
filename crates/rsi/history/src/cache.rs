@@ -41,7 +41,9 @@ pub(super) struct Cache {
     inner: Arc<Mutex<Option<LeasedCache>>>,
 }
 pub(super) fn key(scope: &Scope) -> String {
+    rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut hasher, scope).expect("typed scope");
     hex::encode(hasher.finalize())
 }
@@ -184,6 +186,7 @@ fn read_meta(connection: &Connection) -> Result<CacheMeta> {
     let Some(encoded) = encoded else {
         return Err(invalid("invalid cache generation record"));
     };
+    rsi_counters::observe!(Serialization);
     let (generation, revision): (String, i64) = serde_json::from_str(&encoded).map_err(invalid)?;
     if revision < 0 {
         return Err(invalid("invalid cache revision"));
@@ -203,6 +206,7 @@ fn read_meta(connection: &Connection) -> Result<CacheMeta> {
 }
 
 fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Result<()> {
+    rsi_counters::observe!(Serialization);
     let encoded = serde_json::to_string(&(generation, revision)).map_err(invalid)?;
     connection
         .execute(
@@ -217,6 +221,7 @@ fn decode_coverage(text: &str) -> Result<Coverage> {
     if !(1..=8192).contains(&text.len()) {
         return Err(invalid("history coverage exceeds limit"));
     }
+    rsi_counters::observe!(Serialization);
     let coverage: Coverage = serde_json::from_str(text).map_err(invalid)?;
     coverage.validate()?;
     Ok(coverage)
@@ -263,6 +268,7 @@ fn open(path: &Path) -> Result<Connection> {
 const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=6;";
 
 fn schema(connection: &Connection) -> Result<CacheMeta> {
+    rsi_counters::observe!(Locking);
     let transaction = connection.unchecked_transaction().map_err(sql)?;
     transaction.execute_batch(SCHEMA).map_err(sql)?;
     let generation = generation()?;
@@ -320,6 +326,7 @@ fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) ->
     loop {
         check(stop)?;
         budget(&mut db.connection, stop.clone())?;
+        rsi_counters::observe!(Locking);
         let tx = db.connection.transaction().map_err(sql)?;
         let deleted = tx.execute(
             "DELETE FROM documents WHERE rowid IN (SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 128)",
@@ -395,6 +402,7 @@ fn directory(root: &Path) -> Result<File> {
         }
     }
     let lease = private_file(&root.join(".writer.lock"))?;
+    rsi_counters::observe!(Locking);
     lease.try_lock().map_err(|_| ApiError::Capacity)?;
     Ok(lease)
 }
@@ -493,6 +501,7 @@ fn publish_index(
     baseline: Baseline,
     stop: &CancellationToken,
 ) -> Result<()> {
+    rsi_counters::observe!(Locking);
     let mut tx = db.connection.transaction().map_err(sql)?;
     let mut changes = Vec::new();
     let mut starts = Vec::new();
@@ -553,7 +562,7 @@ fn publish_index(
             return Ok(());
         }
         budget(&mut db.connection, stop.clone())?;
-        tx = db.connection.transaction().map_err(sql)?;
+        tx = rsi_counters::observe!(Locking, db.connection.transaction()).map_err(sql)?;
     }
     {
         let mut insert_doc = tx
@@ -573,7 +582,8 @@ fn publish_index(
             upsert
                 .execute(params![
                     source_state_key(key),
-                    serde_json::to_string(coverage).map_err(invalid)?
+                    rsi_counters::observe!(Serialization, serde_json::to_string(coverage))
+                        .map_err(invalid)?
                 ])
                 .map_err(sql)?;
         }
@@ -623,6 +633,7 @@ impl Cache {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || {
             check(&stop)?;
+            rsi_counters::observe!(Locking);
             let mut guard = inner.lock().expect("history cache");
             let owner = guard.as_mut().ok_or(ApiError::ShuttingDown)?;
             let database = match owner.database {
@@ -643,9 +654,14 @@ impl Cache {
     }
     pub async fn close(&self) {
         let inner = self.inner.clone();
-        let _ =
-            tokio::task::spawn_blocking(move || drop(inner.lock().expect("history cache").take()))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(
+                rsi_counters::observe!(Locking, inner.lock())
+                    .expect("history cache")
+                    .take(),
+            )
+        })
+        .await;
     }
     pub async fn coverage(
         &self,
@@ -698,6 +714,7 @@ impl Cache {
             return Ok(());
         }
         self.run(stop.clone(), move |db| {
+            rsi_counters::observe!(Locking);
             let tx = db.connection.transaction().map_err(sql)?;
             {
                 let mut delete = tx
@@ -725,6 +742,7 @@ impl Cache {
     ) -> Result<Reply> {
         self.run(stop, move |db| {
             let start = if let Some(after) = after {
+                rsi_counters::observe!(Verification);
                 if after.generation != db.meta.generation {
                     return Err(invalid("history cursor expired after rebuild"));
                 }

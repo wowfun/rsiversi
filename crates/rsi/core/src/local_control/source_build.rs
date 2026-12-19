@@ -37,21 +37,21 @@ impl Captured {
         if rsi_packages::validate_identifier(&recipe.package).is_err()
             || !recipe.directory.is_absolute()
             || recipe.command.is_empty()
-            || recipe.command.len() > 128
+            || rsi_counters::observe!(Budgets, recipe.command.len() > 128)
             || !Path::new(&recipe.command[0]).is_absolute()
             || recipe
                 .command
                 .iter()
-                .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
+                .any(|v| rsi_counters::observe!(Budgets, v.len() > 16 * 1024) || v.contains('\0'))
             || recipe.inputs.is_empty()
-            || recipe.inputs.len() > 256
-            || recipe.environment.len() > 256
+            || rsi_counters::observe!(Budgets, recipe.inputs.len() > 256)
+            || rsi_counters::observe!(Budgets, recipe.environment.len() > 256)
             || recipe.environment.iter().any(|(k, v)| {
                 k.is_empty()
                     || k.contains(['=', '\0'])
-                    || k.len() > 256
+                    || rsi_counters::observe!(Budgets, k.len() > 256)
                     || v.contains('\0')
-                    || v.len() > 16 * 1024
+                    || rsi_counters::observe!(Budgets, v.len() > 16 * 1024)
             })
         {
             return Err("invalid source recipe");
@@ -89,6 +89,7 @@ impl Captured {
         })
     }
     fn metadata_fingerprint(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         let current = open_absolute_directory_no_follow(&self.recipe.directory)
             .map_err(|_| "source directory unavailable")?;
         if !same_directory(&self.directory, &current).map_err(|_| "source identity unavailable")? {
@@ -98,6 +99,7 @@ impl Captured {
             .map_err(|_| "source input capture failed")
     }
     fn fingerprint(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
         let current = open_absolute_directory_no_follow(&self.recipe.directory)
             .map_err(|_| "source directory unavailable")?;
         if !same_directory(&self.directory, &current).map_err(|_| "source identity unavailable")? {
@@ -115,7 +117,10 @@ fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
 }
 #[cfg(windows)]
 fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
-    Ok(a.version()?.identity == b.version()?.identity)
+    Ok(rsi_counters::observe!(
+        Verification,
+        a.version()?.identity == b.version()?.identity
+    ))
 }
 struct Job {
     captured: Arc<Captured>,
@@ -174,6 +179,7 @@ impl Manager {
                 .await
                 .map_err(|_| "source admission worker failed")??,
         );
+        rsi_counters::observe!(Locking);
         let mut jobs = self.jobs.lock().expect("source builds");
         if self.stop.is_cancelled() {
             return Err("source builds are stopping".into());
@@ -196,6 +202,7 @@ impl Manager {
                 });
             }
         }
+        rsi_counters::observe!(Budgets);
         if jobs.len() >= 8 {
             return Err("source build capacity exhausted".into());
         }
@@ -211,6 +218,7 @@ impl Manager {
         let work = job.clone();
         self.tasks.spawn(async move {
             owner.observe(&work).await;
+            rsi_counters::observe!(Locking);
             owner
                 .jobs
                 .lock()
@@ -328,7 +336,7 @@ impl Manager {
         let interfaces = self.interfaces.clone();
         tokio::task::spawn_blocking(move || {
             let check = || {
-                if stop.is_cancelled() || captured.fingerprint()? != fingerprint { return Err("source inputs changed before publication"); }
+                if stop.is_cancelled() || rsi_counters::observe!(Verification, captured.fingerprint()? != fingerprint) { return Err("source inputs changed before publication"); }
                 Ok(())
             };
             check()?;
@@ -337,7 +345,7 @@ impl Manager {
                 .take(rsi_packages::MAX_DOCUMENT as u64+1).read_to_end(&mut manifest).map_err(|_| "source manifest unreadable")?;
             let parsed = rsi_packages::Manifest::parse(&manifest).map_err(|_| "source manifest invalid")?;
             if parsed.name != captured.recipe.package { return Err("source package identity differs"); }
-            let digest = hex::encode(sha2::Sha256::digest(&manifest));
+            let digest = hex::encode(rsi_counters::observe!(Hashing, sha2::Sha256::digest(&manifest)));
             let store = rsi_packages::PackageStore::open(&packages).map_err(|_| "package store unavailable")?;
             let source = [rsi_packages::InstallSource { directory:captured.output.clone(),manifest,
                 provenance:rsi_packages::Provenance::Local }];

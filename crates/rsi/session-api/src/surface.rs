@@ -89,6 +89,7 @@ pub(super) async fn serve(
     input: RetainedBytes,
     budget: ByteBudget,
 ) -> rsi_api_protocol::Result<ApiOutput> {
+    rsi_counters::observe!(Serialization);
     let request: HandleRequest<SurfaceView> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session surface observation request".into()))?;
     let result = async {
@@ -180,6 +181,7 @@ pub(super) fn history_body(
 }
 
 fn body<T: DeserializeOwned>(frame: &Frame<'_>) -> rsi_session_protocol::Result<T> {
+    rsi_counters::observe!(Serialization);
     serde_json::from_str(frame.body.get()).map_err(|_| client::malformed(Operation::SurfaceObserve))
 }
 pub(super) async fn open(
@@ -197,7 +199,7 @@ pub(super) async fn open(
         let state = &session.state;
         while let Some(message) = stream.next().await {
             let message = message.map_err(|e| client_stream::stream_error(operation, e))?;
-            let frame: Frame<'_> = serde_json::from_slice(message.json.as_bytes())
+            let frame: Frame<'_> = rsi_counters::observe!(Serialization, serde_json::from_slice(message.json.as_bytes()))
                 .map_err(|_| client::malformed(operation))?;
             if message.binary.is_some()
                 || frame.target != session.target

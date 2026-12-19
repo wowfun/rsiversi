@@ -5,6 +5,9 @@ leases over the authenticated native `manage` sibling stream. It is separate
 from the frozen Lifecycle v1 stop/status protocol. Every request carries the
 active Host epoch and generated interface descriptor. Frames use a big-endian
 32-bit byte length followed by strict JSON, bounded to 256 KiB before allocation.
+One outgoing frame owns its length prefix and payload together. The encoder
+enforces the limit as it writes and hands the complete frame to the stream
+once. There is no shared byte pool or preflight pass for this private reply.
 
 A watch request acknowledges one observation lease and then retains it until
 EOF, unexpected input or Host shutdown. It neither changes the Profile nor
@@ -27,3 +30,11 @@ scrubbed tool environment and allowlisted credential fallbacks. The endpoint
 returns only equality; it does not publish values or persist fingerprints.
 Clients warn on a difference and retain the active Host's environment. Changing
 durable Credentials remains independent of process environment.
+
+Only a `parity-counters` build admits `parity_counters_snapshot` on the
+authenticated management stream. It requires the matching Host epoch and
+the `rsi.host.parity-counters` version 1 descriptor. The request carries one
+boolean `reset`. The reply carries the process ID and the eight process
+[counters](../../rsi-counters/README.md) in fixture order. Management framing
+and this observation are excluded. The operation has no watch or build lease
+and creates no files. Ordinary builds reject the command during decoding.

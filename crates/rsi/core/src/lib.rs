@@ -88,12 +88,16 @@ pub use launch::{
     HomeOverrides, LAUNCH_FILE, LaunchConfiguration, LaunchFrontend, LaunchProfile,
     LaunchRepository, LaunchSource, MAXIMUM_LAUNCH_BYTES, normalize_launch_path, product_protocols,
 };
+#[cfg(all(feature = "parity-counters", any(target_os = "linux", windows)))]
+pub use local_control::parity_counters_snapshot;
 #[cfg(any(target_os = "linux", windows))]
 pub use local_control::{
     ConfigurationWatch, SourceBuildError, SourceBuildLease, acquire_configuration_watch,
     acquire_source_build, reload_service_host, service_environment_matches,
 };
 pub use maintenance::{ResetReceipt, ResetSelection, maintain_product_homes};
+#[cfg(feature = "parity-counters")]
+pub use rsi_host_control::parity_counters_descriptor;
 pub use rsi_host_control::{BuildRecipe, BuildUpdate};
 pub use runtime_policy::PRODUCT_TRANSITION_TIMEOUT;
 mod local_api_client;
@@ -183,6 +187,7 @@ fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
             continue;
         }
         total += 1;
+        rsi_counters::observe!(Budgets);
         if rows.len() < 16 {
             // Profile states contain dependency identities, never configuration or
             // raw plugin failures. Keep this product diagnostic bounded as well.
@@ -204,6 +209,7 @@ fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
             && !status.observed().iter().any(|row| row.id() == target.id())
         {
             total += 1;
+            rsi_counters::observe!(Budgets);
             if rows.len() < 16 {
                 rows.push(format!("{}=not observed", target.id()));
             }

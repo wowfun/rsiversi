@@ -199,9 +199,7 @@ impl PluginFactory for BuildFactory {
             "stop and join native builds",
             Box::new(move || {
                 Box::pin(async move {
-                    *cleanup
-                        .closed
-                        .lock()
+                    *rsi_counters::observe!(Locking, cleanup.closed.lock())
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
                     cleanup.stop.cancel();
                     cleanup.tasks.close();
@@ -234,6 +232,7 @@ impl NativeAddonBuildService for Service {
         cancel: CancellationToken,
     ) -> Result<NativeAddonBuildReport> {
         let (receiver, stop) = {
+            rsi_counters::observe!(Locking);
             let closed = self
                 .closed
                 .lock()
@@ -313,6 +312,7 @@ async fn run_owned(
     let source = build.clone();
     let (lock, fingerprint) = execution
         .prepare(move || {
+            rsi_counters::observe!(Locking);
             let lock = source.lock()?;
             Ok::<_, NativeAddonError>((lock, source.fingerprint()?))
         })

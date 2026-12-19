@@ -114,7 +114,9 @@ Serialized metadata uses the owning protocol library. An in-process service
 contract may also consume another family's opaque live capability; a protocol
 package name does not make that capability serializable or imply authority.
 
-Reusable product components live at `crates/<product>/<component>`. The standard
+Reusable product components live at `crates/<product>/<component>`. The
+workspace-wide [observation primitives](../crates/rsi-counters/README.md)
+sit directly under `crates/` with no dependency on any product. The standard
 RSI product's executable applications and their explicit catalog live at
 `apps/<app>`; application packages consume product libraries, never the reverse,
 including build and test dependencies. Runtime plugin identity does not determine

@@ -10,7 +10,11 @@ publish = false
 path = "src/lib.rs"
 doctest = false
 
+[features]
+parity-counters = ["rsi-counters/enabled"]
+
 [dependencies]
+rsi-counters.workspace = true
 schemars.workspace = true
 rsi-meta-contract = { path = "../../rsi-meta/contract" }
 rsi-execution-protocol = { path = "../../rsi-execution/protocol" }

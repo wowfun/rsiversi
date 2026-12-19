@@ -28,6 +28,7 @@ impl WatchSources {
         if !enabled || configuration.sources.is_empty() {
             return Ok(owner);
         }
+        rsi_counters::observe!(Budgets);
         if configuration.sources.len() > 8 {
             return Err(boot(
                 "at most eight simultaneous source recipes are supported",
@@ -157,7 +158,7 @@ fn resolve_command(
     let path = Path::new(name);
     let candidates = if path.is_absolute() {
         vec![path.to_owned()]
-    } else if path.components().count() > 1 {
+    } else if rsi_counters::observe!(Counting, path.components().count()) > 1 {
         vec![directory.join(path)]
     } else {
         let selected = environment

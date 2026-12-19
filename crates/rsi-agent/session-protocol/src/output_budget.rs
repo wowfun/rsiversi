@@ -37,7 +37,10 @@ impl OutputBudgetTable {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.0.len() > 256 || crate::compact_json_len(self)? > 64 * 1024 {
+        rsi_counters::observe!(Verification);
+        if rsi_counters::observe!(Budgets, self.0.len() > 256)
+            || crate::compact_json_len(self)? > 64 * 1024
+        {
             return Err(SessionError::Invalid(
                 "output budgets exceed the bounded table capacity".into(),
             ));

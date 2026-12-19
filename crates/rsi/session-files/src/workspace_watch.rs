@@ -72,5 +72,6 @@ pub enum WatchFilesFrame {
 pub(crate) fn validate_watch_request(
     request: &WatchFilesRequest,
 ) -> std::result::Result<(), FilesMutationError> {
+    rsi_counters::observe!(Verification);
     validate_workspace_relative_path(&request.path, true)
 }

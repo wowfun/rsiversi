@@ -36,6 +36,7 @@ impl ApiDispatch for Dispatch {
         origin: CallOrigin,
         browser_owner: Option<rsi_api_protocol::DeviceId>,
     ) -> rsi_api_protocol::Result<Box<dyn ApiInvocation>> {
+        rsi_counters::observe!(Verification);
         if Self::owns(&operation.key.id) {
             self.local
                 .admit_with_browser_owner(operation, origin, browser_owner)
@@ -59,6 +60,7 @@ impl ApiDispatch for Dispatch {
         &self,
         class: rsi_api_protocol::OperationClass,
     ) -> rsi_api_protocol::ByteBudget {
+        rsi_counters::observe!(Budgets);
         self.service.input_budget(class)
     }
     fn operations(&self) -> rsi_api_protocol::Result<Vec<OperationSpec>> {

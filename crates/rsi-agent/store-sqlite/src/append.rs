@@ -49,6 +49,7 @@ pub(super) fn require_mailbox_slot(
     session: &SessionId,
     error: &str,
 ) -> Result<()> {
+    rsi_counters::observe!(Budgets);
     if mailbox_slots(connection, session, true)?
         >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
     {
@@ -119,6 +120,7 @@ pub(super) fn validate_sqlite_activation_guards(
     transaction: &Transaction<'_>,
     commit: &AtomicAgentCommit,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     for guard in &commit.required_active_activations {
         let matches = read_active_activation(transaction, &guard.session_id)?
             .is_some_and(|rec| rec.a == guard.activation_id);
@@ -135,6 +137,7 @@ pub(super) fn validate_sqlite_quiescence_guard(
     transaction: &Transaction<'_>,
     root: Option<&rsi_agent_store_protocol::AgentQuiescenceGuard>,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if let Some(root) = root {
         let snapshot = super::session_store::read_agent_subtree(transaction, &root.session_id)?;
         if !root.activation_owned_only && snapshot.session.has_active_program {
@@ -168,6 +171,7 @@ fn validate_and_record_compaction_fact(
     index: &mut SessionIndex,
     fact: &SessionFact,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let SessionFactBody::ManualCompaction {
         command_id,
         effect_id,
@@ -231,6 +235,7 @@ fn admit_session_append(
     header: Option<&SessionHeader>,
     references: &super::reference_index::Writer<'_>,
 ) -> Result<SessionLogState> {
+    rsi_counters::observe!(Verification);
     let existing =
         session_log::query_session_log_state(transaction, session_id, false, |fact, control| {
             if fact != expected_fact {
@@ -1007,7 +1012,7 @@ impl session_log::ControlReader<'_> {
             mailbox_target(row.rc.is_some()),
             StoreAgentMessageState::Pending,
         )?;
-        if entry.accepted_timestamp_ms != row.at
+        if rsi_counters::observe!(Verification, entry.accepted_timestamp_ms != row.at)
             || entry.message.source.kind() != row.src
             || (entry.message.options != rsi_agent_session_protocol::MessageOptions::default())
                 != row.o
@@ -1146,6 +1151,7 @@ fn build_store_agent_message(
 }
 
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if changed != 1 {
         return Err(StoreError::Corrupt(mismatch.into()));
     }
@@ -1181,6 +1187,7 @@ fn admit_existing_header(
     blank: bool,
     header: Option<&SessionHeader>,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     match (blank, header) {
         (false, None) => Ok(()),
         (true, Some(header)) if read_session_header_row(transaction, id)?.0 == *header => Ok(()),
@@ -1225,6 +1232,7 @@ pub(super) fn insert_session(
             |row| row.get::<_, i64>(0),
         )
         .map_err(sql_error)?;
+    rsi_counters::observe!(Budgets);
     if child_count.saturating_add(1)
         >= i64::try_from(rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES)
             .expect("Agent tree bound fits SQLite INTEGER")
@@ -1285,6 +1293,7 @@ fn admit_messages(
     index: &SessionIndex,
     controls: &[AgentControlRecord],
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     const WRONG_ROOT: &str = "Agent message root differs from its target Session root";
     let correct_root: bool = connection
         .prepare_cached(
@@ -1311,6 +1320,7 @@ fn admit_messages(
         if target != root {
             return Err(StoreError::Invalid(WRONG_ROOT.into()));
         }
+        rsi_counters::observe!(Budgets);
         if occupied + offset >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
             return Err(StoreError::Invalid(
                 "mailbox exceeds its pending-message bound".into(),

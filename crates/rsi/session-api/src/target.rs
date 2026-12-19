@@ -174,9 +174,11 @@ impl SessionTargetClient {
             .any(|key| key.id == operation.id && key.protocol == operation.protocol)
     }
     fn validate_target(&self, operation: &OperationSpec, input: &RetainedBytes) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !self.grants(operation) {
             return Err(ApiError::Unauthorized);
         }
+        rsi_counters::observe!(Budgets);
         if input.len() > operation.maximum_request_bytes {
             return Err(ApiError::Invalid(
                 "Session request exceeds its operation bound".into(),
@@ -184,11 +186,13 @@ impl SessionTargetClient {
         }
         let session = match operation.id.name() {
             wire::ATTACH_NAME => {
+                rsi_counters::observe!(Serialization);
                 let request: wire::Attach =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 request.session_id
             }
             wire::CAPTURE_REFERENCE_NAME => {
+                rsi_counters::observe!(Serialization);
                 let request: wire::HandleRequest<wire::Attach> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 if request.input.session_id != self.session {
@@ -199,6 +203,7 @@ impl SessionTargetClient {
             _ => {
                 // Inspect only the closed target envelope, without allocating a second
                 // copy of potentially large Image or message content.
+                rsi_counters::observe!(Serialization);
                 let request: wire::HandleRequest<serde::de::IgnoredAny> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 request.target
@@ -241,6 +246,7 @@ impl ApiClient for SessionTargetClient {
         }
     }
     fn input_budget(&self, class: OperationClass) -> ByteBudget {
+        rsi_counters::observe!(Budgets);
         self.input[class.lane()].clone()
     }
     async fn call(&self, operation: &OperationSpec, input: RetainedBytes) -> Result<ApiOutput> {

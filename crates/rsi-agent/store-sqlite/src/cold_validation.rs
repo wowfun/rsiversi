@@ -64,6 +64,7 @@ struct PendingProof {
 
 impl Drop for PendingProof {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         self.owner
             .cold_validation
             .flights
@@ -140,6 +141,7 @@ impl ProofJob {
                     Ok(())
                 },
                 |()| {
+                    rsi_counters::observe!(Locking);
                     let mut cache = owner.validated_sessions.lock().map_err(|_| {
                         StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
                     })?;
@@ -186,6 +188,7 @@ pub(super) fn in_read_scope() -> bool {
     READ_SCOPE.with(|scope| scope.borrow().is_some())
 }
 pub(super) fn check() -> Result<()> {
+    rsi_counters::observe!(Verification);
     if READ_SCOPE.with(|scope| {
         matches!(scope.borrow().as_ref(), Some(ReadMode::Private(stop)) if stop.is_cancelled())
     }) {
@@ -233,6 +236,7 @@ fn run_validation<T, U>(
     super::run_connection(&mut connection, &owner.validation_admission, |connection| {
         let cancellable = matches!(mode, ReadMode::Private(_));
         let read = |db: &mut Connection| {
+            rsi_counters::observe!(Locking);
             let transaction = db
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -331,6 +335,7 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.is_blank(id)? {
             return Ok(());
         }
@@ -338,6 +343,7 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_catalog_validated(&self, id: &SessionId) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let cold = &self.inner.cold_validation;
         let cached = || {
             let hit = self.inner.touch_validated_session(id);
@@ -352,6 +358,7 @@ impl SqliteStore {
         }
         let _caller = cold.caller()?;
         let (mut result, job) = {
+            rsi_counters::observe!(Locking);
             let mut flights = cold
                 .flights
                 .lock()

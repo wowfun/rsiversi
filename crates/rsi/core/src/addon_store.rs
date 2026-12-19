@@ -173,9 +173,15 @@ impl NativeAddonStore {
     /// Opens with tighter finite object count and byte bounds.
     pub fn with_limits(path: impl Into<PathBuf>, limits: NativeAddonStoreLimits) -> Result<Self> {
         if limits.maximum_objects == 0
-            || limits.maximum_objects > MAXIMUM_NATIVE_ADDON_OBJECTS
+            || rsi_counters::observe!(
+                Budgets,
+                limits.maximum_objects > MAXIMUM_NATIVE_ADDON_OBJECTS
+            )
             || limits.maximum_object_bytes == 0
-            || limits.maximum_object_bytes > MAXIMUM_NATIVE_ADDON_OBJECT_BYTES
+            || rsi_counters::observe!(
+                Budgets,
+                limits.maximum_object_bytes > MAXIMUM_NATIVE_ADDON_OBJECT_BYTES
+            )
         {
             return Err(NativeAddonError::Invalid("store limits"));
         }
@@ -221,6 +227,7 @@ impl NativeAddonStore {
         artifact: std::fs::File,
         check: impl FnOnce() -> Result<()>,
     ) -> Result<NativeAddonReceipt> {
+        rsi_counters::observe!(Locking);
         let _lock = self.directory.lock()?;
         let before = self.read_state()?;
         before
@@ -228,7 +235,7 @@ impl NativeAddonStore {
             .checked_add(1)
             .ok_or(NativeAddonError::Capacity("revision"))?;
         if !before.installed.contains_key(&manifest.id)
-            && before.installed.len() >= MAXIMUM_NATIVE_ADDONS
+            && rsi_counters::observe!(Budgets, before.installed.len() >= MAXIMUM_NATIVE_ADDONS)
         {
             return Err(NativeAddonError::Capacity("installed identities"));
         }
@@ -295,6 +302,7 @@ impl NativeAddonStore {
         change: impl FnOnce(&mut State) -> Result<Option<NativeAddonRecord>>,
     ) -> Result<NativeAddonReceipt> {
         source::identifier(id, 64)?;
+        rsi_counters::observe!(Locking);
         let _lock = self.directory.lock()?;
         let before = self.read_state()?;
         let mut after = before.clone();
@@ -304,8 +312,10 @@ impl NativeAddonStore {
     fn read_state(&self) -> Result<State> {
         self.directory.check()?;
         let state = match self.directory.read_index()? {
-            Some(bytes) => serde_json::from_slice::<State>(&bytes)
-                .map_err(|_| NativeAddonError::Invalid("store state"))?,
+            Some(bytes) => {
+                rsi_counters::observe!(Serialization, serde_json::from_slice::<State>(&bytes))
+                    .map_err(|_| NativeAddonError::Invalid("store state"))?
+            }
             None => State::default(),
         };
         if state.format != 2

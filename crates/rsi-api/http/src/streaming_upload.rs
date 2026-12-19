@@ -40,6 +40,7 @@ struct UploadLease {
 
 impl Drop for UploadLease {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .quotas
             .inner
@@ -61,6 +62,8 @@ impl Drop for UploadLease {
 
 impl UploadQuotas {
     fn admit(self: &Arc<Self>, credential_origin: &CallOrigin) -> Result<Arc<UploadLease>> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Locking);
         let mut guard = self
             .inner
             .lock()
@@ -91,7 +94,7 @@ impl UploadQuotas {
 }
 
 fn decode_upload_name(raw: &str) -> Result<String> {
-    if raw.is_empty() || raw.len() > 1024 {
+    if raw.is_empty() || rsi_counters::observe!(Budgets, raw.len() > 1024) {
         return Err(ApiError::Invalid("invalid X-Rsi-Upload-Name header".into()));
     }
     let bytes = raw.as_bytes();
@@ -104,6 +107,7 @@ fn decode_upload_name(raw: &str) -> Result<String> {
                     "malformed percent encoding in upload name".into(),
                 ));
             }
+            rsi_counters::observe!(Encoding);
             let hex_str = std::str::from_utf8(&bytes[i + 1..i + 3])
                 .map_err(|_| ApiError::Invalid("invalid percent encoding".into()))?;
             let byte = u8::from_str_radix(hex_str, 16)
@@ -115,6 +119,7 @@ fn decode_upload_name(raw: &str) -> Result<String> {
             i += 1;
         }
     }
+    rsi_counters::observe!(Encoding);
     String::from_utf8(decoded)
         .map_err(|_| ApiError::Invalid("upload filename must be UTF-8".into()))
 }
@@ -131,6 +136,7 @@ pub(crate) async fn handle(
         .as_ref()
         .ok_or(ApiError::Unavailable)?;
     let caller = state.access.authenticate(headers)?;
+    rsi_counters::observe!(Verification);
     if one(headers, "x-rsi-host-epoch")? != Some(state.epoch.as_str()) {
         return Err(ApiError::EpochStale);
     }
@@ -153,7 +159,9 @@ pub(crate) async fn handle(
                 .map_err(|_| ApiError::Invalid("invalid content length".into()))
         })
         .transpose()?;
-    if content_length.is_some_and(|len| len > MAXIMUM_STREAMING_UPLOAD_BYTES) {
+    if content_length
+        .is_some_and(|len| rsi_counters::observe!(Budgets, len > MAXIMUM_STREAMING_UPLOAD_BYTES))
+    {
         return Err(ApiError::Invalid(
             "file upload exceeds 32 MiB maximum".into(),
         ));
@@ -215,6 +223,7 @@ pub(crate) async fn handle(
         total = total
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| ApiError::Invalid("upload length overflow".into()))?;
+        rsi_counters::observe!(Budgets);
         if total > MAXIMUM_STREAMING_UPLOAD_BYTES {
             return Err(ApiError::Invalid(
                 "file upload exceeds 32 MiB maximum".into(),

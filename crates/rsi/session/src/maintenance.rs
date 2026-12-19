@@ -44,6 +44,7 @@ impl LocalSessionService {
         }
     }
     async fn reconcile_purge_admission(&self) -> Result<()> {
+        rsi_counters::observe!(Locking);
         let mut pending = self.pending_purge.lock().await;
         let Some(admission) = pending.as_ref() else {
             return Ok(());
@@ -149,6 +150,7 @@ impl LocalSessionService {
         &self,
         headers: &[rsi_agent_store_protocol::StoreSessionAccess],
     ) -> Result<Vec<Option<rsi_execution::ExecutionOperation>>> {
+        rsi_counters::observe!(Verification);
         self.check_origin()?;
         if headers.iter().any(|header| header.protection.is_some()) {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
@@ -162,6 +164,7 @@ impl LocalSessionService {
         &self,
         locations: &[rsi_agent_session_protocol::ExecutionLocation],
     ) -> Result<Vec<Option<rsi_execution::ExecutionOperation>>> {
+        rsi_counters::observe!(Verification);
         self.check_origin()?;
         locations
             .iter()
@@ -275,6 +278,7 @@ impl LocalSessionService {
     ) -> Result<
         std::result::Result<Vec<Box<dyn rsi_agent_turn_protocol::SessionRetirement>>, PurgePreview>,
     > {
+        rsi_counters::observe!(Budgets);
         // The successful path reserves the whole selection in one Kernel census.
         // Only a refused batch needs per-Session probes for precise diagnostics.
         match self.turns.prepare_retirement(ids) {
@@ -340,6 +344,7 @@ impl LocalSessionService {
         request.validate().map_err(map_store_error)?;
         self.check_origin()?;
         let Ok(permit) = self.maintenance.clone().try_acquire_owned() else {
+            rsi_counters::observe!(Locking);
             let active = self.active_purge.lock().expect("active purge").clone();
             let Some(active) = active.filter(|active| {
                 active.same_caller(&self.origin)
@@ -366,16 +371,18 @@ impl LocalSessionService {
                 }),
             };
         };
-        *self.active_purge.lock().expect("active purge") = Some(ActivePurge {
-            request: request.clone(),
-            origin: self.origin.clone(),
-        });
+        *rsi_counters::observe!(Locking, self.active_purge.lock()).expect("active purge") =
+            Some(ActivePurge {
+                request: request.clone(),
+                origin: self.origin.clone(),
+            });
         let service = self.clone();
         let operation_id = request.operation_id.clone();
         // Actual work owns all guards even when the response waiter disappears.
         let (send, receive) = tokio::sync::oneshot::channel();
         self.execution.spawn_detached(async move {
             let result = service.run_purge(request).await;
+            rsi_counters::observe!(Locking);
             service.active_purge.lock().expect("active purge").take();
             drop(permit);
             let result = match result {
@@ -465,12 +472,13 @@ impl LocalSessionService {
             Err(error) => {
                 let error = uncertain(error);
                 if matches!(error, SessionError::MaintenanceOutcomeUnknown { .. }) {
-                    *self.pending_purge.lock().await = Some(PendingAdmission {
-                        operation: request.operation_id.clone(),
-                        sessions: ids,
-                        closing,
-                        kernel,
-                    });
+                    *rsi_counters::observe!(Locking, self.pending_purge.lock()).await =
+                        Some(PendingAdmission {
+                            operation: request.operation_id.clone(),
+                            sessions: ids,
+                            closing,
+                            kernel,
+                        });
                     // A failed status read retains the owners for explicit reconciliation.
                     let _ = self.reconcile_purge_admission().await;
                 }
@@ -573,6 +581,7 @@ fn validate_access_rows(
     ids: &[rsi_agent_session_protocol::SessionId],
     rows: &[rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreSessionAccess>],
 ) -> rsi_agent_store_protocol::Result<()> {
+    rsi_counters::observe!(Verification);
     if ids.len() != rows.len()
         || ids
             .iter()

@@ -63,6 +63,7 @@ impl ProjectionValue {
         Self::checked(DomainStateValue::encode(value)?)
     }
     fn checked(value: DomainStateValue) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if value.encoded_len() > MAXIMUM_PROJECTION_VALUE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "projection value",
@@ -217,6 +218,7 @@ impl SessionProjectionSnapshot {
         let generation_sha256 = generation_sha256.into();
         crate::validate_sha256("projection Header", &header_sha256)?;
         crate::validate_sha256("projection generation", &generation_sha256)?;
+        rsi_counters::observe!(Budgets);
         if entries.len() > MAXIMUM_SESSION_PROJECTIONS {
             return Err(SessionError::Invalid(
                 "too many projection producers".into(),
@@ -244,6 +246,7 @@ impl SessionProjectionSnapshot {
             initial_bytes: 0,
         };
         let bytes = crate::compact_json_len(&snapshot)? + content_bytes;
+        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_SESSION_PROJECTION_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "projection snapshot",
@@ -281,6 +284,7 @@ impl SessionProjectionSnapshot {
     }
     /// Attaches bounded transient resident status, independent of the durable cut.
     pub fn with_generation_rejection(mut self, rejection: Option<String>) -> Result<Self> {
+        rsi_counters::observe!(Verification);
         if self.generation_rejection == rejection {
             return Ok(self);
         }
@@ -289,6 +293,7 @@ impl SessionProjectionSnapshot {
         }
         self.generation_rejection = rejection;
         let bytes = self.encoded_len()?;
+        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_SESSION_PROJECTION_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "projection snapshot",

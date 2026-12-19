@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 from paired_evidence import paired_timing
-from suite import REQUIRED_SURFACES, WORKLOADS, run_all
+from process_family import measure_pair
+from suite import PROBE_WORKLOADS, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
 
 
 CLIENT_BUILD_RECORD = Path(".dsh-build/client-build-environment.json")
@@ -36,7 +37,12 @@ def reference_revision(reference, source):
     return revision
 
 
-def measure(name, directory, reference, binary, assets, captures):
+def check_binary(version, ceremony):
+    if version.strip().endswith("+parity-counters") != ceremony:
+        raise ValueError("only --ceremony-only requires and accepts the parity-counters build")
+
+
+def measure(name, directory, reference, binary, assets, captures, *, ceremony=False):
     if name == "credential-matching":
         raw = subprocess.check_output(["node", str(directory / "credential-matching.mjs"), str(reference)],
                                       cwd=directory.parents[2], text=True)
@@ -52,6 +58,12 @@ def measure(name, directory, reference, binary, assets, captures):
         module, options["timing"] = "session_storage", name.replace("-", "_")
     elif name == "browser-operations":
         module, options["browser_operations"] = "cold_workflow", True
+        options["ceremony"] = ceremony
+    elif name in PROBE_WORKLOADS:
+        runs = measure_pair(name, directory, reference, binary, assets, captures, ceremony=ceremony)
+        if ceremony:
+            return {"ceremony_runs": runs}
+        return import_module(name.replace("-", "_")).evaluate_report(runs)
     elif name == "active-web-memory":
         module, options["active_memory"] = "cold_workflow", True
     elif name in ("idle-desktop-memory", "active-desktop-memory"):
@@ -69,8 +81,10 @@ def main():
     parser.add_argument("--reference", type=Path, help="built copy of the current reference checkout")
     workloads = parser.add_mutually_exclusive_group()
     workloads.add_argument("--all", dest="workload", action="store_const", const="all",
-                           help="run every paired workload on the current platform")
-    for workload in WORKLOADS:
+                           help="run the ordinary release suite")
+    workloads.add_argument("--ceremony-only", dest="workload", action="store_const", const="ceremony-only",
+                           help="measure paired operations with the instrumented build")
+    for workload in (*WORKLOADS, "browser-operations"):
         workloads.add_argument("--" + workload, dest="workload", action="store_const", const=workload)
     workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=REQUIRED_SURFACES,
                            help="compare a workbench surface across locales, sizes, densities and themes")
@@ -88,22 +102,30 @@ def main():
     binary = args.binary.resolve() if args.binary else None
     assets = args.assets.resolve() if args.assets else None
 
+    ceremony = name == "ceremony-only"
+
     def run_case(case, captures):
-        return measure(case, directory, reference, binary, assets, captures)
+        return measure(case, directory, reference, binary, assets, captures, ceremony=ceremony)
 
     try:
         revision = reference_revision(reference, source)
         digest = None
         if binary:
+            check_binary(subprocess.check_output([binary, "--version"], text=True), ceremony)
             with binary.open("rb") as executable:
                 digest = hashlib.file_digest(executable, "sha256").hexdigest()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        if name != "all":
+        if name != "all" and not ceremony:
             parser.error(str(error))
         result = {"workload": name, "status": "failed", "passed": False,
                   "error": type(error).__name__, "phase": "build inputs"}
+        if ceremony:
+            result.update(mode="ceremony_only", timings_excluded=True)
     else:
-        result = run_all(run_case, args.screenshots) if name == "all" else run_case(name, args.screenshots)
+        if ceremony:
+            result = run_ceremony(run_case)
+        else:
+            result = run_all(run_case, args.screenshots) if name == "all" else run_case(name, args.screenshots)
         result["reference_revision"] = revision
         if digest:
             result["native_binary_sha256"] = digest

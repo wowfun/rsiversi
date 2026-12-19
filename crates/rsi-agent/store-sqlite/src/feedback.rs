@@ -55,6 +55,7 @@ pub(super) fn validate_and_insert(
     control_seq: u64,
     fact_cut: u64,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let current = read(
         root,
         connection,

@@ -164,9 +164,7 @@ impl rsi_agent_composition::AgentCompositionSource for ServiceAgentSource {
         &self,
     ) -> rsi_meta_profile::Result<Arc<rsi_agent_composition::AgentCompositionSnapshot>> {
         let publication = self.manager.capture(None)?;
-        if let Some(cached) = self
-            .cached
-            .lock()
+        if let Some(cached) = rsi_counters::observe!(Locking, self.cached.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             && Arc::ptr_eq(&publication, &cached.publication)
@@ -174,9 +172,7 @@ impl rsi_agent_composition::AgentCompositionSource for ServiceAgentSource {
             return Ok(cached.snapshot.clone());
         }
         let snapshot = self.manager.capture(Some(&self.presets))?;
-        *self
-            .cached
-            .lock()
+        *rsi_counters::observe!(Locking, self.cached.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ServiceSnapshot {
             publication,
             snapshot: snapshot.clone(),
@@ -288,9 +284,7 @@ impl PluginFactory for NativeAddonFactory {
             ready,
             owner_lease,
         ));
-        *owner
-            .task
-            .lock()
+        *rsi_counters::observe!(Locking, owner.task.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
         let manager = receive.await.map_err(|_| {
             MetaError::Activation("native addon worker did not initialize".into())
@@ -324,6 +318,7 @@ struct Worker {
 impl Worker {
     async fn shutdown(&self) -> rsi_meta::Result<()> {
         self.stop.cancel();
+        rsi_counters::observe!(Locking);
         if let Some(manager) = self
             .manager
             .lock()
@@ -332,6 +327,7 @@ impl Worker {
         {
             manager.close();
         }
+        rsi_counters::observe!(Locking);
         let task = self
             .task
             .lock()
@@ -344,6 +340,7 @@ impl Worker {
                 .and_then(|result| result),
             None => Ok(()),
         };
+        rsi_counters::observe!(Locking);
         self.manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -414,9 +411,7 @@ async fn run(
     if let Some(lease) = owner_lease {
         manager.retain_service_owner(lease)?;
     }
-    *owner
-        .manager
-        .lock()
+    *rsi_counters::observe!(Locking, owner.manager.lock())
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(manager.clone());
     let _admission = CloseOnDrop(manager.clone());
     let result = async {

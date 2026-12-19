@@ -19,8 +19,10 @@ impl Default for Budget {
 }
 impl Budget {
     pub(super) fn reserve(&self, now: Instant) -> Result<SemaphorePermit<'_>> {
+        rsi_counters::observe!(Budgets);
         let capacity = || SessionError::Api(rsi_api_protocol::ApiError::Capacity);
         let permit = self.workers.try_acquire().map_err(|_| capacity())?;
+        rsi_counters::observe!(Locking);
         let mut last = self.last.lock().map_err(|_| capacity())?;
         if last.is_some_and(|last| {
             now.saturating_duration_since(last) < std::time::Duration::from_millis(250)

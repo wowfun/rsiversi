@@ -6,6 +6,7 @@ use std::fs::{File, TryLockError};
 pub(crate) struct WriterLock(File);
 impl WriterLock {
     pub(crate) fn acquire(file: File) -> Result<Self, TryLockError> {
+        rsi_counters::observe!(Locking);
         file.try_lock()?;
         Ok(Self(file))
     }

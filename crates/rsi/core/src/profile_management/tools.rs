@@ -40,7 +40,7 @@ impl PluginFactory for Factory {
         })).map_err(meta)?.requiring_full_access();
         let output = TypedToolOutput::new(ToolOutputDeclaration::new("rsi.profile-leaves", 2, json!({
             "type":"object","required":["operation","data"],"properties":{"operation":{"type":"string"},"data":{}},"additionalProperties":false
-        })).map_err(meta)?, |value: &Output| vec![ToolContent::Text { text: serde_json::to_string(value).expect("bounded Profile metadata") }]);
+        })).map_err(meta)?, |value: &Output| vec![ToolContent::Text { text: rsi_counters::observe!(Serialization, serde_json::to_string(value)).expect("bounded Profile metadata") }]);
         let lease = plan
             .local::<ToolRegistrarContract>()?
             .register_batch(vec![ToolRegistration {
@@ -102,9 +102,11 @@ impl std::fmt::Debug for Executor {
 }
 fn encode<T: Serialize>(result: Reply<T>) -> Reply<Value> {
     match result {
-        Ok(Ok(value)) => Ok(Ok(
-            serde_json::to_value(value).map_err(|_| rsi_api_protocol::ApiError::Unavailable)?
-        )),
+        Ok(Ok(value)) => Ok(Ok(rsi_counters::observe!(
+            Serialization,
+            serde_json::to_value(value)
+        )
+        .map_err(|_| rsi_api_protocol::ApiError::Unavailable)?)),
         Ok(Err(error)) => Ok(Err(error)),
         Err(rsi_api_protocol::ApiError::Unauthorized) => Ok(Err(wire::Failure::Unauthorized)),
         Err(error) => Err(error),
@@ -140,6 +142,7 @@ impl ToolExecutor for Executor {
             return Err(ToolError::Cancelled);
         }
         let principal = Principal::Agent(caller.session_id().clone());
+        rsi_counters::observe!(Serialization);
         let input = serde_json::from_value(arguments)
             .map_err(|_| ToolError::InvalidInput("Invalid Host Profile request".into()))?;
         let result = match self.owner.run(&principal.clone(), move |owner| {

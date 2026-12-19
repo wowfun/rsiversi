@@ -65,6 +65,7 @@ impl ApiClient for LocalReads {
         self.dispatch.operation(key, &CallOrigin::Local)
     }
     fn input_budget(&self, _: OperationClass) -> ByteBudget {
+        rsi_counters::observe!(Budgets);
         self.input.clone()
     }
     async fn call(&self, operation: &OperationSpec, input: RetainedBytes) -> Result<ApiOutput> {

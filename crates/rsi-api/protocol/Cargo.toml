@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled"]
+
 [dependencies]
+rsi-counters.workspace = true
 schemars.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true

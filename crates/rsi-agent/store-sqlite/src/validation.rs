@@ -35,6 +35,7 @@ pub(super) fn initialize_or_validate_schema(
     if !may_initialize || version != 0 {
         return Err(mismatch);
     }
+    rsi_counters::observe!(Locking);
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
@@ -59,6 +60,7 @@ pub(super) fn initialize_or_validate_schema(
 }
 
 pub(super) fn validate_schema_shape(connection: &Connection) -> Result<()> {
+    rsi_counters::observe!(Verification);
     use rusqlite::types::ValueRef;
 
     let mut expected: BTreeMap<_, _> = EXPECTED_TABLES
@@ -116,6 +118,7 @@ pub(super) fn validate_session(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<ControlReplaySummary> {
+    rsi_counters::observe!(Verification);
     replay_session_controls(root, connection, session_id, &mut Unobserved)
         .map(|(controls, _)| controls)
 }
@@ -178,6 +181,7 @@ fn replay_session_controls(
 }
 
 fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> Result<()> {
+    rsi_counters::observe!(Verification);
     const RECORD_SQL: &str = "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
              FROM store_records WHERE record_key = ?1";
     let session_id = header.session_id();
@@ -354,6 +358,7 @@ pub(super) fn decode_header_projection(
             "session header identity differs from its durable row".into(),
         ));
     }
+    rsi_counters::observe!(Verification);
     if header.created_at_ms() != decode_u64("session creation timestamp", created_at_ms)? {
         return Err(StoreError::Corrupt(
             "session creation timestamp differs from its durable header".into(),
@@ -404,6 +409,7 @@ fn validate_turn_index(
     session_id: &SessionId,
     state: &SessionLogState,
 ) -> Result<u64> {
+    rsi_counters::observe!(Verification);
     use super::text::borrowed_text;
 
     let (ot_lo, ot_hi) =
@@ -469,7 +475,9 @@ fn validate_turn_index(
         .chain(state.index.tail.facts.iter())
     {
         seq += 1;
-        if meta.logical_bytes() == 0 || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES {
+        if meta.logical_bytes() == 0
+            || rsi_counters::observe!(Budgets, meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES)
+        {
             return Err(StoreError::Corrupt(
                 "Fact metadata logical_bytes out of bounds".into(),
             ));
@@ -534,6 +542,7 @@ fn validate_turn_index(
 }
 
 pub(super) fn validate_database(root: &Path, connection: &Connection) -> Result<()> {
+    rsi_counters::observe!(Verification);
     validate_database_observed(root, connection, &mut Unobserved)
 }
 
@@ -542,6 +551,7 @@ pub(super) fn validate_database_observed(
     connection: &Connection,
     observer: &mut impl CanonicalObserver,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let integrity = connection
         .query_row("PRAGMA integrity_check", [], |row| {
             bounded_text(
@@ -602,6 +612,7 @@ pub(super) fn validate_database_observed(
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .map_err(sql_error)?;
+            rsi_counters::observe!(Verification);
             if decode_u64("activity timestamp", activity)?
                 != decode_u64("creation timestamp", created)?.max(last_record)
             {
@@ -663,6 +674,7 @@ fn validate_store_records_integrity(
     connection: &Connection,
     observer: &mut impl CanonicalObserver,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let max_purge = i64::try_from(catalog_records::MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES)
         .expect("bounded purge payload");
     let max_record = i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
@@ -717,7 +729,7 @@ fn validate_store_records_integrity(
             .ok_or_else(|| StoreError::Corrupt("store_records payload exceeds bound".into()))?;
         if key.starts_with(catalog_records::OT_PREFIX) {
             let (sid, _) = catalog_records::parse_ot_key(&key)?;
-            if payload.is_empty() || payload.len() > 256 {
+            if payload.is_empty() || rsi_counters::observe!(Budgets, payload.len() > 256) {
                 return Err(StoreError::Corrupt("invalid open_turn payload".into()));
             }
             check_session(&mut session_exists, sid)?;
@@ -732,7 +744,11 @@ fn validate_store_records_integrity(
         } else if key.starts_with(catalog_records::AN_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::AN_PREFIX)?;
             let rec = catalog_records::AgentNodeRecord::decode(Some(&payload))?;
-            if sid.is_empty() || sid.len() > 256 || sid == rec.p || sid == rec.r {
+            if sid.is_empty()
+                || rsi_counters::observe!(Budgets, sid.len() > 256)
+                || sid == rec.p
+                || sid == rec.r
+            {
                 return Err(StoreError::Corrupt("invalid agent_node lineage key".into()));
             }
             check_session(&mut session_exists, sid)?;
@@ -741,7 +757,7 @@ fn validate_store_records_integrity(
         } else if key.starts_with(catalog_records::AA_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::AA_PREFIX)?;
             let rec = catalog_records::ActiveActivationRecord::decode(Some(&payload))?;
-            if sid.is_empty() || sid.len() > 256 {
+            if sid.is_empty() || rsi_counters::observe!(Budgets, sid.len() > 256) {
                 return Err(StoreError::Corrupt("invalid active_activation key".into()));
             }
             check_session(&mut session_exists, sid)?;
@@ -751,33 +767,44 @@ fn validate_store_records_integrity(
         } else if key.starts_with(catalog_records::DH_PREFIX) {
             let (sid, domain) =
                 catalog_records::split_session_suffix(&key, catalog_records::DH_PREFIX)?;
-            if sid.is_empty() || sid.len() > 256 || domain.is_empty() || domain.len() > 256 {
+            if sid.is_empty()
+                || rsi_counters::observe!(Budgets, sid.len() > 256)
+                || domain.is_empty()
+                || rsi_counters::observe!(Budgets, domain.len() > 256)
+            {
                 return Err(StoreError::Corrupt("invalid domain_head key".into()));
             }
             catalog_records::DomainHeadRecord::decode(Some(&payload))?;
             check_session(&mut session_exists, sid)?;
         } else if key.starts_with(catalog_records::AP_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::AP_PREFIX)?;
-            if sid.is_empty() || sid.len() > 256 || payload.is_empty() || payload.len() > 256 {
+            if sid.is_empty()
+                || rsi_counters::observe!(Budgets, sid.len() > 256)
+                || payload.is_empty()
+                || rsi_counters::observe!(Budgets, payload.len() > 256)
+            {
                 return Err(StoreError::Corrupt("invalid active_program record".into()));
             }
             check_session(&mut session_exists, sid)?;
         } else if key.starts_with(catalog_records::PO_PREFIX) {
             let op_id = catalog_records::strip_record_prefix(&key, catalog_records::PO_PREFIX)?;
-            if op_id.is_empty() || op_id.len() > 256 {
+            if op_id.is_empty() || rsi_counters::observe!(Budgets, op_id.len() > 256) {
                 return Err(StoreError::Corrupt("invalid purge_operation key".into()));
             }
             catalog_records::PurgeOperationRecord::decode(Some(&payload))?;
         } else if key.starts_with(catalog_records::ST_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::ST_PREFIX)?;
-            if sid.is_empty() || sid.len() > 256 {
+            if sid.is_empty() || rsi_counters::observe!(Budgets, sid.len() > 256) {
                 return Err(StoreError::Corrupt("invalid session_tombstone key".into()));
             }
             let rec = catalog_records::SessionTombstoneRecord::decode(Some(&payload))?;
             check_purge_op(&mut record_exists, &rec.op)?;
         } else if key.starts_with(catalog_records::FR_PREFIX) {
             let (sid, ckpt_gen) = catalog_records::parse_fr_key(&key)?;
-            if sid.is_empty() || sid.len() > 256 || payload.len() > 256 {
+            if sid.is_empty()
+                || rsi_counters::observe!(Budgets, sid.len() > 256)
+                || rsi_counters::observe!(Budgets, payload.len() > 256)
+            {
                 return Err(StoreError::Corrupt(
                     "invalid pending_file_reclamation key".into(),
                 ));
@@ -793,7 +820,7 @@ fn validate_store_records_integrity(
             }
         } else if key.starts_with(catalog_records::CD_PREFIX) {
             let op_id = catalog_records::strip_record_prefix(&key, catalog_records::CD_PREFIX)?;
-            if op_id.is_empty() || op_id.len() > 256 {
+            if op_id.is_empty() || rsi_counters::observe!(Budgets, op_id.len() > 256) {
                 return Err(StoreError::Corrupt("invalid cas_deletion key".into()));
             }
             catalog_records::CasDeletionRecord::decode(Some(&payload))?;
@@ -972,7 +999,10 @@ impl MailboxProjection<'_> {
             AgentControlRecordBody::QueueMutationRecorded { receipt } => match receipt.outcome {
                 QueueMutationOutcome::Rejected { .. } => {}
                 QueueMutationOutcome::Withdrawn
-                    if cancelled == Some((receipt.expected_message_id, receipt.slot_id)) => {}
+                    if rsi_counters::observe!(
+                        Verification,
+                        cancelled == Some((receipt.expected_message_id, receipt.slot_id))
+                    ) => {}
                 _ => {
                     return Err(StoreError::Corrupt(
                         "queue receipt has no matching mutation".into(),
@@ -996,6 +1026,7 @@ impl MailboxProjection<'_> {
                 "canonical Agent message names a foreign root".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         if self.expected_messages.len()
             >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
         {
@@ -1086,6 +1117,7 @@ pub(super) fn validate_pending_message(
     expected: &StoreAgentMessage,
     ready_order: Option<(u64, u64)>,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let expected_has_options =
         expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
     let (timestamp, seq) = expected
@@ -1106,17 +1138,20 @@ pub(super) fn validate_pending_message(
     let matches = rec.src == expected.message.source.kind()
         && rec.r == expected.root_session_id.as_str()
         && rec.rc == seq
-        && rec.rt == timestamp
+        && rsi_counters::observe!(Verification, rec.rt == timestamp)
         && rec.ac == expected.accepted_control_seq
         && rec.delivery() == expected.delivery
         && rec.bt == expected.bound_turn_id
-        && rec.at == expected.accepted_timestamp_ms
-        && rec.queue_slot(expected.message.message_id.as_str())
-            == (
-                expected.queue_slot.id.as_str(),
-                expected.queue_slot.timestamp_ms,
-                expected.queue_slot.control_seq,
-            )
+        && rsi_counters::observe!(Verification, rec.at == expected.accepted_timestamp_ms)
+        && rsi_counters::observe!(
+            Verification,
+            rec.queue_slot(expected.message.message_id.as_str())
+                == (
+                    expected.queue_slot.id.as_str(),
+                    expected.queue_slot.timestamp_ms,
+                    expected.queue_slot.control_seq,
+                )
+        )
         && rec.o == expected_has_options
         && rec.cmd.as_ref()
             == catalog_records::PendingMessageRecord::command_request(&expected.message.source);
@@ -1134,6 +1169,7 @@ pub(super) fn validate_settled_message(
     seq: u64,
     reason: Option<MessageDiscardReason>,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let inherited = (expected.queue_slot.control_seq != expected.accepted_control_seq)
         .then_some(&expected.queue_slot);
     if settled.settled_control_seq != seq
@@ -1158,6 +1194,7 @@ fn validate_canonical_facts(
     state: &SessionLogState,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
+    rsi_counters::observe!(Verification);
     use rsi_agent_session_protocol::{LanguageAttemptStage, ModelEventPurpose};
 
     session_log::verify_session_log_file(
@@ -1347,6 +1384,7 @@ fn validate_agent_indexes_observed(
     indexed_terminals: u64,
     observer: &mut impl CanonicalObserver,
 ) -> Result<ControlReplaySummary> {
+    rsi_counters::observe!(Verification);
     let header = &session.header;
     let selected = header.session_id();
     let mut mailbox = MailboxProjection {
@@ -1370,7 +1408,11 @@ fn validate_agent_indexes_observed(
 
     for seg in &state.index.segments {
         for meta in &seg.controls {
-            if meta.encoded_bytes() == 0 || meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
+            if meta.encoded_bytes() == 0
+                || rsi_counters::observe!(
+                    Budgets,
+                    meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
+                )
             {
                 return Err(StoreError::Corrupt(
                     "Agent control exceeds encoded bytes bound".into(),
@@ -1379,7 +1421,12 @@ fn validate_agent_indexes_observed(
         }
     }
     for meta in &state.index.tail.controls {
-        if meta.encoded_bytes() == 0 || meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
+        if meta.encoded_bytes() == 0
+            || rsi_counters::observe!(
+                Budgets,
+                meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
+            )
+        {
             return Err(StoreError::Corrupt(
                 "Agent control exceeds encoded bytes bound".into(),
             ));
@@ -1395,7 +1442,7 @@ fn validate_agent_indexes_observed(
             if !matches!(
                 record.body(),
                 AgentControlRecordBody::DomainStateCommitted { .. }
-            ) && bytes > MAXIMUM_SESSION_FACT_BYTES
+            ) && rsi_counters::observe!(Budgets, bytes > MAXIMUM_SESSION_FACT_BYTES)
             {
                 return Err(StoreError::Corrupt(format!(
                     "Agent control record exceeds {MAXIMUM_SESSION_FACT_BYTES} encoded bytes"
@@ -1465,6 +1512,7 @@ fn validate_agent_indexes_observed(
             }
             if let AgentControlRecordBody::QueueMutationRecorded { receipt } = record.body() {
                 queue_receipts += 1;
+                rsi_counters::observe!(Verification);
                 if super::queue::receipt_position(&state.index, &receipt.operation_id)
                     != Some(record.seq())
                 {
@@ -1551,6 +1599,7 @@ fn validate_agent_indexes_observed(
             "terminal index has no unique canonical control marker".into(),
         ));
     }
+    rsi_counters::observe!(Verification);
     if queue_receipts != super::queue::count(&state.index) {
         return Err(StoreError::Corrupt(
             "queue receipt index count differs".into(),
@@ -1572,6 +1621,7 @@ fn validate_agent_indexes_observed(
 }
 
 fn validate_terminal_control(index: &SessionIndex, record: &AgentControlRecord) -> Result<bool> {
+    rsi_counters::observe!(Verification);
     let AgentControlRecordBody::TurnBoundaryRecorded {
         turn_id,
         terminal_fact_seq,

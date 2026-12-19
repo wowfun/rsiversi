@@ -62,6 +62,7 @@ impl Services {
         ),
         SessionFilesError,
     > {
+        rsi_counters::observe!(Verification);
         let lease = self
             .reads
             .acquire(origin.clone(), target)
@@ -475,6 +476,7 @@ impl ApiHandler for WatchHandler {
                 "Files watch subscription admission required".into(),
             ));
         };
+        rsi_counters::observe!(Serialization);
         let request: Request<WatchFilesRequest> = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid workspace watch request".into()))?;
         if let Err(err) = validate_watch_request(&request.input) {

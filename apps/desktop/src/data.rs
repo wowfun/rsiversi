@@ -45,6 +45,7 @@ pub(super) fn prepare(state: &Path) -> Result<PathBuf, String> {
 
 #[cfg(windows)]
 fn verify_private(directory: &rsi_files_native_fs::Directory, path: &Path) -> Result<(), String> {
+    rsi_counters::observe!(Verification);
     directory.verify_private().map_err(|error| format!(
         "Desktop state directory {} requires the canonical protected ACL (SYSTEM, Administrators and current user; full control with object/container inheritance): {error}. Choose a fresh --state-home, or have the directory owner restore this ACL. Existing permissions were not changed.",
         path.display()

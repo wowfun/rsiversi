@@ -55,7 +55,7 @@ impl TailCache {
         {
             self.entries.remove(index);
         }
-        while self.entries.len() >= MAX_CACHED_TAILS {
+        while rsi_counters::observe!(Budgets, self.entries.len() >= MAX_CACHED_TAILS) {
             self.entries.pop_back();
         }
         self.entries.push_front(Entry {

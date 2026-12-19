@@ -101,7 +101,10 @@ impl IgnoreStack {
                 && let Some(text) =
                     read_confined_ignore_file(files, binding, path, cancellation).await
             {
-                self.push_layer(&String::from_utf8_lossy(dir.as_bytes()), &text);
+                self.push_layer(
+                    &rsi_counters::observe!(Encoding, String::from_utf8_lossy(dir.as_bytes())),
+                    &text,
+                );
             }
         }
         self
@@ -128,7 +131,10 @@ impl IgnoreStack {
 
     pub fn ignores_path(&self, path: &RelativePath, is_dir: bool) -> bool {
         !self.layers.is_empty()
-            && self.is_ignored(&String::from_utf8_lossy(path.as_bytes()), is_dir)
+            && self.is_ignored(
+                &rsi_counters::observe!(Encoding, String::from_utf8_lossy(path.as_bytes())),
+                is_dir,
+            )
     }
 
     fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
@@ -168,12 +174,14 @@ async fn read_confined_ignore_file(
         )
         .await
         .ok()?;
+    rsi_counters::observe!(Encoding);
     String::from_utf8(file.bytes).ok()
 }
 
 fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {
     let mut out = Vec::new();
     for raw_line in text.lines() {
+        rsi_counters::observe!(Budgets);
         if out.len() >= MAX_RULES_PER_FILE {
             break;
         }
@@ -206,11 +214,12 @@ fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {
             Some(without_leading) => (true, without_leading),
             None => (false, rest),
         };
-        if rest.is_empty() || rest.len() > MAX_PATTERN_BYTES {
+        if rest.is_empty() || rsi_counters::observe!(Budgets, rest.len() > MAX_PATTERN_BYTES) {
             continue;
         }
         let anchored = leading_slash || rest.contains('/');
         let tokens = compile_glob(rest.as_bytes());
+        rsi_counters::observe!(Budgets);
         if tokens.len() <= MAX_PATTERN_BYTES {
             out.push(IgnoreRule {
                 negated,
@@ -360,7 +369,9 @@ fn next_unit_len(bytes: &[u8]) -> usize {
     } else {
         return 1;
     };
-    if bytes.len() >= expected && std::str::from_utf8(&bytes[..expected]).is_ok() {
+    if bytes.len() >= expected
+        && rsi_counters::observe!(Encoding, std::str::from_utf8(&bytes[..expected])).is_ok()
+    {
         expected
     } else {
         1
@@ -474,6 +485,7 @@ fn glob_match_tokens(mut tokens: &[GlobToken], mut text: &[u8]) -> bool {
 
 impl IgnoreRule {
     fn matches(&self, scoped_rel_path: &str, is_dir: bool) -> bool {
+        rsi_counters::observe!(Verification);
         if self.dir_only && !is_dir {
             return false;
         }

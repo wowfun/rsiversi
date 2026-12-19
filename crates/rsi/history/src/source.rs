@@ -76,6 +76,7 @@ impl Source {
 }
 
 pub(super) fn check_protection(protection: Option<&CancellationToken>) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if protection.is_some_and(CancellationToken::is_cancelled) {
         return Err(super::ApiError::Unauthorized);
     }
@@ -113,11 +114,14 @@ impl Batch {
                 break;
             }
         }
-        self.omissions += window
-            .omitted
-            .iter()
-            .filter(|record| record.seq <= self.through)
-            .count() as u64;
+        self.omissions += rsi_counters::observe!(
+            Counting,
+            window
+                .omitted
+                .iter()
+                .filter(|record| record.seq <= self.through)
+                .count()
+        ) as u64;
         Ok(())
     }
 
@@ -134,7 +138,9 @@ impl Batch {
             if text.as_ref().is_empty() {
                 continue;
             }
-            if text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES || record.validate().is_err() {
+            if rsi_counters::observe!(Budgets, text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES)
+                || record.validate().is_err()
+            {
                 omissions += 1;
                 continue;
             }
@@ -142,7 +148,9 @@ impl Batch {
             bytes += document.metadata_json.len() + document.text.len() + 128;
             self.documents.push(document);
         }
-        if self.retained + bytes > 64 * 1024 * 1024 || self.documents.len() > 8192 {
+        if self.retained + bytes > 64 * 1024 * 1024
+            || rsi_counters::observe!(Budgets, self.documents.len() > 8192)
+        {
             let fields = self.documents.len() - start;
             self.documents.truncate(start);
             if bytes > 64 * 1024 * 1024 || fields > 8192 {
@@ -157,7 +165,11 @@ impl Batch {
 }
 
 fn text_digest(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+    rsi_counters::observe!(Fingerprinting);
+    hex::encode(rsi_counters::observe!(
+        Hashing,
+        Sha256::digest(text.as_bytes())
+    ))
 }
 
 pub(super) fn document(
@@ -168,7 +180,9 @@ pub(super) fn document(
     encoded: usize,
 ) -> Result<Document> {
     let text = text.into();
+    rsi_counters::observe!(Budgets);
     let digest = (text.len() > 4096).then(|| text_digest(&text));
+    rsi_counters::observe!(Serialization);
     let metadata_json =
         serde_json::to_string(&(source, record, through, text.len(), encoded, digest))
             .map_err(invalid)?;
@@ -191,6 +205,7 @@ pub(super) fn indexed_selection(
         usize,
         Option<String>,
     );
+    rsi_counters::observe!(Serialization);
     let (source, record, through_seq, end, scanned_bytes, digest): Coordinate =
         serde_json::from_slice(metadata).map_err(invalid)?;
     if &source != expected {
@@ -267,6 +282,7 @@ impl ProductHistorySearch {
     ) {
         let mut missing = Vec::new();
         {
+            rsi_counters::observe!(Locking);
             let mut cache = self.native_meta.lock().expect("native history metadata");
             for entry in entries {
                 if !entry.header.is_before_first_turn(entry.durable_fact_seq)
@@ -305,7 +321,9 @@ impl ProductHistorySearch {
             }
             output.insert(header.session_id().clone(), meta);
         }
+        rsi_counters::observe!(Locking);
         let mut cache = self.native_meta.lock().expect("native history metadata");
+        rsi_counters::observe!(Budgets);
         if cache.len() + additions.len() > 8192 {
             cache.clear();
         }
@@ -317,6 +335,7 @@ impl ProductHistorySearch {
         access: &mut Admissions<'_>,
         coordinates: &rsi_execution::ExecutionCoordinates,
     ) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let location = coordinates.location();
         if access.held.contains_key(location) {
             return access
@@ -337,6 +356,7 @@ impl ProductHistorySearch {
         authority: &super::HistoryAuthority,
         protection: Option<&rsi_agent_session_protocol::SessionProtectionScope>,
     ) -> Result<Option<CancellationToken>> {
+        rsi_counters::observe!(Verification);
         match (protection, authority) {
             (None, _) => Ok(None),
             (Some(scope), super::HistoryAuthority::Caller(origin)) => self
@@ -357,6 +377,7 @@ impl ProductHistorySearch {
         session_id: &rsi_agent_session_protocol::SessionId,
         meta: &CachedNativeMeta,
     ) -> Result<Source> {
+        rsi_counters::observe!(Verification);
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
@@ -381,6 +402,7 @@ impl ProductHistorySearch {
         scope: &Scope,
         stop: &CancellationToken,
     ) -> Result<Source> {
+        rsi_counters::observe!(Verification);
         let workspace = self
             .workspaces
             .find(&scope.workspace)
@@ -548,6 +570,7 @@ impl ProductHistorySearch {
                 std::borrow::Cow::Owned(self.observed_original(&hit.source, selected, stop).await?)
             }
         };
+        rsi_counters::observe!(Verification);
         if text_digest(&text) != selected.text_sha256 {
             return Err(invalid("indexed candidate does not match the original"));
         }

@@ -62,6 +62,7 @@ fn current_spill_threshold(
 ) -> usize {
     #[cfg(test)]
     {
+        rsi_counters::observe!(Locking);
         let guard = TEST_SPILL_OVERRIDE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -114,6 +115,7 @@ pub(super) struct SessionIndexPage {
 }
 
 pub(super) fn encode_index_page(bounds: PageBounds, page: &SessionIndexPage) -> Result<Vec<u8>> {
+    rsi_counters::observe!(Serialization);
     let json = serde_json::to_vec(page)
         .map_err(|error| StoreError::Invalid(format!("encoding session index page: {error}")))?;
     let header = [
@@ -128,7 +130,9 @@ pub(super) fn encode_index_page(bounds: PageBounds, page: &SessionIndexPage) -> 
 }
 
 pub(super) fn decode_index_page(blob: &[u8]) -> Result<(PageBounds, SessionIndexPage)> {
-    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5 || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES {
+    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5
+        || rsi_counters::observe!(Budgets, blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES)
+    {
         return Err(StoreError::Corrupt(
             "session_index_pages blob size out of bounds".into(),
         ));
@@ -143,12 +147,13 @@ pub(super) fn decode_index_page(blob: &[u8]) -> Result<(PageBounds, SessionIndex
         ));
     }
     let raw_len = u32::from_le_bytes([blob[32], blob[33], blob[34], blob[35]]) as usize;
-    if raw_len == 0 || raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES {
+    if raw_len == 0 || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES) {
         return Err(StoreError::Corrupt(
             "session_index_pages uncompressed length out of bounds".into(),
         ));
     }
     let decoded = decompress_frame(&blob[36..], raw_len)?;
+    rsi_counters::observe!(Serialization);
     let page = serde_json::from_slice(&decoded).map_err(|error| {
         StoreError::Corrupt(format!("invalid session_index_pages JSON: {error}"))
     })?;
@@ -183,9 +188,10 @@ pub(super) fn append_session_index(
     }
     let threshold = current_spill_threshold(session_id);
     loop {
+        rsi_counters::observe!(Serialization);
         let json = serde_json::to_vec(index)
             .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
-        if json.len() <= threshold || index.segments.is_empty() {
+        if rsi_counters::observe!(Budgets, json.len() <= threshold) || index.segments.is_empty() {
             return append_log_index(blob, &json);
         }
         spill_one_page(tx, session_id, index)?;
@@ -225,6 +231,7 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
     let (first_ctrl_col, end_ctrl_col) = spill_range(prev_end_control, new_base_control);
 
     let page_first_turn_ord = index.first_turn_ord;
+    rsi_counters::observe!(Counting);
     let turn_cut = index
         .turns
         .iter()
@@ -241,6 +248,7 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
 
     let mut turn_model_effects = BTreeMap::new();
     for (local_idx, turn) in index.turns.iter_mut().enumerate() {
+        rsi_counters::observe!(Budgets);
         if turn.model_effects.len() > 2048 {
             let global_ord = index.first_turn_ord + u32::try_from(local_idx).unwrap();
             turn_model_effects.insert(global_ord, std::mem::take(&mut turn.model_effects));
@@ -362,6 +370,7 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
         })
         .collect();
 
+    rsi_counters::observe!(Counting);
     let prog_cut = index
         .program_runs
         .iter()
@@ -1324,7 +1333,10 @@ pub(super) fn domain_cut(
 }
 
 fn check_membership(names: &[String]) -> Result<()> {
-    if names.len() > MAXIMUM_SESSION_DOMAINS || names.windows(2).any(|pair| pair[0] >= pair[1]) {
+    rsi_counters::observe!(Verification);
+    if rsi_counters::observe!(Budgets, names.len() > MAXIMUM_SESSION_DOMAINS)
+        || names.windows(2).any(|pair| pair[0] >= pair[1])
+    {
         return Err(StoreError::Corrupt(
             "domain membership is oversized or unordered".into(),
         ));
@@ -1381,7 +1393,7 @@ fn project_domain_cut(
             || selected.codec_version == 0
             || selected.revision == 0
             || selected.snapshot_bytes == 0
-            || selected.update_index >= MAXIMUM_SESSION_DOMAINS
+            || rsi_counters::observe!(Budgets, selected.update_index >= MAXIMUM_SESSION_DOMAINS)
         {
             return Err(StoreError::Corrupt("invalid indexed domain version".into()));
         }

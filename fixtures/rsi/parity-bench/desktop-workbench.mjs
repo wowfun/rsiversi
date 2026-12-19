@@ -11,7 +11,7 @@ export const { _electron:electron } = createRequire(new URL('../web-product/pack
 
 export async function prepareDesktop(reference, home, view, corpus) {
   assert(['light','dark'].includes(view.theme));
-  const directory = await configureReferenceWorkspace(home, view);
+  const directory = await configureReferenceWorkspace(home, {...view, desktop:true});
   if (corpus) await writeFile(join(directory,corpus.file),corpus.contents,{flag:'wx'});
   const profile = join(home, 'electron-profile');
   await mkdir(profile);

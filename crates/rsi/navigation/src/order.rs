@@ -256,6 +256,7 @@ impl Navigation {
         })
     }
     pub(super) fn document(&self) -> Arc<Document> {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("navigation state poisoned")

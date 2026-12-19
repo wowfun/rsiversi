@@ -31,6 +31,7 @@ pub(crate) struct Caller {
 impl crate::server::State {
     pub(super) fn default_browser_principal(endpoint: &rsi_api_protocol::EndpointId) -> DeviceId {
         use sha2::{Digest, Sha256};
+        rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.http.browser-owner\0");
         hash.update(endpoint.as_str().as_bytes());
@@ -76,7 +77,7 @@ impl Access {
             }
             #[cfg(any(unix, windows))]
             Self::Local(key) => {
-                if request.version() != http::Version::HTTP_11
+                if rsi_counters::observe!(Verification, request.version() != http::Version::HTTP_11)
                     || request.uri().authority().is_some()
                     || one(headers, "host")? != Some("rsi.local")
                     || one(headers, "x-rsi-local-key")? != Some(key.as_str())
@@ -91,6 +92,7 @@ impl Access {
         }
     }
     pub fn authenticate(&self, headers: &http::HeaderMap) -> Result<Caller> {
+        rsi_counters::observe!(Verification);
         let caller = match self {
             Self::Remote { .. } => {
                 let device = self.authenticate_device(headers)?;
@@ -143,6 +145,7 @@ impl Access {
         Ok(device)
     }
     fn authenticate_device(&self, headers: &http::HeaderMap) -> Result<AuthenticatedDevice> {
+        rsi_counters::observe!(Verification);
         let (policy, authentication) = self.remote()?;
         let bearer = one(headers, "authorization")?;
         let cookie = device_cookie(headers, policy)?;
@@ -164,6 +167,7 @@ impl Access {
         headers: &http::HeaderMap,
         expected: &DeviceId,
     ) -> Result<Caller> {
+        rsi_counters::observe!(Verification);
         let (policy, _) = self.remote()?;
         if policy.secure {
             return Err(ApiError::Unauthorized);
@@ -176,6 +180,7 @@ impl Access {
         headers: &http::HeaderMap,
         expected: &DeviceId,
     ) -> Result<Caller> {
+        rsi_counters::observe!(Verification);
         let (policy, authentication) = self.remote()?;
         if one(headers, "origin")? != Some(policy.origin.as_str())
             || one(headers, "authorization")?.is_some()
@@ -232,6 +237,7 @@ impl Access {
                 Err(error) => return Err(error),
             }
         }
+        rsi_counters::observe!(Serialization);
         let data = serde_json::to_vec(&reply)
             .map_err(|_| ApiError::Backend("pairing response encoding failed".into()))?;
         response
@@ -283,6 +289,7 @@ impl Access {
             None => None,
         };
         let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
+        rsi_counters::observe!(Serialization);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|_| ApiError::Backend("bootstrap encoding failed".into()))?;
         let mut response = Response::new(full(Bytes::from(bytes)));
@@ -345,12 +352,15 @@ impl Access {
             .map_err(|_| ApiError::Unauthorized)?
         };
         let response_bytes = if login {
-            let device = authenticated_device.as_ref().ok_or(ApiError::Unauthorized)?;
+            let device = authenticated_device
+                .as_ref()
+                .ok_or(ApiError::Unauthorized)?;
             let extra = match session_bootstrap {
                 Some(provider) => Some(provider.bootstrap_data().await),
                 None => None,
             };
             let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
+            rsi_counters::observe!(Serialization);
             let encoded = serde_json::to_vec(&payload)
                 .map_err(|_| ApiError::Backend("login bootstrap encoding failed".into()))?;
             Bytes::from(encoded)
@@ -397,6 +407,7 @@ fn authenticate_token(
     authentication: &dyn DeviceAuthentication,
     token: &str,
 ) -> Result<AuthenticatedDevice> {
+    rsi_counters::observe!(Verification);
     if token.len() != 64 {
         return Err(ApiError::Unauthorized);
     }

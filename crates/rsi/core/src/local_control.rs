@@ -94,7 +94,7 @@ impl PluginFactory for Factory {
                 tasks.spawn(async move {
                     let request = tokio::time::timeout(Duration::from_secs(3), decode_frame::<Request>(&mut stream)).await;
                     let Ok(Ok(request)) = request else { return; };
-                    if request.epoch != epoch || request.protocol != rsi_host_control::protocol_descriptor() { return; }
+                    if request.epoch != epoch || request.protocol != request.command.protocol() { return; }
                     let _lease = if matches!(request.command, Command::Build { .. } | Command::Watch {}) {
                         if let Ok(lease) = leases.try_acquire() {
                             Some(lease)
@@ -105,6 +105,11 @@ impl PluginFactory for Factory {
                         }
                     } else { None };
                     let reply = match request.command {
+                        #[cfg(feature = "parity-counters")]
+                        Command::ParityCountersSnapshot { reset } => Reply::ParityCounters {
+                            pid: std::process::id(),
+                            counts: rsi_counters::snapshot(reset),
+                        },
                         Command::Build { recipe } => {
                             let mut lease = match builds.acquire(recipe).await {
                                 Ok(lease) => lease,
@@ -133,7 +138,7 @@ impl PluginFactory for Factory {
                         },
                         Command::Environment { fingerprint } => {
                             if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) { return; }
-                            Reply::Environment { matches: fingerprint == environment }
+                            Reply::Environment { matches: rsi_counters::observe!(Verification, fingerprint == environment) }
                         }
                         Command::Reload {} => match control.reload().await {
                             Ok(outcome) => {
@@ -270,7 +275,7 @@ async fn request(
             &mut stream,
             &Request {
                 epoch: owner.host_epoch.clone(),
-                protocol: rsi_host_control::protocol_descriptor(),
+                protocol: command.protocol(),
                 command,
             },
         )
@@ -311,6 +316,20 @@ pub async fn reload_service_host(paths: &rsi_host::HostPaths) -> crate::Result<R
     if !matches!(reply, Reply::Reloaded { .. }) {
         return Err(error("unexpected Host reload reply"));
     }
+    Ok(reply)
+}
+
+/// Read counters from an existing authenticated Host without launching a new one.
+#[cfg(feature = "parity-counters")]
+pub async fn parity_counters_snapshot(
+    paths: &rsi_host::HostPaths,
+    reset: bool,
+) -> crate::Result<Reply> {
+    let (_, reply) = request(
+        &active_owner(paths)?,
+        Command::ParityCountersSnapshot { reset },
+    )
+    .await?;
     Ok(reply)
 }
 

@@ -195,7 +195,7 @@ impl NativeAddonManager {
     }
 
     fn refresh_selection(&self, only_changed: bool) -> Result<Option<NativeAddonRefresh>> {
-        let _refresh = match self.refresh.try_lock() {
+        let _refresh = match rsi_counters::observe!(Locking, self.refresh.try_lock()) {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::WouldBlock) => return Err(NativeAddonUpdateError::Busy),
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
@@ -278,6 +278,7 @@ impl NativeAddonManager {
             let factory = self
                 .loader
                 .load_exact(self.store.artifact_path(record)?, record.artifact_sha256())?;
+            rsi_counters::observe!(Verification);
             if factory.identity()
                 != &FactoryIdentity::native(record.plugin(), record.artifact_sha256())
             {
@@ -390,6 +391,7 @@ impl NativeAddonManager {
         &self,
         lease: Arc<rsi_service_host::HostOwnerLease>,
     ) -> rsi_meta::Result<()> {
+        rsi_counters::observe!(Locking);
         let mut owner = self
             .service_owner
             .lock()
@@ -412,6 +414,7 @@ impl NativeAddonManager {
             if snapshot.retained_failed_finalizations != 0 {
                 // A retained native module can still own process-level resources. Keep
                 // the corresponding Service Owner until process exit as well.
+                rsi_counters::observe!(Locking);
                 if let Some(owner) = self
                     .service_owner
                     .lock()
@@ -429,6 +432,7 @@ impl NativeAddonManager {
                 && snapshot.active_callbacks == 0
                 && snapshot.active_destructions == 0
             {
+                rsi_counters::observe!(Locking);
                 self.service_owner
                     .lock()
                     .expect("native service owner poisoned")
@@ -479,6 +483,7 @@ impl NativeAddonManager {
     }
 
     fn check_admission(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.loader.snapshot().retained_failed_finalizations != 0 {
             self.retained.store(true, Ordering::Release);
         }
@@ -491,6 +496,7 @@ impl NativeAddonManager {
         Ok(())
     }
     fn state(&self) -> MutexGuard<'_, State> {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -538,10 +544,12 @@ pub(crate) fn validate_selection(
     base: &StandardAddonSet,
     selected: &[NativeAddonRecord],
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     let mut plugins: BTreeSet<_> = base
         .descriptions()
         .map(|entry| entry.plugin.clone())
         .collect();
+    rsi_counters::observe!(Budgets);
     if selected.len()
         > rsi_host::HostLimits::default()
             .maximum_factories

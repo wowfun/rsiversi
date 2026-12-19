@@ -21,11 +21,24 @@ use tokio_util::sync::CancellationToken;
 /// Interface offers of the linked native product, including its optional UI transport.
 pub fn supported_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
     let mut protocols = rsi::product_protocols();
+    #[cfg(feature = "parity-counters")]
+    protocols.push(rsi::parity_counters_descriptor());
     protocols.extend([
         rsi_web_control::protocol_descriptor(),
         rsi_web_assets_api::protocol_descriptor(),
     ]);
     protocols
+}
+
+#[test]
+fn counter_descriptor_requires_the_instrumented_build() {
+    let protocols = supported_protocols();
+    assert_eq!(
+        protocols
+            .iter()
+            .any(|protocol| protocol.name == "rsi.host.parity-counters"),
+        cfg!(feature = "parity-counters")
+    );
 }
 
 /// Explicit application-layer contribution to the resident Service composition.
@@ -147,6 +160,7 @@ impl PluginFactory for ManagerFactory {
                     tokio::select! { () = stop.cancelled() => break, () = tokio::time::sleep(Duration::from_millis(50)) => {} }
                     continue;
                 };
+                rsi_counters::observe!(Budgets);
                 if tasks.len() >= 32 {
                     let _ = tokio::time::timeout(Duration::from_millis(100), encode_frame(&mut stream,
                         &Reply::Error { message: "Web control capacity exhausted".into() })).await;
@@ -228,6 +242,7 @@ impl Listener {
 }
 impl Manager {
     async fn desktop(&self, assets: Assets) -> rsi_meta::Result<Listener> {
+        rsi_counters::observe!(Locking);
         let _creation = self.desktop_creation.lock().await;
         let state = self.paths.state().to_owned();
         let identity =
@@ -299,10 +314,13 @@ impl Manager {
         use futures_util::FutureExt as _;
         use std::sync::atomic::Ordering;
         let generation = self.generation.load(Ordering::Acquire);
+        rsi_counters::observe!(Locking);
         let _creation = self.creation.lock().await;
+        rsi_counters::observe!(Verification);
         if generation != self.generation.load(Ordering::Acquire) {
             return Err(failure("Web launch was stopped"));
         }
+        rsi_counters::observe!(Locking);
         let mut browser = self.browser.lock().await;
         if browser
             .as_ref()
@@ -311,7 +329,7 @@ impl Manager {
         {
             drop(browser);
             stopped.close().await?;
-            browser = self.browser.lock().await;
+            browser = rsi_counters::observe!(Locking, self.browser.lock()).await;
         }
         if let Some(active) = browser.as_ref() {
             if port.is_some_and(|p| {
@@ -340,7 +358,8 @@ impl Manager {
                     return Err(error);
                 }
             };
-            browser = self.browser.lock().await;
+            browser = rsi_counters::observe!(Locking, self.browser.lock()).await;
+            rsi_counters::observe!(Verification);
             if generation != self.generation.load(Ordering::Acquire) {
                 drop(browser);
                 listener.close().await?;
@@ -352,6 +371,7 @@ impl Manager {
         }
         let active = browser.as_ref().expect("adopted listener");
         let ticket = self.ticket(active).await?;
+        rsi_counters::observe!(Verification);
         if generation != self.generation.load(Ordering::Acquire) {
             return Err(failure("Web launch was stopped"));
         }
@@ -361,7 +381,9 @@ impl Manager {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         // Creation owns cleanup until it observes the fence. Status stays free.
+        rsi_counters::observe!(Locking);
         let _creation = self.creation.lock().await;
+        rsi_counters::observe!(Locking);
         let listener = self.browser.lock().await.take();
         if let Some(listener) = listener {
             listener.close().await?;
@@ -370,6 +392,7 @@ impl Manager {
     }
     async fn status(&self) -> rsi_meta::Result<Reply> {
         use futures_util::FutureExt as _;
+        rsi_counters::observe!(Locking);
         let mut browser = self.browser.lock().await;
         if browser
             .as_ref()
@@ -386,6 +409,7 @@ impl Manager {
     }
     async fn refresh(&self, package: &str) -> rsi_meta::Result<Reply> {
         let listeners = {
+            rsi_counters::observe!(Locking);
             let mut assets = self.assets.lock().expect("listener assets");
             assets.retain(|value| value.strong_count() != 0);
             assets
@@ -401,12 +425,12 @@ impl Manager {
             } = &active.source
                 && name == package
             {
+                rsi_counters::observe!(Locking);
                 let mut retained = active.package.lock().await;
                 let lease = self.acquire_package(name).await?;
-                if retained
-                    .as_ref()
-                    .is_some_and(|old| old.digest() == lease.digest())
-                {
+                if retained.as_ref().is_some_and(|old| {
+                    rsi_counters::observe!(Verification, old.digest() == lease.digest())
+                }) {
                     if let Some(workbench) = &active.workbench
                         && workbench.refresh(None).await.map_err(failure)?
                     {
@@ -472,7 +496,8 @@ impl Manager {
         }
         let (directory, package) = match &source {
             Some(Assets::Directory { path })
-                if path.is_absolute() && path.as_os_str().len() <= 16 * 1024 =>
+                if path.is_absolute()
+                    && rsi_counters::observe!(Budgets, path.as_os_str().len() <= 16 * 1024) =>
             {
                 (Some(path.clone()), None)
             }
@@ -632,6 +657,7 @@ impl Manager {
                     workbench: workbench_handler,
                     package: tokio::sync::Mutex::new(package),
                 });
+                rsi_counters::observe!(Locking);
                 let mut retained = self.assets.lock().expect("listener assets");
                 retained.retain(|value| value.strong_count() != 0);
                 retained.push(Arc::downgrade(&assets));
@@ -707,7 +733,7 @@ impl Manager {
             None
         };
         let mut attachment = None;
-        let result = if request.epoch != self.epoch
+        let result = if rsi_counters::observe!(Verification, request.epoch != self.epoch)
             || request.protocol != rsi_web_control::protocol_descriptor()
         {
             Err(failure("Web control Host generation or interface differs"))
@@ -829,7 +855,8 @@ impl PluginFactory for ListenerFactory {
             .await?;
         }
         let config = match &self.config {
-            Some(config) => serde_json::to_value(config).map_err(failure)?,
+            Some(config) => rsi_counters::observe!(Serialization, serde_json::to_value(config))
+                .map_err(failure)?,
             None => serde_json::json!(self.port.unwrap_or(0)),
         };
         apply(&context, "rsi.web.http", self.http.clone(), config).await
@@ -842,6 +869,7 @@ pub(super) fn bundle_requires_application_document(directory: &std::path::Path) 
     let Ok(bytes) = std::fs::read(directory.join("rsi-build.json")) else {
         return false;
     };
+    rsi_counters::observe!(Serialization);
     let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;
     };

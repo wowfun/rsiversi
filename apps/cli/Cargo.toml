@@ -24,9 +24,19 @@ name = "desktop-automation-grant"
 path = "../../fixtures/rsi/desktop-product/automation-grant.rs"
 
 [features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi/parity-counters",
+    "rsi-agent-store-sqlite/parity-counters",
+    "rsi-api-http/parity-counters",
+    "rsi-api-protocol/parity-counters",
+    "rsi-serve/parity-counters",
+    "rsi-service-host/parity-counters",
+]
 paired-web-tests = []
 
 [dependencies]
+rsi-counters.workspace = true
 rsi-extension = { path = "../../crates/rsi-extension/core" }
 rsi-process-local = { path = "../../crates/rsi-process/local" }
 rsi-sandbox-local = { path = "../../crates/rsi-sandbox/local" }

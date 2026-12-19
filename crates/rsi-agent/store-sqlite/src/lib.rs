@@ -258,6 +258,7 @@ pub struct SqliteStoreConfig {
 
 impl SqliteStoreConfig {
     fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         filesystem::normalized_root_path(&self.root)?;
         if let Some(backend) = &self.blank_backend {
             rsi_storage::validate_identifier("blank_backend", backend)
@@ -293,6 +294,7 @@ impl ForkBoundaryCache {
         point: &rsi_agent_session_protocol::ForkPoint,
         selection: &ForkTurnSelection,
     ) -> Option<StoreForkBoundary> {
+        rsi_counters::observe!(Locking);
         let mut cache = self.0.lock().ok()?;
         let index = cache.iter().position(|(key, _)| {
             &key.session == session && &key.point == point && &key.selection == selection
@@ -304,6 +306,7 @@ impl ForkBoundaryCache {
     }
 
     fn insert(&self, key: ForkBoundaryKey, boundary: StoreForkBoundary) {
+        rsi_counters::observe!(Locking);
         let Ok(mut cache) = self.0.lock() else { return };
         if cache.len() == FORK_BOUNDARY_CACHE_CAPACITY {
             cache.pop_front();
@@ -451,6 +454,7 @@ impl StoreInner {
     }
 
     fn validation_reader(&self) -> Result<std::sync::MutexGuard<'_, Option<Connection>>> {
+        rsi_counters::observe!(Locking);
         let mut slot = self.database()?.validation_reader.lock().map_err(|_| {
             self.validation_admission.close();
             StoreError::Io("SQLite validation connection mutex was poisoned".into())
@@ -490,6 +494,7 @@ impl StoreInner {
         self.epoch_waiters.fetch_add(1, Ordering::SeqCst);
         let _waiter = WaiterGuard(&self.epoch_waiters);
         let (lock, cvar) = &self.epoch_notify;
+        rsi_counters::observe!(Locking);
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -513,6 +518,7 @@ impl Drop for ReaderEpochGuard<'_> {
     fn drop(&mut self) {
         self.owner.reader_epochs[self.slot].store(0, Ordering::SeqCst);
         if self.owner.epoch_waiters.load(Ordering::SeqCst) > 0 {
+            rsi_counters::observe!(Locking);
             let _guard = self
                 .owner
                 .epoch_notify
@@ -574,7 +580,7 @@ impl Drop for ReaderLease<'_> {
             if std::thread::panicking() {
                 self.admission.close();
             } else {
-                match self.readers.lock() {
+                match rsi_counters::observe!(Locking, self.readers.lock()) {
                     Ok(mut readers) => readers.push((self.slot, connection)),
                     Err(_) => self.admission.close(),
                 }
@@ -668,6 +674,7 @@ impl ValidatedSessionCache {
             self.ghost.remove(index);
         }
         if self.len() == VALIDATED_SESSION_CACHE_CAPACITY {
+            rsi_counters::observe!(Budgets);
             if self.recent.len() > VALIDATED_SESSION_CACHE_CAPACITY / 4 {
                 let evicted = self
                     .recent
@@ -791,6 +798,7 @@ impl SqliteStore {
         if !filesystem::empty_store_root(&store.inner.root)? {
             let db = store.inner.database()?;
             if store.inner.blanks.is_enabled() {
+                rsi_counters::observe!(Locking);
                 let guard = db
                     .writer
                     .lock()
@@ -811,6 +819,7 @@ impl SqliteStore {
 
     /// Verifies an existing Store without creating any database or CAS path.
     pub fn verify(root: impl AsRef<Path>) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let Some(offline) = filesystem::open_offline_catalog(root.as_ref())? else {
             return Ok(());
         };
@@ -877,6 +886,7 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.writer_measurements.clone()),
             move || {
+                rsi_counters::observe!(Locking);
                 let mut connection = owner.database()?.writer.lock().map_err(|_| {
                     owner.writer_admission.close();
                     StoreError::Io("SQLite writer connection mutex was poisoned".into())
@@ -930,6 +940,7 @@ impl SqliteStore {
             move || {
                 let database = owner.database()?;
                 let readers = &database.readers;
+                rsi_counters::observe!(Locking);
                 let popped = readers
                     .lock()
                     .map_err(|_| {
@@ -961,6 +972,7 @@ impl SqliteStore {
     }
 
     fn mark_session_validated(&self, session_id: SessionId) {
+        rsi_counters::observe!(Locking);
         if let Ok(mut cache) = self.inner.validated_sessions.lock() {
             cache.insert(session_id);
         }
@@ -980,10 +992,12 @@ impl SqliteStore {
         let owner = Arc::clone(&self.inner);
         let attempt = self
             .with_reader(move |connection| {
+                rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Deferred)
                     .map_err(sql_error)?;
                 let snapshot = session_store::read_agent_subtree(&transaction, &candidate)?;
+                rsi_counters::observe!(Locking);
                 if !owner.validated_sessions.lock().is_ok_and(|mut cache| {
                     session_store::subtree_session_ids(&snapshot).all(|id| cache.has_proof(id))
                 }) {
@@ -1192,11 +1206,13 @@ pub enum SqliteStoreStartupFailureKind {
 impl SqliteStoreFactory {
     /// Consumes this factory's latest activation failure, if any.
     pub fn take_startup_failure(&self) -> Option<SqliteStoreStartupFailure> {
+        rsi_counters::observe!(Locking);
         self.startup_failure.lock().ok()?.take()
     }
 }
 
 fn store_config_retained_bytes(config: &SqliteStoreConfig) -> rsi_meta::Result<usize> {
+    rsi_counters::observe!(Budgets);
     std::mem::size_of::<SqliteStoreConfig>()
         .checked_add(config.root.as_os_str().len())
         .and_then(|bytes| bytes.checked_add(config.blank_backend.as_ref().map_or(0, String::len)))
@@ -1262,6 +1278,7 @@ impl PluginFactory for SqliteStoreFactory {
                 StoreError::Io(_) => SqliteStoreStartupFailureKind::Io,
                 _ => SqliteStoreStartupFailureKind::Invalid,
             };
+            rsi_counters::observe!(Locking);
             if let Ok(mut diagnostic) = self.startup_failure.lock() {
                 *diagnostic = Some(SqliteStoreStartupFailure { root, kind });
             }

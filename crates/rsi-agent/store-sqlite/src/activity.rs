@@ -107,7 +107,9 @@ impl SqliteStore {
         }
         let owner = std::sync::Arc::clone(&self.inner);
         #[cfg(test)]
-        let pause = self.inner.activity_cut_pause.lock().unwrap().take();
+        let pause = rsi_counters::observe!(Locking, self.inner.activity_cut_pause.lock())
+            .unwrap()
+            .take();
         self.with_reader_named(super::StoreOperation::ActivityCuts, move |connection| {
             #[cfg(test)]
             if let Some((entered, release)) = pause {
@@ -213,6 +215,7 @@ impl SqliteStore {
         if let Some(blanks) = self.compact_catalog() {
             let (mut sessions, newest) =
                 blanks.matching_activity_rows(locations, scope.coordinates(), after, limit + 1);
+            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
@@ -234,6 +237,7 @@ impl SqliteStore {
         let after = after.cloned();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
+            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -272,6 +276,7 @@ impl SqliteStore {
                         .then_with(|| right.session_id.cmp(&left.session_id))
                 });
             }
+            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
@@ -487,6 +492,7 @@ pub(super) fn ordered_query(
         }
     } else if let Some(selected) = locations.selected() {
         const FILTER: &str = " AND json_extract(coordinates_key,'$.l') = ";
+        rsi_counters::observe!(Budgets);
         if selected.len() > 1 {
             let tail = format!(" ORDER BY {order} LIMIT ?1");
             let mut sql = String::with_capacity(
@@ -528,7 +534,9 @@ mod tests {
     #[test]
     fn activity_directory_uses_the_same_control_cut_as_the_original_workspace() {
         let connection = Connection::open_in_memory().unwrap();
-        let mut statement = connection.prepare("SELECT 'one', '{\"l\":\"L\",\"p\":\"/original\"}', 1, 2, ?1").unwrap();
+        let mut statement = connection
+            .prepare("SELECT 'one', '{\"l\":\"L\",\"p\":\"/original\"}', 1, 2, ?1")
+            .unwrap();
         let mut read = |seq: u64, path: Option<&str>| {
             let meta = SessionCatalogMeta {
                 fs: 1,
@@ -605,7 +613,13 @@ mod tests {
                 .unwrap()
         };
         assert!(members(&local_only, Some(&ssh)).is_empty());
-        assert!(members(&ExecutionLocations::only(std::collections::BTreeSet::new()).unwrap(), None).is_empty());
+        assert!(
+            members(
+                &ExecutionLocations::only(std::collections::BTreeSet::new()).unwrap(),
+                None
+            )
+            .is_empty()
+        );
         assert_eq!(
             members(&local_only, None),
             ["first".to_owned(), "third".to_owned()].into()

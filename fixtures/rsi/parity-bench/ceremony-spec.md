@@ -1,0 +1,80 @@
+# Paired operation counts
+
+Run `run.py --ceremony-only` with the same Web assets and reference revision
+as the ordinary suite. Use the separate binary built with
+`cargo build --locked --release --target-dir target/parity-counters -p rsi-cli -p rsi-desktop --features parity-counters`.
+The report has `mode: "ceremony_only"` and `timings_excluded: true`.
+Only the ordinary build supplies time, memory, storage and pixels.
+
+## Count one semantic operation
+
+The order below is also the [native array](../../../crates/rsi-counters/README.md)
+order. Count an attempted call even when it returns an error. Count a
+higher-level operation and its primitive in their respective categories.
+Do not count nested wrappers for the same operation twice.
+
+| Category | Application operations on both sides | Outside the observation boundary |
+| --- | --- | --- |
+| `locking` | Web Lock requests and acquisitions, IndexedDB transaction creation, explicit application mutex and read/write lock acquisition, file locks and explicit database transactions | SQLite internal page locks, allocators, system and engine locks |
+| `fingerprinting` | Constructing an ETag, file stamp, bundle, module, tree or queued request identity | Browser cache keys |
+| `hashing` | Starting a digest or calling a one-shot digest, including WebCrypto, Node crypto and native SHA implementations | Hash table bucket selection |
+| `serialization` | Structured encoding and decoding of JSON, YAML and TOML, including typed decoders | Engine structured clone and opaque IPC framing |
+| `encoding` | UTF-8 conversion or validation, Base64, URI codecs and compression or decompression including Zstd | Kernel and network buffer copies |
+| `verification` | Explicit signature and digest checks, schema or frame admission, identity, receipt and generation checks | Compiler type checking and CPU access protection |
+| `counting` | A dedicated length pass or preliminary traversal of encoded bytes, characters, lines or records | Reading the length already maintained by a single pass |
+| `budgets` | Explicit application limit calculations, reservations, tracking and enforcement for sizes, quotas and concurrency | OS resource and container limits |
+
+## Coverage
+
+Measure the active document, additional documents, frames and workers,
+and the application Host and its descendants. Each interval has its own
+expected participants. The reference Node Host inherits a preloaded observer.
+Register the main thread of each child and each worker before application
+code. Compare registrations with observed process and worker lifetimes.
+The native Host uses its authenticated, feature-only management command.
+Desktop is a separate time and memory comparison. Electron main and preload
+realms are outside these Web workloads.
+
+Every product supplies a `lifecycle_totals` object keyed by lifecycle, then
+category. Each value has a nonnegative integer `count` and `coverage` with
+`expected_realms`, `observed_realms`, `missing_realms` and `out_of_scope`
+arrays. Labels identify the layer before the first colon and a local
+instance after it. Compare layer sets across products and actual instances
+within one product. Exclusions describe only the limits in the table.
+They cannot discharge a missing expected participant.
+
+An uncovered primitive, missing report, late installation, detached frame,
+lost worker or unflushed process restart makes the affected measurement
+`unknown`. An invalid observation, empty expected set, mismatch between
+observed and expected participants or unequal layers also fails closed.
+Zero requires explicit observations. A measured category passes only
+when the native count is at most the reference count.
+
+The driver samples and resets at the workload boundaries. Suppress probe
+traffic, calibration, registration, barriers, snapshots and resets in the
+observer itself. Never store application payloads, URLs, credentials or
+arguments in a counter report. A restart needs the old process's final
+sample and a new registration. Administrative framing and the fixture's
+own processes are outside application work.
+
+## Workloads and calibration
+
+Measure first use and authentication, opening a saved conversation, large
+history navigation, live folds, search, file and diff preview, turn submission
+through durable acknowledgement and the tool result, session list operations,
+and settings propagation and restart as lifecycles 1 through 9. Terminal
+throughput has an independent `terminal` interval. The [workload contracts](README.md)
+define the inputs and visible completion conditions.
+
+Calibrate equivalent primitive families in a clean realm. Verify that snapshot
+and reset traffic leaves a second observation empty. Exercise missing workers,
+detachment and process loss independently. Compare the same deterministic
+persisted bytes, ordered Mux frames and replies in both native builds. Any
+observed difference invalidates the calibration.
+
+From the workspace root run
+`node fixtures/rsi/parity-bench/verify-counters.mjs ORDINARY PROBE ASSETS`.
+Use the two release executables in their respective Cargo target directories.
+The check runs the same deterministic Store and Mux exchange in each build
+and compares the four byte strings, then starts a private service and checks
+the control surface and three consecutive idle reads.

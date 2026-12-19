@@ -21,6 +21,7 @@ pub(super) enum Principal {
 
 impl Principal {
     pub(super) fn digest(&self) -> String {
+        rsi_counters::observe!(Fingerprinting);
         use sha2::{Digest as _, Sha256};
         let (prefix, id) = match self {
             Self::Local => ("local", ""),
@@ -28,7 +29,7 @@ impl Principal {
             Self::Agent(id) => ("agent:", id.as_str()),
         };
         hex::encode(
-            Sha256::new()
+            rsi_counters::observe!(Hashing, Sha256::new())
                 .chain_update(prefix)
                 .chain_update(id)
                 .finalize(),
@@ -65,6 +66,7 @@ impl HistoryAuthority {
         self.check_revocation()
     }
     pub(super) fn check_revocation(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if let Self::Caller(CallOrigin::Device(device)) = self
             && device.revoked.is_cancelled()
         {
@@ -87,6 +89,7 @@ impl HistoryAuthority {
         coordinates: &ExecutionCoordinates,
         kind: ExecutionAdmissionKind,
     ) -> Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::Caller(origin) => resolver.admit_for(origin, coordinates.location(), kind),
             Self::Agent(caller) => {

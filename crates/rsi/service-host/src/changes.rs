@@ -38,6 +38,7 @@ struct Registration {
 }
 impl Drop for Registration {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         let mut registry = self
             .hub
             .0
@@ -57,6 +58,7 @@ impl Drop for Registration {
 
 impl Changes {
     pub(super) fn subscribe(&self, sessions: &[impl AsRef<str>]) -> Option<PendingChanges> {
+        rsi_counters::observe!(Budgets);
         if sessions.len() > MAXIMUM_SESSIONS {
             return None;
         }
@@ -67,6 +69,7 @@ impl Changes {
         sessions.sort_unstable();
         sessions.dedup();
         let (sender, receiver) = watch::channel(());
+        rsi_counters::observe!(Locking);
         let mut registry = self
             .0
             .lock()
@@ -100,6 +103,7 @@ impl Changes {
         )
     }
     pub(super) fn notify(&self, session: &str) {
+        rsi_counters::observe!(Locking);
         let registry = self
             .0
             .lock()
@@ -111,6 +115,7 @@ impl Changes {
         }
     }
     pub(super) fn notify_all(&self) {
+        rsi_counters::observe!(Locking);
         let registry = self
             .0
             .lock()

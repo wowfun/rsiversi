@@ -88,6 +88,7 @@ impl Bridge {
         hex::encode(self.token)
     }
     pub fn request_close(self: &Arc<Self>, app: &AppHandle) {
+        rsi_counters::observe!(Locking);
         let mut close = self.close.lock().expect("close state");
         if self.stop.is_cancelled() {
             return;
@@ -131,6 +132,7 @@ impl Bridge {
     }
     pub async fn drain(&self) {
         {
+            rsi_counters::observe!(Locking);
             let _close = self.close.lock().expect("close state");
             self.tasks.close();
         }
@@ -149,6 +151,7 @@ pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
 }
 
 pub(super) fn verify_bridge_token(expected: &[u8; 32], candidate_hex: &str) -> bool {
+    rsi_counters::observe!(Verification);
     if candidate_hex.len() != 64 {
         return false;
     }
@@ -312,6 +315,7 @@ pub(super) async fn rsi_bridge(
     let app = webview.app_handle();
     match operation {
         Operation::Hello {} => {
+            rsi_counters::observe!(Locking);
             let mut close = owner.close.lock().expect("close state");
             if let Some(attempt) = close.ready() {
                 owner.deliver_close(app, attempt);
@@ -325,6 +329,7 @@ pub(super) async fn rsi_bridge(
         Operation::ExportFinish { token } => return owner.exports.finish(&token).await,
         Operation::ExportCancel { token } => owner.exports.cancel(&token),
         Operation::Close { attempt, ready } => {
+            rsi_counters::observe!(Locking);
             owner
                 .close
                 .lock()
@@ -388,9 +393,11 @@ pub(super) async fn rsi_bridge(
                     let width = image.width();
                     let height = image.height();
                     let png = encode_rgba_png(width, height, image.rgba())?;
+                    rsi_counters::observe!(Budgets);
                     if png.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
                         return Err("Clipboard image exceeds 16 MiB".into());
                     }
+                    rsi_counters::observe!(Encoding);
                     let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
                     Ok(serde_json::json!({
                         "media_type": "image/png",
@@ -435,6 +442,7 @@ pub(super) fn dispatch_file_drop(owner: &Bridge, app: &AppHandle, event: &DragDr
         return;
     }
     let detail = project_drag_drop_event(event);
+    rsi_counters::observe!(Serialization);
     let Ok(detail_json) = serde_json::to_string(&detail) else {
         return;
     };
@@ -515,8 +523,8 @@ fn push_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), S
 pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     if width == 0
         || height == 0
-        || width > MAX_CLIPBOARD_IMAGE_DIM
-        || height > MAX_CLIPBOARD_IMAGE_DIM
+        || rsi_counters::observe!(Budgets, width > MAX_CLIPBOARD_IMAGE_DIM)
+        || rsi_counters::observe!(Budgets, height > MAX_CLIPBOARD_IMAGE_DIM)
     {
         return Err("Clipboard image dimensions exceed bounds".into());
     }
@@ -524,7 +532,9 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Ve
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "Clipboard image size overflow".to_owned())?;
-    if expected > MAX_CLIPBOARD_RGBA_BYTES || rgba.len() != expected {
+    if rsi_counters::observe!(Budgets, expected > MAX_CLIPBOARD_RGBA_BYTES)
+        || rgba.len() != expected
+    {
         return Err("Clipboard image buffer exceeds bounds or mismatches dimensions".into());
     }
     let row_bytes = (width as usize) * 4;

@@ -1,4 +1,30 @@
 function instrumentBrowserOperations() {
+  // Prepend the probe only to a Blob actually passed to a Worker. A worker
+  // started from an opaque URL has no reliable early hook and reports unknown.
+  if (typeof Worker === 'function') {
+    const blobs = new Map();
+    const create = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      if (blob instanceof Blob) blobs.set(url, blob);
+      return url;
+    };
+    URL.revokeObjectURL = url => {
+      blobs.delete(String(url));
+      revoke(url);
+    };
+    globalThis.Worker = new Proxy(Worker, {
+      construct(ctor, args, target) {
+        const source = blobs.get(String(args[0]));
+        if (!source) return Reflect.construct(ctor, args, target);
+        const url = create(new Blob(['(' + instrumentBrowserOperations + ')();\n', source], {type:source.type}));
+        args[0] = url;
+        try { return Reflect.construct(ctor, args, target); }
+        finally { revoke(url); }
+      },
+    });
+  }
   const calls = {};
   function count(owner, method, name = method, observe) {
     const original = owner?.[method];
@@ -53,6 +79,7 @@ function instrumentBrowserOperations() {
   calls['LockManager.acquired'] = calls['LockManager.request'];
   count(globalThis.Storage?.prototype, 'setItem', 'Storage.setItem');
   count(globalThis.IDBFactory?.prototype, 'open', 'IDBFactory.open');
+  count(globalThis.IDBDatabase?.prototype, 'transaction', 'IDBDatabase.transaction');
   count(WebSocket.prototype, 'send', 'WebSocket.send');
   count(globalThis, 'fetch');
   Object.defineProperty(globalThis, '__rsiBenchmarkReadCalls', {value() {
@@ -69,11 +96,7 @@ export async function observeBrowserOperations(page) {
   retired.set(page, missed);
   await page.addInitScript(instrumentBrowserOperations);
   page.on('framedetached', () => missed.frames++);
-  page.on('worker', worker => {
-    worker.once('close', () => missed.workers++);
-    // Workers can close before evaluation. An absent probe reads as unknown.
-    worker.evaluate(instrumentBrowserOperations).catch(() => {});
-  });
+  page.on('worker', worker => worker.once('close', () => missed.workers++));
 }
 
 export async function readBrowserCalls(page) {
@@ -92,4 +115,9 @@ export async function readBrowserCalls(page) {
     children('workers', page.workers()),
   ]);
   return {document, frames, workers};
+}
+
+export async function startCollector(product) {
+  const {createCollector} = await import('./ceremony-collector.mjs');
+  return createCollector(product);
 }

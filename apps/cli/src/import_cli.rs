@@ -55,7 +55,8 @@ pub(super) fn run(arguments: &[OsString]) -> u8 {
         Ok(receipt) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&receipt).expect("serializable receipt")
+                rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&receipt))
+                    .expect("serializable receipt")
             );
             0
         }

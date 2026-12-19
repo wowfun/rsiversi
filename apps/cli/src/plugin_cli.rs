@@ -77,7 +77,11 @@ pub(super) async fn run(arguments: &[OsString]) -> u8 {
         } else if command == "gc" {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&store.collect().map_err(error)?).map_err(error)?
+                rsi_counters::observe!(
+                    Serialization,
+                    serde_json::to_string_pretty(&store.collect().map_err(error)?)
+                )
+                .map_err(error)?
             );
             return Ok(());
         } else {
@@ -85,7 +89,8 @@ pub(super) async fn run(arguments: &[OsString]) -> u8 {
         };
         println!(
             "{}",
-            serde_json::to_string_pretty(&resolution).map_err(error)?
+            rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&resolution))
+                .map_err(error)?
         );
         Ok(())
     }

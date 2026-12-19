@@ -210,6 +210,7 @@ async fn watch_or_build(
             ));
         }
         last_error = None;
+        rsi_counters::observe!(Verification);
         if previous.as_ref() == Some(&observed.fingerprint) {
             continue;
         }
@@ -306,7 +307,9 @@ fn render(
         "enforcement":{"requested":report.enforcement.requested,"backend":report.enforcement.backend,"filesystem":report.enforcement.filesystem,"scratch":report.enforcement.scratch,"network":report.enforcement.network}
     });
     match output {
-        ManagementOutput::Json => serde_json::to_vec(&value).map_err(boot),
+        ManagementOutput::Json => {
+            rsi_counters::observe!(Serialization, serde_json::to_vec(&value)).map_err(boot)
+        }
         ManagementOutput::Text => {
             let mut summary = value;
             summary
@@ -317,6 +320,7 @@ fn render(
                 .as_object_mut()
                 .expect("build report object")
                 .remove("stderr");
+            rsi_counters::observe!(Serialization);
             let mut text = serde_json::to_string_pretty(&summary).map_err(boot)?;
             for (name, tail) in [("stdout", &report.stdout), ("stderr", &report.stderr)] {
                 if !tail.bytes.is_empty() {
@@ -342,8 +346,11 @@ async fn notice(
     error: &str,
 ) -> rsi::Result<()> {
     let bytes = match output {
-        ManagementOutput::Json => serde_json::to_vec(
-            &json!({"version":1,"kind":"native_addon_watch_error","error":error}),
+        ManagementOutput::Json => rsi_counters::observe!(
+            Serialization,
+            serde_json::to_vec(
+                &json!({"version":1,"kind":"native_addon_watch_error","error":error}),
+            )
         )
         .map_err(boot)?,
         ManagementOutput::Text => {

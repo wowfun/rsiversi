@@ -101,6 +101,7 @@ impl Entry {
         if Arc::strong_count(handle) != 1 || Arc::strong_count(&handle.state) != 1 {
             return false;
         }
+        rsi_counters::observe!(Locking);
         let Ok(state) = handle.state.try_lock() else {
             return false;
         };
@@ -110,6 +111,7 @@ impl Entry {
         if !matches!(draft.revision(), CommandRevision::Draft { revision: 0 }) {
             return false;
         }
+        rsi_counters::observe!(Locking);
         let lease = self
             .state
             .lock()
@@ -128,6 +130,7 @@ impl Entry {
     }
 
     fn expired(&self) -> bool {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -204,15 +207,11 @@ impl Drafts {
     pub(super) async fn stop(&self) {
         self.stopped.cancel();
         let entries = std::mem::take(
-            &mut *self
-                .entries
-                .lock()
+            &mut *rsi_counters::observe!(Locking, self.entries.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for entry in entries.values() {
-            entry
-                .state
-                .lock()
+            rsi_counters::observe!(Locking, entry.state.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retired = true;
         }
@@ -223,6 +222,7 @@ impl Drafts {
 
     pub(super) fn release(&self, session: &SessionId) -> rsi_session_protocol::DraftRelease {
         use rsi_session_protocol::DraftRelease;
+        rsi_counters::observe!(Locking);
         let mut entries = self
             .entries
             .lock()
@@ -231,6 +231,7 @@ impl Drafts {
             let Some(entry) = entries.get(session) else {
                 return DraftRelease::NotDraft;
             };
+            rsi_counters::observe!(Locking);
             let state = &mut *entry
                 .state
                 .lock()
@@ -259,6 +260,7 @@ impl Drafts {
 
     fn prune(&self) {
         let removed = {
+            rsi_counters::observe!(Locking);
             let mut entries = self
                 .entries
                 .lock()
@@ -274,12 +276,11 @@ impl Drafts {
     }
 
     fn remove(&self, entry: &Arc<Entry>) {
-        entry
-            .state
-            .lock()
+        rsi_counters::observe!(Locking, entry.state.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retired = true;
         let removed = {
+            rsi_counters::observe!(Locking);
             let mut entries = self
                 .entries
                 .lock()
@@ -312,6 +313,7 @@ impl Drafts {
         let shared = key.shared();
         let mut displaced = None;
         let (entry, owner) = {
+            rsi_counters::observe!(Locking);
             let mut entries = self
                 .entries
                 .lock()
@@ -334,13 +336,15 @@ impl Drafts {
                 (entry.clone(), false)
             } else {
                 let device_full = device.as_ref().is_some_and(|device| {
-                    entries
-                        .values()
-                        .filter(|entry| entry.device.as_ref() == Some(device))
-                        .count()
-                        >= DEVICE_CAPACITY
+                    rsi_counters::observe!(
+                        Counting,
+                        entries
+                            .values()
+                            .filter(|entry| entry.device.as_ref() == Some(device))
+                            .count()
+                    ) >= DEVICE_CAPACITY
                 });
-                if device_full || entries.len() >= CAPACITY {
+                if device_full || rsi_counters::observe!(Budgets, entries.len() >= CAPACITY) {
                     let (_, unused) = entries
                         .extract_if(.., |_, entry| {
                             (!device_full || entry.device == device)
@@ -372,6 +376,7 @@ impl Drafts {
         let receiver = entry.result.subscribe();
         if owner {
             let drafts = self.clone();
+            rsi_counters::observe!(Locking);
             let deadline = entry
                 .state
                 .lock()
@@ -395,7 +400,7 @@ impl Drafts {
                         }
                     }
                 };
-                entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).deadline = drafts.execution.deadline_after(IDLE);
+                rsi_counters::observe!(Locking, entry.state.lock()).unwrap_or_else(std::sync::PoisonError::into_inner).deadline = drafts.execution.deadline_after(IDLE);
                 let failed = result.is_err();
                 entry.result.send_replace(Some(result));
                 if failed || drafts.stopped.is_cancelled() {
@@ -414,6 +419,7 @@ impl Drafts {
 
     pub(super) async fn get(&self, id: &SessionId) -> Result<Option<Arc<LocalSessionHandle>>> {
         self.accepting()?;
+        rsi_counters::observe!(Locking);
         let entry = self
             .entries
             .lock()
@@ -436,6 +442,7 @@ impl Drafts {
         device: &rsi_api_protocol::DeviceId,
         workspace: Option<&rsi_workspace_protocol::WorkspaceId>,
     ) -> Vec<Arc<LocalSessionHandle>> {
+        rsi_counters::observe!(Locking);
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -506,6 +513,7 @@ impl DraftLease {
         let drafts = self.drafts.upgrade().ok_or_else(expired)?;
         drafts.accepting()?;
         let entry = self.entry.upgrade().ok_or_else(expired)?;
+        rsi_counters::observe!(Locking);
         let mut state = entry
             .state
             .lock()
@@ -535,6 +543,7 @@ impl DraftLease {
         let drafts = self.drafts.upgrade().ok_or_else(expired)?;
         drafts.accepting()?;
         let entry = self.entry.upgrade().ok_or_else(expired)?;
+        rsi_counters::observe!(Locking);
         let mut state = entry
             .state
             .lock()
@@ -577,6 +586,7 @@ impl rsi_session_protocol::DraftOwner for Owner {
         let Some(entry) = self.lease.entry.upgrade() else {
             return false;
         };
+        rsi_counters::observe!(Locking);
         let state = entry
             .state
             .lock()
@@ -589,6 +599,7 @@ impl Drop for Owner {
         let Some(entry) = self.lease.entry.upgrade() else {
             return;
         };
+        rsi_counters::observe!(Locking);
         let mut state = entry
             .state
             .lock()
@@ -610,6 +621,7 @@ pub(super) struct Activity {
 
 impl Drop for Activity {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         let mut state = self
             .entry
             .state

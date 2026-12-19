@@ -20,6 +20,7 @@ pub struct ByteBudget(Arc<Budget>);
 impl Default for ByteBudget {
     /// Creates the standard 64 MiB retention pool without a fallible configuration.
     fn default() -> Self {
+        rsi_counters::observe!(Budgets);
         Self(Arc::new(Budget {
             limit: MAXIMUM_API_BYTES,
             used: AtomicUsize::new(0),
@@ -30,6 +31,7 @@ impl Default for ByteBudget {
 impl ByteBudget {
     /// Creates a bounded pool; zero-sized pools are useful for no-body operations.
     pub fn new(limit: usize) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if limit > MAXIMUM_API_BYTES {
             return Err(ApiError::Invalid("API byte budget exceeds 64 MiB".into()));
         }
@@ -40,6 +42,7 @@ impl ByteBudget {
     }
     /// Returns bytes still owned by reservations or retained buffers.
     pub fn used(&self) -> usize {
+        rsi_counters::observe!(Budgets);
         self.0.used.load(Ordering::Acquire)
     }
     /// Returns the configured maximum.
@@ -48,10 +51,12 @@ impl ByteBudget {
     }
     /// Acquires ownership before allocation; it never waits while holding input.
     pub fn reserve(&self, bytes: usize) -> Result<ByteReservation> {
+        rsi_counters::observe!(Budgets);
         self.0
             .used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|next| *next <= self.0.limit)
+                used.checked_add(bytes)
+                    .filter(|next| rsi_counters::observe!(Budgets, *next <= self.0.limit))
             })
             .map_err(|_| ApiError::Capacity)?;
         Ok(ByteReservation {
@@ -74,6 +79,7 @@ impl ByteBudget {
             accumulator: ByteAccumulator::new(self, maximum)?,
             error: None,
         };
+        rsi_counters::observe!(Serialization);
         if let Err(err) = serde_json::to_writer(&mut writer, value) {
             return Err(writer
                 .error
@@ -102,6 +108,7 @@ impl ByteAdmission {
     }
     /// Admits a validated length before allocation, without a waiting queue.
     pub fn reserve(self, bytes: usize) -> Result<ByteReservation> {
+        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_API_BYTES {
             return Err(ApiError::Invalid("API read exceeds 64 MiB".into()));
         }
@@ -153,6 +160,7 @@ impl ByteReservation {
     /// second pool. Acquire the guard before allocating; the API limit still applies.
     /// Shrinking the byte ceiling does not change the external guard's charge.
     pub fn from_retention<T: Send + Sync + 'static>(bytes: usize, guard: T) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_API_BYTES {
             return Err(ApiError::Invalid("API read exceeds 64 MiB".into()));
         }
@@ -173,6 +181,7 @@ impl ByteReservation {
         self
     }
     fn grow(&mut self, bytes: usize) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         // Only ByteAccumulator calls grow; its private constructor always uses a pool.
         let mut additional = self
             .budget
@@ -189,6 +198,7 @@ impl ByteReservation {
     }
     /// Splits off ownership without acquiring more bytes or allocating a payload.
     pub fn split(&mut self, bytes: usize) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if bytes > self.bytes {
             return Err(ApiError::Invalid("split exceeds byte reservation".into()));
         }
@@ -208,6 +218,7 @@ impl ByteReservation {
     }
     /// Reduces a conservative reservation after the exact size is known.
     pub fn shrink(&mut self, bytes: usize) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if bytes > self.bytes {
             return Err(ApiError::Invalid("cannot grow a byte reservation".into()));
         }
@@ -257,8 +268,10 @@ impl ByteReservation {
             maximum: self.bytes,
             peak_capacity: 0,
         };
+        rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut writer, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
+        rsi_counters::observe!(Budgets);
         if writer.peak_capacity > self.bytes {
             return Err(ApiError::Capacity);
         }
@@ -278,12 +291,15 @@ impl ByteReservation {
 
 /// Counts JSON bytes up to a bounded maximum without allocating an encoded payload.
 pub fn measure_json<T: Serialize + ?Sized>(value: &T, maximum: usize) -> Result<usize> {
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Budgets);
     if maximum > MAXIMUM_API_BYTES {
         return Err(ApiError::Invalid(
             "encoded API maximum exceeds 64 MiB".into(),
         ));
     }
     let mut count = Counter { bytes: 0, maximum };
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut count, value)
         .map_err(|error| ApiError::Invalid(error.to_string()))?;
     Ok(count.bytes)
@@ -307,6 +323,7 @@ pub struct ByteAccumulator {
 impl ByteAccumulator {
     /// Starts empty, with independent per-payload and shared receiving bounds.
     pub fn new(budget: &ByteBudget, maximum: usize) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if maximum > MAXIMUM_API_BYTES {
             return Err(ApiError::Invalid(
                 "API accumulator maximum exceeds 64 MiB".into(),
@@ -321,6 +338,7 @@ impl ByteAccumulator {
     /// Admits growth before allocating or copying, without waiting for capacity.
     pub fn append(&mut self, chunk: &[u8]) -> Result<()> {
         let receiver = &mut self.receiver;
+        rsi_counters::observe!(Budgets);
         if chunk.len() > self.maximum.saturating_sub(receiver.data.len()) {
             return Err(ApiError::Invalid(
                 "received API payload exceeds its maximum".into(),
@@ -341,6 +359,7 @@ impl ByteAccumulator {
                 .data
                 .try_reserve_exact(receiver.reservation.bytes - receiver.data.len())
                 .map_err(|_| ApiError::Capacity)?;
+            rsi_counters::observe!(Budgets);
             if receiver.data.capacity() > receiver.reservation.bytes {
                 return Err(ApiError::Capacity);
             }
@@ -360,6 +379,7 @@ impl ByteAccumulator {
 impl ByteReceiver {
     /// Appends one transport fragment within the originally admitted capacity.
     pub fn append(&mut self, chunk: &[u8]) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if chunk.len() > self.reservation.bytes.saturating_sub(self.data.len()) {
             return Err(ApiError::Invalid(
                 "received API body exceeds its reservation".into(),
@@ -405,6 +425,7 @@ impl ByteReceiver {
 
 impl Drop for ByteReservation {
     fn drop(&mut self) {
+        rsi_counters::observe!(Budgets);
         if let Some(budget) = &self.budget {
             budget.0.used.fetch_sub(self.bytes, Ordering::AcqRel);
         }
@@ -442,6 +463,7 @@ impl RetainedBytes {
     /// Complete backing allocation weight, including unused capacity.
     /// Opaque retention guards are not included in this weight.
     pub fn allocation_weight(&self) -> usize {
+        rsi_counters::observe!(Budgets);
         self.1
     }
     /// Retains an already acquired resource guard through byte clones, slices and
@@ -566,6 +588,7 @@ struct Encoder {
 }
 impl Write for Encoder {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        rsi_counters::observe!(Budgets);
         if bytes.len() > self.maximum.saturating_sub(self.bytes.len()) {
             return Err(io::Error::other(
                 "encoded API payload exceeds its reservation",

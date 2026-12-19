@@ -59,6 +59,7 @@ impl SqliteStore {
             return Ok(0);
         };
         let mut connection = writable(&mut offline)?;
+        rsi_counters::observe!(Locking);
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;

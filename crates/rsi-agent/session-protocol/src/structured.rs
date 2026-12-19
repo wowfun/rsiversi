@@ -65,6 +65,7 @@ impl OutputContract {
     }
 
     fn admit(schema: Value, maximum_bytes: usize, annotations: bool) -> Result<Self> {
+        rsi_counters::observe!(Verification);
         let encoded = bounded_json(&schema, maximum_bytes)?;
         if schema.get("type").and_then(Value::as_str) != Some("object") {
             return Err(invalid("output schema root must have type object"));
@@ -88,12 +89,14 @@ impl OutputContract {
     }
     /// Validates one bounded value without fetching remote schemas.
     pub fn validate_value(&self, value: &Value) -> Result<()> {
+        rsi_counters::observe!(Verification);
         validate_structure(value, 0, &mut 100_000)?;
         crate::bounded_compact_json_len(value, MAXIMUM_OUTPUT_VALUE_BYTES)
             .map_err(|_| invalid("output JSON exceeds its byte limit"))?;
         self.validate_bounded_value(value)
     }
     fn validate_bounded_value(&self, value: &Value) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let validator = self.0.validator.get_or_init(|| {
             jsonschema::options()
                 .with_draft(jsonschema::Draft::Draft7)
@@ -150,8 +153,10 @@ pub struct StructuredResultSummary {
 impl StructuredResultSummary {
     /// Validates metadata read from a durable boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         validate_sha256("output schema digest", &self.schema_sha256)?;
         validate_sha256("output value digest", &self.value_sha256)?;
+        rsi_counters::observe!(Budgets);
         if self.preview.len() > MAXIMUM_OUTPUT_PREVIEW_BYTES {
             return Err(invalid("output preview is too large"));
         }
@@ -169,6 +174,7 @@ pub struct ToolConclusion {
 impl ToolConclusion {
     /// Revalidates its bounded durable representation.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         self.structured
             .as_ref()
             .map_or(Ok(()), StructuredResultSummary::validate)
@@ -193,6 +199,7 @@ pub struct AgentResultRef {
 impl AgentResultRef {
     /// Revalidates the locator at durable/public boundaries.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.fact_seq == 0 {
             return Err(invalid("output Fact sequence must be positive"));
         }
@@ -208,6 +215,7 @@ struct Encoded {
     preview: String,
 }
 fn validate_structure(value: &Value, depth: usize, remaining: &mut usize) -> Result<()> {
+    rsi_counters::observe!(Verification);
     *remaining = remaining
         .checked_sub(1)
         .ok_or_else(|| invalid("output JSON exceeds structural limits"))?;
@@ -255,22 +263,25 @@ fn bounded_json(value: &Value, maximum: usize) -> Result<Encoded> {
     validate_structure(value, 0, &mut 100_000)?;
     let mut writer = Encoder {
         remaining: maximum,
-        hash: Sha256::new(),
+        hash: rsi_counters::observe!(Hashing, Sha256::new()),
         preview: Vec::new(),
     };
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut writer, value)
         .map_err(|_| invalid("output JSON exceeds its byte limit"))?;
     // The complete encoding is UTF-8; only the bounded excerpt may split a codepoint.
+    rsi_counters::observe!(Encoding);
     if let Err(error) = std::str::from_utf8(&writer.preview) {
         writer.preview.truncate(error.valid_up_to());
     }
     Ok(Encoded {
         sha256: format!("{:x}", writer.hash.finalize()),
-        preview: String::from_utf8(writer.preview)
+        preview: rsi_counters::observe!(Encoding, String::from_utf8(writer.preview))
             .map_err(|_| invalid("output JSON encoding failed"))?,
     })
 }
 fn validate_schema_keyword(key: &str, annotations: bool) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if !annotations && matches!(key, "title" | "description" | "default" | "examples") {
         return Err(invalid(
             "schema annotations are not accepted; put instructions in message",
@@ -301,6 +312,7 @@ fn validate_schema(
     branches_left: &mut usize,
     annotations: bool,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if depth > 32 {
         return Err(invalid("output schema nesting exceeds 32"));
     }
@@ -385,6 +397,7 @@ fn validate_object_constraints(
     branches_left: &mut usize,
     annotations: bool,
 ) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if map.keys().any(|key| {
         matches!(
             key.as_str(),

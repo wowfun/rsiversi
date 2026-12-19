@@ -287,10 +287,12 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
                 .map_err(sql_error)?
                 .and_then(|value| u64::try_from(value).ok());
             let digest = match row.get_ref(1).map_err(sql_error)? {
-                rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes)
-                    .ok()
-                    .filter(|value| validate_sha256("CAS identity", value).is_ok())
-                    .map(str::to_owned),
+                rusqlite::types::ValueRef::Text(bytes) => {
+                    rsi_counters::observe!(Encoding, std::str::from_utf8(bytes))
+                        .ok()
+                        .filter(|value| validate_sha256("CAS identity", value).is_ok())
+                        .map(str::to_owned)
+                }
                 _ => None,
             };
             let length = row
@@ -322,6 +324,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
         length: u64,
         hash: bool,
     ) -> Result<Option<CasInspectionIssue>> {
+        rsi_counters::observe!(Verification);
         let (mut file, metadata) = match cas::open_cas_file(&self.cas.join(digest)) {
             Ok(opened) => opened,
             Err(error) => return Ok(Some(file_issue(&error))),
@@ -344,6 +347,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
         length: u64,
     ) -> Result<Option<CasInspectionIssue>> {
         let mut remaining = length;
+        rsi_counters::observe!(Hashing);
         let mut hasher = Sha256::new();
         // Allocate once on the first hashed object; Metadata mode needs no buffer.
         self.hash_buffer.resize(64 * 1024, 0);
@@ -377,6 +381,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
             }
             Err(error) => return Ok(Some(unreadable(&error))),
         }
+        rsi_counters::observe!(Verification);
         if hex::encode(hasher.finalize()) != digest {
             return Ok(Some(CasInspectionIssue::DigestMismatch));
         }
@@ -534,9 +539,9 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> validation::CanonicalObser
     }
 }
 fn valid_length(value: i64) -> Option<u64> {
-    u64::try_from(value)
-        .ok()
-        .filter(|value| *value > 0 && *value <= MAXIMUM_STORE_CAS_BYTES as u64)
+    u64::try_from(value).ok().filter(|value| {
+        *value > 0 && rsi_counters::observe!(Budgets, *value <= MAXIMUM_STORE_CAS_BYTES as u64)
+    })
 }
 fn add(count: &mut u64, value: u64) -> Result<()> {
     *count = count
@@ -549,7 +554,9 @@ pub(crate) fn file_name_preview(name: &std::ffi::OsStr) -> String {
     let raw = name.as_encoded_bytes();
     // Bound allocation before lossy conversion, then bound the encoded
     // preview again because replacement characters can expand invalid bytes.
+    rsi_counters::observe!(Encoding);
     let mut preview = String::from_utf8_lossy(&raw[..raw.len().min(128)]).into_owned();
+    rsi_counters::observe!(Budgets);
     if preview.len() > 128 {
         preview.truncate(preview.floor_char_boundary(128));
     }

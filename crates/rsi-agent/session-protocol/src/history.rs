@@ -69,6 +69,7 @@ pub struct HistoryOrigin {
 impl HistoryOrigin {
     /// Revalidates the immutable lineage boundary.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         validate_sha256("parent header fingerprint", &self.parent_header_fingerprint)?;
         self.requested_turns.validate_interval(
             self.resolved_after_seq,
@@ -113,6 +114,7 @@ impl AgentParent {
 
     /// Exact captured parent Header.
     pub fn fingerprint(&self) -> &str {
+        rsi_counters::observe!(Fingerprinting);
         match self {
             Self::History(history) => &history.parent_header_fingerprint,
             Self::Session {
@@ -148,6 +150,7 @@ pub struct ForkOrigin {
 impl ForkOrigin {
     /// Revalidates Agent membership and its history binding.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match &self.parent {
             AgentParent::History(history) => history.validate()?,
             AgentParent::Session {

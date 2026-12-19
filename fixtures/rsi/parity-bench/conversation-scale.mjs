@@ -21,7 +21,7 @@ import {
   seedReferenceCorpus,
 } from './shell-process.mjs';
 import { seedNativeSessions } from './session-scale-browser.mjs';
-import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, startCollector } from './browser-operations.mjs';
 import { scaleSeed } from './messages-provider.mjs';
 import { matchesStreamContent } from './stream-content.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
@@ -30,6 +30,7 @@ const { chromium } = createRequire(new URL('../web-product/package.json', import
 
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const ceremonyOnly = process.argv.includes('--ceremony');
+const collector = ceremonyOnly ? await startCollector(product) : null;
 const captureScreenshots = process.argv.includes('--screenshots');
 
 const FOLD_TURNS = 200;
@@ -396,7 +397,7 @@ async function verifyMode(page, mode) {
   }, { native: product === 'native', mode, turns: FOLD_TURNS });
 }
 
-async function measureFolding(page) {
+async function measureFolding(page, service) {
   const native = product === 'native';
   const panel = page.locator('[data-action="toggle-session-panel"]');
   const settings = page.getByRole('dialog', { name: /^Settings$/ });
@@ -419,9 +420,9 @@ async function measureFolding(page) {
   await select('standard');
   let lifecycle4Ceremony;
   if (ceremonyOnly) {
-    await readBrowserCalls(page);
-    for (const mode of ['verbose', 'standard', 'compact']) await select(mode, true);
-    lifecycle4Ceremony = await readBrowserCalls(page);
+    await collector.sample(page, service);
+    for (const mode of ['verbose', 'standard', 'compact']) await select(mode);
+    lifecycle4Ceremony = await collector.sample(page, service);
   } else {
     for (let r = 0; r < ROUNDS; r++) {
       // Time both ways out of Verbose. Preparation and verification are untimed.
@@ -447,7 +448,7 @@ async function measureFolding(page) {
   return { samples, lifecycle4Ceremony };
 }
 
-async function measureStreaming(page, payloads, folding, verified, corpusChars) {
+async function measureStreaming(page, payloads, folding, verified, corpusChars, service) {
   const native = product === 'native';
   const editor = page.locator(native ? 'textarea[name="prompt"]' : '[data-composer-input][contenteditable="true"]');
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button', { name: 'Send message', exact: true });
@@ -467,7 +468,7 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars) 
   let lifecycle3;
   for (const [round, payload] of payloads.entries()) {
     await editor.fill(`STREAM_100K_ROUND_${round}`);
-    if (ceremonyOnly) await readBrowserCalls(page);
+    if (ceremonyOnly) await collector.sample(page, service);
     await send.evaluate((button, { stop, answer, marker, native }) => {
       window.__scaleSampleMs = new Promise((resolve, reject) => {
         button.addEventListener('click', () => {
@@ -492,7 +493,7 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars) 
     }, { stop, answer, marker: payload.endMarker, native });
     await send.click();
     const elapsed = await page.evaluate(() => window.__scaleSampleMs);
-    if (ceremonyOnly) lifecycle3 = await readBrowserCalls(page);
+    if (ceremonyOnly) lifecycle3 = await collector.sample(page, service);
     assert(await matchesStreamContent(reply, payload.fullText), 'incomplete stream at round ' + round);
     if (round >= WARMUP) folding.samples.stream_100k.push(elapsed);
   }
@@ -500,7 +501,7 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars) 
   await page.close();
   const evidence = { product, ...verified, turns: FOLD_TURNS, corpus_chars: corpusChars, stream_chars: 100_000 };
   if (ceremonyOnly) {
-    return { ...evidence, browser_calls: { lifecycle_3: lifecycle3, lifecycle_4: folding.lifecycle4Ceremony } };
+    return { ...evidence, lifecycle_totals: { lifecycle_3: collector.totals([lifecycle3]), lifecycle_4: collector.totals([folding.lifecycle4Ceremony]) } };
   }
   return {
     ...evidence,
@@ -582,7 +583,7 @@ default = "low"
 
     await loadEarlierTurns(page, product);
     await checkFoldBoundaries(page, corpus.turns);
-    const folding = await measureFolding(page);
+    const folding = await measureFolding(page, service);
 
     const streamSessionId = 'conv-stream-100k';
     const streamCreated = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
@@ -595,7 +596,7 @@ default = "low"
     await waitForWorkbench(page);
     await page.locator(`[data-session-id="${streamSessionId}"]`).click();
     await page.locator(`[data-session-id="${streamSessionId}"].is-active`).waitFor({ state: 'visible' });
-    return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars);
+    return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars, service);
   } catch (err) {
     failure = err;
     throw err;
@@ -672,6 +673,7 @@ async function runReference(corpus, streamPayloads) {
 
   const modelServer = await startScaleModelServer(corpus.turns, streamPayloads);
   const shell = launchShell({
+    collector,
     product,
     home,
     reference,
@@ -732,3 +734,5 @@ const output = product === 'native'
 
 const outFile = join(report, ceremonyOnly ? 'ceremony.json' : 'result.json');
 await writeFile(outFile, JSON.stringify(output, null, 2) + '\n', 'utf8');
+
+collector?.close();

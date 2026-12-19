@@ -1,59 +1,11 @@
-"""Paired 1 MiB and 5 MiB live PTY-to-paint throughput and terminal ceremony check."""
-import json
+"""Paired 1 MiB and 5 MiB live PTY-to-paint throughput."""
 from statistics import median
-import subprocess
 import sys
 
-from process_family import prepare_home, temporary_home
-from paired_evidence import evaluate_lifecycle, sample_median
+from paired_evidence import sample_median
 
 
-def _run_pass(directory, product, reference_home, reference, binary, assets, report, *, ceremony=False, screenshots=False):
-    report.mkdir(parents=True, exist_ok=True)
-    args = [
-        "node",
-        str(directory / "terminal-throughput.mjs"),
-        product,
-        str(reference_home),
-        str(reference),
-        str(binary),
-        str(assets),
-        str(report.resolve()),
-    ]
-    if ceremony:
-        args.append("--ceremony")
-    if screenshots:
-        args.append("--screenshots")
-    subprocess.run(args, check=True)
-    filename = "ceremony.json" if ceremony else "result.json"
-    return json.loads((report / filename).read_text(encoding="utf-8"))
-
-
-def benchmark(directory, reference, binary, assets, screenshots):
-    with temporary_home("rsi-tb-") as root:
-        runs = {}
-        ceremony_runs = {}
-        for product in ("native", "reference"):
-            ref_home = root / f"{product}-home"
-            ref_home.mkdir()
-            prepare_home(ref_home)
-            report = (screenshots or root) / product
-            runs[product] = _run_pass(
-                directory, product, ref_home, reference, binary, assets, report,
-                ceremony=False, screenshots=bool(screenshots),
-            )
-            ceremony_home = root / f"{product}-ceremony-home"
-            ceremony_home.mkdir()
-            prepare_home(ceremony_home)
-            ceremony_runs[product] = _run_pass(
-                directory, product, ceremony_home, reference, binary, assets, report,
-                ceremony=True, screenshots=False,
-            )
-
-    return evaluate_report(runs, ceremony_runs)
-
-
-def evaluate_report(runs, ceremony_runs):
+def evaluate_report(runs):
     med_1m = {p: sample_median(runs[p].get("samples_1mib_ms")) for p in ("native", "reference")}
     med_5m = {p: sample_median(runs[p].get("samples_5mib_ms")) for p in ("native", "reference")}
     ratio_1m = med_1m["reference"] / med_1m["native"] if all(med_1m.values()) else None
@@ -62,7 +14,6 @@ def evaluate_report(runs, ceremony_runs):
     screen_equal_1m = runs["native"]["lines_1mib"] == runs["reference"]["lines_1mib"]
     screen_equal_5m = runs["native"]["lines_5mib"] == runs["reference"]["lines_5mib"]
 
-    ceremony_checks, ceremony_passed = evaluate_lifecycle(ceremony_runs, "terminal")
 
     diagnostics = {}
     drv_1m = {}
@@ -90,7 +41,7 @@ def evaluate_report(runs, ceremony_runs):
         and ratio_5m is not None and ratio_5m >= 10.0
         and screen_equal_1m
         and screen_equal_5m
-        and ceremony_passed
+
     )
     return {
         "workload": "terminal_throughput",
@@ -102,10 +53,7 @@ def evaluate_report(runs, ceremony_runs):
         "median_5mib_ms": med_5m,
         "ratio_5mib": ratio_5m,
         "screen_equal_5mib": screen_equal_5m,
-        "ceremony": ceremony_checks,
-        "ceremony_passed": ceremony_passed,
         "diagnostics": diagnostics,
         "runs": runs,
-        "ceremony_runs": ceremony_runs,
         "passed": passed,
     }

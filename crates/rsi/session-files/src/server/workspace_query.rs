@@ -69,6 +69,7 @@ impl ReferenceIndexCache {
     ) -> Arc<ReferenceIndex> {
         // Drop potentially large directory listings after unlocking.
         let mut retired = Vec::new();
+        rsi_counters::observe!(Locking);
         let mut entries = self
             .entries
             .lock()
@@ -100,6 +101,7 @@ impl ReferenceIndexCache {
     }
 
     pub fn clear(&self) {
+        rsi_counters::observe!(Locking);
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -257,7 +259,9 @@ pub(crate) async fn execute_tree(
     for child in children {
         let Some(kind) = child.kind else { continue };
         if visibility.visible(&child.name, &child.path, kind, &rules) {
-            if total >= options.offset && entries.len() < options.maximum {
+            if total >= options.offset
+                && rsi_counters::observe!(Budgets, entries.len() < options.maximum)
+            {
                 entries.push(TreeEntry {
                     name: child.name,
                     path: child.path,
@@ -321,6 +325,7 @@ async fn walk_workspace(
             }
             let Some(kind) = child.kind else { continue };
             visited += 1;
+            rsi_counters::observe!(Budgets);
             if visited > MAX_VISITED_ENTRIES {
                 return Ok(true);
             }
@@ -333,10 +338,16 @@ async fn walk_workspace(
                         pending.push_back((child.path, rules.clone()));
                         continue;
                     }
-                    if page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                        || page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                        || page.matches.len() >= MAXIMUM_SEARCH_MATCHES
-                    {
+                    if rsi_counters::observe!(
+                        Budgets,
+                        page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
+                    ) || rsi_counters::observe!(
+                        Budgets,
+                        page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
+                    ) || rsi_counters::observe!(
+                        Budgets,
+                        page.matches.len() >= MAXIMUM_SEARCH_MATCHES
+                    ) {
                         return Ok(true);
                     }
                     page.scanned_files += 1;
@@ -344,7 +355,10 @@ async fn walk_workspace(
                         files,
                         binding,
                         &child.path,
-                        &String::from_utf8_lossy(child.path.as_bytes()),
+                        &rsi_counters::observe!(
+                            Encoding,
+                            String::from_utf8_lossy(child.path.as_bytes())
+                        ),
                         pattern,
                         page,
                         cancellation,
@@ -362,6 +376,7 @@ async fn walk_workspace(
                         path: child.path,
                         kind,
                     });
+                    rsi_counters::observe!(Budgets);
                     if entries.len() >= MAX_INDEXED_CANDIDATES {
                         return Ok(true);
                     }
@@ -503,11 +518,12 @@ impl FileLines<'_> {
             && let Some(end) = bytes.iter().position(|&b| b == b'\n')
         {
             pending.extend_from_slice(&bytes[..end]);
-            self.finish(std::str::from_utf8(pending).ok()?);
+            self.finish(rsi_counters::observe!(Encoding, std::str::from_utf8(pending)).ok()?);
             pending.clear();
             bytes = &bytes[end + 1..];
         }
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        rsi_counters::observe!(Encoding);
         let complete = std::str::from_utf8(&bytes[..end]).ok()?;
         for line in complete.split_terminator('\n') {
             self.finish(line);
@@ -515,10 +531,11 @@ impl FileLines<'_> {
         pending.extend_from_slice(&bytes[end..]);
         if last {
             if !pending.is_empty() {
-                self.finish(std::str::from_utf8(pending).ok()?);
+                self.finish(rsi_counters::observe!(Encoding, std::str::from_utf8(pending)).ok()?);
             }
-        } else if pending.len() >= MAXIMUM_FILE_PAGE_BYTES {
+        } else if rsi_counters::observe!(Budgets, pending.len() >= MAXIMUM_FILE_PAGE_BYTES) {
             let text = pending.utf8_chunks().next()?.valid();
+            rsi_counters::observe!(Budgets);
             if pending.len() - text.len() > 3 {
                 return None;
             }
@@ -531,7 +548,8 @@ impl FileLines<'_> {
                 text.len()
             } else {
                 let cut = text.floor_char_boundary(text.len().saturating_sub(keep));
-                self.skipped_columns += text[..cut].chars().count() as u64;
+                self.skipped_columns +=
+                    rsi_counters::observe!(Counting, text[..cut].chars().count()) as u64;
                 cut
             };
             pending.drain(..cut);
@@ -553,7 +571,9 @@ impl FileLines<'_> {
         let Some((byte, column)) = self.pattern.find(line) else {
             return;
         };
-        if !complete && line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES {
+        if !complete
+            && rsi_counters::observe!(Budgets, line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES)
+        {
             return;
         }
         if self.matches.len() == MAXIMUM_SEARCH_MATCHES {
@@ -594,7 +614,10 @@ impl SearchPattern {
     fn find(&mut self, line: &str) -> Option<(usize, u64)> {
         if self.case_sensitive {
             let start = line.find(&self.needle)?;
-            return Some((start, line[..start].chars().count() as u64 + 1));
+            return Some((
+                start,
+                rsi_counters::observe!(Counting, line[..start].chars().count()) as u64 + 1,
+            ));
         }
         if line
             .as_bytes()
@@ -607,6 +630,7 @@ impl SearchPattern {
         if line.is_ascii() {
             // Short ASCII lines need no copy. For longer lines, substring search
             // avoids retrying long common prefixes at every byte.
+            rsi_counters::observe!(Budgets);
             if line.len() <= 64 {
                 let needle = self.needle.as_bytes();
                 let start = line.as_bytes().windows(needle.len()).position(|part| {
@@ -642,11 +666,15 @@ impl SearchPattern {
                 (start <= hit).then_some(byte)
             })
         }?;
-        Some((byte, line[..byte].chars().count() as u64 + 1))
+        Some((
+            byte,
+            rsi_counters::observe!(Counting, line[..byte].chars().count()) as u64 + 1,
+        ))
     }
 }
 
 fn build_preview(line: &str, match_byte_idx: usize) -> String {
+    rsi_counters::observe!(Budgets);
     if line.len() <= MAXIMUM_SEARCH_PREVIEW_BYTES {
         return line.to_owned();
     }
@@ -831,6 +859,7 @@ fn rank_candidates(
 
     let mut heap: BinaryHeap<RankedRef<'_>> = BinaryHeap::with_capacity(limit);
     for candidate in indexed {
+        rsi_counters::observe!(Encoding);
         let display_path = String::from_utf8_lossy(candidate.path.as_bytes());
         let Some(mut score) = score_candidate(
             &display_path,
@@ -850,6 +879,7 @@ fn rank_candidates(
             candidate,
             display_path,
         };
+        rsi_counters::observe!(Budgets);
         if heap.len() < limit {
             heap.push(entry);
         } else if let Some(mut worst) = heap.peek_mut()
@@ -909,7 +939,10 @@ fn subsequence_score(mut target: &str, needle: &str) -> Option<i32> {
     let mut score = 100_usize;
     for ch in needle.chars() {
         let index = target.find(ch)?;
-        score = score.saturating_sub(target[..index].chars().count());
+        score = score.saturating_sub(rsi_counters::observe!(
+            Counting,
+            target[..index].chars().count()
+        ));
         target = &target[index + ch.len_utf8()..];
     }
     Some(i32::try_from(score).expect("score starts at 100 and only decreases"))

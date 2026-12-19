@@ -48,15 +48,16 @@ struct Record {
 }
 impl Record {
     fn validate(&self) -> rsi_api_protocol::Result<()> {
+        rsi_counters::observe!(Verification);
         self.candidate.validate()?;
         if self.revision == 0 || matches!(self.creator, Principal::Agent(_)) {
             return Err(ApiError::Unavailable);
         }
         if let Some(trust) = &self.trust
             && (!trust.identity_path.starts_with('/')
-                || trust.identity_path.len() > 16 * 1024
+                || rsi_counters::observe!(Budgets, trust.identity_path.len() > 16 * 1024)
                 || trust.identity_path.chars().any(char::is_control)
-                || trust.identity_sha256.len() != 64
+                || rsi_counters::observe!(Verification, trust.identity_sha256.len() != 64)
                 || !trust
                     .identity_sha256
                     .bytes()
@@ -120,6 +121,8 @@ struct TargetWriter<'a> {
 }
 impl TargetWriters {
     fn admit(&self, target: &ExecutionTargetId) -> Option<TargetWriter<'_>> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Locking);
         self.0
             .lock()
             .expect("target writers")
@@ -132,6 +135,7 @@ impl TargetWriters {
 }
 impl Drop for TargetWriter<'_> {
     fn drop(&mut self) {
+        rsi_counters::observe!(Locking);
         self.owner
             .0
             .lock()
@@ -153,6 +157,7 @@ impl Manager {
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
         principal(&origin)?;
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("SSH admission");
         if self.access.tasks.is_closed() {
             return Err(ApiError::ShuttingDown);
@@ -226,6 +231,7 @@ impl Manager {
         self.available()?;
         let principal = principal(origin)?;
         let snapshot = {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("SSH catalog");
             state
                 .records
@@ -259,6 +265,7 @@ impl Manager {
     }
     fn selected(&self, selection: &wire::Selection) -> Reply<Record> {
         selection.validate(&self.epoch)?;
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("SSH selection");
         Ok(state
             .records
@@ -277,6 +284,7 @@ impl Manager {
             .await
             .map_err(rsi_storage_domain::storage_error)?;
         let retired = {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("SSH publication");
             let retired = state.connections.remove(&record.candidate.target);
             state
@@ -315,22 +323,26 @@ impl Manager {
             return Ok(Err(wire::Failure::Busy {}));
         };
         let creator = if expected == 0 {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("SSH candidate capacity");
             if state.records.contains_key(&input.candidate.target) {
                 return Ok(Err(wire::Failure::Conflict {}));
             }
-            if state.records.len() >= 64
-                || state
-                    .records
-                    .values()
-                    .filter(|record| record.creator == creator && record.trust.is_none())
-                    .count()
-                    >= 4
+            if rsi_counters::observe!(Budgets, state.records.len() >= 64)
+                || rsi_counters::observe!(
+                    Counting,
+                    state
+                        .records
+                        .values()
+                        .filter(|record| record.creator == creator && record.trust.is_none())
+                        .count()
+                ) >= 4
             {
                 return Err(ApiError::Capacity);
             }
             creator
         } else {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("SSH candidate CAS");
             let Some(record) = state
                 .records
@@ -380,8 +392,7 @@ impl Manager {
         self.publish(&origin, record).await
     }
     fn connection_matches(&self, request: &wire::ConnectionRequest) -> bool {
-        self.state
-            .lock()
+        rsi_counters::observe!(Locking, self.state.lock())
             .expect("SSH epoch CAS")
             .connections
             .get(&request.selection.target)
@@ -415,7 +426,11 @@ impl Manager {
             return Ok(Err(wire::Failure::TrustRequired {}));
         };
         let identity = match identity::read(trust.identity_path.clone()).await {
-            Ok(value) if value.digest == trust.identity_sha256 => value,
+            Ok(value)
+                if rsi_counters::observe!(Verification, value.digest == trust.identity_sha256) =>
+            {
+                value
+            }
             _ => return Ok(Err(wire::Failure::IdentityUnavailable {})),
         };
         let prepared = rsi_ssh_client::PreparedSsh::with_identity(
@@ -434,6 +449,7 @@ impl Manager {
             }
         };
         let (epoch, previous) = {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("SSH connection reservation");
             let epoch = state.next_epoch;
             state.next_epoch = epoch.checked_add(1).ok_or(ApiError::Capacity)?;
@@ -473,6 +489,7 @@ impl Manager {
             .domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("SSH connection publication");
         state.connections.insert(
             record.candidate.target.clone(),
@@ -508,6 +525,7 @@ impl Manager {
         if !self.connection_matches(&input) {
             return Ok(Err(wire::Failure::Conflict {}));
         }
+        rsi_counters::observe!(Locking);
         let previous = self
             .state
             .lock()
@@ -562,6 +580,7 @@ impl Manager {
         target: &ExecutionTargetId,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         self.access
             .admit(origin, target, kind)
             .map_err(execution_error)
@@ -593,6 +612,7 @@ impl Manager {
         let _admitted = admission
             .admit(rsi_execution::ExecutionAdmissionKind::Publication)
             .map_err(execution_error)?;
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("SSH provider selection");
         state
             .connections
@@ -604,15 +624,14 @@ impl Manager {
     }
     async fn close(&self) {
         {
+            rsi_counters::observe!(Locking);
             let _state = self.state.lock().expect("SSH retirement");
             self.access.tasks.close();
         }
         self.access.tasks.wait().await;
         self.access.domain.close().await;
         let connections = std::mem::take(
-            &mut self
-                .state
-                .lock()
+            &mut rsi_counters::observe!(Locking, self.state.lock())
                 .expect("SSH connection retirement")
                 .connections,
         );
@@ -643,6 +662,7 @@ impl UseAccess {
         target: &ExecutionTargetId,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_process::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         self.available()?;
         let grant = self
             .grants
@@ -665,6 +685,7 @@ impl ExecutionAdmission for UseAdmission {
         &self,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_process::Result<ExecutionOperation> {
+        rsi_counters::observe!(Verification);
         self.access.admit(&self.origin, &self.target, kind)
     }
 }

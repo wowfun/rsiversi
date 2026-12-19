@@ -29,6 +29,7 @@ enum Invocation {
 
 impl Invocation {
     fn retained_bytes(&self) -> usize {
+        rsi_counters::observe!(Budgets);
         let (assets, http) = match self {
             Self::Web { assets, .. } => (assets, 0),
             Self::Serve { config, assets } => (assets, crate::arguments::http_bytes(config)),
@@ -166,6 +167,7 @@ impl PluginFactory for RemoteFactory {
             Box::new(move || {
                 Box::pin(async move {
                     {
+                        rsi_counters::observe!(Locking);
                         let _entry = runner.invocation.lock().expect("application entry");
                         runner.stop.cancel();
                         runner.tasks.close();
@@ -195,6 +197,7 @@ impl ApplicationRun for Runner {
         self.returns_after_launch
     }
     fn run(self: Arc<Self>) -> BoxFuture<'static, rsi_application::Result<u8>> {
+        rsi_counters::observe!(Locking);
         let mut entry = self.invocation.lock().expect("application entry");
         if self.stop.is_cancelled() {
             return Box::pin(async { Err(ApplicationError::ShuttingDown) });

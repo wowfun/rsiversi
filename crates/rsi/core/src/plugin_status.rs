@@ -79,6 +79,7 @@ fn desired<'a>(
     for node in nodes {
         let enabled = parent_enabled && node.enabled();
         if let Some(plugin) = node.plugin() {
+            rsi_counters::observe!(Budgets);
             if rows.len() >= 8192 {
                 return Err(ApiError::Capacity);
             }
@@ -119,6 +120,7 @@ impl Source {
         desired(snapshot.nodes(), true, &mut rows)?;
         for instance in status.observed() {
             rows.entry(instance.id().as_str()).or_default().observed = Some(instance);
+            rsi_counters::observe!(Budgets);
             if rows.len() > 8192 {
                 return Err(ApiError::Capacity);
             }

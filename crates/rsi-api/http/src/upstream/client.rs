@@ -20,6 +20,7 @@ impl DeviceClient {
         retired: &CancellationToken,
         device: &AuthenticatedDevice,
     ) -> HttpClient {
+        rsi_counters::observe!(Locking);
         let mut last = self
             .0
             .lock()

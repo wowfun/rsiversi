@@ -33,6 +33,18 @@ def paired_timing(samples, count, target_ratio):
             "passed": ratio is not None and ratio >= target_ratio}
 
 
+def blank_adjusted(native, reference, blank, target_ratio):
+    def subtract(value):
+        return value - blank if value is not None and blank is not None else None
+
+    native, reference = subtract(native), subtract(reference)
+    ratio = reference / native if native and reference and min(native, reference) > 0 else None
+    if ratio is not None and not isfinite(ratio):
+        ratio = None
+    return {"blank": blank, "native": native, "reference": reference, "ratio": ratio,
+            "target_ratio": target_ratio, "passed": ratio is not None and ratio >= target_ratio}
+
+
 def evaluate_timings(runs, modes, target_ratio):
     medians, ratios, equivalent, passed = {}, {}, {}, {}
     for mode in modes:
@@ -47,14 +59,37 @@ def evaluate_timings(runs, modes, target_ratio):
     return medians, ratios, equivalent, passed
 
 
+def observation(value):
+    if not isinstance(value, dict):
+        return "unknown", None
+    count, coverage = value.get("count"), value.get("coverage")
+    if type(count) is not int or count < 0 or not isinstance(coverage, dict):
+        return "unknown", None
+    for key in ("expected_realms", "observed_realms", "missing_realms", "out_of_scope"):
+        items = coverage.get(key)
+        if not isinstance(items, list) or not all(isinstance(item, str) and item for item in items):
+            return "unknown", None
+        if len(set(items)) != len(items):
+            return "unknown", None
+    expected = set(coverage["expected_realms"])
+    if coverage["missing_realms"] or set(coverage["observed_realms"]) != expected:
+        return "unknown", None
+    layers = {label.partition(":")[0] for label in expected}
+    if not {"host", "document"} <= layers <= {"host", "document", "frame", "worker"}:
+        return "unknown", None
+    return count, layers
+
+
 def evaluate_lifecycle(runs, lifecycle):
     cells = {}
     for category in CEREMONY_CATEGORIES:
-        counts = {}
-        for product in ("native", "reference"):
-            value = runs[product].get("lifecycle_totals", {}).get(lifecycle, {}).get(category)
-            counts[product] = value if type(value) is int and value >= 0 else "unknown"
-        native, reference = counts["native"], counts["reference"]
-        counts["passed"] = native != "unknown" and reference != "unknown" and native <= reference
-        cells[category] = counts
+        def measured(product):
+            row = runs.get(product, {}).get("lifecycle_totals", {}).get(lifecycle, {})
+            return observation(row.get(category))
+        native, left = measured("native")
+        reference, right = measured("reference")
+        if left and right and left != right:
+            native = reference = "unknown"
+        passed = native != "unknown" and reference != "unknown" and native <= reference
+        cells[category] = {"native": native, "reference": reference, "passed": passed}
     return cells, all(cell["passed"] for cell in cells.values())

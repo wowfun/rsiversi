@@ -41,9 +41,10 @@ fn invalid(value: impl std::fmt::Display) -> DownloadError {
 }
 
 pub(crate) fn validate(source: &LaunchRepository) -> crate::Result<()> {
+    rsi_counters::observe!(Verification);
     crate::ApplicationProfileId::new(&source.name).map_err(error)?;
     if source.url.is_empty()
-        || source.url.len() > 2048
+        || rsi_counters::observe!(Budgets, source.url.len() > 2048)
         || source.public_key.len() != 64
         || !source
             .public_key
@@ -96,13 +97,14 @@ async fn receive(
     }
     if response
         .content_length()
-        .is_some_and(|length| length > limit)
+        .is_some_and(|length| rsi_counters::observe!(Budgets, length > limit))
     {
         return Err(invalid("download exceeds declared length"));
     }
     let mut total = 0_u64;
     while let Some(chunk) = response.chunk().await? {
         total += chunk.len() as u64;
+        rsi_counters::observe!(Budgets);
         if total > limit {
             return Err(invalid("download exceeds declared length"));
         }
@@ -216,6 +218,7 @@ impl Catalog {
             rsi_packages::MAX_DOCUMENT * 2 + 256,
         )
         .await?;
+        rsi_counters::observe!(Serialization);
         let signed: SignedRepository = serde_json::from_slice(&encoded).map_err(invalid)?;
         let (verified, resolution) =
             store.accept_repository(&signed, &key, &source.name, now()?)?;
@@ -264,7 +267,9 @@ impl Catalog {
             let selection = self
                 .selection(&name, target)
                 .ok_or_else(|| invalid(format!("repository has no {name} package for {target}")))?;
-            if required.is_some_and(|digest| digest != selection.digest) {
+            if required.is_some_and(|digest| {
+                rsi_counters::observe!(Verification, digest != selection.digest)
+            }) {
                 return Err(invalid(format!(
                     "repository dependency {name} does not match its exact digest"
                 )));
@@ -278,7 +283,10 @@ impl Catalog {
                 rsi_packages::MAX_DOCUMENT,
             )
             .await?;
-            if hex::encode(Sha256::digest(&bytes)) != selection.digest {
+            rsi_counters::observe!(Verification);
+            if hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&bytes)))
+                != selection.digest
+            {
                 return Err(rsi_packages::Error::Digest.into());
             }
             let manifest = Manifest::parse(&bytes)?;
@@ -290,6 +298,7 @@ impl Catalog {
             }
             manifest.admit_interfaces(interfaces)?;
             total += manifest.files.iter().map(|file| file.bytes).sum::<u64>();
+            rsi_counters::observe!(Budgets);
             if total > rsi_packages::MAX_STORE_BYTES {
                 return Err(invalid(format!(
                     "download transaction exceeds {} bytes",
@@ -345,13 +354,16 @@ impl Catalog {
             } else {
                 child(&self.base, &format!("{prefix}/{}", file.path))?
             };
+            rsi_counters::observe!(Hashing);
             let mut hash = Sha256::new();
             let bytes = receive(&self.client, url, file.bytes, |chunk| {
                 hash.update(chunk);
                 output.write_all(chunk)
             })
             .await?;
-            if bytes != file.bytes || hex::encode(hash.finalize()) != file.digest {
+            if bytes != file.bytes
+                || rsi_counters::observe!(Verification, hex::encode(hash.finalize()) != file.digest)
+            {
                 return Err(rsi_packages::Error::Digest.into());
             }
         }

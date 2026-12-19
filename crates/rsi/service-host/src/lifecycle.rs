@@ -56,6 +56,7 @@ impl From<&HostOwnerMetadata> for LifecycleIdentity {
 impl LifecycleIdentity {
     /// Validates the fixed lifecycle contract without parsing product metadata.
     pub fn validate(&self) -> Result<(), ServiceHostError> {
+        rsi_counters::observe!(Verification);
         crate::owner::validate_process_identity(self.pid, &self.process_start_token)?;
         if let Some(authority) = &self.home_authority {
             crate::owner::validate_launch_key(authority)?;
@@ -262,7 +263,9 @@ async fn exchange(
     control: &LifecycleControl,
 ) -> Result<(), ServiceHostError> {
     let request: Request = read_frame(&mut stream).await?;
-    if request.version != 1 || request.epoch != owner.host_epoch {
+    if rsi_counters::observe!(Verification, request.version != 1)
+        || rsi_counters::observe!(Verification, request.epoch != owner.host_epoch)
+    {
         return Err(ServiceHostError::Invalid(
             "lifecycle generation or version differs".into(),
         ));
@@ -295,6 +298,7 @@ pub async fn request_lifecycle_identity(
     owner: &LifecycleIdentity,
     operation: LifecycleOperation,
 ) -> Result<LifecycleStatus, ServiceHostError> {
+    rsi_counters::observe!(Fingerprinting);
     if owner.mode != HostOwnerMode::Daemon || !owner.is_current()? {
         return Err(ServiceHostError::Invalid(
             "lifecycle owner is no longer current".into(),
@@ -346,9 +350,9 @@ pub(crate) async fn request_current_daemon(
         .await?;
         let response: LifecycleStatus = read_frame(&mut stream).await?;
         response.owner.validate()?;
-        if response.version != 1
-            || response.epoch != owner.host_epoch
-            || response.owner.host_epoch != owner.host_epoch
+        if rsi_counters::observe!(Verification, response.version != 1)
+            || rsi_counters::observe!(Verification, response.epoch != owner.host_epoch)
+            || rsi_counters::observe!(Verification, response.owner.host_epoch != owner.host_epoch)
             || response.owner.pid != owner.pid
             || response.owner.process_start_token != owner.process_start_token
         {
@@ -366,7 +370,7 @@ async fn read_frame<T: serde::de::DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T, ServiceHostError> {
     let length = stream.read_u32().await.map_err(crate::owner::io_error)? as usize;
-    if length == 0 || length > MAX_FRAME {
+    if length == 0 || rsi_counters::observe!(Budgets, length > MAX_FRAME) {
         return Err(ServiceHostError::Invalid(
             "invalid lifecycle frame length".into(),
         ));
@@ -376,6 +380,7 @@ async fn read_frame<T: serde::de::DeserializeOwned>(
         .read_exact(&mut bytes)
         .await
         .map_err(crate::owner::io_error)?;
+    rsi_counters::observe!(Serialization);
     serde_json::from_slice(&bytes).map_err(|error| ServiceHostError::Invalid(error.to_string()))
 }
 async fn write_frame<T: Serialize>(

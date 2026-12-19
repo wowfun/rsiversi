@@ -16,11 +16,12 @@ import {
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, startCollector } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const ceremonyOnly = process.argv.includes('--ceremony');
+const collector = ceremonyOnly ? await startCollector(product) : null;
 const captureScreenshots = process.argv.includes('--screenshots');
 
 const ONE_MIB = 1024 * 1024;
@@ -338,7 +339,7 @@ async function runNative(page) {
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
 
     if (ceremonyOnly) {
-      await readBrowserCalls(page);
+      await collector.sample(page, service);
     }
 
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
@@ -360,7 +361,7 @@ async function runNative(page) {
     if (ceremonyOnly) {
       await page.locator('button[data-action="close-terminal"]').click();
       await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
-      result.browser_calls = await readBrowserCalls(page);
+      result.lifecycle_totals = { terminal: collector.totals([await collector.sample(page, service)]) };
     }
     return result;
   } catch (error) {
@@ -381,6 +382,7 @@ async function runReference(page) {
   let shell;
   try {
     shell = launchShell({
+    collector,
       product,
       home,
       reference,
@@ -405,7 +407,7 @@ async function runReference(page) {
     await page.getByText('Reviewed: ' + seedPrompt, { exact: true }).last().waitFor();
 
     if (ceremonyOnly) {
-      await readBrowserCalls(page);
+      await collector.sample(page);
     }
 
     await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click();
@@ -429,7 +431,7 @@ async function runReference(page) {
     }
     if (captureScreenshots) await page.screenshot({ path: join(report, 'terminal.png') });
     if (ceremonyOnly) {
-      result.browser_calls = await readBrowserCalls(page);
+      result.lifecycle_totals = { terminal: collector.totals([await collector.sample(page)]) };
     }
     return result;
   } catch (error) {
@@ -492,3 +494,5 @@ try {
 } finally {
   await browser.close();
 }
+
+collector?.close();

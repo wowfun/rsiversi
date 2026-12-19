@@ -44,11 +44,13 @@ pub enum AssetError {
 pub type AssetResult<T> = std::result::Result<T, AssetError>;
 
 pub(super) fn renderer_catalog(manifest: &StoredAsset) -> AssetResult<RendererCatalog> {
+    rsi_counters::observe!(Budgets);
     if manifest.bytes.len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
         return Err(AssetError::Invalid(
             "renderer manifest exceeds limit".into(),
         ));
     }
+    rsi_counters::observe!(Serialization);
     let catalog: RendererCatalog = serde_json::from_slice(manifest.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("renderer manifest JSON".into()))?;
     catalog
@@ -71,14 +73,21 @@ impl Bundle {
         files: BTreeMap<String, StoredAsset>,
         desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
     ) -> AssetResult<Arc<Self>> {
+        rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
-        digest.update(serde_json::to_vec(&desktop_bridge).expect("closed descriptor"));
+        digest.update(
+            rsi_counters::observe!(Serialization, serde_json::to_vec(&desktop_bridge))
+                .expect("closed descriptor"),
+        );
         for (name, asset) in &files {
             digest.update((name.len() as u64).to_le_bytes());
             digest.update(name);
             digest.update((asset.bytes.len() as u64).to_le_bytes());
             digest.update(asset.bytes.as_bytes());
-            digest.update(serde_json::to_vec(&asset.policy).expect("closed policy"));
+            digest.update(
+                rsi_counters::observe!(Serialization, serde_json::to_vec(&asset.policy))
+                    .expect("closed policy"),
+            );
         }
         let mut renderer_files = BTreeSet::new();
         let catalog = files
@@ -96,7 +105,12 @@ impl Bundle {
                         let asset = files
                             .get(&name)
                             .ok_or_else(|| AssetError::Invalid("renderer file is absent".into()))?;
-                        if hex::encode(Sha256::digest(asset.bytes.as_bytes())) != file.sha256 {
+                        rsi_counters::observe!(Verification);
+                        if hex::encode(rsi_counters::observe!(
+                            Hashing,
+                            Sha256::digest(asset.bytes.as_bytes())
+                        )) != file.sha256
+                        {
                             return Err(AssetError::Invalid(
                                 "renderer file digest mismatch".into(),
                             ));
@@ -175,6 +189,7 @@ impl WebAssetControl {
             None
         };
         let bundle = self.read(config.clone()).await?;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
@@ -208,6 +223,7 @@ impl WebAssetControl {
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("Web assets poisoned")
@@ -223,6 +239,7 @@ impl WebAssetControl {
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("Web assets poisoned")
@@ -239,6 +256,7 @@ impl WebAssetControl {
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("Web assets poisoned")
@@ -253,6 +271,7 @@ impl WebAssetControl {
     }
     /// Shared retained file capacity, including escaped responses and complete leases.
     pub fn retained_bytes(&self) -> usize {
+        rsi_counters::observe!(Budgets);
         self.shared_pool.used()
     }
     /// Acquires a complete graph before the caller fetches any module or manifest.
@@ -260,6 +279,7 @@ impl WebAssetControl {
     /// # Panics
     /// Panics if the asset state mutex was poisoned by an earlier panic.
     pub fn acquire(self: &Arc<Self>, expected: &str) -> AssetResult<BundleLease> {
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
@@ -310,6 +330,7 @@ impl WebAssetControl {
         })
     }
     fn inline_styles(&self) -> bool {
+        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("Web assets poisoned")
@@ -327,6 +348,7 @@ impl WebAssetControl {
         config
             .validate()
             .map_err(|error| AssetError::Invalid(error.to_string()))?;
+        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
@@ -344,6 +366,7 @@ impl WebAssetControl {
         self.execution.spawn_detached(async move {
             let _token = token;
             let result = owner.read(config).await.and_then(|bundle| {
+                rsi_counters::observe!(Locking);
                 let mut state = owner.state.lock().expect("Web assets poisoned");
                 if owner.stop.is_cancelled() || state.pending != Some(id) {
                     return Err(AssetError::Closed);
@@ -355,6 +378,7 @@ impl WebAssetControl {
                 })
             });
             {
+                rsi_counters::observe!(Locking);
                 let mut state = owner.state.lock().expect("Web assets poisoned");
                 if state.pending == Some(id) {
                     state.pending = None;
@@ -366,6 +390,7 @@ impl WebAssetControl {
     }
     pub(super) async fn close(&self) {
         {
+            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("Web assets poisoned");
             self.stop.cancel();
             state.current.take();
@@ -379,6 +404,7 @@ impl WebAssetControl {
 }
 impl HttpAssets for WebAssetControl {
     fn get(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
@@ -473,6 +499,7 @@ impl AssetCandidate {
     /// Panics if the asset state mutex was poisoned by an earlier panic.
     pub fn publish(&self, expected: &str) -> AssetResult<String> {
         let owner = self.owner.upgrade().ok_or(AssetError::Closed)?;
+        rsi_counters::observe!(Locking);
         let mut state = owner.state.lock().expect("Web assets poisoned");
         if owner.stop.is_cancelled() {
             return Err(AssetError::Closed);
@@ -531,6 +558,7 @@ impl AssetCandidate {
 impl Drop for AssetCandidate {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade() {
+            rsi_counters::observe!(Locking);
             let mut state = owner.state.lock().expect("Web assets poisoned");
             if state
                 .candidate
@@ -549,6 +577,7 @@ impl WebAssetControl {
     /// # Panics
     /// Panics if a prior task poisoned diagnostic storage.
     pub fn diagnostic(&self) -> Option<String> {
+        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .expect("Web diagnostic poisoned")
@@ -577,13 +606,15 @@ impl WebAssetControl {
                         .wait()
                         .await?
                         .publish(&expected)?;
-                    *owner.diagnostic.lock().expect("Web diagnostic poisoned") = None;
+                    *rsi_counters::observe!(Locking, owner.diagnostic.lock())
+                        .expect("Web diagnostic poisoned") = None;
                     Ok::<(), AssetError>(())
                 }
                 .await;
                 if let Err(error) = result {
                     let message: String = error.to_string().chars().take(1024).collect();
-                    *owner.diagnostic.lock().expect("Web diagnostic poisoned") = Some(message);
+                    *rsi_counters::observe!(Locking, owner.diagnostic.lock())
+                        .expect("Web diagnostic poisoned") = Some(message);
                 }
             }
         });
@@ -592,7 +623,9 @@ impl WebAssetControl {
         self: &Arc<Self>,
         mut config: Config,
     ) -> AssetResult<Vec<(u64, std::time::SystemTime)>> {
+        rsi_counters::observe!(Fingerprinting);
         if config.discover_renderers {
+            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("Web assets poisoned");
             if let Some(current) = &state.current {
                 config.files = current

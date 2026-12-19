@@ -72,6 +72,7 @@ impl OperationCatalog {
     }
     /// Validates trusted typed descriptors before publishing a catalog.
     pub fn new(operations: Vec<OperationSpec>) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if operations.len() > MAXIMUM_OPERATIONS {
             return Err(ApiError::Capacity);
         }
@@ -102,7 +103,7 @@ impl<'de> Deserialize<'de> for OperationCatalog {
                 mut sequence: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut operations = Vec::new();
-                while operations.len() < MAXIMUM_OPERATIONS {
+                while rsi_counters::observe!(Budgets, operations.len() < MAXIMUM_OPERATIONS) {
                     let Some(operation) = sequence.next_element::<OperationSpec>()? else {
                         return OperationCatalog::new(operations).map_err(de::Error::custom);
                     };

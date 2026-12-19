@@ -226,6 +226,24 @@ fn parses_named_applications_and_strict_profile_management() {
 
 #[test]
 #[cfg(any(target_os = "linux", windows))]
+fn counter_management_syntax_requires_the_instrumented_build() {
+    let command = parse(&["host", "parity-counters", "--reset"]);
+    #[cfg(not(feature = "parity-counters"))]
+    assert!(command.is_err());
+    #[cfg(feature = "parity-counters")]
+    assert!(matches!(
+        command.unwrap(),
+        Parse::Host(HostCommand {
+            operation: HostOperation::ParityCounters { reset: true },
+            ..
+        })
+    ));
+    assert!(parse(&["host", "parity-counters", "--profile", "custom"]).is_err());
+    assert!(parse(&["host", "parity-counters", "--reset", "--reset"]).is_err());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
 fn parses_explicit_host_lifecycle_without_ambiguous_targets() {
     let Parse::Host(command) =
         parse(&["host", "restart", "--profile", "custom", "--force"]).unwrap()

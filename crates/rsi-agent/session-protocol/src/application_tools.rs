@@ -36,12 +36,14 @@ pub enum ApplicationToolView {
 impl ApplicationToolView {
     /// Validates registration provenance against the producing request's sorted names.
     pub fn validate(&self, selected: &[String]) -> Result<()> {
+        rsi_counters::observe!(Verification);
         match self {
             Self::Unavailable { reason } => {
                 validate_safe_text("application tool diagnostic", reason, 512, false)
             }
             Self::Ready { generation, tools } => {
                 validate_identifier("application generation", generation)?;
+                rsi_counters::observe!(Budgets);
                 if tools.len() > MAXIMUM_REGISTERED_TOOLS {
                     return Err(SessionError::Invalid(
                         "application tool count exceeds capacity".into(),

@@ -34,9 +34,16 @@ pub struct PackageImport {
 }
 impl PackageImport {
     fn validate(&self) -> crate::Result<()> {
+        rsi_counters::observe!(Verification);
         if let Some(options) = &self.options
             && (!options.is_object()
-                || serde_json::to_vec(options).map_err(error)?.len() > 64 * 1024)
+                || rsi_counters::observe!(
+                    Budgets,
+                    rsi_counters::observe!(Serialization, serde_json::to_vec(options))
+                        .map_err(error)?
+                        .len()
+                        > 64 * 1024
+                ))
         {
             return Err(error("invalid importer options"));
         }
@@ -46,7 +53,7 @@ impl PackageImport {
             || !self.temporary_root.is_absolute()
             || !self.program.is_absolute()
             || self.specifications.is_empty()
-            || self.specifications.len() > 128
+            || rsi_counters::observe!(Budgets, self.specifications.len() > 128)
             || self
                 .specifications
                 .iter()
@@ -94,8 +101,12 @@ struct Imported {
     directories: Vec<String>,
 }
 fn imported(value: serde_json::Value) -> crate::Result<Imported> {
+    rsi_counters::observe!(Serialization);
     let result: Imported = serde_json::from_value(value).map_err(error)?;
-    if result.format != 1 || result.directories.is_empty() || result.directories.len() > 128 {
+    if result.format != 1
+        || result.directories.is_empty()
+        || rsi_counters::observe!(Budgets, result.directories.len() > 128)
+    {
         return Err(error("import result format or capacity"));
     }
     let mut names = BTreeSet::new();
