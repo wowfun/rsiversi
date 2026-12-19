@@ -1513,6 +1513,7 @@ window.__E2E__ = {
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
     await checkHistoryDocuments(context, serverOrigin, locale);
+    await checkRecordedEdits(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
     await checkReplyImages(context, serverOrigin, locale);
@@ -12987,7 +12988,7 @@ async function checkToolResults(page, locale) {
     const {store} = window.__E2E__.controller;
     const {entries, viewMode} = store.getSnapshot();
     const tools = [
-      ['bash', {stdout:{text:'compiled 2 files'}, stderr:{text:'missing export',truncated:true}, exit_code:2}],
+      ['bash', {stdout:{text:'\x1b[32mcompiled\x1b[0m 2 files\x1b]52;c;hidden\x07'}, stderr:{text:'missing export',truncated:true}, exit_code:2}],
       ['file_read', {path_hex:'7372632f696e6465782e7473',has_more:true}, 'File "src/index.ts", bytes 0..12/24 (fresh snapshot)\nexport {};'],
       ['grep', {matches:2}, 'src/index.ts:1:export\nsrc/main.ts:3:export\nCoverage: tracked files'],
       ['apply_patch', {effects:[{path:'main.ts'},{path:'build.dat'}],evidence:{version:1,omitted:true,
@@ -13004,6 +13005,7 @@ async function checkToolResults(page, locale) {
       ['external_agent',{operation:'follow_up',conversation:'peer-two',data:{id:'peer-two',endpoint:'notes',status:'unknown'}}],
       ['external_agent',{operation:'read',data:{snapshot:{status:'closed'}}},'Recorded history'],
       ['external_agent',{operation:'start',data:{status:'new-state'}},'Unknown receipt'],
+      ['read',{path:'main.ts',shown_start:9},'L9: const example = "L3: text";\nL10: export {};'],
     ];
     store.setState(s => ({...s,viewMode:'trajectory',entries:tools.map(([toolName,value,output], i) => ({
       id:'tool-sample-'+i, factSeq:i+1, effectId:'effect-'+i, role:'tool', text:'', toolName,
@@ -13033,6 +13035,8 @@ async function checkToolResults(page, locale) {
     const shell = await open(0);
     assert.match(await details(0).locator('summary').innerText(), zh ? /退出码 2/ : /Exit code 2/);
     assert.deepEqual(await shell.locator('pre').allTextContents(), ['compiled 2 files','missing export']);
+    assert.equal(await shell.locator('.rsi-term-ink-2').innerText(), 'compiled');
+    assert.match(await details(0).locator('.rsi-exit-code').innerText(), /2/);
     assert.match(await shell.innerText(), zh ? /标准错误 已截断/ : /Standard error was truncated/);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'tool-output-'+locale+'.png')});
     await page.evaluate(() => {
@@ -13068,6 +13072,8 @@ async function checkToolResults(page, locale) {
     assert.deepEqual(await diff.locator('strong').allTextContents(),['main.ts','build.dat']);
     assert.equal(await diff.locator('pre').innerText(),'@@ -1 +1 @@\n-old\n+new');
     assert.match(await diff.innerText(), zh ? /部分改动没有记录差异/ : /no recorded diff/);
+    await diff.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => ['add','del'].every(kind => CSS.highlights.get('rsi-md-'+kind)?.size));
     await close(3);
     const web = await open(4);
     assert.deepEqual(await web.getByRole('link').allTextContents(),['Reference']);
@@ -13101,6 +13107,10 @@ async function checkToolResults(page, locale) {
     await close(13);
     assert.equal(await (await open(14)).innerText(), 'Unknown receipt');
     await close(14);
+    const numbered = await open(15);
+    assert.deepEqual(await numbered.locator('.rsi-line-number').allTextContents(), ['L9: ', 'L10: ']);
+    assert.equal(await numbered.locator('pre').textContent(), 'L9: const example = "L3: text";\nL10: export {};');
+    await close(15);
     assert.equal(await rpcCount(), count);
     await details(8).locator(':scope > summary').press('Enter');
     await details(8).getByText('Checked the notes').waitFor();
@@ -16933,5 +16943,48 @@ async function checkHistoryDocuments(context, origin, locale) {
     await page.locator('[data-close-document-tab="plan-4"]').click();
     await page.locator('[data-dock-strip-tab="files"][aria-selected=true]').waitFor();
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
+  } finally { await page.close(); }
+}
+
+async function checkRecordedEdits(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + "/workbench");
+    const calls = await page.evaluate(() => {
+      const {controller, rpcLog, streams} = window.__E2E__;
+      const entry = (seq, role, data) => ({id:"r"+seq,turnId:"t",factSeq:seq,role,text:"",...data});
+      controller.store.setState(s => ({...s, viewMode:"chat", entries:[
+        entry(1,"user",{text:"Publish the notes."}),
+        entry(2,"tool",{toolName:"write",toolResult:{value:{path:"/repo/a/docs/notes.md", bytes_written:72}}}),
+        entry(3,"tool",{toolName:"apply_patch",isError:true,toolResult:{is_error:true,value:{effects:[
+          {kind:"update",path:"README.md"}, {kind:"delete",path:"draft.md"},
+          {kind:"add",path:"output/one.md"}, {kind:"add",path:"output/two.md"},
+        ]}}}),
+        entry(4,"assistant",{text:"Summary in `notes.md`. See `README.md` and `other.md`."}),
+      ]}));
+      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/6/stream"));
+      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',
+          content:{kind:'value',value:[{content:"Publish the notes",status:"completed"},
+          {content:"Check the changes",status:"in_progress"}]}}]}});
+      return rpcLog.length;
+    });
+    const dock = page.locator('.rsi-todo-dock');
+    await dock.locator('summary').filter({hasText:'Check the changes'}).waitFor();
+    assert.equal(await dock.locator("li").count(), 0);
+    await dock.locator("summary").press("Enter");
+    await dock.locator("li[data-status=completed]").filter({hasText:"Publish the notes"}).waitFor();
+    const edits = page.locator('.rsi-changed-files[data-turn-id=t]');
+    await edits.waitFor();
+    assert.equal(await edits.locator(".rsi-edited-file").count(),4);
+    await edits.locator("summary").click();
+    await edits.getByText("output/two.md").waitFor();
+    assert.deepEqual(await page.locator(".rsi-md-file").evaluateAll(nodes=>nodes.map(node=>node.title)),["docs/notes.md","README.md"]);
+    assert.equal(await page.evaluate(()=>window.__E2E__.rpcLog.length),calls);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'changed-files-'+locale+'.png')});
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    await dock.waitFor({state:"hidden"});
+    await edits.waitFor({state:"detached"});
   } finally { await page.close(); }
 }

@@ -21,6 +21,7 @@ export interface MessageRow {
   displayText?: string;
   stream?: MarkdownStream;
   needsMarkdown?: boolean;
+  closing?: TurnTail;
   node?: ReturnType<typeof mountNode>;
   fences?: ReturnType<typeof mountFences>;
   tool?: ReturnType<typeof createToolDisclosure>;

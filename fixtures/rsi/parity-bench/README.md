@@ -77,6 +77,10 @@ uses the presentation tool for the seeded file and checks the restored card
 before opening its text preview. Both providers use the same tool arguments,
 completion text and reported token counts for each paired visual turn. Missing
 tools, repeated calls or absent task and file projections fail the capture.
+`todo-and-plan` submits a single checklist with three distinct states,
+enters plan mode with `/plan` and expands the saved checklist. Every view
+must restore the same three tasks and an active plan mode control without
+an extra provider turn.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each

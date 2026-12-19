@@ -12,6 +12,36 @@ const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../act
 
 const task = {subject:'Verify the release checklist', description:'Report the observed result.'};
 
+const todos = [
+  {content:'Read the release notes', status:'completed'},
+  {content:'Check the workspace', status:'in_progress'},
+  {content:'Publish the summary', status:'pending'},
+];
+
+async function showChecklist(page, native, first) {
+  if (first) {
+    if (native) {
+      await page.locator('textarea[name="prompt"]').fill('/plan');
+      await page.getByRole('option', {name:/\/plan\b/}).click();
+      await page.locator('[data-command-pill="plan"]').waitFor();
+      await page.locator('[data-action="send-prompt"]').click();
+    } else {
+      const editor = page.locator('[data-composer-input][contenteditable="true"]');
+      await editor.click();
+      await sendReferenceSeed(editor, page.getByRole('button', {name:'Send message', exact:true}), '/plan');
+    }
+  }
+  const plan = native ? page.locator('.rsi-plan-chip')
+    : page.getByRole('button', {name:/^(Plan mode on,|计划模式已开启)/});
+  await plan.waitFor();
+  const dock = page.locator(native ? '.rsi-todo-dock' : '[data-testid="todo-panel"]');
+  await dock.locator(native ? 'summary' : 'button').click();
+  for (const item of todos) {
+    await dock.locator('li[data-status="' + item.status + '"]').filter({hasText:item.content}).waitFor();
+  }
+  assert.equal(await dock.locator('li').count(), todos.length);
+}
+
 async function enableTeam(page, native) {
   if (native) {
     await page.locator('[data-action="new-session"]').click();
@@ -115,6 +145,7 @@ export async function startConversation(options) {
   const native = product === 'native';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
     : surface === 'deliverables' ? presentFile(file)
+    : surface === 'todo-and-plan' ? {name:'todo_write', input:{todos}}
     : null;
   const scriptedTurn = {seed, tool};
   const reply = tool ? reviewedToolReply : answer;
@@ -142,6 +173,7 @@ export async function startConversation(options) {
         return {composer, workspace:basename(workspace)};
       },
       async open(page, compact) {
+        const first = !sessionRow;
         if (!sessionRow) {
           if (native) await fixtureDefaultWorkspace(page, service.home);
           sessionRow = await publish(page, native, workspace, tool, reply);
@@ -161,9 +193,10 @@ export async function startConversation(options) {
         await permission.waitFor();
         await page.locator('[data-composer-stat="usage"]').waitFor();
         await context.waitFor();
+        if (surface === 'todo-and-plan') await showChecklist(page, native, first);
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
-        if (surface === 'conversation') return;
+        if (surface === 'conversation' || surface === 'todo-and-plan') return;
         if (surface === 'session-panel' || surface === 'agent-team') {
           await showPanel(page, native);
           if (tool) await page.locator('[data-session-panel]').getByText(task.subject, {exact:true}).waitFor();

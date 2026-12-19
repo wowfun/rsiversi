@@ -2,27 +2,15 @@
 // Zero third-party dependencies; bounded to 1..=500 cols, 1..=200 rows, <= 1,000 scrollback lines,
 // and constant-space OSC/DCS/APC/PM/SOS discard.
 
+import { AnsiStyle, ATTR_INVERSE, classNamesFor, MAX_CSI_PARAMS } from "../../primitives/ansi.ts";
+
 export const MIN_COLS = 1;
 export const MAX_COLS = 500;
 export const MIN_ROWS = 1;
 export const MAX_ROWS = 200;
 export const DEFAULT_SCROLLBACK = 1000;
-const MAX_CSI_PARAMS = 16;
-
 const SPACE = 0x20;
 const WIDE_TAIL = 0xffff_ffff;
-
-// Both color words use zero for the theme default. The foreground also
-// carries six rendition flags above the two color tags.
-const INDEXED = 0x0100_0000;
-const RGB = 0x0200_0000;
-const COLOR_MASK = 0x03ff_ffff;
-const ATTR_BOLD = 0x0400_0000;
-const ATTR_DIM = 0x0800_0000;
-const ATTR_ITALIC = 0x1000_0000;
-const ATTR_UNDERLINE = 0x2000_0000;
-const ATTR_INVERSE = 0x4000_0000;
-const ATTR_STRIKE = 0x8000_0000;
 
 const ParseState = {
   Ground: 0,
@@ -35,18 +23,6 @@ const ParseState = {
   DcsString: 7,
 } as const;
 type ParseStateValue = (typeof ParseState)[keyof typeof ParseState];
-
-function indexedColor(n: number): number {
-  if (n < 16) return INDEXED | n;
-  if (n >= 232) return RGB | (8 + 10 * (n - 232)) * 0x010101;
-  const cube = n - 16;
-  return RGB | cubeChannel(Math.floor(cube / 36)) << 16
-    | cubeChannel(Math.floor(cube / 6) % 6) << 8 | cubeChannel(cube % 6);
-}
-
-function cubeChannel(level: number): number {
-  return level === 0 ? 0 : 55 + level * 40;
-}
 
 export function clampCols(cols: number): number {
   const n = Math.trunc(Number.isFinite(cols) ? cols : 80);
@@ -148,8 +124,7 @@ export class Vt100Screen {
   #row = 0;
   #col = 0;
   #wrapPending = false;
-  #fgFlags = 0;
-  #bg = 0;
+  readonly #style = new AnsiStyle();
   #scrollTop = 0;
   #scrollBottom: number;
   #autoWrap = true;
@@ -248,8 +223,8 @@ export class Vt100Screen {
     this.#row = 0;
     this.#col = 0;
     this.#wrapPending = false;
-    this.#fgFlags = 0;
-    this.#bg = 0;
+    this.#style.fgFlags = 0;
+    this.#style.bg = 0;
     this.#scrollTop = 0;
     this.#scrollBottom = this.#rows - 1;
     this.#autoWrap = true;
@@ -356,8 +331,8 @@ export class Vt100Screen {
         const rowWide = buf.rowWide;
         const cols = this.#cols;
         const capRows = buf.capRows;
-        const fg = this.#fgFlags;
-        const bg = this.#bg;
+        const fg = this.#style.fgFlags;
+        const bg = this.#style.bg;
         const graphemes = buf.graphemes;
         const autoWrap = this.#autoWrap;
         let r = this.#row;
@@ -765,8 +740,8 @@ export class Vt100Screen {
       const edgeIdx = edgePhys * cols + this.#col;
       this.#clearCell(buf, edgePhys, this.#col);
       buf.codes[edgeIdx] = SPACE;
-      buf.fgFlags[edgeIdx] = this.#fgFlags;
-      buf.bg[edgeIdx] = this.#bg;
+      buf.fgFlags[edgeIdx] = this.#style.fgFlags;
+      buf.bg[edgeIdx] = this.#style.bg;
       this.#markRow(this.#row);
       if (this.#autoWrap) {
         this.#col = 0;
@@ -783,11 +758,11 @@ export class Vt100Screen {
       this.#clearCell(buf, phys, this.#col + 1);
       buf.rowWide[phys] = 1;
       buf.codes[idx] = cp;
-      buf.fgFlags[idx] = this.#fgFlags;
-      buf.bg[idx] = this.#bg;
+      buf.fgFlags[idx] = this.#style.fgFlags;
+      buf.bg[idx] = this.#style.bg;
       buf.codes[idx + 1] = WIDE_TAIL;
-      buf.fgFlags[idx + 1] = this.#fgFlags;
-      buf.bg[idx + 1] = this.#bg;
+      buf.fgFlags[idx + 1] = this.#style.fgFlags;
+      buf.bg[idx + 1] = this.#style.bg;
       this.#markRow(this.#row);
       if (this.#col + 2 >= cols) {
         if (this.#autoWrap) this.#wrapPending = true;
@@ -797,8 +772,8 @@ export class Vt100Screen {
       }
     } else {
       buf.codes[idx] = cp;
-      buf.fgFlags[idx] = this.#fgFlags;
-      buf.bg[idx] = this.#bg;
+      buf.fgFlags[idx] = this.#style.fgFlags;
+      buf.bg[idx] = this.#style.bg;
       this.#markRow(this.#row);
       if (this.#col + 1 >= cols) {
         if (this.#autoWrap) this.#wrapPending = true;
@@ -852,7 +827,7 @@ export class Vt100Screen {
     }
     buf.codes.fill(SPACE, base + start, base + end);
     buf.fgFlags.fill(0, base + start, base + end);
-    buf.bg.fill(this.#bg, base + start, base + end);
+    buf.bg.fill(this.#style.bg, base + start, base + end);
     if (start === 0 && end === cols) {
       buf.rowWide[phys] = 0;
     }
@@ -883,7 +858,7 @@ export class Vt100Screen {
         buf.sbCount = Math.min(this.#maxScrollback, buf.sbCount + n);
       }
       for (let r = this.#rows - n; r < this.#rows; r++) {
-        this.#clearRowPhys(buf, this.#physRow(buf, r), this.#bg);
+        this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
       }
       this.#allDirty = true;
       this.#anyDirty = true;
@@ -914,7 +889,7 @@ export class Vt100Screen {
       buf.graphemes = nextMap.size > 0 ? nextMap : null;
     }
     for (let r = bottom - n + 1; r <= bottom; r++) {
-      this.#clearRowPhys(buf, this.#physRow(buf, r), this.#bg);
+      this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
     }
     for (let r = top; r <= bottom; r++) this.#dirtyRows[r] = 1;
     this.#anyDirty = true;
@@ -951,7 +926,7 @@ export class Vt100Screen {
       buf.graphemes = nextMap.size > 0 ? nextMap : null;
     }
     for (let r = top; r < top + n; r++) {
-      this.#clearRowPhys(buf, this.#physRow(buf, r), this.#bg);
+      this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
     }
     for (let r = top; r <= bottom; r++) this.#dirtyRows[r] = 1;
     this.#anyDirty = true;
@@ -961,8 +936,8 @@ export class Vt100Screen {
     const saved: SavedCursor = {
       row: this.#row,
       col: this.#col,
-      fgFlags: this.#fgFlags,
-      bg: this.#bg,
+      fgFlags: this.#style.fgFlags,
+      bg: this.#style.bg,
       wrapPending: this.#wrapPending,
     };
     if (this.#altActive) this.#savedAlt = saved;
@@ -974,8 +949,8 @@ export class Vt100Screen {
     if (!saved) return;
     this.#row = Math.min(saved.row, this.#rows - 1);
     this.#col = Math.min(saved.col, this.#cols - 1);
-    this.#fgFlags = saved.fgFlags;
-    this.#bg = saved.bg;
+    this.#style.fgFlags = saved.fgFlags;
+    this.#style.bg = saved.bg;
     this.#wrapPending = saved.wrapPending;
   }
 
@@ -1177,77 +1152,10 @@ export class Vt100Screen {
         this.#restoreCursor();
         return;
       case 0x6d: // m SGR
-        this.#applySgr();
+        this.#style.apply(this.#csiParams, this.#csiParamCount);
         return;
       default:
         return;
-    }
-  }
-
-  #applySgr(): void {
-    const count = this.#csiParamCount;
-    if (count === 0) {
-      this.#fgFlags = 0;
-      this.#bg = 0;
-      return;
-    }
-    for (let i = 0; i < count; i++) {
-      const p = this.#csiParams[i]! < 0 ? 0 : this.#csiParams[i]!;
-      if (p === 0) {
-        this.#fgFlags = 0;
-        this.#bg = 0;
-      } else if (p === 1) {
-        this.#fgFlags = (this.#fgFlags | ATTR_BOLD) >>> 0;
-      } else if (p === 2) {
-        this.#fgFlags = (this.#fgFlags | ATTR_DIM) >>> 0;
-      } else if (p === 3) {
-        this.#fgFlags = (this.#fgFlags | ATTR_ITALIC) >>> 0;
-      } else if (p === 4) {
-        this.#fgFlags = (this.#fgFlags | ATTR_UNDERLINE) >>> 0;
-      } else if (p === 7) {
-        this.#fgFlags = (this.#fgFlags | ATTR_INVERSE) >>> 0;
-      } else if (p === 9) {
-        this.#fgFlags = (this.#fgFlags | ATTR_STRIKE) >>> 0;
-      } else if (p === 22) {
-        this.#fgFlags = (this.#fgFlags & ~(ATTR_BOLD | ATTR_DIM)) >>> 0;
-      } else if (p === 23) {
-        this.#fgFlags = (this.#fgFlags & ~ATTR_ITALIC) >>> 0;
-      } else if (p === 24) {
-        this.#fgFlags = (this.#fgFlags & ~ATTR_UNDERLINE) >>> 0;
-      } else if (p === 27) {
-        this.#fgFlags = (this.#fgFlags & ~ATTR_INVERSE) >>> 0;
-      } else if (p === 29) {
-        this.#fgFlags = (this.#fgFlags & ~ATTR_STRIKE) >>> 0;
-      } else if (p >= 30 && p <= 37) {
-        this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | INDEXED | (p - 30)) >>> 0;
-      } else if (p === 39) {
-        this.#fgFlags = (this.#fgFlags & ~COLOR_MASK) >>> 0;
-      } else if (p >= 90 && p <= 97) {
-        this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | INDEXED | (p - 90 + 8)) >>> 0;
-      } else if (p >= 40 && p <= 47) {
-        this.#bg = (INDEXED | (p - 40)) >>> 0;
-      } else if (p === 49) {
-        this.#bg = 0;
-      } else if (p >= 100 && p <= 107) {
-        this.#bg = (INDEXED | (p - 100 + 8)) >>> 0;
-      } else if (p === 38 || p === 48) {
-        const isFg = p === 38;
-        const mode = i + 1 < count ? this.#csiParams[i + 1]! : -1;
-        if (mode === 5 && i + 2 < count) {
-          const color = indexedColor(Math.max(0, Math.min(255, this.#csiParams[i + 2]!)));
-          if (isFg) this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | color) >>> 0;
-          else this.#bg = color;
-          i += 2;
-        } else if (mode === 2 && i + 4 < count) {
-          const r = Math.max(0, Math.min(255, this.#csiParams[i + 2]!));
-          const g = Math.max(0, Math.min(255, this.#csiParams[i + 3]!));
-          const b = Math.max(0, Math.min(255, this.#csiParams[i + 4]!));
-          const rgb = (r << 16) | (g << 8) | b;
-          if (isFg) this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | RGB | rgb) >>> 0;
-          else this.#bg = (RGB | rgb) >>> 0;
-          i += 4;
-        }
-      }
     }
   }
 
@@ -1423,33 +1331,6 @@ function appendRun(doc: Document, parent: Node, text: string): void {
     }
   }
   if (start < text.length) parent.appendChild(doc.createTextNode(text.slice(start)));
-}
-
-function cellColor(side: "fg" | "bg", color: number): string {
-  if (color === 0) return "";
-  if (color & INDEXED) return " rsi-term-" + side + "-" + (color & 15);
-  // Each hex digit selects one fixed channel contribution in the stylesheet.
-  const hex = color.toString(16);
-  const prefix = side === "fg" ? "tf" : "tb";
-  return ` rsi-term-${side}-rgb ${prefix}0${hex[1]} ${prefix}1${hex[2]} ${prefix}2${hex[3]}` +
-    ` ${prefix}3${hex[4]} ${prefix}4${hex[5]} ${prefix}5${hex[6]}`;
-}
-
-function classNamesFor(flags: number, bg: number, cursor: boolean): string {
-  const fg = flags & COLOR_MASK;
-  let classes = !bg && (fg & INDEXED) ? ` rsi-term-ink-${fg & 15}` : cellColor("fg", fg);
-  if (bg) {
-    classes += cellColor("bg", bg);
-    if (!fg) classes += " rsi-term-contrast";
-  }
-  if (flags & ATTR_INVERSE) classes += " rsi-term-inv";
-  if (flags & ATTR_BOLD) classes += " rsi-term-bold";
-  if (flags & ATTR_DIM) classes += " rsi-term-dim";
-  if (flags & ATTR_ITALIC) classes += " rsi-term-italic";
-  if (flags & ATTR_UNDERLINE) classes += " rsi-term-underline";
-  if (flags & ATTR_STRIKE) classes += " rsi-term-strike";
-  if (cursor) classes += " rsi-term-cursor";
-  return classes.slice(1);
 }
 
 const sharedEncoder = new TextEncoder();

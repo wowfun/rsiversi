@@ -2890,3 +2890,28 @@ test("compaction, output limits and written plans survive collapsing work", () =
   assert.equal(rows.find(row=>row.kind==="turn-tail").tail.plan.seq, 2);
   assert.equal(turns.at(-1).turnId, undefined);
 });
+
+test("file mentions use committed effects from the closing turn, with no ambiguous shortcuts", async () => {
+  const {fileMentions} = await import("../src/features/conversation/presented-files.ts");
+  const tool = (toolName,value,isError=false) => ({role:"tool",toolName,toolResult:{value},isError});
+  const rows = [
+    tool("write",{path:"/work/a/index.ts",bytes_written:1}),
+    tool("edit",{path:"/work/a/index.ts",replacements:1}),
+    tool("write",{path:"../outside.txt",bytes_written:1}),
+    tool("edit",{path:"ignored.txt",replacements:0}),
+    tool("write",{path:"error.txt",bytes_written:1},true),
+    {role:"assistant",text:"See `index.ts` and `a/index.ts`"},
+    tool("apply_patch",{effects:[
+      {kind:"delete",path:"gone.txt"},{kind:"add",path:"kept.txt"},{kind:"mkdir",path:"temp"}
+    ]},true),
+  ].map((entry,i)=>({turnId:"one", id:"test"+i, text:"",...entry}));
+  const folded = projectFoldedChatItems(assembleConversationTurns(rows),{viewMode:"verbose",collapseTiming:"immediate"},new Map());
+  const closing = folded.find(row=>row.entry?.role==="assistant").closing;
+  assert.equal(folded.at(-1).tail,closing);
+  assert.deepEqual([...closing.edits], [["/work/a/index.ts","edited"],["../outside.txt","written"],["gone.txt","deleted"],["kept.txt","created"]]);
+  const mentions = fileMentions([{path:Buffer.from("b/index.ts").toString("hex")}],closing.edits,"/work");
+  assert.equal(mentions.get("index.ts"),null);
+  assert.equal(mentions.get("kept.txt"),"kept.txt");
+  assert.equal(mentions.get("/work/a/index.ts"),"a/index.ts");
+  for (const path of ["outside.txt","../outside.txt","ignored.txt","gone.txt","error.txt"]) assert(!mentions.has(path));
+});

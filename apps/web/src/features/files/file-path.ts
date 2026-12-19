@@ -30,6 +30,13 @@ export function workspaceLink(href: string, root?: string) {
   catch { return; }
   const suffix = /(?:#L|:)(\d+)(?:(?:C|:)\d+)?(?:-L?\d+)?$/.exec(path);
   if (suffix) path = path.slice(0, suffix.index);
+  const relative = workspaceRelative(path, root);
+  if (!relative) return;
+  const line = suffix && Number(suffix[1]);
+  return {path:relative, line:line && Number.isSafeInteger(line) ? line : undefined};
+}
+
+export function workspaceRelative(path:string, root?:string) {
   if (/^file:\/\/\//i.test(path)) path = path.slice(7).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
   if (/^[a-z]:[\\/]/i.test(path) || root?.includes("\\")) path = path.replaceAll("\\", "/");
   if (path.startsWith("/") || /^[a-z]:\//i.test(path)) {
@@ -39,6 +46,5 @@ export function workspaceLink(href: string, root?: string) {
   }
   path = path.replace(/^(?:\.\/)+/, "");
   if (!path || /(?:^|\/)\.{0,2}(?:\/|$)|[\\:#?\0\r\n]/.test(path)) return;
-  const line = suffix && Number(suffix[1]);
-  return { path, line: line && Number.isSafeInteger(line) ? line : undefined };
+  return path;
 }

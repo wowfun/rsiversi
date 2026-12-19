@@ -1,3 +1,7 @@
+import { appendAnsi } from "../../primitives/ansi.ts";
+import { createFenceBlock } from "../../primitives/syntax-highlight.ts";
+import type { Todo } from "../../models/session-observations.ts";
+import { renderTodoResult } from "../composer/todo-dock.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import type { ConversationEntry, RecordedToolResult } from "../../models/session-store.ts";
@@ -15,6 +19,7 @@ export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolResult" | "isError" | "text">,
   gallery?: (parent: HTMLElement, images: RecordedImage[]) => void,
+  baseline?: () => Todo[] | null | undefined,
 ): HTMLElement {
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
@@ -73,7 +78,7 @@ export function renderToolOutput(
       for (const [key, stream] of [["stdout", stdout], ["stderr", stderr]] as const) {
         if (typeof stream.text === "string" && stream.text) {
           text("strong", t("tool." + key));
-          text("pre", stream.text);
+          appendAnsi(text("pre", ""), stream.text);
         }
         if (stream.truncated) text("p", t("tool.streamTruncated", {stream: t("tool." + key)}));
       }
@@ -86,7 +91,19 @@ export function renderToolOutput(
       const page = recordedText();
       if (!page) break;
       const split = entry.toolName === "file_read" && page.startsWith('File "') ? page.indexOf("\n") : -1;
-      text("pre", split >= 0 ? page.slice(split + 1) : page);
+      const pre = text("pre", "");
+      if (entry.toolName === "read" && typeof value.shown_start === "number") {
+        let cursor = 0;
+        for (const prefix of page.matchAll(/^L\d+: /gm)) {
+          if (prefix.index > cursor) pre.append(page.slice(cursor, prefix.index));
+          const line = doc.createElement("span");
+          line.className = "rsi-line-number";
+          line.textContent = prefix[0];
+          pre.append(line);
+          cursor = prefix.index + prefix[0].length;
+        }
+        pre.append(page.slice(cursor));
+      } else pre.textContent = split >= 0 ? page.slice(split + 1) : page;
       if (entry.toolName === "file_read" && value.has_more) text("p", t("tool.readMore"));
       break;
     }
@@ -108,7 +125,12 @@ export function renderToolOutput(
         if (typeof effect?.path === "string") text("strong", effect.path);
         const diff = record(evidence.diffs[nextDiff]);
         if (diff?.effect === index && typeof diff.unified_diff === "string") {
-          text("pre", diff.unified_diff);
+          const source = doc.createTextNode(diff.unified_diff);
+          const block = createFenceBlock(doc, source, "diff");
+          const pre = doc.createElement("pre");
+          pre.append(source);
+          block.append(pre);
+          body.append(block);
           nextDiff++;
         }
       }
@@ -143,18 +165,7 @@ export function renderToolOutput(
       break;
     }
     case "todo_write": {
-      if (!Array.isArray(value?.todos)) break;
-      const list = doc.createElement("ul");
-      for (const item of value.todos) {
-        const task = record(item);
-        if (typeof task?.content !== "string" || typeof task.status !== "string") continue;
-        const row = doc.createElement("li");
-        text("strong", t("tool.todo." + task.status), row);
-        row.append(" ", task.content);
-        list.append(row);
-      }
-      if (list.childElementCount) body.append(list);
-      else if (value.todos.length === 0) text("p", t("tool.emptyTodos"));
+      if (Array.isArray(value?.todos) && !entry.isError) renderTodoResult(body, value.todos, baseline?.());
       break;
     }
   }
@@ -240,6 +251,7 @@ export function createToolDisclosure(
   owner?: SlotAuthorityHandle,
   read?: ReadRecordedTool,
   imageView?: SlotAuthorityHandle,
+  baseline?: () => Todo[] | null | undefined,
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -267,7 +279,12 @@ export function createToolDisclosure(
   }
   if (name === "bash" || name === "pwsh") {
     const value = record(entry.toolResult?.value);
-    if (typeof value?.exit_code === "number") summary.append(" · ", t("tool.exit", {code: value.exit_code}));
+    if (typeof value?.exit_code === "number") {
+      const badge = doc.createElement("span");
+      badge.className = "rsi-exit-code" + (value.exit_code === 0 ? " is-success" : "");
+      badge.textContent = t("tool.exit", {code:value.exit_code});
+      summary.append(" ", badge);
+    }
     if (typeof value?.signal === "number" || typeof value?.signal === "string") {
       summary.append(" · ", t("tool.signal", {signal: value.signal}));
     }
@@ -293,12 +310,12 @@ export function createToolDisclosure(
               props:{images, align:"start"},
               onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
             });
-          })));
+          }), baseline));
           return gallery?.dispose;
         },
         onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
       });
-      else output.append(renderToolOutput(doc, entry));
+      else output.append(renderToolOutput(doc, entry, undefined, baseline));
       if (read) {
         raw = recordedResult(doc, read);
         element.append(raw.element);

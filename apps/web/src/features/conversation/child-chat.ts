@@ -5,6 +5,7 @@ import type { Subagent } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
+import { renderNotice } from "./plan-view.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 
 export type OpenChildChat = (parent: string, child: string, label: string) => void;
@@ -73,7 +74,8 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
       const rows = doc.createDocumentFragment();
       for (const entry of page.entries) {
         const row = doc.createElement("li");
-        if (entry.role === "tool") {
+        if (entry.notice) renderNotice(row, entry);
+        else if (entry.role === "tool") {
           const disclosure = createToolDisclosure(doc, entry);
           row.append(disclosure.element);
           disclosure.setMounted(true);

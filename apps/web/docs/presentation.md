@@ -1387,6 +1387,14 @@ comparison and exact Turn usage share that action row. If the Turn ends
 without a closing reply, its files and available actions still appear together
 at the end of the Turn. Controls wrap on narrow screens.
 
+A successful write or edit contributes the exact path in its receipt.
+A patch contributes committed file effects, including those preceding a
+partial failure. Keep first-seen order with the last action per path. Link
+surviving workspace paths from the closing reply. Deleted files open
+their comparison. The compact card shows four files before expansion.
+Comparison totals and line counts come only from the selected Host
+interval. Declared deliveries remain distinct from recorded edits.
+
 For a completed Turn with tool activity, Compare workspace opens Review.
 The icon's tooltip and accessible name identify the Turn without assuming
 that a file changed. When that
@@ -2285,7 +2293,9 @@ terminal from its recorded identifier.
 
 Close the turn with its recorded file changes, linked deliverables and
 plan when present. Keep a current checklist near the draft, with the
-active task visible while folded. Show task changes in the corresponding
+active task visible while folded and progress by status when expanded.
+Keep the native plan control in the composer action row. Use the reading
+column for the checklist and turn receipts. Show task changes in the corresponding
 tool result. Plan mode explains the next step, previews the proposed
 Markdown in the document panel, and keeps the review decision at the
 prompt. Session changes retire those views. Derive all these views from

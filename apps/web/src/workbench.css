@@ -168,6 +168,7 @@ body {
 
 body,
 .rsi-composer,
+.rsi-todo-dock,
 .rsi-panel-choices:popover-open {
   --rsi-elevation-stroke: 0 0 0 0.5px var(--rsi-elevation-stroke-color);
   --rsi-elevation-panel: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.03), 0 0 16px 0 rgba(0, 0, 0, 0.02);
@@ -3330,14 +3331,14 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-term-underline { text-decoration: underline; }
 .rsi-term-strike { text-decoration: line-through; }
 .rsi-term-underline.rsi-term-strike { text-decoration: underline line-through; }
-.rsi-term-row > span {
+:is(.rsi-term-row, .rsi-ansi) > span {
   --ink: var(--rsi-term-fg, var(--rsi-text));
   --paper: var(--rsi-term-bg, var(--rsi-bg));
   color: var(--ink);
   background: var(--paper);
 }
 .rsi-term-contrast { --rsi-term-fg: contrast-color(var(--rsi-term-bg)); }
-.rsi-term-row > .rsi-term-inv {
+:is(.rsi-term-row, .rsi-ansi) > .rsi-term-inv {
   --ink: var(--rsi-term-bg, var(--rsi-bg));
   --paper: var(--rsi-term-fg, var(--rsi-text));
 }
@@ -5009,6 +5010,10 @@ button.rsi-history-notice::after { content: " ›"; }
 button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-hover-bg); }
 .rsi-history-document { padding: 4px 20px 24px; line-height: 1.65; overflow-wrap: anywhere; max-width: 72ch; margin-inline: auto; }
 .rsi-plan-card {
+  color: inherit;
+  font: inherit;
+  background: var(--rsi-surface);
+  cursor: pointer;
   padding: 12px 16px;
   border: 1px solid var(--rsi-border);
   border-radius: 12px;
@@ -5024,6 +5029,98 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 .rsi-review-document.rsi-entry-body { white-space: normal; }
 .rsi-subcall { padding-inline-start: 12px; border-inline-start: 1px solid var(--rsi-border); }
 
+.rsi-exit-code {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 1px 6px;
+  background: var(--rsi-del-bg);
+  color: var(--rsi-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.rsi-exit-code.is-success { color: var(--rsi-success); background: var(--rsi-add-bg); }
+.rsi-line-number { color: var(--rsi-text-muted); user-select: none; font-variant-numeric: tabular-nums; }
+.rsi-todo-dock {
+  flex: none;
+  width: calc(var(--rsi-column-width) - 32px);
+  margin-inline-start: var(--rsi-chat-start);
+  margin-block-end: 6px;
+  overflow: hidden;
+  --rsi-elevation-stroke-color: var(--rsi-border-l1);
+  background: var(--rsi-menu-surface);
+  backdrop-filter: blur(40px) saturate(150%);
+  box-shadow: var(--rsi-elevation-panel);
+  border-radius: 16px;
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+}
+.rsi-todo-dock > summary {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 12px;
+  line-height: 24px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rsi-todo-dock > summary:hover { background: var(--rsi-hover-bg); }
+.rsi-todo-dock > summary > svg { flex: none; width: 16px; height: 16px; }
+.rsi-todo-dock > summary > strong { font-weight: 500; color: var(--rsi-text); }
+.rsi-todo-dock:not([open]) > summary > svg:last-child { transform: rotate(180deg); }
+.rsi-todo-dock > summary > span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.rsi-todo-dock[open] > summary > span:first-of-type,
+.rsi-todo-dock:not([open]) > summary > span:last-of-type { display: none; }
+.rsi-todo-dock .rsi-todos {
+  display: grid;
+  gap: 8px;
+  max-height: min(188px, 24dvh);
+  overflow: auto;
+  margin: 0;
+  padding: 2px 12px 6px;
+}
+.rsi-todo-dock .rsi-todos li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 10px;
+  line-height: 20px;
+  padding: 0;
+}
+.rsi-todo-dock li::before {
+  content: "";
+  place-self: start center;
+  margin-top: 5px;
+  width: 10px;
+  height: 10px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  corner-shape: round;
+}
+.rsi-todo-dock [data-status="in_progress"]::before {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+  color: var(--rsi-accent-ink);
+}
+.rsi-todo-dock [data-status="completed"]::before {
+  background: currentColor;
+  color: var(--rsi-success);
+}
+.rsi-todo-dock .rsi-todos strong {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+@media (pointer: coarse) {
+  .rsi-todo-dock > summary { min-height: 44px; }
+  .rsi-todo-dock[open] > summary { padding-block: 6px 14px; margin-block-end: -8px; }
+  .rsi-todo-dock { margin-block-end: 4px; }
+}
+.rsi-todos { padding: 0; list-style: none; overflow-wrap: anywhere; }
+.rsi-todos li { line-height: 1.65; padding-block: 2px; }
+.rsi-todos strong { color: var(--rsi-text-muted); font-weight: 500; }
+.rsi-todos [data-status="completed"] strong, .rsi-todos [data-change="add"] strong { color: var(--rsi-success); }
+.rsi-todos [data-status="in_progress"] strong { color: var(--rsi-accent-ink); }
+.rsi-todos [data-change="remove"] { text-decoration: line-through; }
 .rsi-tool-output {
   display: grid;
   gap: 6px;
@@ -5575,32 +5672,30 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   .rsi-goal-fields :is(textarea, input) { font-size: 16px; }
   .rsi-goal-bar :is(textarea, input, button) { min-height: 44px; min-width: 44px; }
 }
-.rsi-plan-mode {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--rsi-text);
-  font-size: 13px;
-}
+.rsi-plan-mode { color: var(--rsi-accent-ink); font-size: 13px; }
 .rsi-plan-mode > span, .rsi-plan-chip {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--rsi-surface-muted);
-  font-weight: 600;
-}
-.rsi-plan-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--rsi-bubble);
+  font-weight: 500;
+}
+.rsi-plan-chip {
   color: inherit;
-  font-family: inherit;
-  font-size: inherit;
   border: 0;
   cursor: pointer;
+  font-size: inherit;
+  font-family: inherit;
 }
-.rsi-plan-chip svg { width: 12px; height: 12px; }
+.rsi-plan-chip:hover { background: var(--rsi-hover-bg); }
+.rsi-plan-chip svg { width: 14px; height: 14px; }
 .rsi-plan-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
+@media (pointer: coarse) {
+  .rsi-plan-chip { min-height: 44px; border-block: 8px solid transparent; background-clip: padding-box; border-radius: 6px / 14px; }
+}
 .rsi-session-jobs {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -5677,6 +5772,35 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 }
 .rsi-turn-changes > svg { flex: none; width: 16px; height: 16px; color: var(--rsi-text-muted); }
 .rsi-turn-changes > span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rsi-changed-files {
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-block: 10px;
+  font-size: 13px;
+}
+.rsi-changed-files :is(button,summary) {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  font: inherit;
+  width: 100%;
+  text-align: start;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.rsi-changed-files > button { font-weight: 600; border-bottom: 1px solid var(--rsi-border-l1); }
+.rsi-changed-files summary { color: var(--rsi-text-muted); }
+.rsi-changed-files :is(button,summary):hover { background: var(--rsi-hover-bg); }
+.rsi-edited-file { display: flex; align-items: center; gap: 8px; }
+.rsi-edited-file bdi {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rsi-edited-file small { font-size: 12px; color: var(--rsi-text-muted); }
+@media (pointer:coarse) { .rsi-changed-files :is(button,summary) { min-height: 44px; } }
 .rsi-turn-totals { display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
 .rsi-turn-totals > :first-child { color: var(--rsi-success); }
 .rsi-turn-totals > :last-child { color: var(--rsi-danger-ink); }

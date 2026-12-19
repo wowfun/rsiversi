@@ -52,6 +52,11 @@ export interface SessionGoal {
 }
 export interface ProjectedGoal { value: SessionGoal; revision: CommandRevisionWire }
 
+export interface Todo {
+  content:string;
+  status:"pending" | "in_progress" | "completed";
+}
+
 export interface TeamTask {
   id: number;
   revision: number;
@@ -77,6 +82,7 @@ type ProjectionFrame = {
   entries: (
     | Projection<"rsi.permission.view", PermissionPolicy>
     | Projection<"rsi.team.view", TeamSummary>
+    | Projection<"rsi.todo.view", Todo[]>
     | Projection<"rsi.goal.view", {goal?:SessionGoal | null}>
     | Projection<"rsi.plan-policy.view", {enabled:boolean}>
   )[];
@@ -92,6 +98,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
   const team = createStore<ProjectedTeam | null>(null);
+  const todos = createStore<Todo[] | null>(null);
   const permission = createStore<ProjectedPermission | null>(null);
   let scope: Scope = null;
   let unsubscribe: (() => void) | undefined;
@@ -99,6 +106,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   function clearProjections() {
     fixedPreset.setState(null);
     plan.setState(null);
+    todos.setState(null);
     goal.setState(null);
     team.setState(null);
     permission.setState(null);
@@ -143,6 +151,12 @@ export function observeSession(controller: WorkbenchController, target: string) 
               const planEntry = entries.find(item => item.producer === "rsi.plan-policy.view");
               const nextPlan = planEntry?.content.kind === "value" && planEntry.content.value?.enabled ? revision : null;
               if (!sameCommandRevision(plan.getSnapshot(), nextPlan)) plan.setState(nextPlan);
+              const list = entries.find(item => item.producer === "rsi.todo.view")?.content;
+              const tasks = list?.kind === "value" ? list.value : undefined;
+              const previous = todos.getSnapshot();
+              if (!tasks?.length) todos.setState(null);
+              else if (tasks.length !== previous?.length || tasks.some((task, i) =>
+                task.status !== previous[i]!.status || task.content !== previous[i]!.content)) todos.setState(tasks);
               const board = entries.find(item => item.producer === "rsi.team.view")?.content;
               if (board?.kind !== "value" || !board.value) team.setState(null);
               else if (!sameCommandRevision(team.getSnapshot()?.revision ?? null, revision)) {
@@ -168,7 +182,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, fixedPreset, plan, goal, team, permission, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, fixedPreset, plan, goal, team, todos, permission, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

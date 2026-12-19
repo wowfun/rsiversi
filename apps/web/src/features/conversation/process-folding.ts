@@ -7,6 +7,7 @@ import type {
 } from "../../models/client-preferences.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
+import { collectEdits, type Edits } from "./changed-files-card.ts";
 import { collectPresentedFiles, type PresentedFile } from "./presented-files.ts";
 import { writtenPlan } from "./plan-view.ts";
 import { proposedAction, type ActionCard } from "./action-cards.ts";
@@ -25,6 +26,7 @@ export interface AssembledTurn {
   hasTool: boolean;
   presentedFiles?: readonly PresentedFile[];
   plan?: ReturnType<typeof writtenPlan>;
+  edits?: Edits;
   hasNotice?: boolean;
   card?: ActionCard;
   reasoningPreview: string;
@@ -46,6 +48,7 @@ export interface TurnTail {
   tokens?: TokenCounts;
   files?: readonly PresentedFile[];
   plan?: ReturnType<typeof writtenPlan>;
+  edits?: Edits;
   compare: boolean;
 }
 
@@ -59,6 +62,7 @@ export type FoldedChatItem =
       turnNumber: number;
       entry: ConversationEntry;
       displayText?: string;
+      closing?: TurnTail;
       tail?: TurnTail;
       showReasoning: boolean;
       outcome?: "before" | "after";
@@ -160,6 +164,7 @@ export function assembleConversationTurns(
     let presented: Map<string, PresentedFile> | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
     let plan:AssembledTurn["plan"];
+    let edits:Edits | undefined;
     let hasNotice = false;
     let preview = "";
     let stepCount = 0;
@@ -177,7 +182,10 @@ export function assembleConversationTurns(
       if (item.role === "tool") {
         hasTool = true;
         if (item.toolName === "present") presented = collectPresentedFiles(item, presented);
-        if (item.toolName === "plan_write") plan = writtenPlan(item) ?? plan;
+        else if (item.toolName === "plan_write") plan = writtenPlan(item) ?? plan;
+        else if (item.toolName === "write" || item.toolName === "edit" || item.toolName === "apply_patch") {
+          edits = collectEdits(item, edits);
+        }
         if (item.subcall) {
           subcallsByEffect ??= new Map();
           const parent = item.subcall.parent_effect_id;
@@ -187,7 +195,6 @@ export function assembleConversationTurns(
         stepCount += 1;
       } else if (item.role === "system") {
         if (item.notice?.kind === "context" || item.notice?.kind === "system_prompt") stepCount += 1;
-
       } else if (item.role === "user") {
         interleaved = true;
       } else if (item.text || item.historicalSurface) {
@@ -222,7 +229,7 @@ export function assembleConversationTurns(
       interleaved,
       hasTool,
       presentedFiles: presented && Array.from(presented.values()),
-      plan, hasNotice,
+      plan, edits, hasNotice,
       card,
       reasoningPreview: preview,
       stepCount,
@@ -422,10 +429,19 @@ export function projectFoldedChatItems(
     if (!tokens && !turn.hasTool && !seq) continue;
     const tail: TurnTail = {
       turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.hasTool,
-      files:turn.presentedFiles, plan:turn.plan, tokens,
+      files:turn.presentedFiles, plan:turn.plan, edits:turn.edits, tokens,
     };
     if (seq) tail.seq = seq;
     const last = items.at(-1);
+    if ((tail.files || tail.edits) && turn.finalAssistantEntry) {
+      for (let i = items.length - 1; i >= bodyStart; i--) {
+        const row = items[i]!;
+        if (row.kind === "entry" && row.entry === turn.finalAssistantEntry) {
+          row.closing = tail;
+          break;
+        }
+      }
+    }
     if (last?.kind === "entry" && last.entry === turn.finalAssistantEntry) last.tail = tail;
     else items.push({kind:"turn-tail", key:`tail:${turn.turnId}`, tail});
   }

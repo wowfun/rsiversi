@@ -221,6 +221,16 @@ The inspector restores a document from its owning Session. Switching
 documents retires the preceding viewer and cancels its current read.
 Window-level browser checkpoints convey no workspace or Session authority.
 
+Command cards and background output render recorded text through the
+terminal's rendition and palette rules. Consume ANSI parameters within
+the terminal's fixed parameter count. Discard non-rendition controls and
+application strings, retaining only decoder state between fragments.
+
+The current checklist uses the existing Session projection stream. Compare
+a recorded list with the preceding successful list in the same loaded
+history on disclosure. Missing earlier pages leave the comparison unknown.
+Do not read or persist a second copy of the list.
+
 Boot and live observation use the same [system notice](../../../crates/rsi/session-protocol/README.md)
 coordinates. Expanding a context, prompt, summary or raw Trajectory record
 uses one `session/history/11/read` with limit one and the exclusive cursor

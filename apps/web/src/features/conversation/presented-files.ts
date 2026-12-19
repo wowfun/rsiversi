@@ -2,7 +2,8 @@ import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slo
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import { createFileTypeIcon, fileExtension } from "../../primitives/file-type-icon.ts";
-import { localFileTarget, workspacePathText } from "../files/file-path.ts";
+import type { Edits } from "./changed-files-card.ts";
+import { localFileTarget, workspaceRelative, workspacePathText } from "../files/file-path.ts";
 import type { LocalLauncher } from "../open-in-app/open-in-app.ts";
 
 const displayDecoder = new TextDecoder("utf-8", {ignoreBOM: true});
@@ -134,4 +135,31 @@ export function renderPresentedFiles(
       for (const show of controls) show(next);
     },
   };
+}
+
+/** A basename is a shortcut only if it identifies exactly one file in the reply. */
+export function fileMentions(files: readonly PresentedFile[] | undefined, edits: Edits | undefined, root?:string) {
+  const byName = new Map<string, string | null>();
+  function add(path:string, name:string) {
+    const prior = byName.get(name);
+    byName.set(name, prior === undefined || prior === path ? path : null);
+  }
+  function register(path:string) {
+    add(path, path);
+    const slash = path.lastIndexOf("/");
+    if (slash >= 0) add(path, path.slice(slash + 1));
+  }
+  if (files) for (const file of files) {
+    const path = workspacePathText(file.path);
+    if (path) register(path);
+  }
+  if (edits) for (const [raw, action] of edits) {
+    if (action === "deleted") continue;
+    const path = workspaceRelative(raw, root);
+    if (path) {
+      register(path);
+      if (path !== raw) add(path, raw);
+    }
+  }
+  return byName;
 }

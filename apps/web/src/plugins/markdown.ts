@@ -113,6 +113,7 @@ function formula(doc: Document, source: string, raw: string, display: boolean) {
 
 export interface MarkdownFiles {
   readonly root?: string;
+  readonly mentions?:ReadonlyMap<string, string | null>;
   open(path: string, line?: number): void;
 }
 
@@ -266,7 +267,16 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
       const code = doc.createElement("code");
       code.className = "rsi-md-inline-code";
       code.textContent = token.text;
-      return code;
+      const path = !linked && view.files?.mentions?.get(token.text);
+      if (!path) return code;
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.title = path;
+      button.className = "rsi-md-file";
+      button.setAttribute("aria-label", t("files.previewDelivery", {name:path}));
+      button.onclick = () => view.files!.open(path);
+      button.append(code);
+      return button;
     }
     case "link": return link(doc, token, view);
     case "image": return image(doc, token, linked);

@@ -2,7 +2,8 @@ import { isActiveJob, type Job, type SessionObservations } from "../models/sessi
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../kernel/base64.ts";
-import { SESSION_API, stripTerminalAnsiChunk } from "../models/session-store.ts";
+import { appendAnsi } from "../primitives/ansi.ts";
+import { SESSION_API } from "../models/session-store.ts";
 
 type Tail = {base64: string; truncated: boolean};
 type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
@@ -20,7 +21,7 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   row.node.append(panel);
   row.heading.setAttribute("aria-expanded", "true");
   const decoder = new TextDecoder();
-  const renderTail = (tail: Tail) => stripTerminalAnsiChunk("", decoder.decode(decodeBase64Strict(tail.base64))).visible;
+  const renderTail = (tail: Tail) => decoder.decode(decodeBase64Strict(tail.base64));
   let terminal = false;
   let stop: (() => void) | undefined;
   try {
@@ -34,10 +35,13 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
           }
           const stdout = renderTail(body.stdout);
           const stderr = renderTail(body.stderr);
-          text.textContent = stdout && stderr && !stdout.endsWith("\n") ? stdout + "\n" + stderr : stdout + stderr;
+          text.replaceChildren();
+          appendAnsi(text, stdout);
+          if (text.lastChild && stderr && !text.lastChild.textContent?.endsWith("\n")) text.append("\n");
+          appendAnsi(text, stderr);
           terminal = !isActiveJob(body.status);
           notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") :
-            text.textContent ? "" : t(terminal ? "tasks.emptyOutput" : "tasks.waitingOutput");
+            text.hasChildNodes() ? "" : t(terminal ? "tasks.emptyOutput" : "tasks.waitingOutput");
         },
         onEnd: () => { if (!terminal) notice.textContent = t("tasks.outputStopped"); },
         onError: error => { notice.textContent = error.message; },

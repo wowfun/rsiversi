@@ -1,8 +1,10 @@
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
-import { createFileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
+import { createFileActions, fileMentions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
 import { mountPresentations } from "./presentations.ts";
+import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
+import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
 import { mountHistoryDocument, planCard, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -462,6 +464,7 @@ export function mountWorkbenchApp(
   });
 
   const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
+  const todoDock = createTodoDock(doc, () => promptInput.focus());
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
   const inputDock = doc.createElement("div");
   const showInputDock = slotList<string>(inputDock, slots, "conversation.input.dock",
@@ -823,9 +826,10 @@ export function mountWorkbenchApp(
   leavePlan.type = "button";
   leavePlan.className = "rsi-plan-chip";
   const planButtonLabel = doc.createTextNode("");
-  leavePlan.append(planButtonLabel, icon(doc, "close"));
+  leavePlan.append(icon(doc, "edit-sm"), planButtonLabel);
   planStrip.append(planLabel, leavePlan);
   const planOutlet = doc.createElement("div");
+  composerControls.insertBefore(planOutlet, rightComposerActions);
   const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
@@ -843,7 +847,6 @@ export function mountWorkbenchApp(
   }
   composerCard.append(
     controls("conversation.input.overlay", promptInput),
-    planOutlet,
     quotePreview.quoteStrip,
     suggestions.tokenBar,
     attachments.element,
@@ -1829,7 +1832,7 @@ export function mountWorkbenchApp(
       return;
     }
     planLabel.textContent = t("composer.planActive");
-    planButtonLabel.data = t("composer.planActive");
+    planButtonLabel.data = t("composer.planChip");
     leavePlan.setAttribute("aria-label", t("composer.leavePlan"));
     leavePlan.title = t("composer.leavePlan");
     leavePlan.hidden = observations?.owner.getSnapshot() !== true;
@@ -1849,6 +1852,7 @@ export function mountWorkbenchApp(
       updatePlanMode();
     }
   };
+  function updateTodos() { todoDock.update(observations?.todos.getSnapshot() ?? null); }
   function updateJobCount() {
     const count = observations?.jobs.getSnapshot()?.active.length ?? 0;
     if (!count && doc.activeElement === jobsButton) {
@@ -1869,9 +1873,11 @@ export function mountWorkbenchApp(
         const stopJobs = observations.jobs.subscribe(updateJobCount);
         const stopPlan = observations.plan.subscribe(updatePlanMode);
         const stopTeam = observations.team.subscribe(updateTeam);
+        const stopTodos = observations.todos.subscribe(updateTodos);
         const stopPermission = observations.permission.subscribe(updatePermission);
-        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopPermission(); };
+        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopTodos(); stopPermission(); };
       } else unsubscribeObservations = undefined;
+      updateTodos();
       updatePlanMode();
       updateTeam();
       if (observations) updatePermission();
@@ -2476,6 +2482,9 @@ export function mountWorkbenchApp(
     if (row.entry.streaming && row.renderedMode === "chat") {
       row.stream = streamMarkdown(body, copyText, markdownFiles);
       row.stream(source);
+    } else if (row.closing && source.includes("`")) {
+      const mentions = fileMentions(row.closing.files, row.closing.edits, markdownFiles.root);
+      renderSafeMarkdown(body, source, copyText, {...markdownFiles, mentions});
     } else renderSafeMarkdown(body, source, copyText, markdownFiles);
   }
 
@@ -2577,7 +2586,8 @@ export function mountWorkbenchApp(
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry,
         composition.handles["tool.call.toolview"], controller.recordedToolFor(entry),
-        composition.handles["tool.call.images"]);
+        composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
+          ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined);
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
@@ -2664,7 +2674,7 @@ export function mountWorkbenchApp(
     let activeQuery: RegExp | undefined;
     let filtering = false;
     let lastRunning = false;
-    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
+    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
       const previous = tails.get(actions);
@@ -2674,6 +2684,13 @@ export function mountWorkbenchApp(
       const old = previous?.tail;
       const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
         && old?.turnId === tail.turnId && old.turnNumber === tail.turnNumber;
+      let edits = previous?.edits;
+      if (ownHistory && (!sameTurn || old?.edits !== tail?.edits)) {
+        edits?.remove();
+        edits = tail?.edits && changedFilesCard(doc, tail.turnId, tail.edits, markdownFiles.root,
+          markdownFiles.open, path => openComparison(tail.turnId, path), controller.store.getSnapshot);
+        if (edits) actions.before(edits);
+      } else if (edits && !actions.isConnected) showComparisonCounts(edits, state);
       let plan = previous?.plan;
       if (ownHistory && (!sameTurn || old?.plan?.seq !== tail?.plan?.seq)) {
         plan?.remove();
@@ -2703,6 +2720,7 @@ export function mountWorkbenchApp(
         if (old !== tail) previous.tail = tail;
         previous.deliveries = deliveries;
         previous.plan = plan;
+        previous.edits = edits;
         return deliveries;
       }
       if (old?.tokens) {
@@ -2718,18 +2736,14 @@ export function mountWorkbenchApp(
       const clock = actions.querySelector("time");
       if (tail.tokens) actions.insertBefore(statistics.turnButton(tail.tokens, tail.turnNumber), clock);
       if (tail.compare) {
-        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.turnNumber}), () => {
-          openNativeInspector("review");
-          rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
-          void controller.loadDiffReview({kind:"open", turn:tail.turnId});
-        });
+        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.turnNumber}), () => openComparison(tail.turnId));
         button.classList.add("rsi-turn-changes");
         button.dataset.turnId = tail.turnId;
         button.append(doc.createElement("span"));
         updateTurnComparison(button, state);
         actions.insertBefore(button, clock);
       }
-      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan});
+      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits});
       return deliveries;
     }
 
@@ -2999,6 +3013,11 @@ export function mountWorkbenchApp(
           else delete el.dataset.turnNumber;
         }
         if (entry.role === "assistant") {
+          const closing = ownHistory ? item?.closing : undefined;
+          if (closing?.files !== row.closing?.files || closing?.edits !== row.closing?.edits) {
+            row.closing = closing;
+            if (mode === "chat" && entry.text.includes("`")) row.needsMarkdown = true;
+          }
           const files = row.actions && renderTurnTail(row.actions, item?.tail);
           messages?.renderTurn(el, row.actions, item?.tail, files);
         }
@@ -3520,6 +3539,12 @@ export function mountWorkbenchApp(
   let secondaryDispose: (() => void) | undefined;
   const splitSize = createSplitDivider(rightAside, dock.setSplitRatio, inspectorDrag.bind);
 
+  function openComparison(turn:string, path?:string) {
+    openNativeInspector("review");
+    rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
+    void controller.loadDiffReview({kind:"open", turn, path});
+  }
+
   function updateTurnComparison(button: HTMLElement, state: WorkbenchModelState) {
     const selected = button.dataset.turnId === (state.reviewTurn ?? state.reviewPage?.turn);
     const page = selected ? state.reviewPage : undefined;
@@ -3530,15 +3555,7 @@ export function mountWorkbenchApp(
       const path = page.changed_files === 1 ? state.reviewFiles[0]?.path : undefined;
       label = path ? path.slice(path.lastIndexOf("/") + 1) : t("review.fileCount", {count:page.changed_files});
       description = t("review.totals", {label, added:page.added_lines, removed:page.removed_lines});
-      let totals = button.querySelector(".rsi-turn-totals");
-      if (!totals) {
-        totals = doc.createElement("span");
-        totals.className = "rsi-turn-totals";
-        totals.append(doc.createElement("span"), doc.createElement("span"));
-        summary.after(totals);
-      }
-      totals.firstElementChild!.textContent = `+${page.added_lines}`;
-      totals.lastElementChild!.textContent = `−${page.removed_lines}`;
+      showTotals(button, page.added_lines, page.removed_lines);
       button.title = path ?? label;
     } else {
       button.querySelector(".rsi-turn-totals")?.remove();
@@ -4056,7 +4073,7 @@ export function mountWorkbenchApp(
     },
   });
   const nativeStack = doc.createDocumentFragment();
-  nativeStack.append(inputDock, barOutlet ? composerBar : nativeBar);
+  nativeStack.append(todoDock.element, inputDock, barOutlet ? composerBar : nativeBar);
   const stackOutlet = composition.handles["conversation.composer"]?.mountOutlet(composerStack, {
     overlay:true, fallback:nativeStack,
     props() {
@@ -4306,6 +4323,9 @@ export function mountWorkbenchApp(
     if (next.reviewPage !== prevModel.reviewPage || next.reviewStatus !== prevModel.reviewStatus || next.reviewTurn !== prevModel.reviewTurn) {
       const before = prevModel.reviewTurn ?? prevModel.reviewPage?.turn;
       const after = next.reviewTurn ?? next.reviewPage?.turn;
+      for (const card of transcript.querySelectorAll<HTMLElement>(".rsi-changed-files")) {
+        if (card.dataset.turnId === before || card.dataset.turnId === after) showComparisonCounts(card, next);
+      }
       for (const button of transcript.querySelectorAll<HTMLElement>(".rsi-turn-changes")) {
         if (button.dataset.turnId === before || button.dataset.turnId === after) updateTurnComparison(button, next);
       }
@@ -4451,6 +4471,7 @@ export function mountWorkbenchApp(
     renderComposerLabels();
     updatePlanMode();
     goalBar.localize();
+    updateTodos();
     inputQueue.render(observedModel.activeSessionId, observedModel.queue);
     teamMode.render();
     renderModelOptions();

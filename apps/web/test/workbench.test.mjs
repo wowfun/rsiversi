@@ -1,3 +1,4 @@
+import { AnsiText } from "../src/primitives/ansi.ts";
 import { decodeTerminalInput } from "./terminal-input.mjs";
 import { DESKTOP_BRIDGE_PROTOCOL } from "../src/kernel/desktop-bridge.ts";
 import { observeSession } from "../src/models/session-observations.ts";
@@ -27,7 +28,7 @@ import {
   SESSION_API,
   WorkbenchController,
   computeWorkspaceKey,
-  stripTerminalAnsiChunk,
+
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
 
@@ -1086,15 +1087,13 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.ok(snap.reviewHunks[0]?.lines.some(l => l.text === "after · 界"));
 
   // Split ANSI CSI / OSC / keypad sequences across OutputPage boundaries must strip cleanly without leaking `\x1b` boxes!
-  const step1 = stripTerminalAnsiChunk(
-    "",
-    "\x1b[?25h\x1b[m\x1b[H\x1b[J\x1b>\x1b]0;untrusted-title\x07\x1b[?20",
-  );
-  assert.equal(step1.visible, "");
-  assert.equal(step1.pending, "\x1b[?20");
-  const step2 = stripTerminalAnsiChunk(step1.pending, "04hbash-5.3$ isolated-pty-ok · 界\r\n");
-  assert.equal(step2.pending, "");
-  assert.equal(step2.visible, "bash-5.3$ isolated-pty-ok · 界\n");
+  const ansi = new AnsiText();
+  let output = "";
+  const add = text => { output += text; };
+  ansi.write("\x1b[?25h\x1b[m\x1b[H\x1b[J\x1b>\x1b]0;untrusted-title\x07\x1b[?20", add);
+  assert.equal(output, "");
+  ansi.write("04hbash-5.3$ isolated-pty-ok · 界\r\n", add);
+  assert.equal(output, "bash-5.3$ isolated-pty-ok · 界\n");
   assert.equal(subRequests.filter(s => s.path.includes("terminal-output")).length, 1);
   const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
     stream_epoch:2, reset:false, cursor:17, next_cursor:20}};
@@ -2777,4 +2776,62 @@ test("live history and reattachment retain notice addresses, with one read for a
   const source = await controller.recordedFact(expected[1].summary_seq,new AbortController().signal);
   assert.equal(historyText("compaction",source), "## Summary");
   assert.equal(reads,1);
+});
+
+test("recorded terminal colors survive arbitrary input splits without exposing control strings", () => {
+  const source = "\x1b]52;c;secret\x1b\\\x9b1;31mHi\x1b[0m\r\nok\x90private\x9c.";
+  for (let i=0;i<=source.length;i++) {
+    const ansi = new AnsiText();
+    let out = "";
+    const emit = (text, classes) => {
+      if (text.includes("H") || text.includes("i")) {
+        assert.match(classes,/rsi-term-ink-1\b/);
+        assert.match(classes,/rsi-term-bold/);
+      } else assert.equal(classes, "");
+      out += text;
+    };
+    ansi.write(source.slice(0,i),emit);
+    ansi.write(source.slice(i),emit);
+    assert.equal(out, "Hi\nok.");
+  }
+  const data = new AnsiText();
+  const runs = [];
+  data.write("\x1b]0;" + "x".repeat(128*1024), text=>runs.push(text));
+  data.write("hidden\x07shown", text=>runs.push(text));
+  assert.deepEqual(runs, ["shown"]);
+});
+
+test("task progress uses the shared stream and only successful predecessors in loaded history", async () => {
+  const {todoChanges, previousTodos} = await import("../src/features/composer/todo-dock.ts");
+  let stream;
+  const observed = observeSession({mux:{subscribe(path, request, handlers) {
+    stream = handlers; return () => {};
+  }}},"session");
+  observed.setScope("published");
+  const emit = value => stream.onItem({source:"projections",body:{
+    cursor:{kind:"durable",control_seq:3,fact_seq:2},
+    entries:[{producer:"rsi.todo.view",content:{kind:"value",value}}],
+  }});
+  const pending = {content:"build",status:"pending"};
+  const end = {...pending,status:"completed"};
+  const prior = [pending,pending,{content:"publish",status:"pending"}];
+  const current = [end,pending,{content:"release",status:"in_progress"}];
+  emit(prior);
+  assert.equal(observed.todos.getSnapshot(),prior);
+  emit(structuredClone(prior));
+  assert.equal(observed.todos.getSnapshot(),prior);
+  emit(current);
+  const row = todos => ({toolName:"todo_write",toolResult:{value:{todos}}});
+  const last = row(current);
+  assert.equal(previousTodos(last,{entries:[last],earlierHistoryBefore:5}),null);
+  assert.equal(previousTodos(last,{entries:[row(prior),{...row([]),isError:true},last]}),prior);
+  const {changes,same} = todoChanges(prior,current);
+  assert.deepEqual(changes.map(item=>item.change),["update","add","remove"]);
+  assert.deepEqual(same,[pending]);
+  assert.equal(changes[0].before.status,"pending");
+  emit([]);
+  assert.equal(observed.todos.getSnapshot(),null);
+  emit(current);
+  observed.dispose();
+  assert.equal(observed.todos.getSnapshot(),null);
 });
