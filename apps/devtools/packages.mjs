@@ -123,6 +123,7 @@ function descriptor(directory) {
 export function webRequirements() {
   const dirs = [
     'crates/rsi-api/protocol',
+    'crates/rsi-api/device-api',
     'crates/rsi-ai/models-api',
     'crates/rsi-settings/api',
     'crates/rsi-workspace/api',
@@ -142,8 +143,15 @@ export function webRequirements() {
   return dirs.map(descriptor).sort((a,b) => a.name.localeCompare(b.name));
 }
 
-async function collectRegularTree(currentDir, prefix, copies) {
+async function collectWebTree(currentDir, prefix, copies) {
   const entries = (await readdir(currentDir)).sort();
+  if (!prefix) {
+    if (entries.length > 4096) throw new Error('Invalid Web bundle');
+    for (const file of requiredWebLauncherFiles) {
+      if (!entries.includes(file)) throw new Error(`Invalid Web bundle: missing launcher file ${file}`);
+    }
+    if (!entries.includes('document')) throw new Error('Invalid Web bundle: missing workbench runtime assets');
+  }
   for (const name of entries) {
     if (name.startsWith('.')) continue;
     const fullPath = join(currentDir, name);
@@ -153,9 +161,12 @@ async function collectRegularTree(currentDir, prefix, copies) {
     }
     const rel = prefix ? `${prefix}/${name}` : name;
     if (info.isDirectory()) {
-      await collectRegularTree(fullPath, rel, copies);
+      if (!prefix && name !== 'document' && name !== 'assets') {
+        throw new Error(`Invalid Web bundle root entry: ${name}`);
+      }
+      await collectWebTree(fullPath, rel, copies);
     } else if (info.isFile()) {
-      copies.push({source:fullPath, path:`workbench/${rel}`, executable:false, info});
+      copies.push({source:fullPath, path:`assets/${rel}`, executable:false, info});
       if (copies.length > 4096) throw new Error('Invalid Web bundle: exceeds 4096 files');
     } else {
       throw new Error(`Invalid Web bundle entry: ${fullPath}`);
@@ -189,36 +200,12 @@ export async function assemble(kind, output, input, uninstaller) {
     if (!inputStat.isDirectory() || inputStat.isSymbolicLink()) {
       throw new Error('Web input must be a regular directory');
     }
-    const names = (await readdir(input)).sort();
-    if (names.length > 4096) throw new Error('Invalid Web bundle');
-    for (const reqFile of requiredWebLauncherFiles) {
-      if (!names.includes(reqFile)) {
-        throw new Error(`Invalid Web bundle: missing launcher file ${reqFile}`);
-      }
-    }
-    if (!names.includes('document')) {
-      throw new Error('Invalid Web bundle: missing workbench runtime assets');
-    }
-    const docRoot = join(input, 'document');
-    const docStat = await lstat(docRoot);
-    if (!docStat.isDirectory() || docStat.isSymbolicLink()) {
-      throw new Error('Invalid Web bundle: document must be a regular directory');
-    }
-    for (const name of names) {
-      if (name === 'document' || name.startsWith('.')) continue;
-      const fullPath = join(input, name);
-      const info = await lstat(fullPath);
-      if (!info.isFile() || info.isSymbolicLink()) {
-        throw new Error(`Invalid Web bundle root entry: ${name}`);
-      }
-      copies.push({source:fullPath, path:`assets/${name}`, executable:false, info});
-    }
-    await collectRegularTree(docRoot, '', copies);
-    if (!copies.some(file => file.path === 'workbench/index.html')) {
+    await collectWebTree(input, '', copies);
+    if (!copies.some(file => file.path === 'assets/document/index.html')) {
       throw new Error('Invalid Web bundle: missing workbench runtime index.html');
     }
     manifest.exports.web = {kind:'web_assets',path:'assets'};
-    manifest.exports.workbench = {kind:'web_assets',path:'workbench'};
+    manifest.exports.workbench = {kind:'web_assets',path:'assets/document'};
     manifest.requires = webRequirements();
   } else {
     const filename = `${kind === 'core' ? 'rsi' : `rsi-${kind}`}${process.platform === 'win32' ? '.exe' : ''}`;

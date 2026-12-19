@@ -96,9 +96,13 @@ homes and commands with `--watch`; trusted recipes belong to
 runtime or source-directory launcher.
 
 `node apps/devtools/packages.mjs assemble KIND OUTPUT INPUT [UNINSTALLER]`
-assembles already built artifacts (`web` packages root launcher files under
-`assets/` and recursive `document/` workbench ES modules/styles under
-`workbench/` as `web_assets` exports). Output must be new. The manifest validator accepts the same payload-tree, process and importer export
+assembles already built artifacts. The `web` export preserves the
+[Web bundle](../web/docs/runtime.md) under `assets/` so its directory can
+also be used directly with `--assets`. Only the public `assets/` and workbench
+`document/` trees may accompany the root files. The `workbench` export points
+to that same `assets/document/` subtree. Both exports admit regular files
+without following links and share the package file limit.
+Output must be new. The manifest validator accepts the same payload-tree, process and importer export
 kinds as PackageStore. The store owns descriptor parsing and exact path admission.
 Assembly reads each source once, hashing its 64 KiB chunks as it copies them.
 It checks the copied bytes against that digest before writing the manifest. The package

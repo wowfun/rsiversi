@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, writeFile, readFile, rm, mkdir, truncate, stat} from 'node:fs/promises';
+import {mkdtemp, writeFile, readFile, rm, mkdir, truncate, stat, symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve, dirname, basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -118,13 +118,19 @@ test('Web requires the Host interfaces used by its packaged launcher and workben
     }
     assert.deepEqual(manifest.requires.map(({name, version}) => name + '/' + version).sort(), [...interfaces].sort());
     assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
-    assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'workbench'});
-    assert.ok(manifest.files.some(file => file.path === 'assets/index.html'));
-    assert.ok(manifest.files.some(file => file.path === 'assets/plugin-sandbox.html'));
-    assert.ok(manifest.files.some(file => file.path === 'assets/preview-local.html'));
-    assert.ok(manifest.files.some(file => file.path === 'workbench/index.html'));
-    assert.ok(manifest.files.some(file => file.path === 'workbench/assets/main.js'));
-    assert.ok(manifest.files.some(file => file.path === 'workbench/assets/workbench.css'));
+    assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'assets/document'});
+    for (const path of ['index.html', 'plugin-sandbox.html', 'preview-local.html',
+      'assets/workbench.js', 'assets/workbench.css', 'assets/kernel/mux-client.js',
+      'document/index.html', 'document/assets/main.js', 'document/assets/workbench.css']) {
+      const packaged = manifest.exports.web.path + '/' + path;
+      assert.ok(manifest.files.some(file => file.path === packaged), packaged);
+      assert.deepEqual(await readFile(join(root, 'web-out', packaged)), await readFile(join(complete, path)));
+    }
+    await mkdir(join(complete, 'private'));
+    await assert.rejects(assemble('web', join(root, 'extra-tree'), complete), /Invalid Web bundle root entry: private/);
+    await rm(join(complete, 'private'), {recursive: true});
+    await symlink(incomplete, join(complete, 'assets', 'redirect'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(assemble('web', join(root, 'redirect'), complete), /symlink/);
   } finally {
     await cleanup(root);
   }
