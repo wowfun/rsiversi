@@ -810,6 +810,15 @@ precedence over matching plugin IDs. Other IDs open the first matching
 section, falling back to General. Closing returns focus to a surviving
 launcher.
 
+The wide launcher has one optional `settings.notice` above it. Its
+`openSettings(sectionId?)` follows the same navigation rules. A notice
+can declare `settings.launcher.notifications` as its own single root
+child. The account renderer owns notification eligibility and the
+account action. The workbench does not claim that child in advance,
+infer account state or poll for notifications. Entering the rail,
+closing the drawer, replacing the sidebar content or removing the
+notice releases its child and any scoped injection.
+
 With no launcher override, `settings.trigger` can replace the decorative
 inline content of the Settings button for its current width. The native
 button owns its accessible name, dialog state and keyboard hint. A

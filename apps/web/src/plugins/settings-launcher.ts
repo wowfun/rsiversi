@@ -32,22 +32,29 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   }
 
   function mountLauncher(host: HTMLElement) {
+    const openSettings = (valid: () => boolean) => (id?: string) => {
+      if (valid()) open(id, host.contains(doc.activeElement) ? doc.activeElement as HTMLElement : undefined);
+    };
+    const notices = wide && handles["settings.notice"];
+    const notice = notices ? notices.mountOutlet(host.appendChild(doc.createElement("div")), {
+      props:valid => ({openSettings:openSettings(valid)}),
+      focusOnRemoval:() => button.isConnected ? button.focus() : focusMain(),
+    }) : undefined;
     const launcher = handles["settings.launcher"];
-    if (!launcher) return mountButton(host);
-    const row = doc.createElement("div");
-    host.append(row);
-    return launcher.mountOutlet(row, {
+    const row = host.appendChild(doc.createElement("div"));
+    const release = launcher ? launcher.mountOutlet(row, {
       props:valid => ({
-        wide,
+        wide, openSettings:openSettings(valid),
         get settingsOpen() { return button.ariaExpanded === "true"; },
         get settingsShortcut() { return button.ariaKeyShortcuts; },
-        openSettings(id?: string) {
-          if (valid()) open(id, row.contains(doc.activeElement) ? doc.activeElement as HTMLElement : undefined);
-        },
       }),
       mountFallback:mountButton,
       focusOnRemoval:focusMain,
-    }).dispose;
+    }).dispose : mountButton(row);
+    return () => {
+      notice?.dispose();
+      release();
+    };
   }
 
   const outer = handles["sidebar.settings"]?.mountOutlet(element, {

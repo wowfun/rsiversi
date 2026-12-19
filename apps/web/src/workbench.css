@@ -505,6 +505,12 @@ pre,
 [data-slot="sidebar.settings"], [data-slot="sidebar.settings"] > div,
 [data-slot="settings.launcher"] > div, [data-slot="settings.trigger"],
 [data-slot="settings.trigger"] > span { display: contents; }
+[data-slot="sidebar.settings"] > [data-slot="settings.notice"]:not([hidden]) {
+  display: block;
+  min-width: 0;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
 [data-slot="sidebar.session.action"] { display: contents; }
 .rsi-pane-left :is(button:has(.rsi-icon), button:has(> [data-slot="sidebar.panellist"])) {
   display: inline-flex;

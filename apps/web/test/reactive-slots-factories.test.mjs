@@ -1258,8 +1258,9 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
 
   let mountedSlots = 0;
   for (const name of Object.keys(CLIENT_SLOT_CATALOG)) {
-    assert.equal(slots.isDeclared(name), true, `slot ${name} must be declared`);
-    const handle = comp.handles[name];
+    const child = name === "settings.launcher.notifications";
+    assert.equal(slots.isDeclared(name), !child, `unexpected initial owner of ${name}`);
+    const handle = child ? slots.declareSlot(name, CLIENT_SLOT_CATALOG[name], "page") : comp.handles[name];
     assert.ok(handle, `missing authority handle for ${name}`);
     let cleaned = false;
     const spec = CLIENT_SLOT_CATALOG[name];
@@ -1291,6 +1292,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     assert.equal(cleaned, true, `slot ${name} did not run unmount cleanup`);
     assert.equal(host.childNodes.length, 0, `slot ${name} leaked DOM nodes`);
     remove();
+    if (child) handle.dispose();
     mountedSlots += 1;
   }
   assert.equal(mountedSlots, Object.keys(CLIENT_SLOT_CATALOG).length);

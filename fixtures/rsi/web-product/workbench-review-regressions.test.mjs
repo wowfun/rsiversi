@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkSettingsNotice(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
@@ -6338,6 +6339,85 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkSettingsNotice(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1023,height:838});
+    await page.goto(origin+"/workbench");
+    await page.locator('[data-action="open-settings"]').waitFor();
+    await page.evaluate(locale=>{
+      const env=window.__E2E__, slots=env.slots, child="settings.launcher.notifications";
+      env.notices=[];
+      env.watches=0;
+      env.retired=0;
+      slots.forGeneration("alerts@1","alerts").inject(child,scoped=>{
+        env.watches++;
+        scoped.register({id:"updates",slot:child,render(host,ctx) {
+          env.notices.push(ctx);
+          const item=document.createElement("button");
+          item.type="button";
+          item.dataset.unread="";
+          item.className="rsi-btn-ghost";
+          item.textContent=locale==="en"?"Account update":"账户更新";
+          item.onclick=ctx.props.openAccount;
+          host.append(item);
+        }});
+        return ()=>{env.retired++;};
+      });
+      const hub=slots.forGeneration("account@1","account");
+      hub.register({slot:"settings.section",id:"account",title:"Account",render(host){
+        host.textContent="Fixture account";
+      }});
+      env.hideNotice=hub.register({slot:"settings.notice",id:"notices",
+        children:{[child]:{kind:"single",scope:"root"}},render(host,ctx) {
+          const holder=document.createElement("div");
+          host.append(holder);
+          ctx.authorizedSlots[child].mountOutlet(holder,{props:valid=>({
+            active:true,openAccount(){if(valid())ctx.props.openSettings("account");},
+          })});
+        },
+      });
+    },locale);
+    const counts=()=>page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.watches,env.retired,env.notices.filter(n=>n.isActionValid()).length];
+    });
+    const before=await counts();
+    console.info("notice injection",JSON.stringify(before));
+    assert.deepEqual(before,[0,0,0]);
+    const item=page.locator("[data-unread]");
+    await page.setViewportSize({width:1024,height:838});
+    await item.waitFor();
+    assert.deepEqual(await counts(),[1,0,1]);
+    await item.click();
+    await page.locator('[data-settings-tab="account"][aria-selected="true"]').waitFor();
+    await page.keyboard.press("Escape");
+    assert(await item.evaluate(el=>el===document.activeElement));
+    await page.setViewportSize({width:1023,height:838});
+    await item.waitFor({state:"detached"});
+    assert.deepEqual(await counts(),[1,1,0]);
+    await page.evaluate(()=>window.__E2E__.notices[0].props.openAccount());
+    assert.equal(await page.locator("dialog.rsi-modal").count(),0);
+    await page.setViewportSize({width:390,height:838});
+    await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await item.waitFor();
+    assert.deepEqual(await counts(),[2,1,1]);
+    const h=(await item.boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches))assert(h>=44);
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"account-notice-"+locale+".png")});
+    await page.keyboard.press("Escape");
+    await item.waitFor({state:"detached"});
+    assert.deepEqual(await counts(),[2,2,0]);
+    await page.setViewportSize({width:1120,height:838});
+    await item.focus();
+    await page.evaluate(()=>window.__E2E__.hideNotice());
+    assert(await page.locator('[data-action="open-settings"]').evaluate(el=>el===document.activeElement));
+    const after=await counts();
+    assert.deepEqual(after,[3,3,0]);
+    console.info("notice retired",JSON.stringify(after));
+  } finally { await page.close(); }
 }
 
 async function checkSettingsLauncher(context,origin,locale) {
