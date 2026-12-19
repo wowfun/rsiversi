@@ -7,16 +7,20 @@ import { referenceHistory } from './conversation-open.mjs';
 const prompt = 'Check the saved project summary';
 
 export async function referenceSchedule(page, operation, request) {
-  return page.evaluate(async ({method, request}) => {
+  return referenceCall(page, 'schedule/' + operation, {request});
+}
+
+export async function referenceCall(page, method, args) {
+  return page.evaluate(async ({method, args}) => {
     const response = await fetch('api/' + method, {
       method: 'POST', headers: {'content-type':'application/json'},
       body: JSON.stringify({type:'client-request', rpcId:crypto.randomUUID(), method,
-        payload:{args:{request}}}),
+        payload:{args}}),
     });
     const {result} = await response.json();
     if (!result?.ok) throw Error(method + ' failed with ' + (result?.error?.code ?? response.status));
     return result.value;
-  }, {method:'schedule/' + operation, request});
+  }, {method, args});
 }
 
 export async function referenceReminder(page, source) {

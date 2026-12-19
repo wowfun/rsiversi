@@ -10,7 +10,7 @@ from paired_evidence import paired_timing
 from storage_fields import field_costs, stopped_fields
 
 
-def snapshot(product, home, stopped):
+def snapshot(product, home, stopped, reference_market=None):
     if product == "reference":
         result = {"home": allocation(home, home / ".config/user-dirs.dirs"),
                   "sessions": allocation(home / "sessions"), "domains": allocation(home / "storages")}
@@ -24,7 +24,7 @@ def snapshot(product, home, stopped):
                   "legacy_base_files": sorted(path.name for path in state.glob("base.sqlite3*"))}
         roots = managed_roots.values()
     if stopped:
-        result["schema"], result["fields"] = stopped_fields(product, home, roots)
+        result["schema"], result["fields"] = stopped_fields(product, home, roots, reference_market)
     return result
 
 
@@ -119,6 +119,11 @@ def storage_report(runs, blanks, disks, *, extended=False):
             and task.get("history_reopened") is True and task.get("provider_requests", 0) > 0
             for task in (run.get("extensions", {}).get("schedule", {}) for run in runs.values())
         )
+        checks["market_sources"] = all(
+            market.get("sources") == market.get("listings") == 2 and market.get("reopened") is True
+            and market.get("signed") is (product == "native")
+            for product, run in runs.items() for market in [run.get("extensions", {}).get("market", {})]
+        )
     else:
         checks["default_storage_target"] = stopped <= 60_000
     return {"workload": "session_storage_extended" if extended else "session_storage",
@@ -134,6 +139,8 @@ def storage_report(runs, blanks, disks, *, extended=False):
 
 
 if __name__ == "__main__":
-    product, root, phase = sys.argv[1:]
+    product, root, phase, *options = sys.argv[1:]
     home = Path(root).resolve()
-    print(json.dumps(allocation(home, detailed=True) if phase == "inventory" else snapshot(product, home, phase == "stopped")))
+    market = json.load(sys.stdin) if "--reference-market" in options else None
+    print(json.dumps(allocation(home, detailed=True) if phase == "inventory"
+                     else snapshot(product, home, phase == "stopped", market)))

@@ -1,69 +1,19 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { digest, pin, serveMarket } from './market-repositories.mjs';
 import { mkdir } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
 import {
-  connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi,
+  connectWithDeviceReceipt, connectWithLocalLaunch, waitForWorkbench, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi,
 } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
-const digest = value => createHash('sha256').update(value).digest('hex');
-const bytes = value => Buffer.from(JSON.stringify(value));
-const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-const pin = publicKey.export({ type:'spki', format:'der' }).subarray(-32).toString('hex');
-
-function publish(name) {
-  const responses = new Map();
-  const packages = {};
-  function pkg(id, dependencies = []) {
-    const contents = Buffer.from('format = 1\n# ' + name + ' ' + id + '\n');
-    const manifest = bytes({
-      format:2, name:id, version:'1', target:'portable', dependencies, requires:[],
-      files:[{path:'profile.toml',bytes:contents.length,digest:digest(contents),executable:false}],
-      exports:{main:{kind:'application_profile',path:'profile.toml'}},
-    });
-    const target = {manifest:id + '/package.json',digest:digest(manifest)};
-    packages[id] = {portable:target};
-    responses.set(target.manifest, manifest);
-    responses.set(id + '/profile.toml', contents);
-    return {name:id,digest:target.digest};
-  }
-  const base = pkg('palette');
-  pkg('editor', [base]);
-  pkg('preview');
-  const now = Math.floor(Date.now()/1000);
-  const payload = bytes({format:1,name,sequence:1,issued:now-60,expires:now+3600,packages});
-  responses.set('repository.json', bytes({
-    payload:payload.toString('hex'), signature:sign(null,payload,privateKey).toString('hex'),
-  }));
-  return responses;
-}
-
-const repositories = new Map(['first','second'].map(name => [name, publish(name)]));
-const requests = [];
-let tamper = false;
-let pause;
-const server = createServer(async (req,res) => {
-  const [, name, ...parts] = req.url.split('/');
-  const path = parts.join('/');
-  const response = repositories.get(name)?.get(path);
-  if (!response) return res.writeHead(404).end();
-  requests.push(req.url);
-  if (pause && path === 'preview/profile.toml') await pause();
-  if (tamper && path === 'palette/profile.toml') {
-    const changed = Buffer.from(response);
-    changed[0] ^= 1;
-    return res.end(changed);
-  }
-  res.end(response);
-});
-await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-const repository = name => ({ name, url:'http://127.0.0.1:' + server.address().port + '/' + name, public_key:pin });
+const {requests, repository, transfers, server, repositories} = await serveMarket();
 const api = (page, action, body = {}) => rsiApi(page, protocols.configuration, 'package-market',
-  action, 1, action === 'status' ? 'read' : 'mutation', body);
+  action, ['status','discover','install','remove'].includes(action) ? 2 : 1,
+  ['status','operation-status'].includes(action) ? 'read' : 'mutation', body);
+const manifest = (source, name) => digest(repositories.get(source).get(name + '/package.json'));
 const results = [];
 let browser;
 
@@ -92,6 +42,9 @@ async function exercise(locale, width, height, colorScheme) {
   };
   async function open() {
     await connectWithLocalLaunch(page, service.launchUrl);
+    await openDiscover();
+  }
+  async function openDiscover() {
     if (!await page.locator('[data-action="open-plugins"]:visible').count()) {
       await page.locator('[data-action="toggle-navigation"]:visible').first().click();
     }
@@ -99,12 +52,13 @@ async function exercise(locale, width, height, colorScheme) {
     await page.locator('[data-plugin-tab="discover"]').click();
     await panel.locator('summary').waitFor();
   }
-  async function discover(name, key = pin) {
+  async function discover(name, key = pin, save = false) {
     const source = repository(name);
     if (!await panel.locator('input[name=name]').isVisible()) await panel.locator('summary').click();
     await panel.locator('input[name=name]').fill(source.name);
     await panel.locator('input[type=url]').fill(source.url);
     await panel.locator('input[name=public_key]').fill(key);
+    await panel.locator('form input[type=checkbox]').setChecked(save);
     await panel.locator('form button').click();
   }
   try {
@@ -123,50 +77,119 @@ async function exercise(locale, width, height, colorScheme) {
     const guest = await browser.newPage({locale});
     try {
       await connectWithDeviceReceipt(guest,service.origin,service.register('Package guest'));
-      for (const [operation, body] of [['status',{}],['discover',repository('first')]]) {
+      for (const [operation, body] of [['status',{}],['discover',{source:repository('first')}],
+        ['review',{listing:'unknown',name:'preview'}],['operation-status',{operation_id:'unknown'}],
+        ['cancel',{operation_id:'unknown'}]]) {
         assert.equal((await api(guest,operation,body)).status,401);
       }
       assert.equal(requests.length,initial);
     } finally { await guest.close(); }
-    await discover('first','0'.repeat(64));
+    const initialVersion = (await api(page,'status')).body.sources_version;
+    await discover('first','0'.repeat(64),true);
     await notice.filter({hasText:/could not be verified|无法验证/}).waitFor();
     assert.equal((await api(page,'status')).body.listing,null);
-    await discover('first');
+    assert(!(await api(page,'status')).body.sources);
+    await discover('first',pin,true);
     const query = panel.getByRole('searchbox');
     await query.waitFor();
+    const first = (await api(page,'status')).body;
+    assert.deepEqual(first.sources,[repository('first')]);
+    const stale = await api(page,'discover',{source:repository('first'),save_version:initialVersion});
+    assert.equal(stale.status,422);
+    const review = async () => {
+      const reply = await api(page,'review',{listing:first.listing.id,name:'editor'});
+      assert.equal(reply.status,200);
+      assert.equal(reply.body.source_id,'first');
+      assert.equal(reply.body.manifest_sha256,manifest('first','editor'));
+      assert.deepEqual(reply.body.dependency_closure_digests,{palette:manifest('first','palette')});
+      return reply.body;
+    };
+    const dismissed = await review();
+    await api(page,'cancel',{operation_id:dismissed.operation_id});
+    assert.equal((await api(page,'install',dismissed)).status,422);
+    const old = await review();
+    const current = await review();
     const loaded = requests.length;
+    for (const invalid of [old, {...current,source_id:'second'}, {...current,manifest_sha256:manifest('second','editor')},
+      {...current,dependency_closure_digests:{}}, {...current,dependency_closure_digests:{palette:manifest('second','palette')}}]) {
+      assert.equal((await api(page,'install',invalid)).status,422);
+    }
+    assert.equal(requests.length,loaded);
     await query.fill('EDIT');
     assert.equal(await panel.locator('[data-package]:visible').count(),1);
     await selected('editor').getByRole('button').click();
-    assert(await panel.locator('dialog').getByText(pin).isVisible());
+    await panel.locator('dialog').getByText(pin).waitFor();
+    await panel.locator('dialog').getByText(manifest('first','palette')).waitFor();
+    const lines = await panel.locator('dialog .rsi-market-digest').evaluateAll(fields =>
+      fields.map(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))));
+    assert.deepEqual(lines, Array(3).fill(width < 500 ? 2 : 1));
     await screen('review');
     await confirm.press('Escape');
     await confirm.waitFor({state:'hidden'});
-    assert.equal(requests.length, loaded);
+    assert.deepEqual(requests.slice(loaded),['/first/editor/package.json','/first/palette/package.json']);
     await selected('editor').getByRole('button').click();
-    tamper = true;
+    transfers.tamper = true;
     await confirm.click();
     await notice.filter({hasText:/could not be verified|无法验证/}).waitFor();
     assert.deepEqual(await installed(),[]);
-    tamper = false;
+    transfers.tamper = false;
     await query.fill('');
-    const entered = Promise.withResolvers();
-    const resume = Promise.withResolvers();
-    pause = () => { entered.resolve(); return resume.promise; };
-    await selected('preview').getByRole('button').click();
-    try {
-      await confirm.click();
-      await Promise.race([entered.promise, page.waitForTimeout(15_000)]);
-      assert.equal(requests.at(-1),'/first/preview/profile.toml');
-      assert.equal((await api(page,'discover',repository('second'))).status,200);
-    } finally {
-      pause = undefined;
-      resume.resolve();
+    const progress = panel.locator('.rsi-market-progress');
+    async function pausedDownload(check) {
+      const entered = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      transfers.pause = () => { entered.resolve(); return resume.promise; };
+      try {
+        await selected('preview').getByRole('button').click();
+        await confirm.click();
+        await progress.waitFor();
+        await Promise.race([entered.promise, page.waitForTimeout(15_000)]);
+        assert.equal(requests.at(-1),'/first/preview/profile.toml');
+        const item = (await api(page,'status')).body.operation;
+        assert.equal(item.phase,'installing');
+        assert.equal(item.source_id,'first');
+        await check(item.operation_id);
+        return item.operation_id;
+      } finally {
+        transfers.pause = undefined;
+        resume.resolve();
+      }
     }
-    await notice.filter({hasText:/changed or expired|已更改或过期/}).waitFor();
+    const phase = async operation_id => (await api(page,'operation-status',{operation_id})).body.phase;
+    const cancelled = await pausedDownload(async id => {
+      await progress.getByRole('button').click();
+      await notice.filter({hasText:/Installation cancelled|安装已取消/}).waitFor();
+      assert.equal(await phase(id),'cancelled');
+    });
     assert.deepEqual(await installed(),[]);
-    await discover('second');
-    await query.waitFor();
+    const operation = await pausedDownload(async id => {
+      await discover('second',pin,true);
+      await panel.locator('summary').filter({hasText:'second'}).waitFor();
+      assert.equal(await phase(id),'installing');
+      const selection = (await api(page,'status')).body;
+      assert.deepEqual(selection.sources,[repository('first'),repository('second')]);
+      assert.equal(selection.listing.source.name,'second');
+      await screen('switch');
+      await page.locator('[data-action=close-plugins]').click();
+      await page.reload();
+      await waitForWorkbench(page);
+      await openDiscover();
+      await progress.getByText(/first/).waitFor();
+      await screen('resumed');
+      assert.equal(await phase(id),'installing');
+    });
+    await progress.waitFor({state:'hidden'});
+    await remove('preview').waitFor();
+    assert.equal(await phase(operation),'installed');
+    assert.equal((await api(page,'operation-status',{operation_id:cancelled})).body,null);
+    assert.equal((await api(page,'cancel',{operation_id:operation})).body.phase,'installed');
+    assert.deepEqual((await api(page,'status')).body.installed,
+      [{name:'preview',digest:manifest('first','preview')}]);
+    assert.notEqual(manifest('first','preview'),manifest('second','preview'));
+    assert(!requests.includes('/second/preview/profile.toml'));
+    await remove('preview').click();
+    await confirm.click();
+    await remove('preview').waitFor({state:'hidden'});
     await panel.locator('summary').filter({hasText:'second'}).waitFor();
     await selected('editor').getByRole('button').click();
     await confirm.click();
@@ -191,8 +214,21 @@ async function exercise(locale, width, height, colorScheme) {
     await service.restart();
     await open();
     assert.equal(requests.length,beforeRestart);
-    assert.equal((await api(page,'status')).body.listing,null);
+    const restored = (await api(page,'status')).body;
+    assert.equal(restored.listing,null);
+    assert.equal(restored.operation,null);
+    assert.deepEqual(restored.sources,[repository('first'),repository('second')]);
+    await panel.locator('.rsi-market-saved button').filter({hasText:'first'}).waitFor();
+    await screen('saved');
+    await panel.locator('.rsi-market-saved button').filter({hasText:'second'}).click();
+    await panel.locator('summary').filter({hasText:'second'}).waitFor();
     assert.deepEqual(await installed(),['editor','palette']);
+    await panel.locator('summary').click();
+    const forget = panel.getByRole('button',{name:/Forget saved source|移除已保存的源/});
+    await forget.first().click();
+    await forget.last().click();
+    await forget.first().waitFor({state:'hidden'});
+    assert(!(await api(page,'status')).body.sources);
     for (const name of ['editor','palette']) {
       await remove(name).click();
       await confirm.click();
@@ -201,10 +237,11 @@ async function exercise(locale, width, height, colorScheme) {
     assert.deepEqual(await installed(),[]);
     assert.deepEqual(errors,[]);
     results.push({locale,width,height,colorScheme,guestStatus:401,explicitNetwork:true,localSearch:true,
-      wrongKeyRejected:true,tamperSelected:0,switchedDuringDownload:true,staleSelected:0,
-      installed:['editor','palette'],required:true,restartSource:null,removed:2});
+      wrongKeyRejected:true,tamperSelected:0,invalidReviewsRejected:6,reviewReleased:true,digestLines:lines,switchedDuringDownload:true,
+      cancelled:true,reconnected:true,firstDigestPreserved:true,lateCancel:'installed',savedSources:2,forgotten:2,
+      installed:['editor','palette'],required:true,restartSource:null,removed:3});
   } finally {
-    tamper = false;
+    transfers.tamper = false;
     await context.close();
     await service.close();
   }

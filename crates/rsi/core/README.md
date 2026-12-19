@@ -4,8 +4,11 @@ The CLI and [Discover](../configuration-api/README.md#package-selection)
 share repository transport. A source uses HTTPS or loopback HTTP, without
 redirects, credentials, query or fragment. The default comes from the
 launch document or release build. Only explicit discovery or installation
-opens the network. The Service retains one authenticated listing for the
-owner. Selecting a different listing invalidates outstanding install reviews.
+opens the network, including fetching signed manifests for an explicit
+review. The Service keeps a selected listing and one pending review. An
+accepted installation owns the reviewed catalog and manifest closure until
+publication or failure. Only explicitly saved sources use the owner-managed
+`rsi.market` Settings namespace.
 The [package store](../packages/README.md) owns trust, staging, publication
 and leases. No discovery cache or operation log is written. Selection
 changes future resolution. Execution still requires a Profile and retains

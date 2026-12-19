@@ -22,6 +22,8 @@ pub use store::{
 
 /// Maximum bounded encoded manifest, repository or resolution document.
 pub const MAX_DOCUMENT: usize = 1024 * 1024;
+/// Maximum distinct authorities with durable rollback protection.
+pub const MAX_REPOSITORIES: usize = 32;
 /// A package may contain at most this many files.
 pub const MAX_FILES: usize = 4096;
 /// Maximum file length admitted before copying.

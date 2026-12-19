@@ -1,19 +1,25 @@
 //! Managed owner access to the native installer.
+mod installation;
+mod sources;
+
 use super::{
     Catalog, DownloadError, LaunchRepository, PackageStore, Resolution, configured, now, root,
     validate,
 };
 use async_trait::async_trait;
+use installation::{Progress, Reviewed};
 use rsi_api_protocol::{
     ApiError, ApiHandler, ApiRegistrarContract, DeviceAdministration, DeviceAdministrationContract,
     json_handler,
 };
 use rsi_configuration_api::market::{
-    Failure, Install, Listing, Offer, Operation, Package, Selection, Status,
+    Cancel, Discover, Failure, ForgetSource, Install, Listing, Offer, Operation, Package,
+    Selection, Status,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_packages::Error;
-use std::sync::{Arc, Mutex};
+use rsi_settings_protocol::{SettingsContract, SettingsScope};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Linked by the resident product with the same protocol offers as the CLI.
 #[derive(Debug)]
@@ -29,12 +35,27 @@ struct Active {
     catalog: Catalog,
 }
 
+#[derive(Default)]
+struct CatalogState {
+    active: Option<Arc<Active>>,
+    reviewed: Option<Reviewed>,
+}
+
+fn identity() -> Result<String, Failure> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| Failure::Failed)?;
+    Ok(hex::encode(id))
+}
+
 struct Owner {
     paths: rsi_host::HostPaths,
     interfaces: Vec<rsi_packages::Interface>,
     target: String,
     devices: Arc<dyn DeviceAdministration>,
-    active: Mutex<Option<Arc<Active>>>,
+    selection: Mutex<CatalogState>,
+    settings: Arc<dyn SettingsScope>,
+    launch: OnceLock<Option<LaunchRepository>>,
+    progress: Progress,
 }
 
 fn admission(error: Error) -> Failure {
@@ -69,51 +90,65 @@ type Reply = Result<Selection, Failure>;
 impl Owner {
     fn current(&self) -> Option<Arc<Active>> {
         rsi_counters::observe!(Locking);
-        self.active.lock().expect("package listing").clone()
+        self.selection
+            .lock()
+            .expect("package listing")
+            .active
+            .clone()
     }
 
     fn store(&self) -> Result<PackageStore, Failure> {
         PackageStore::open(&self.paths.data().join("packages")).map_err(admission)
     }
 
+    fn listing(&self, resolution: &Resolution) -> Option<Listing> {
+        let active = self.current()?;
+        let catalog = &active.catalog;
+        let packages = catalog
+            .verified
+            .repository()
+            .packages
+            .keys()
+            .filter_map(|name| {
+                let entry = catalog.selection(name, &self.target)?;
+                Some(Offer {
+                    selected: resolution
+                        .packages
+                        .get(name)
+                        .map(|entry| entry.digest.clone()),
+                    package: Package {
+                        name: name.clone(),
+                        digest: entry.digest.clone(),
+                    },
+                })
+            })
+            .collect();
+        Some(Listing {
+            id: active.id.clone(),
+            source: catalog.source.clone(),
+            packages,
+        })
+    }
+
     fn selection(&self, resolution: Resolution, after: Option<&str>) -> Reply {
-        let mut listing = None;
-        let mut default_source = None;
-        if after.is_none() {
-            if let Some(active) = self.current() {
-                let catalog = &active.catalog;
-                let packages = catalog
-                    .verified
-                    .repository()
-                    .packages
-                    .keys()
-                    .filter_map(|name| {
-                        let entry = catalog.selection(name, &self.target)?;
-                        Some(Offer {
-                            selected: resolution
-                                .packages
-                                .get(name)
-                                .map(|entry| entry.digest.clone()),
-                            package: Package {
-                                name: name.clone(),
-                                digest: entry.digest.clone(),
-                            },
-                        })
-                    })
-                    .collect();
-                listing = Some(Listing {
-                    id: active.id.clone(),
-                    source: catalog.source.clone(),
-                    packages,
-                });
-            } else {
-                let launch = crate::LaunchConfiguration::load(self.paths.config(), false)
-                    .map_err(|_| Failure::Failed)?;
-                default_source = configured(launch.repository)
+        let (listing, default_source, sources_version, sources, operation) = if after.is_none() {
+            let (version, saved) = sources::read(self.settings.as_ref())?;
+            let default_source = self.launch.get_or_init(|| {
+                let launch = crate::LaunchConfiguration::load(self.paths.config(), false).ok()?;
+                configured(launch.repository)
                     .ok()
-                    .filter(|source| root(&source.url).is_ok());
-            }
-        }
+                    .filter(|source| root(&source.url).is_ok())
+            });
+            (
+                self.listing(&resolution),
+                default_source.clone(),
+                Some(version),
+                saved,
+                self.progress.current(),
+            )
+        } else {
+            (None, None, None, Vec::new(), None)
+        };
         let mut selected = resolution
             .packages
             .into_iter()
@@ -132,80 +167,53 @@ impl Owner {
             more,
             listing,
             default_source,
+            sources,
+            sources_version,
+            operation,
         })
     }
 
-    async fn discover(self: Arc<Self>, source: LaunchRepository) -> Reply {
-        validate(&source).map_err(|_| Failure::Invalid)?;
+    async fn discover(self: Arc<Self>, request: Discover) -> Reply {
+        validate(&request.source).map_err(|_| Failure::Invalid)?;
         let store = self.store()?;
-        let (catalog, resolution) = Catalog::open(&store, source).await.map_err(download)?;
-        let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|_| Failure::Failed)?;
+        let (catalog, resolution) = Catalog::open(&store, request.source)
+            .await
+            .map_err(download)?;
+        if let Some(version) = request.save_version {
+            sources::update(
+                self.settings.as_ref(),
+                version,
+                &catalog.source.name,
+                Some(&catalog.source),
+            )
+            .await?;
+        }
         let active = Arc::new(Active {
-            id: hex::encode(id),
+            id: identity()?,
             catalog,
         });
-        *rsi_counters::observe!(Locking, self.active.lock()).expect("package listing") =
-            Some(active);
+        rsi_counters::observe!(Locking);
+        self.selection.lock().expect("package listing").active = Some(active);
         self.selection(resolution, None)
     }
 
-    async fn install(self: Arc<Self>, request: Install) -> Reply {
-        let active = self
-            .current()
-            .filter(|active| active.id == request.listing)
-            .ok_or(Failure::SourceChanged)?;
-        let catalog = &active.catalog;
-        if catalog.verified.repository().expires <= now().map_err(download)? {
-            return Err(Failure::SourceChanged);
-        }
-        let store = self.store()?;
-        let files = catalog
-            .download(
-                self.paths.tmp(),
-                vec![request.name],
-                &self.interfaces,
-                &self.target,
-            )
-            .await
-            .map_err(download)?;
-        tokio::task::spawn_blocking(move || {
-            let files = files;
-            let resolution = store
-                .install_checked(
-                    &files.sources,
-                    std::slice::from_ref(&active.catalog.verified),
-                    &self.interfaces,
-                    &self.target,
-                    || {
-                        if self
-                            .current()
-                            .is_some_and(|value| Arc::ptr_eq(&value, &active))
-                            && now().is_ok_and(|time| {
-                                time < active.catalog.verified.repository().expires
-                            })
-                        {
-                            Ok(())
-                        } else {
-                            Err(Error::SelectionChanged)
-                        }
-                    },
-                )
-                .map_err(|error| match error {
-                    Error::SelectionChanged => Failure::SourceChanged,
-                    other => admission(other),
-                })?;
-            self.selection(resolution, None)
-        })
-        .await
-        .map_err(|_| Failure::Failed)?
+    async fn forget(self: Arc<Self>, request: ForgetSource) -> Reply {
+        sources::update(
+            self.settings.as_ref(),
+            request.version,
+            &request.source_id,
+            None,
+        )
+        .await?;
+        self.selection(self.store()?.resolution().map_err(admission)?, None)
     }
 
-    fn handler<I, F, Fut>(self: &Arc<Self>, action: F) -> Arc<dyn ApiHandler>
+    fn handler<I, O, F, Fut>(self: &Arc<Self>, action: F) -> Arc<dyn ApiHandler>
     where
         I: serde::de::DeserializeOwned + Send + 'static,
         F: Fn(Arc<Self>, I) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply> + Send + 'static,
+        O: serde::Serialize + Send + 'static,
+        Fut: Future<Output = Result<O, Failure>> + Send + 'static,
     {
         let owner = self.clone();
         json_handler(move |context, request| {
@@ -227,18 +235,26 @@ impl PluginFactory for PackageMarketFactory {
             ));
         }
         Ok(PreparedActivation::unchanged()
+            .requiring_local::<SettingsContract>()
             .requiring_local::<DeviceAdministrationContract>()
             .requiring_local::<ApiRegistrarContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registrar = plan.local::<ApiRegistrarContract>()?;
+        let settings = plan
+            .local::<SettingsContract>()?
+            .register(sources::spec())
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
         let owner = Arc::new(Owner {
             paths: self.paths.clone(),
             interfaces: self.interfaces.clone(),
             devices: plan.local::<DeviceAdministrationContract>()?,
             target: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-            active: Mutex::new(None),
+            settings: settings.scope,
+            selection: Mutex::default(),
+            launch: OnceLock::new(),
+            progress: Progress::new(),
         });
         let handlers = [
             (
@@ -251,7 +267,19 @@ impl PluginFactory for PackageMarketFactory {
                 }),
             ),
             (Operation::Discover, owner.handler(Owner::discover)),
+            (Operation::ForgetSource, owner.handler(Owner::forget)),
+            (Operation::Review, owner.handler(Owner::review)),
             (Operation::Install, owner.handler(Owner::install)),
+            (
+                Operation::OperationStatus,
+                owner.handler(|owner, query| async move { Ok(owner.progress.status(query).await) }),
+            ),
+            (
+                Operation::Cancel,
+                owner.handler(|owner, request: Cancel| async move {
+                    Ok(owner.cancel(&request.operation_id))
+                }),
+            ),
             (
                 Operation::Remove,
                 owner.handler(|owner, request: Package| async move {
@@ -278,6 +306,7 @@ impl PluginFactory for PackageMarketFactory {
                     for registration in registrations {
                         registration.close().await;
                     }
+                    drop(settings.lease);
                     Ok(())
                 })
             }),

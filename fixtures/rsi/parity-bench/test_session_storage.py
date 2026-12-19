@@ -120,7 +120,12 @@ class StorageSchemaTest(unittest.TestCase):
         for run in runs.values():
             run["extensions"]["schedule"] = {"target":"new", "message":"run", "deliveries":1,
                                              "history_reopened": True, "provider_requests":1}
+        self.assertFalse(report(extended=True)["passed"])
+        for product, run in runs.items():
+            run["extensions"]["market"] = {"sources": 2, "listings": 2, "reopened": True, "signed": product == "native"}
         self.assertTrue(report(extended=True)["passed"])
+        with patch.dict(runs["native"]["extensions"]["market"], {"signed": False}):
+            self.assertFalse(report(extended=True)["passed"])
         with patch.dict(runs["reference"]["extensions"]["schedule"], {"deliveries": 2}):
             self.assertFalse(report(extended=True)["passed"])
         with patch.dict(runs["reference"], {"turns": 44}):
@@ -162,6 +167,14 @@ class StorageSchemaTest(unittest.TestCase):
             data["rsi.client"] = {"desktop_tray": True}
             settings.write_text(json.dumps(data))
             self.assertEqual(snapshot("native", home, True)["fields"]["nested"], 3)
+            resolution = home / "data/rsiversi/packages/resolution.json"
+            resolution.parent.mkdir(parents=True)
+            resolution.write_text(json.dumps({"trust":{"first":{"sequence":1,"digest":"test"}}}))
+            self.assertEqual(snapshot("native", home, True)["fields"]["nested"], 7)
+            (home / "storages").mkdir()
+            (home / "storages/state.json").write_text('{"a":true}')
+            market = {"config":{"indexes":["first","second"]}, "profile":{"bundles":["one"]}}
+            self.assertEqual(snapshot("reference", home, True, market)["fields"]["nested"], 5)
 
     def test_vectors_repeat_fields_but_packed_positions_are_distinct(self):
         data = {"a.b": "flat", "a": {"b": 1}, "items": [{"x": 1}, {"x": 2}],

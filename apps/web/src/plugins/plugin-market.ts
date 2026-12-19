@@ -4,15 +4,43 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { CONFIG_API } from "../models/setup-store.ts";
+import { CONFIG_API, type SettingsVersionWire } from "../models/setup-store.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Source { name: string; url: string; public_key: string }
 interface Package { name: string; digest: string }
 interface Offer extends Package { selected: string | null }
 interface Listing { id: string; source: Source; packages: Offer[] }
-interface Selection { installed: Package[]; more: boolean; listing: Listing | null; default_source: Source | null }
-type Operation = "status" | "discover" | "install" | "remove";
+interface Review {
+  operation_id: string;
+  source_id: string;
+  name: string;
+  manifest_sha256: string;
+  dependency_closure_digests: Record<string, string>;
+}
+interface Installation {
+  operation_id: string;
+  source_id: string;
+  name: string;
+  phase: "installing" | "cancelling" | "publishing" | "installed" | "cancelled" | "failed";
+  failure?: Record<string, string>;
+}
+interface Selection {
+  installed: Package[];
+  more: boolean;
+  listing: Listing | null;
+  default_source: Source | null;
+  sources?: Source[];
+  sources_version: SettingsVersionWire;
+  operation?: Installation | null;
+}
+type SelectionAction = "status" | "discover" | "forget-source" | "remove";
+type Operation = SelectionAction | "review" | "install" | "operation-status" | "cancel";
+const paths = {
+  status: "status/2/read", discover: "discover/2/mutation", "forget-source": "forget-source/1/mutation",
+  review: "review/1/mutation", install: "install/2/mutation", remove: "remove/2/mutation",
+  "operation-status": "operation-status/1/read", cancel: "cancel/1/mutation",
+} as const;
 
 export function mountPackageMarket(
   panel: HTMLElement,
@@ -24,6 +52,9 @@ export function mountPackageMarket(
   const lifetime = new AbortController();
   let state: Selection | undefined;
 
+  function call<T>(operation: Operation, body: object) {
+    return mux.call<T>(`/api/v2/${CONFIG_API}/package-market/${paths[operation]}`, body, lifetime.signal);
+  }
   const {element, button} = pluginControls(doc);
   const catalog = element("div");
   const header = element("div", "", "rsi-market-header");
@@ -42,6 +73,7 @@ export function mountPackageMarket(
   const introTitle = element("h2");
   const introText = element("p", "", "rsi-muted-note");
   intro.append(icon(doc, "apps-add"), introTitle, introText);
+  const saved = element("div", "", "rsi-market-saved");
   const form = element("form");
   const hint = element("p", "", "rsi-muted-note");
   function field(name: keyof Source) {
@@ -63,9 +95,14 @@ export function mountPackageMarket(
   const key = field("public_key");
   const submit = element("button", "", "rsi-btn rsi-btn-primary");
   submit.type = "submit";
-  form.append(hint, submit);
+  const remember = element("input");
+  remember.type = "checkbox";
+  const saveLabel = element("label", "", "rsi-market-save");
+  const saveText = element("span");
+  saveLabel.append(remember, saveText);
+  form.append(hint, saveLabel, submit);
   const actions = element("div", "", "rsi-inline-row");
-  source.append(summary, actions, form);
+  source.append(summary, actions, saved, form);
   const extra = handles["plugins.add.actions"]?.mountOutlet(actions, {
     visible:false,
     props:valid => ({
@@ -93,18 +130,25 @@ export function mountPackageMarket(
   form.addEventListener("submit", event => {
     event.preventDefault();
     void request("discover", {
-      name: name.input.value.trim(), url: url.input.value.trim(), public_key: key.input.value.trim().toLowerCase(),
+      source: {name: name.input.value.trim(), url: url.input.value.trim(), public_key: key.input.value.trim().toLowerCase()},
+      save_version: remember.checked ? state!.sources_version : undefined,
     });
   }, {signal:lifetime.signal});
 
   const search = element("input", "", "rsi-input");
   search.type = "search";
-  const offers = element("div");
+  const offers = element("fieldset", "", "rsi-market-offers");
+  const progress = element("div", "", "rsi-market-progress");
+  const message = element("span");
+  message.setAttribute("aria-live", "polite");
+  const cancelInstall = button("", () => void cancelOperation());
+  progress.append(message, cancelInstall);
+  progress.hidden = true;
   const empty = element("p", "", "rsi-muted-note");
   const listed = new Set<string>();
   const more = button("", () => void request("status", { after: state!.installed.at(-1)!.name }));
   controls.append(intro, source, search, offers, empty, more);
-  catalog.append(header, notice, controls);
+  catalog.append(header, notice, progress, controls);
   panel.append(catalog);
 
   let releaseConfig: (() => void) | undefined;
@@ -188,15 +232,38 @@ export function mountPackageMarket(
     guide.show(true);
   }
 
-  function review(item: Package, listing?: Listing, previous?: string | null) {
+  function drawSources(selection: Selection) {
+    saved.replaceChildren();
+    function row(entry: Source, isDefault: boolean) {
+      const line = element("div");
+      const use = button(isDefault ? t("market.default", {name: entry.name}) : entry.name,
+        () => void request("discover", {source: entry}));
+      use.append(element("small", entry.url));
+      line.append(use);
+      if (!isDefault) {
+        const forget = button(t("market.forget"), () => void request("forget-source", {
+          source_id: entry.name, version: selection.sources_version,
+        }));
+        forget.setAttribute("aria-label", t("market.forgetName", {name:entry.name}));
+        line.append(forget);
+      }
+      saved.append(line);
+    }
+    if (selection.default_source) row(selection.default_source, true);
+    for (const entry of selection.sources ?? []) row(entry, false);
+  }
+
+  async function review(item: Package, listing?: Listing, previous?: string | null) {
     const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
     const dialog = element("dialog", "", "rsi-market-review");
     const heading = element("h2", t("market.review", { action, name: item.name }));
     heading.id = "rsi-market-review-title";
     dialog.setAttribute("aria-labelledby", heading.id);
     const facts = element("dl");
-    function fact(label: string, value: string) {
-      facts.append(element("dt", t(label)), element("dd", value));
+    function fact(label: string, value: string, dependency?: string) {
+      const title = dependency ? t(label, {name:dependency}) : t(label);
+      const literal = label === "market.url" || label === "market.name";
+      facts.append(element("dt", title), element("dd", value, literal ? "" : "rsi-market-digest"));
     }
     if (listing) {
       fact("market.name", listing.source.name);
@@ -207,16 +274,46 @@ export function mountPackageMarket(
     fact("market.manifest", item.digest);
     const actions = element("footer");
     const cancel = button(t("common.cancel"), () => dialog.close());
+    let plan: Review | undefined;
     const confirm = button(action, () => {
+      const accepted = plan;
+      plan = undefined;
       dialog.close();
-      if (listing) void request("install", { listing: listing.id, name: item.name });
-      else void request("remove", item);
+      if (accepted) void install(accepted);
+      else if (!listing) void request("remove", item);
     }, listing ? "rsi-btn-primary" : "rsi-btn-danger");
+    confirm.disabled = !!listing;
     actions.append(cancel, confirm);
     dialog.append(heading, facts, element("p", t(listing ? "market.scope" : "market.unselect")), actions);
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    function discard() {
+      if (!plan) return;
+      const {operation_id} = plan;
+      plan = undefined;
+      void call("cancel", {operation_id}).catch(() => {});
+    }
+    dialog.addEventListener("close", () => {
+      discard();
+      dialog.remove();
+    }, { once: true });
     panel.append(dialog);
     dialog.showModal();
+    if (!listing) return;
+    const checking = element("p", t("market.resolving"));
+    checking.setAttribute("role", "status");
+    facts.after(checking);
+    try {
+      plan = await call<Review>("review", {listing:listing.id, name:item.name});
+      if (!dialog.open) return discard();
+      checking.remove();
+      for (const [dependency, digest] of Object.entries(plan.dependency_closure_digests)) {
+        fact("market.dependency", digest, dependency);
+      }
+      confirm.disabled = false;
+    } catch (error) {
+      if (!dialog.open || lifetime.signal.aborted) return;
+      dialog.close();
+      failure(error);
+    }
   }
 
   function row(item: Package, installed: string | null, listing?: Listing) {
@@ -259,7 +356,8 @@ export function mountPackageMarket(
 
   function draw(selection: Selection) {
     const listing = selection.listing;
-    intro.hidden = !!(listing || selection.default_source || selection.installed.length);
+    intro.hidden = !!(listing || selection.default_source || selection.sources?.length || selection.installed.length);
+    drawSources(selection);
     summary.textContent = listing ? t("market.active", { name: listing.source.name })
       : t(intro.hidden ? "market.source" : "market.add");
     offers.replaceChildren();
@@ -281,16 +379,144 @@ export function mountPackageMarket(
     }
   }
 
-  async function request(operation: Operation, body: { name?: string; after?: string; listing?: string; url?: string; public_key?: string }, initial = false) {
+  let operationId: string | undefined;
+  let stopConnection: (() => void) | undefined;
+
+  function showProgress(item?: Installation) {
+    operationId = item?.operation_id;
+    progress.hidden = !item;
+    offers.disabled = !!item;
+    if (!item) {
+      stopConnection?.();
+      stopConnection = undefined;
+      return;
+    }
+    message.textContent = t("market.progress." + item.phase, {name: item.name, source: item.source_id});
+    cancelInstall.disabled = item.phase !== "installing";
+  }
+
+  async function cancelOperation() {
+    const id = operationId;
+    cancelInstall.disabled = true;
+    try {
+      const item = await call<Installation | null>("cancel", {operation_id:id});
+      if (id !== operationId || lifetime.signal.aborted) return;
+      if (item && active(item)) showProgress(item);
+      else if (!item) cancelInstall.disabled = false;
+    } catch (error) {
+      if (id !== operationId || lifetime.signal.aborted) return;
+      failure(error, true);
+      cancelInstall.disabled = false;
+    }
+  }
+
+  function active(item: Installation) {
+    return item.phase === "installing" || item.phase === "publishing" || item.phase === "cancelling";
+  }
+
+  function reconnect(id: string) {
+    notice.textContent = t("market.unknown");
+    stopConnection?.();
+    stopConnection = mux.onStatusChange(connected => {
+      if (connected && id === operationId) {
+        stopConnection?.();
+        stopConnection = undefined;
+        void follow(id);
+      }
+    });
+  }
+
+  // The install call normally returns the selection directly. Only clients
+  // joining an existing install or losing the reply need a status waiter.
+  async function follow(id: string, phase?: Installation["phase"]) {
+    try {
+      while (operationId === id && !lifetime.signal.aborted) {
+        const item = await call<Installation | null>("operation-status", {operation_id:id, wait_while:phase});
+        if (id !== operationId || lifetime.signal.aborted) return;
+        if (item && active(item)) {
+          showProgress(item);
+          phase = item.phase;
+          continue;
+        }
+        showProgress();
+        if (!item) {
+          notice.textContent = t("market.unknown");
+          return;
+        }
+        if (item.phase === "installed") {
+          await request("status", {}, true);
+          if (!lifetime.signal.aborted) installed(item.name);
+        } else {
+          notice.textContent = item.failure ? t("market." + item.failure.kind, item.failure) : t("market.cancelled");
+        }
+      }
+    } catch (error) {
+      if (id !== operationId || lifetime.signal.aborted) return;
+      if (!mux.connected) reconnect(id);
+      else {
+        showProgress();
+        failure(error, true);
+      }
+    }
+  }
+
+  function installed(name: string) {
+    notice.textContent = t("market.installed", {name});
+    notice.focus();
+    showGuide(name);
+  }
+
+  async function install(plan: Review) {
     clearGuide();
-    const read = operation === "status";
+    notice.textContent = "";
+    const {operation_id, name, source_id} = plan;
+    showProgress({operation_id, name, source_id, phase:"installing"});
+    try {
+      const selection = await call<Selection>("install", plan);
+      if (lifetime.signal.aborted) return;
+      showProgress();
+      state = selection;
+      draw(selection);
+      installed(name);
+    } catch (error) {
+      if (lifetime.signal.aborted) return;
+      if (error instanceof MuxCallError && error.kind === "outcome_unknown") {
+        if (mux.connected) void follow(operation_id);
+        else reconnect(operation_id);
+        return;
+      }
+      showProgress();
+      failure(error, true);
+    }
+  }
+
+  function failure(error: unknown, mutation = false) {
+    const rejection = error instanceof MuxCallError ? error : undefined;
+    const detail = rejection?.detail as Record<string, string> | undefined;
+    if (detail?.code === "unauthorized" || rejection?.kind === "unauthorized") {
+      refresh.hidden = controls.hidden = true;
+      showProgress();
+      syncActions();
+      notice.textContent = t("market.owner");
+    } else if (rejection?.kind === "domain" && detail?.kind) {
+      notice.textContent = t("market." + detail.kind, detail);
+      controls.disabled = detail.kind === "selection_changed" || detail.kind === "sources_changed";
+      if (detail.kind === "source_changed") source.open = true;
+    } else {
+      notice.textContent = t(mutation ? "market.unknown" : "market.failed");
+    }
+    notice.focus();
+  }
+
+  async function request(action: SelectionAction, body: object, initial = false) {
+    clearGuide();
+    const read = action === "status";
     const append = read && "after" in body;
     refresh.disabled = controls.disabled = true;
     notice.textContent = t({ status: "plugin.state.loading", discover: "market.verifying",
-      install: "market.installing", remove: "market.removing" }[operation]);
-    const path = `/api/v2/${CONFIG_API}/package-market/${operation}/1/${read ? "read" : "mutation"}`;
+      "forget-source":"plugin.state.loading", remove: "market.removing" }[action]);
     try {
-      const selection = await mux.call<Selection>(path, body, lifetime.signal);
+      const selection = await call<Selection>(action, body);
       if (lifetime.signal.aborted) return;
       notice.textContent = "";
       controls.hidden = false;
@@ -306,39 +532,32 @@ export function mountPackageMarket(
         return;
       }
       state = selection;
-      if (read || operation === "discover") {
+      if (read || action === "discover" || action === "forget-source") {
         const value = selection.listing?.source ?? selection.default_source;
         name.input.value = value?.name ?? "";
         url.input.value = value?.url ?? "";
         key.input.value = value?.public_key ?? "";
-        source.open = !selection.listing && !!selection.default_source;
+        remember.checked = false;
+        source.open = action === "forget-source" || (!selection.listing && !!(selection.default_source || selection.sources?.length));
       }
-      if (operation === "discover") search.value = "";
+      if (action === "discover") search.value = "";
       draw(selection);
-      if (operation === "install" || operation === "remove") {
-        notice.textContent = t(operation === "install" ? "market.installed" : "market.removed", { name: body.name! });
+      const op = selection.operation;
+      if (op && active(op) && op.operation_id !== operationId) {
+        showProgress(op);
+        void follow(op.operation_id, op.phase);
+      }
+      if (action === "remove") {
+        notice.textContent = t("market.removed", { name: (body as Package).name });
         notice.focus();
-        if (operation === "install") showGuide(body.name!);
-      } else if (operation === "discover") {
+      } else if (action === "discover") {
         (search.hidden ? summary : search).focus();
-      } else if (!initial) (intro.hidden ? refresh : summary).focus();
+      } else if (action === "forget-source") summary.focus();
+      else if (!initial) (intro.hidden ? refresh : summary).focus();
     } catch (error) {
       if (lifetime.signal.aborted) return;
       refresh.disabled = false;
-      const failure = error instanceof MuxCallError ? error : undefined;
-      const detail = failure?.detail as Record<string, string> | undefined;
-      if (detail?.code === "unauthorized") {
-        refresh.hidden = controls.hidden = true;
-        syncActions();
-        notice.textContent = t("market.owner");
-      } else if (failure?.kind === "domain" && detail?.kind) {
-        notice.textContent = t("market." + detail.kind, detail);
-        controls.disabled = detail.kind === "selection_changed";
-        if (detail.kind === "source_changed") source.open = true;
-      } else {
-        notice.textContent = t(read ? "market.failed" : "market.unknown");
-      }
-      if (!initial) notice.focus();
+      failure(error, !read);
     }
   }
 
@@ -352,6 +571,9 @@ export function mountPackageMarket(
     url.caption.textContent = t("market.url");
     key.caption.textContent = t("market.key");
     hint.textContent = t("market.hint");
+    saveText.textContent = t("market.remember");
+    cancelInstall.textContent = t("market.cancelInstall");
+    offers.setAttribute("aria-label", t("market.title"));
     submit.textContent = t("market.discover");
     search.placeholder = t("market.search");
     search.setAttribute("aria-label", search.placeholder);
@@ -365,6 +587,7 @@ export function mountPackageMarket(
     syncActions,
     dispose() {
       lifetime.abort();
+      stopConnection?.();
       clearGuide();
       stopConfigs();
       releaseConfig?.();

@@ -1,6 +1,6 @@
 # rsi-configuration-api
 
-Interface version 13 uses stateless Host Profile previews and direct commit results.
+Interface version 14 supports owner-reviewed installations across signed repositories.
 
 Browser configuration calls use the authenticated cookie device for grant,
 owner and revocation checks. This includes status and credential reads. A
@@ -16,26 +16,55 @@ services give unavailable. The caller cannot supply a destination or a key.
 
 ## Package selection
 
-`package-market/{status,discover,install,remove}/1` is available to Local
-and the current managed Web owner. Checks use the actual credential even
-when browsers share the Session principal. Ordinary grants do not suffice.
-Status reads up to 50 selected names and digests in name order. The first
-page includes the open listing or configured default source. While `more`
-is true, pass the last name as `after` for the next page. Discover accepts
-an authority, URL and pinned public key.
-It authenticates the signed index, advances the existing rollback receipt
-and selects the listing for this Service lifetime. The launch document is
-unchanged. The listing shows packages offered for this target or portable
-and the selected digest for each offer, even outside the current page.
+`package-market` is available to Local and the current managed Web owner.
+The check uses the actual credential even when browsers share a Session
+principal. Ordinary configuration grants do not suffice.
 
-Install names the exact reviewed listing and package. Listing IDs are
-opaque and cannot carry over to a new Service. Only the signed
-generation and its dependency closure may be selected. A changed or expired
-listing requires a new review. Remove compares the reviewed installed
-digest. Failures distinguish unavailable transport, invalid input, trust,
-listing or selection changes, dependency conflicts, a busy store and a
-generation in use. Successful changes return the new selection in the
-mutation response, starting on the first page. A lost response requires a status read.
+`status/2` reads up to 50 selected names and digests in name order. Pass
+the last name as `after` while `more` is true. Only the first page carries
+the open listing, launch default, saved sources, Settings scope and revision
+and latest installation status. This read never contacts a publisher.
+`discover/2` takes an explicit `source` with repository name, root URL and
+pinned public key. It verifies the signed index and rollback receipt and
+opens a Service-local listing. The listing shows the compatible offers
+and their current installed digests even outside the installed page.
+
+An optional `save_version` requests a revision-checked upsert of that
+verified source in `rsi.market.sources`. Source ID is the signed repository
+authority. A saved source with the same ID is replaced only by an explicit
+save. `forget-source/1` takes the ID and Settings version. Removing the final entry
+clears the section. The launch default remains independent. Omitting a save
+leaves no source setting. The 32-authority limit matches the store's trust
+table. Forgetting a source never erases rollback protection or installed
+packages.
+
+`review/1` takes a listing ID and package name. It verifies the root and
+transitive manifests against the signed listing for this platform before
+returning `operation_id`, `source_id`, `name`, `manifest_sha256` and a
+`dependency_closure_digests` map from dependency names to exact digests.
+`install/2` consumes precisely that review. Each new review supersedes the
+previous unsubmitted one. Switching listings cannot retarget a review, an
+in-flight download or publication. The Service uses the reviewed source,
+files and trust identity throughout. Changed inputs, expiration or a
+newer rollback receipt require another review. `remove/2` compares the
+reviewed installed digest. Successful changes include the first selection
+page. Selection affects future launches.
+
+An admitted installation belongs to the mutation executor even if the
+response or a progress observer disconnects. `operation-status/1` reads
+the current or last operation by ID. Passing `wait_while` with a live phase
+waits for a change without polling. A missing or superseded ID has no
+known outcome. Read the selection before retrying. The Host keeps a
+single in-memory status, with no durable operation log. `cancel/1` acts
+only on the named operation. Dismissing an unsubmitted review releases
+its manifest bytes by that ID without changing the latest installation.
+Cancellation is accepted during download
+and staging up to the package store's last producer check. That check
+atomically changes the phase from `installing` to `publishing`, or refuses
+publication if cancellation won. Later cancellation returns the current
+phase. Terminal outcomes are `installed`, `cancelled` and `failed`.
+Transport, input, trust, changed review or selection, dependencies, busy
+store and in-use generations have distinct failure categories.
 
 All `agent-presets` operations retain the caller's configuration grant.
 They use the current Agent composition source and its existing

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,10 +31,11 @@ const sampler = fileURLToPath(new URL('./session_storage.py', import.meta.url));
 const turns = measureBlank ? 1 : measureTiming ? 240 : 45;
 const prompts = Array.from({ length: turns }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
 const snapshots = {};
-function sample(root, phase) {
+function sample(root, phase, market) {
   if (measureTiming) return;
   snapshots[phase] = JSON.parse(execFileSync(process.env.RSI_STORAGE_PYTHON,
-    [sampler, product, root, phase], { encoding: 'utf8' }));
+    [sampler, product, root, phase, ...(market ? ['--reference-market'] : [])],
+    { encoding:'utf8', input:JSON.stringify(market) }));
 }
 
 async function privateDraft(editor, root) {
@@ -175,7 +176,9 @@ async function nativeCorpus(page) {
       assert.equal(service.provider.requests.length, seedRequests);
       const schedule = await nativeReminder(page, fresh, captureScreenshots && report);
       schedule.provider_requests = service.provider.requests.length - seedRequests;
-      extensions = {sidebar_delta, remembered_denial:true, schedule};
+      const {exerciseMarket} = await import('./market.mjs');
+      const market = await exerciseMarket(page, 'native');
+      extensions = {sidebar_delta, remembered_denial:true, schedule, market};
     }
     const history = measureTiming
       ? await timeConversation(page, page.locator('[data-session-id="' + fresh + '"]'),
@@ -249,7 +252,9 @@ async function referenceCorpus(page) {
         assert.equal(provider.requests.length, seedRequests);
         const schedule = await referenceReminder(page, id.slice('session:'.length));
         schedule.provider_requests = provider.requests.length - seedRequests;
-        extensions = {sidebar_delta, remembered_denial:'one_time_only', schedule};
+        const {exerciseMarket} = await import('./market.mjs');
+        const market = await exerciseMarket(page, 'reference');
+        extensions = {sidebar_delta, remembered_denial:'one_time_only', schedule, market};
         await page.locator('[data-row-key=' + JSON.stringify(id) + ']').click();
         await page.getByText('Reviewed: ' + prompts.at(-1), {exact:true}).last().waitFor();
       }
@@ -274,7 +279,18 @@ async function referenceCorpus(page) {
     } finally {
       await shell.close();
     }
-    sample(home, 'stopped');
+    let market;
+    if (extended) {
+      const yaml = createRequire(join(reference, 'packages/settings/settings/package.json'))('yaml');
+      const profileDir = join(home, 'profiles/web');
+      const patch = yaml.parse(await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8'));
+      const {dsh} = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'));
+      const config = patch.find(entry => entry.id === 'plugin-market')?.config;
+      assert.equal(config.indexes.length, 2);
+      assert(dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'));
+      market = {config, profile:dsh.profile};
+    }
+    sample(home, 'stopped', market);
     return { ...history, requests: provider.requests.length, request_labels: provider.requests, extensions };
   } finally {
     await provider.close();

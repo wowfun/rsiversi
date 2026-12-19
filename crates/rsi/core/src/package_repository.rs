@@ -6,7 +6,7 @@ use rsi_packages::{
 };
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io::Write as _,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -171,8 +171,12 @@ pub async fn install(
     {
         names.push("web".into());
     }
+    let closure = catalog
+        .resolve(names, interfaces, target)
+        .await
+        .map_err(error)?;
     let files = catalog
-        .download(temporary_root, names, interfaces, target)
+        .download(temporary_root, closure)
         .await
         .map_err(error)?;
     store
@@ -186,6 +190,16 @@ struct Catalog {
     client: reqwest::Client,
     verified: VerifiedRepository,
 }
+
+/// Keep the exact signed manifests and payload locations across a review.
+struct ResolvedManifest {
+    digest: String,
+    path: String,
+    bytes: Vec<u8>,
+    files: Vec<rsi_packages::FileRecord>,
+}
+
+type Closure = BTreeMap<String, ResolvedManifest>;
 
 struct Download {
     sources: Vec<InstallSource>,
@@ -241,27 +255,17 @@ impl Catalog {
             .and_then(|targets| targets.get(target).or_else(|| targets.get("portable")))
     }
 
-    async fn download(
+    async fn resolve(
         &self,
-        temporary_root: &Path,
         names: Vec<String>,
         interfaces: &[rsi_packages::Interface],
         target: &str,
-    ) -> Result<Download> {
-        let receipt = self.verified.receipt();
+    ) -> Result<Closure> {
         let mut pending: Vec<_> = names
             .into_iter()
             .map(|name| (name, None::<String>))
             .collect();
-        let mut seen = BTreeSet::new();
-        let mut sources = Vec::new();
-        std::fs::create_dir_all(temporary_root)?;
-        let staging = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
-            temporary_root.canonicalize()?,
-        ))?;
-        #[cfg(windows)]
-        let _private =
-            rsi_files_native_fs::set_private_directory_permissions_no_follow(staging.path())?;
+        let mut closure = Closure::new();
         let mut total = 0_u64;
         while let Some((name, required)) = pending.pop() {
             let selection = self
@@ -274,7 +278,7 @@ impl Catalog {
                     "repository dependency {name} does not match its exact digest"
                 )));
             }
-            if !seen.insert(name.clone()) {
+            if closure.contains_key(&name) {
                 continue;
             }
             let bytes = document(
@@ -305,18 +309,42 @@ impl Catalog {
                     rsi_packages::MAX_STORE_BYTES
                 )));
             }
-            let directory = staging.path().join(&name);
-            self.download_files(&directory, &selection.manifest, &manifest)
-                .await?;
             pending.extend(
                 manifest
                     .dependencies
                     .into_iter()
                     .map(|dep| (dep.name, Some(dep.digest))),
             );
+            closure.insert(
+                name,
+                ResolvedManifest {
+                    digest: selection.digest.clone(),
+                    path: selection.manifest.clone(),
+                    bytes,
+                    files: manifest.files,
+                },
+            );
+        }
+        Ok(closure)
+    }
+
+    async fn download(&self, temporary_root: &Path, closure: Closure) -> Result<Download> {
+        let receipt = self.verified.receipt();
+        let mut sources = Vec::with_capacity(closure.len());
+        std::fs::create_dir_all(temporary_root)?;
+        let staging = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+            temporary_root.canonicalize()?,
+        ))?;
+        #[cfg(windows)]
+        let _private =
+            rsi_files_native_fs::set_private_directory_permissions_no_follow(staging.path())?;
+        for (name, manifest) in closure {
+            let directory = staging.path().join(name);
+            self.download_files(&directory, &manifest.path, &manifest.files)
+                .await?;
             sources.push(InstallSource {
                 directory,
-                manifest: bytes,
+                manifest: manifest.bytes,
                 provenance: Provenance::Signed {
                     repository: receipt.repository.clone(),
                     sequence: receipt.sequence,
@@ -336,11 +364,11 @@ impl Catalog {
         &self,
         directory: &Path,
         path: &str,
-        manifest: &Manifest,
+        files: &[rsi_packages::FileRecord],
     ) -> Result<()> {
         std::fs::create_dir(directory)?;
         let prefix = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-        for file in &manifest.files {
+        for file in files {
             let destination = directory.join(&file.path);
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)?;

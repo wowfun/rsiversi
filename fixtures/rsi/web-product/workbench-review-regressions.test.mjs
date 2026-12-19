@@ -1097,7 +1097,7 @@ const mockMux = {
       if (window.__E2E__.presetAuthoring === "mismatch") return {id:"other"};
       return {id:req.id};
     }
-    if (path.endsWith("/package-market/status/1/read")) {
+    if (path.endsWith("/package-market/status/2/read")) {
       if (rpcLog.filter(call => call.path === path).length === 1) throw new Error("Unavailable");
       return {installed:[], more:false, listing:null, default_source:null};
     }
@@ -7048,7 +7048,13 @@ async function checkSelectionGuide(context,origin,locale) {
         if (!path.includes("/package-market/")) return call(path,...args);
         const op=path.split("/").at(-3);
         env.marketOps.push(op);
-        if (op==="install") env.installed=true;
+        const plan={operation_id:"review1",source_id:"Library",name:"paper",manifest_sha256:"current",
+          dependency_closure_digests:{ink:"signed-ink"}};
+        if (op==="review") return Promise.resolve(plan);
+        if (op==="install") {
+          env.approvedReview=args[0];
+          env.installed=true;
+        }
         return Promise.resolve({
           installed:[{name:"planner",digest:"saved"}],more:false,default_source:null,
           listing:{id:"fixture",source:{name:"Library",url:"https://example.invalid/",public_key:"fixture"},
@@ -7114,7 +7120,10 @@ async function checkSelectionGuide(context,origin,locale) {
       return [env.marketOps,env.guides.length,env.guides[0].isActionValid()];
     });
     console.info("selection lifetime",JSON.stringify(result));
-    assert.deepEqual(result,[["status","install","status"],1,false]);
+    assert.deepEqual(result,[["status","review","cancel","review","install","status"],1,false]);
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.approvedReview),{
+      operation_id:"review1",source_id:"Library",name:"paper",manifest_sha256:"current",
+      dependency_closure_digests:{ink:"signed-ink"} });
     assert.equal(await open.count(),0);
     for (const mode of ["dismiss","unload"]) {
       await page.evaluate(()=>{ window.__E2E__.installed=false; });
@@ -7151,7 +7160,13 @@ async function checkBundleSettings(context,origin,locale) {
         if (!path.includes("/package-market/")) return call(path,...args);
         const op=path.split("/").at(-3);
         env.marketOps.push(op);
-        if (op==="install") env.installed=true;
+        const plan={operation_id:"review1",source_id:"Library",name:"paper",manifest_sha256:"current",
+          dependency_closure_digests:{ink:"signed-ink"}};
+        if (op==="review") return Promise.resolve(plan);
+        if (op==="install") {
+          env.approvedReview=args[0];
+          env.installed=true;
+        }
         return Promise.resolve({
           installed:[{name:"planner",digest:"saved"}],more:false,default_source:null,
           listing:{id:"fixture",source:{name:"Library",url:"https://example.invalid/",public_key:"fixture"},

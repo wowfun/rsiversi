@@ -114,7 +114,7 @@ def field_costs(runs, columns):
     return fields, differences
 
 
-def stopped_fields(product, home, roots):
+def stopped_fields(product, home, roots, reference_market=None):
     native = product == "native"
     state = home / "state/rsiversi" if native else home
     domains = disk_path(state / "base" if native else home / "storages")
@@ -154,6 +154,11 @@ def stopped_fields(product, home, roots):
             if not agent:
                 del config["rsi.agent"]
         nested.update(paths(config, ("settings",)))
+    if reference_market is not None:
+        nested.update(paths(reference_market, ("market",)))
+    resolution = disk_path(home / "data/rsiversi/packages/resolution.json")
+    if native and resolution.is_file():
+        nested.update(paths(json.loads(resolution.read_bytes()), ("resolution",)))
     for path in domains.rglob("*.json"):
         # Group per-record files by table, irrespective of the record identifier.
         rel = path.relative_to(domains)

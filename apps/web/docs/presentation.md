@@ -2013,7 +2013,9 @@ hidden. Returning to Connectors in the same Plugins view keeps the current
 server list and its settings revision. Reopening Plugins reads a new list.
 With no repository or installed packages, Discover explains how to get
 started. Adding a source reveals the repository fields without contacting
-the publisher. Only submitting the form requests a signed listing.
+the publisher. Verifying the form or selecting a saved source requests
+a signed listing. Saving a source is explicit. Forgetting a saved entry
+keeps installed packages and the launch default intact.
 A failed first read leaves Refresh available. If retrying opens an empty
 catalog, focus moves to Add source.
 Discover shows the selected packages and
@@ -2025,10 +2027,15 @@ query. Focus goes to the first new matching action, then Load more or
 Refresh if there is none. Installed packages absent from the source remain
 removable. Matching digests identify
 an installed package. A differing digest is a replacement,
-without assuming a newer version. A source selection
-lasts until the service restarts. Removal identifies the exact installed
-generation and asks for confirmation. Changes affect future launches.
-After a lost response the user can refresh the selection without replay.
+without assuming a newer version. The review dialog shows the pinned key,
+root manifest and exact transitive dependency digests before acceptance.
+A source selection lasts until the service restarts. Selecting another
+catalog leaves an admitted operation bound to its original source.
+Removal identifies the exact installed generation and asks for confirmation.
+Changes affect future launches. The installation status and explicit cancel
+control are independent of the source form. Closing Discover releases
+observation. Reopening restores the most recent [operation](../../../crates/rsi/configuration-api/README.md#package-selection)
+without submitting the change again.
 Installed opens individual settings for Shell, Agent loop, Subagent,
 Web search and fetch, MCP and local diagnostics. An extension section starts at least 12px below the preceding
 configuration. An empty section takes no space. An Installed detail page offers

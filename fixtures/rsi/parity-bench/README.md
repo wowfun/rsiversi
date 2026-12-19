@@ -286,7 +286,15 @@ request one immediate run in a fresh conversation and let its response finish.
 After reloading the browser, check the same message and destination in the
 task's history. Record the extra provider traffic separately from the 45
 original prompts. Keep the rule and receipt through shutdown so the census
-includes them. Do not add these writes to the default or shared blank samples.
+includes them. Each product also saves two local market authorities and
+reads both catalogs through its Host. After reload check both sources
+without contacting either publisher again. Charge native for its key pins
+and rollback receipts. The reference Web profile ships with Custom plugin
+indexes disabled. Enable its bundled plugin through the plugin manager.
+Include the Settings patch and bundle selection for this action, and count
+the native package resolution alongside the user settings. No package
+selection changes on native. Do not add these
+writes to the default or shared blank samples.
 
 Use Python 3.14 for the standard Zstandard decoder. Each structured count
 is the union of observed object field paths within each owning record family. Repeated

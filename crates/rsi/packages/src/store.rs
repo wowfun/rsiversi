@@ -246,7 +246,7 @@ impl PackageStore {
             serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
         if resolution.format != 1
             || resolution.packages.len() > MAX_PACKAGES
-            || resolution.trust.len() > 32
+            || resolution.trust.len() > crate::MAX_REPOSITORIES
         {
             return Err(invalid("resolution bounds or format"));
         }
@@ -324,7 +324,7 @@ impl PackageStore {
                 .trust
                 .insert(receipt.repository.clone(), receipt.clone());
         }
-        if resolution.trust.len() > 32 {
+        if resolution.trust.len() > crate::MAX_REPOSITORIES {
             return Err(invalid("repository capacity"));
         }
         if changed {

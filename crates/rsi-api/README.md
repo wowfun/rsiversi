@@ -54,6 +54,10 @@ and drains mutations before releasing the operation name for replacement. A
 mutation becomes an executor-owned job when its admitted invocation is called,
 even if its response future is never polled. A request still being received has
 not started mutation work and must be cancelled when its registration retires.
+A domain that exposes explicit cancellation or progress after admission owns
+the operation identity and publication boundary. A disconnected observer
+releases its read or stream alone. [Package selection](../rsi/configuration-api/README.md#package-selection)
+uses a separate status read to resume observation without replaying the mutation.
 
 Global admission has independent limits of 16 controls, 32 data calls and 64
 subscriptions. Each authenticated device can occupy four control, eight data and

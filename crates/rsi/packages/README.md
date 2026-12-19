@@ -100,7 +100,8 @@ pinned public key. It declares a monotonically increasing sequence, issue and
 expiry times and target manifest hashes. Verification precedes downloads;
 expired metadata, an older sequence, or different bytes at the same sequence
 are rejected. Accepting verified metadata immediately persists its high-water
-receipt, including when subsequent download or publication fails. Retrying the
+receipt, including when subsequent download or publication fails. The
+store admits up to 32 distinct repository authorities. Retrying the
 same signed payload verifies it again and leaves the stored receipt in place.
 Acceptance returns the verified repository and its selection under the same
 writer lease so clients can render the result directly.
