@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkInspectorGuide(context, serverOrigin, locale);
     await checkTabMenu(context, serverOrigin, locale);
     await checkDocumentBodies(context, serverOrigin, locale);
     await checkDocumentActions(context, serverOrigin, locale);
@@ -6257,6 +6258,85 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkInspectorGuide(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:336,height:688});
+    await page.goto(origin+"/workbench");
+    const tools=page.locator('[data-action="conversation-actions"]');
+    const menu=page.locator(".rsi-inspector-choices");
+    const files=menu.locator('[data-dock-tab="files"]');
+    await tools.click();
+    await files.focus();
+    await page.keyboard.press("Escape");
+    assert(await tools.evaluate(el=>el===document.activeElement));
+    await page.evaluate(locale=>{
+      const env=window.__E2E__,owner=env.slots.forGeneration("guide@1","guide");
+      env.guide=[];
+      env.install=(part,key,label)=>owner.register({
+        slot:"sidebar.right.tab.guide"+part,id:key??(part||"main"),key,
+        render(host,ctx){
+          env.guide.push(ctx);
+          const b=document.createElement("button");
+          b.type="button";
+          b.className="rsi-btn-ghost";
+          b.dataset.guide=part||"main";
+          b.textContent=label;
+          b.onclick=()=>part===".actions"?ctx.props.dismiss():ctx.props.open("tasks");
+          host.append(b);
+        }
+      });
+      env.install(".entry","files",locale==="en"?"Browse workspace files":"浏览工作区文件");
+      env.install(".actions",undefined,locale==="en"?"Dismiss":"收起");
+    },locale);
+    const choice=part=>menu.locator('[data-guide="'+part+'"]');
+    await tools.click();
+    await choice(".entry").waitFor();
+    assert.equal(await files.count(),0);
+    const height=(await choice(".entry").boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
+    assert(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"guide-"+locale+".png")});
+    await choice(".actions").click();
+    await menu.waitFor({state:"hidden"});
+    const hidden=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      for(const ctx of env.guide) ctx.props.open("tasks");
+      return [env.guide.length,env.guide.filter(ctx=>ctx.isActionValid()).length,env.app.dock.store.getSnapshot().rightOpen];
+    });
+    assert.deepEqual(hidden,[2,0,false]);
+    await tools.click();
+    await choice(".entry").press("Enter");
+    const inspector=page.locator("#rsi-inspector");
+    await inspector.locator(".rsi-file-dir-summary").waitFor();
+    await inspector.locator('[data-action="close-inspector"]').click();
+    await tools.click();
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.remove=env.install("",undefined,locale==="en"?"Open tasks":"打开后台任务");
+    },locale);
+    await choice("main").waitFor();
+    assert.equal(await choice(".entry").count(),0);
+    assert.equal(await choice(".actions").count(),0);
+    assert.equal(await menu.locator('[data-action="export-json"]').count(),1);
+    const identifiers=await page.evaluate(()=>{
+      const ctx=window.__E2E__.guide.at(-1);
+      ctx.props.open("unknown-tab");
+      return ctx.props.entries.map(item=>item.tabId);
+    });
+    assert(identifiers.includes("terminal") && identifiers.includes("plugin:ext.notes:scratchpad"));
+    await choice("main").click();
+    assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"tasks");
+    await inspector.locator('[data-action="close-inspector"]').click();
+    await tools.click();
+    await page.evaluate(()=>window.__E2E__.remove());
+    await choice(".entry").waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    assert.equal(await page.evaluate(()=>window.__E2E__.guide.filter(ctx=>ctx.isActionValid()).length),0);
+    console.info("inspector guide",JSON.stringify({hidden,height,choices:identifiers.length}));
   } finally { await page.close(); }
 }
 

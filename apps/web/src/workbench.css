@@ -1521,7 +1521,12 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-radius: 12px;
   box-shadow: 0 4px 16px #0002;
 }
-.rsi-inspector-choices button { text-align: start; }
+.rsi-inspector-choices [data-slot]:not([hidden]),
+.rsi-inspector-choices [data-slot] > div:not([hidden]) { display: contents; }
+.rsi-inspector-choices button { text-align: start; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .rsi-inspector-choices button { min-height: 44px; }
+}
 .rsi-view-choices:popover-open {
   inset: 0;
   margin: auto;

@@ -2,7 +2,7 @@ import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { fileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
-import { createInspectorTabs, inspectorKey } from "./inspector-tabs.ts";
+import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
@@ -84,7 +84,6 @@ import { createPanelDrag, createSplitDivider, createWidthDivider } from "../prim
 import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
-  BUILTIN_RIGHT_DOCK_TABS,
   RIGHTBAR_DEFAULT_RATIO,
   RIGHTBAR_MIN,
   SIDEBAR_COLLAPSED,
@@ -94,7 +93,6 @@ import {
   pluginDockKey,
   rightDockTabDatasetValue,
   rightDockTabEquals,
-  truncateDockTabTitle,
   type DockLayoutState,
   type RightDockTab,
   type BuiltinRightDockTab,
@@ -1913,9 +1911,15 @@ export function mountWorkbenchApp(
   dockToggles.className = "rsi-inspector-choices";
   dockToggles.popover = "auto";
   tools.popoverTargetElement = dockToggles;
+  let inspectorGuide: SlotOutletController | undefined;
   dockToggles.addEventListener("beforetoggle", event => {
-    if (event.newState !== "open") return;
+    if (event.newState !== "open") {
+      if (dockToggles.contains(doc.activeElement)) tools.focus({preventScroll:true});
+      inspectorGuide?.show(false);
+      return;
+    }
     if (!dockToggles.firstChild) buildChoices();
+    else inspectorGuide?.show(true);
     dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
     dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
   });
@@ -1923,6 +1927,8 @@ export function mountWorkbenchApp(
   function clearChoices() {
     if (!dockToggles.firstChild) return;
     if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
+    inspectorGuide?.dispose();
+    inspectorGuide = undefined;
     dockToggles.replaceChildren();
   }
 
@@ -2036,25 +2042,9 @@ export function mountWorkbenchApp(
       }
     }
 
-    function addTab(tab: RightDockTab, title: string, pluginId?: string) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.dataset.dockTab = rightDockTabDatasetValue(tab);
-      if (pluginId) btn.dataset.pluginId = pluginId;
-      btn.className = dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
-        ? "rsi-btn is-active"
-        : "rsi-btn-ghost";
-      btn.textContent = tab.kind === "builtin" ? title : truncateDockTabTitle(title);
-      if (tab.kind !== "builtin") btn.title = title;
-      btn.onclick = () => toggleInspector(tab);
-      dockToggles.append(btn);
-    }
-
-    for (const tab of BUILTIN_RIGHT_DOCK_TABS) addTab({kind:"builtin", tab}, t(`dock.${tab}`));
+    inspectorGuide = mountInspectorGuide(dockToggles, dockState, pluginTabs,
+      activeSessionId ? composition.handles : undefined, toggleInspector, () => tools.focus());
     if (browserFeatureEnabled) {
-      for (const {id, target} of dockState.browserTabs) {
-        addTab({kind:"browser", id}, target?.title ?? t("dock.browser"));
-      }
       const newBrowserBtn = doc.createElement("button");
       newBrowserBtn.type = "button";
       newBrowserBtn.dataset.action = "new-browser-tab";
@@ -2086,10 +2076,6 @@ export function mountWorkbenchApp(
         dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
       });
       dockToggles.appendChild(toggleWebBrowser);
-    }
-
-    for (const [key, item] of pluginTabs) {
-      addTab({kind:"plugin", key}, item.title?.trim() || item.id, item.pluginId);
     }
 
     if (activeSessionId) {
@@ -4033,6 +4019,7 @@ export function mountWorkbenchApp(
       durableRows.messages?.show();
       quotePreview.dismiss();
       releaseDockViews();
+      clearChoices();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
@@ -4648,6 +4635,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      clearChoices();
       inspectorDrag.cancel();
       logoutConfirmation?.remove();
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {

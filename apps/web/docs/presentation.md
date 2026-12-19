@@ -64,7 +64,12 @@ WAI-ARIA `tablist` names the active view beside the available layout controls
 and Close. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or
 load a comparison. Opening a tab menu also leaves selection unchanged.
-The menu can show an inactive tab, hide the active panel or close a
+More actions and the tab strip show the same tab list. Browser availability
+controls creation and restoration. Disabling it clears those tabs.
+More actions groups the inspector choices together. An extension can
+present the choices or a single entry, or add actions to the group.
+Choosing a destination dismisses the popover. The tab context menu
+can show an inactive tab, hide the active panel or close a
 Browser tab. Escape returns focus to the originating tab.
 Repeatable tabs support close and middle-click actions.
 Adding or removing an unrelated tab keeps the current panes, input, focus

@@ -14,6 +14,86 @@ export function inspectorKey(tab: RightDockTab) {
 
 type Tab = {button:HTMLButtonElement; close?:HTMLButtonElement; title?:SlotOutletController};
 
+function eachInspectorTab(state: DockLayoutState,
+  plugins: ReadonlyMap<string, RegisteredSlotContribution>,
+  show: (tab: RightDockTab, title: string, pluginId?: string) => void) {
+  for (const tab of BUILTIN_RIGHT_DOCK_TABS) show({kind:"builtin",tab}, t(`dock.${tab}`));
+  for (const {id, target} of state.browserTabs) show({kind:"browser",id}, target?.title || t("dock.browser"));
+  for (const [key, item] of plugins) show({kind:"plugin",key}, item.title?.trim() || item.id, item.pluginId);
+}
+
+export function mountInspectorGuide(
+  menu: HTMLElement, state: DockLayoutState,
+  plugins: ReadonlyMap<string, RegisteredSlotContribution>, handles: InstalledWorkbenchComposition["handles"] | undefined,
+  choose: (tab: RightDockTab) => void, focusOnRemoval: () => void,
+) {
+  const doc = menu.ownerDocument;
+  const choices: {
+    tab: RightDockTab;
+    button: HTMLButtonElement;
+    entry: {tabId:string; title:string; selected:boolean};
+  }[] = [];
+  eachInspectorTab(state, plugins, (tab, title, pluginId) => {
+    const tabId = rightDockTabDatasetValue(tab);
+    const selected = state.rightOpen && rightDockTabEquals(state.rightTab, tab);
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.dataset.dockTab = tabId;
+    if (pluginId) button.dataset.pluginId = pluginId;
+    button.className = selected ? "rsi-btn is-active" : "rsi-btn-ghost";
+    button.textContent = tab.kind === "builtin" ? title : truncateDockTabTitle(title);
+    if (tab.kind !== "builtin") {
+      button.title = title;
+      button.setAttribute("aria-label", title);
+    }
+    button.onclick = () => { if (button.isConnected && menu.matches(":popover-open")) choose(tab); };
+    choices.push({button, tab, entry:{tabId,title,selected}});
+  });
+  const owner = handles?.["sidebar.right.tab.guide"];
+  if (!owner) {
+    for (const {button} of choices) menu.append(button);
+    return;
+  }
+  const entries = choices.map(choice => choice.entry);
+  const group = doc.createElement("div");
+  menu.append(group);
+  const props = (valid: () => boolean) => ({
+    entries,
+    open(tabId: string) {
+      if (!valid()) return;
+      const choice = choices.find(item => item.entry.tabId === tabId);
+      if (choice) choose(choice.tab);
+    },
+    dismiss() { if (valid()) menu.hidePopover(); },
+  });
+  return owner.mountOutlet(group, {
+    props, focusOnRemoval,
+    mountFallback(host) {
+      const children: SlotOutletController[] = [];
+      const rows = handles["sidebar.right.tab.guide.entry"];
+      const actions = handles["sidebar.right.tab.guide.actions"];
+      for (const {button, entry, tab} of choices) {
+        if (!rows) {
+          host.append(button);
+          continue;
+        }
+        const row = doc.createElement("div");
+        host.append(row);
+        children.push(rows.mountOutlet(row, {
+          entryKey:inspectorKey(tab), fallback:button, focusOnRemoval,
+          props:valid => ({...entry, open() { if (valid()) choose(tab); }}),
+        }));
+      }
+      if (actions) {
+        const extra = doc.createElement("div");
+        host.append(extra);
+        children.push(actions.mountOutlet(extra, {props, focusOnRemoval}));
+      }
+      return () => { for (const item of children) item.dispose(); };
+    },
+  });
+}
+
 export function createInspectorTabs(doc: Document, active: RightDockTab,
   plugins: ReadonlyMap<string, RegisteredSlotContribution>, slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
@@ -148,9 +228,7 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
       place(button);
       if (close) place(close);
     };
-    for (const tab of BUILTIN_RIGHT_DOCK_TABS) show({kind:"builtin",tab}, t(`dock.${tab}`));
-    for (const {id, target} of state.browserTabs) show({kind:"browser",id}, target?.title || t("dock.browser"));
-    for (const [key, item] of plugins) show({kind:"plugin",key}, item.title?.trim() || item.id);
+    eachInspectorTab(state, plugins, show);
     if (browser) {
       if (!add) {
         add = actions.icon("plus", t("dock.newBrowser"), actions.add);

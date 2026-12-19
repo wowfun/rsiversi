@@ -141,6 +141,16 @@ and enforce the complete client composition contract:
   A contributed menu adds a `contextMenu.button` beside the title. This
   root factory receives `target`, an accessible `label`, `size:"row"` and
   `toggle(button)`. The button announces a menu and its expanded state.
+- In an active Session the inspector choices in More actions use the
+  `sidebar.right.tab.guide` chain. Its default contains the current
+  tab entries and `sidebar.right.tab.guide.actions`. Both guide and
+  actions receive `entries` (tab ID, full title and selection as
+  `tabId`, `title`, `selected`), `open(tabId)` and `dismiss()`.
+  `open` accepts a listed ID and invokes its tab choice. Each
+  `sidebar.right.tab.guide.entry` uses the tab title slot's key,
+  gets the three fields and has an `open()` bound to that tab.
+  Use named buttons. The workbench keeps export and management actions
+  separate. Closing the popover retires all guide contributions.
 - Right-click, Shift+F10 and the context menu key on an inspector tab
   target that tab in the current Session. `contextMenu.content` with
   key `tab` gets `target: {kind:"tab", value:{sessionId, tab}}` and
