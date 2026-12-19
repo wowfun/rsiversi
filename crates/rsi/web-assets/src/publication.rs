@@ -45,13 +45,13 @@ pub type AssetResult<T> = std::result::Result<T, AssetError>;
 
 pub(super) fn renderer_catalog(manifest: &StoredAsset) -> AssetResult<RendererCatalog> {
     rsi_counters::observe!(Budgets);
-    if manifest.bytes.len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
+    if manifest.file.bytes.len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
         return Err(AssetError::Invalid(
             "renderer manifest exceeds limit".into(),
         ));
     }
     rsi_counters::observe!(Serialization);
-    let catalog: RendererCatalog = serde_json::from_slice(manifest.bytes.as_bytes())
+    let catalog: RendererCatalog = serde_json::from_slice(manifest.file.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("renderer manifest JSON".into()))?;
     catalog
         .validate()
@@ -75,19 +75,24 @@ impl Bundle {
     ) -> AssetResult<Arc<Self>> {
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
-        digest.update(
-            rsi_counters::observe!(Serialization, serde_json::to_vec(&desktop_bridge))
-                .expect("closed descriptor"),
-        );
+        digest.update(b"rsi-web-bundle-v2\0");
+        rsi_counters::observe!(
+            Serialization,
+            serde_json::to_writer(&mut digest, &desktop_bridge)
+        )
+        .expect("closed descriptor");
         for (name, asset) in &files {
-            digest.update((name.len() as u64).to_le_bytes());
-            digest.update(name);
-            digest.update((asset.bytes.len() as u64).to_le_bytes());
-            digest.update(asset.bytes.as_bytes());
-            digest.update(
-                rsi_counters::observe!(Serialization, serde_json::to_vec(&asset.policy))
-                    .expect("closed policy"),
-            );
+            asset.file.update(&mut digest, name);
+            if asset.policy == rsi_api_http::DocumentPolicy::default() {
+                digest.update([0]);
+            } else {
+                digest.update([1]);
+                rsi_counters::observe!(
+                    Serialization,
+                    serde_json::to_writer(&mut digest, &asset.policy)
+                )
+                .expect("closed policy");
+            }
         }
         let mut renderer_files = BTreeSet::new();
         let catalog = files
@@ -106,11 +111,7 @@ impl Bundle {
                             .get(&name)
                             .ok_or_else(|| AssetError::Invalid("renderer file is absent".into()))?;
                         rsi_counters::observe!(Verification);
-                        if hex::encode(rsi_counters::observe!(
-                            Hashing,
-                            Sha256::digest(asset.bytes.as_bytes())
-                        )) != file.sha256
-                        {
+                        if hex::encode(asset.file.digest) != file.sha256 {
                             return Err(AssetError::Invalid(
                                 "renderer file digest mismatch".into(),
                             ));
@@ -533,7 +534,7 @@ impl AssetCandidate {
             for (name, asset) in &base.files {
                 if !base.renderer_files.contains(name)
                     && other.files.get(name).is_none_or(|other| {
-                        asset.bytes != other.bytes || asset.policy != other.policy
+                        asset.file.digest != other.file.digest || asset.policy != other.policy
                     })
                 {
                     return Err(AssetError::RestartRequired);
@@ -690,7 +691,7 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::Html,
                             policy,
-                            bytes: owner.shared_pool.copy(b"same document bytes").unwrap(),
+                            file: owner.shared_pool.copy(b"same document bytes").unwrap(),
                         },
                     ),
                     (
@@ -698,7 +699,7 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::JavaScript,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            bytes: owner.shared_pool.copy(renderer).unwrap(),
+                            file: owner.shared_pool.copy(renderer).unwrap(),
                         },
                     ),
                     (
@@ -706,7 +707,7 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::Json,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            bytes: owner.shared_pool.copy(&catalog).unwrap(),
+                            file: owner.shared_pool.copy(&catalog).unwrap(),
                         },
                     ),
                 ]),
@@ -747,7 +748,7 @@ mod tests {
                 StoredAsset {
                     policy: rsi_api_http::DocumentPolicy::default(),
                     kind: rsi_api_http::AssetType::JavaScript,
-                    bytes: owner.shared_pool.copy(b"renderer").unwrap(),
+                    file: owner.shared_pool.copy(b"renderer").unwrap(),
                 },
             )]),
             renderer_files: BTreeSet::from(["/renderer.js".into()]),

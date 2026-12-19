@@ -10,6 +10,7 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -20,8 +21,23 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
+struct AdmittedFile {
+    digest: [u8; 32],
+    bytes: RetainedBytes,
+}
+
+impl AdmittedFile {
+    fn update(&self, aggregate: &mut Sha256, path: &str) {
+        aggregate.update((path.len() as u64).to_le_bytes());
+        aggregate.update(path.as_bytes());
+        aggregate.update((self.bytes.len() as u64).to_le_bytes());
+        aggregate.update(self.digest);
+    }
+}
+
+#[derive(Debug)]
 struct StoredAsset {
-    bytes: Arc<RetainedBytes>,
+    file: Arc<AdmittedFile>,
     kind: AssetType,
     policy: DocumentPolicy,
 }
@@ -29,14 +45,14 @@ struct StoredAsset {
 impl StoredAsset {
     fn response(&self) -> HttpAsset {
         HttpAsset {
-            bytes: (*self.bytes).clone(),
+            bytes: self.file.bytes.clone(),
             kind: self.kind,
             policy: self.policy.clone(),
         }
     }
 }
 
-type AssetSizes = BTreeMap<usize, Vec<Weak<RetainedBytes>>>;
+type AssetSizes = BTreeMap<usize, Vec<Weak<AdmittedFile>>>;
 
 /// One budget and a weak byte index shared by the document and its modules.
 #[derive(Clone, Debug)]
@@ -79,7 +95,7 @@ impl SharedAssetPool {
         self.budget.used()
     }
 
-    fn candidates(&self, size: usize) -> Vec<Arc<RetainedBytes>> {
+    fn candidates(&self, size: usize) -> Vec<Arc<AdmittedFile>> {
         rsi_counters::observe!(Locking);
         let mut table = self
             .by_size
@@ -103,16 +119,17 @@ impl SharedAssetPool {
         live
     }
 
-    fn copy(&self, raw: &[u8]) -> AssetResult<Arc<RetainedBytes>> {
+    fn copy(&self, raw: &[u8]) -> AssetResult<Arc<AdmittedFile>> {
         for existing in self.candidates(raw.len()) {
-            if existing.as_bytes() == raw {
+            if existing.bytes.as_bytes() == raw {
                 return Ok(existing);
             }
         }
         Ok(self.register(self.budget.copy(raw).map_err(|_| AssetError::Capacity)?))
     }
 
-    fn register(&self, bytes: RetainedBytes) -> Arc<RetainedBytes> {
+    fn register(&self, bytes: RetainedBytes) -> Arc<AdmittedFile> {
+        let digest = rsi_counters::observe!(Hashing, Sha256::digest(bytes.as_bytes())).into();
         rsi_counters::observe!(Locking);
         let mut table = self
             .by_size
@@ -130,11 +147,11 @@ impl SharedAssetPool {
         if let Some(existing) = entries
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|b| b.as_bytes() == bytes.as_bytes())
+            .find(|b| b.digest == digest)
         {
             return existing;
         }
-        let shared = Arc::new(bytes);
+        let shared = Arc::new(AdmittedFile { digest, bytes });
         entries.push(Arc::downgrade(&shared));
         shared
     }
@@ -347,7 +364,7 @@ fn load(
         let asset = StoredAsset {
             policy: workbench_policy(name, config.trusted_inline_styles),
             kind: kind(name).expect("validated extension"),
-            bytes,
+            file: bytes,
         };
         if config.discover_renderers && name == "ui-renderers.json" {
             discover_renderer_files(&mut config, &asset)?;
@@ -372,7 +389,7 @@ fn parse_desktop_bridge_meta(
         return Ok(None);
     };
     rsi_counters::observe!(Encoding);
-    let html = std::str::from_utf8(asset.bytes.as_bytes())
+    let html = std::str::from_utf8(asset.file.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("Web launcher index.html must be UTF-8".into()))?;
     let marker = r#"name="rsi-desktop-bridge""#;
     let Some(pos) = html.find(marker) else {
@@ -455,7 +472,7 @@ fn read_asset_bytes(
     mut file: File,
     pool: &SharedAssetPool,
     stop: Option<&CancellationToken>,
-) -> AssetResult<Arc<RetainedBytes>> {
+) -> AssetResult<Arc<AdmittedFile>> {
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file()
         || rsi_counters::observe!(Budgets, metadata.len() > MAXIMUM_API_BYTES as u64)
@@ -479,10 +496,10 @@ fn read_asset_bytes(
         let end = (start + buffer.len()).min(size);
         let block = &mut buffer[..end - start];
         file.read_exact(block).map_err(io_error)?;
-        candidates.retain(|bytes| bytes[start..end] == *block);
-        if first[start..end] != *block {
+        candidates.retain(|candidate| candidate.bytes[start..end] == *block);
+        if first.bytes[start..end] != *block {
             let Some(next) = candidates.pop() else {
-                return read_new_asset(file, pool, stop, size, &first[..start], block);
+                return read_new_asset(file, pool, stop, size, &first.bytes[..start], block);
             };
             first = next;
         }
@@ -498,7 +515,7 @@ fn read_new_asset(
     size: usize,
     prefix: &[u8],
     mismatch: &[u8],
-) -> AssetResult<Arc<RetainedBytes>> {
+) -> AssetResult<Arc<AdmittedFile>> {
     let reserved = pool
         .budget
         .reserve(size)

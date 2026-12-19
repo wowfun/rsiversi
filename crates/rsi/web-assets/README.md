@@ -187,11 +187,13 @@ files without following symlinks, and reserves `ByteBudget` capacity from file
 metadata before reading bytes into memory. Installed packages that are not
 enabled in the active `HostProfile` are never loaded or leased.
 
-Every admitted entry script, module closure, and core workbench snapshot uses
-pure content SHA-256 digests (`entry_sha256`, required `module_digest` over ABI,
-ordered paths, exact file bytes, and canonical `config`, plus `core_sha256` over
-`trusted_inline_styles` and `workbench_files`) without `fs::metadata` mtime
-stamps. A retained workbench package with the same digest and style policy
+Each admitted file has one SHA-256 of its exact bytes. The receipt, renderer
+catalog, `RSITREE1` checks and module entry digest reuse it. Ordered bundle,
+module and core digests use the relative path, byte count and binary file
+digest. These aggregate identities also bind their own policy inputs, including
+the Desktop bridge and response policies for the bundle, ABI, entry, stylesheet
+order and canonical configuration for a module, and inline styles for the
+workbench core. Timestamps do not participate. A retained workbench package with the same digest and style policy
 shares its complete file map and core digest with the next generation.
 Unchanged immutable package modules share their admitted files, configuration
 and digests across generations. Each generation retains its own package leases.

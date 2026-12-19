@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use rsi_application::{ApplicationDiagnostic, RsiError};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Mutex};
 
 const RECEIPT: &str = "rsi-build.json";
@@ -239,10 +238,7 @@ pub(super) fn verify(
         let asset = files
             .get(&format!("/{name}"))
             .ok_or_else(|| failure(format!("missing bootstrap file {name}")))?;
-        let actual = format!(
-            "{:x}",
-            rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
-        );
+        let actual = hex::encode(asset.file.digest);
         rsi_counters::observe!(Verification);
         if receipt.bootstrap.get(*name) != Some(&actual) {
             return Err(failure(format!("bootstrap digest mismatch for {name}")));
@@ -254,11 +250,7 @@ pub(super) fn verify(
                 .get(&format!("/{name}"))
                 .ok_or_else(|| failure(format!("missing document asset {name}")))?;
             rsi_counters::observe!(Verification);
-            if format!(
-                "{:x}",
-                rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
-            ) != *digest
-            {
+            if hex::encode(asset.file.digest) != *digest {
                 return Err(failure(format!(
                     "document asset digest mismatch for {name}"
                 )));
@@ -368,10 +360,7 @@ fn build_receipt(
             .map(|(path, asset)| {
                 (
                     path.trim_start_matches('/').to_owned(),
-                    format!(
-                        "{:x}",
-                        rsi_counters::observe!(Hashing, Sha256::digest(asset.bytes.as_bytes()))
-                    ),
+                    hex::encode(asset.file.digest),
                 )
             })
             .collect(),
@@ -381,13 +370,7 @@ fn build_receipt(
         .map(|name| {
             (
                 (*name).to_owned(),
-                format!(
-                    "{:x}",
-                    rsi_counters::observe!(
-                        Hashing,
-                        Sha256::digest(files.files[&format!("/{name}")].bytes.as_bytes())
-                    )
-                ),
+                hex::encode(files.files[&format!("/{name}")].file.digest),
             )
         })
         .collect();

@@ -170,7 +170,7 @@ fn render_and_reserve_bootstrap_html(
         json
     };
     rsi_counters::observe!(Encoding);
-    let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
+    let raw_html = std::str::from_utf8(index_asset.file.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("workbench index.html must be UTF-8".into()))?;
     let bytes = raw_html.len() + OPEN.len() + json.len() + CLOSE.len();
     let reservation = budget.reserve(bytes).map_err(|_| AssetError::Capacity)?;
@@ -291,7 +291,8 @@ fn parse_workbench_tree(
         let slice = &tree_bytes[offset..end];
         offset = end;
         rsi_counters::observe!(Verification);
-        if hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(slice))) != entry.digest {
+        let file = shared_pool.copy(slice)?;
+        if hex::encode(file.digest) != entry.digest {
             return Err(AssetError::Invalid(format!(
                 "workbench.tree SHA-256 digest mismatch for {}",
                 entry.path
@@ -300,7 +301,7 @@ fn parse_workbench_tree(
         let asset = StoredAsset {
             kind: asset_kind,
             policy: super::workbench_policy(&entry.path, trusted_inline_styles),
-            bytes: shared_pool.copy(slice)?,
+            file,
         };
         if out.insert(entry.path, asset).is_some() {
             return Err(AssetError::Invalid(
@@ -429,7 +430,7 @@ fn collect_directory_assets(
         }
         let file =
             super::open_file(dir_handle, current_path, file_name).map_err(super::io_error)?;
-        let bytes = super::read_asset_bytes(file, shared_pool, None)?;
+        let file = super::read_asset_bytes(file, shared_pool, None)?;
         let policy = workbench_inline_styles
             .map(|inline| super::workbench_policy(&rel, inline))
             .unwrap_or_default();
@@ -437,7 +438,7 @@ fn collect_directory_assets(
             rel,
             StoredAsset {
                 kind: asset_kind,
-                bytes,
+                file,
                 policy,
             },
         );
@@ -536,7 +537,7 @@ fn compute_module_digest(
     rsi_counters::observe!(Fingerprinting);
     rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
-    hasher.update(b"rsi-web-module-entry-v1\0");
+    hasher.update(b"rsi-web-module-entry-v2\0");
     let abi_tag = match abi {
         WebModuleAbi::RsiEsmV1 => b"rsi-esm-v1".as_slice(),
         WebModuleAbi::SyncCjsV1 => b"rsi-cjs-v1".as_slice(),
@@ -552,10 +553,7 @@ fn compute_module_digest(
     }
     hasher.update((files.len() as u64).to_le_bytes());
     for (rel, asset) in files {
-        hasher.update((rel.len() as u64).to_le_bytes());
-        hasher.update(rel.as_bytes());
-        hasher.update((asset.bytes.len() as u64).to_le_bytes());
-        hasher.update(asset.bytes.as_bytes());
+        asset.file.update(&mut hasher, rel);
     }
     match config_bytes {
         Some(bytes) => {
@@ -574,14 +572,11 @@ fn compute_core_sha256(
 ) -> String {
     rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
-    hasher.update(b"rsi-web-core-v1\0");
+    hasher.update(b"rsi-web-core-v2\0");
     hasher.update([u8::from(trusted_inline_styles)]);
     hasher.update((workbench_files.len() as u64).to_le_bytes());
     for (path, asset) in workbench_files {
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        hasher.update((asset.bytes.len() as u64).to_le_bytes());
-        hasher.update(asset.bytes.as_bytes());
+        asset.file.update(&mut hasher, path);
     }
     hex::encode(hasher.finalize())
 }
@@ -670,10 +665,7 @@ fn load_module(
             spec.package, spec.entry
         ))
     })?;
-    let entry_sha256 = hex::encode(rsi_counters::observe!(
-        Hashing,
-        Sha256::digest(entry_asset.bytes.as_bytes())
-    ));
+    let entry_sha256 = hex::encode(entry_asset.file.digest);
     for style in &spec.styles {
         if !files.contains_key(style) {
             return Err(AssetError::Invalid(format!(
