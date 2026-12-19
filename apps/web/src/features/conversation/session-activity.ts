@@ -1,6 +1,6 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
-import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
@@ -20,7 +20,7 @@ function* activeFirst(agents: Subagent[], branches: Map<string, Subagent[]>, exp
   }
 }
 
-function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
+function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("li");
@@ -30,9 +30,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   const status = doc.createElement("span");
   const disclosure = doc.createElement("details");
   const summary = doc.createElement("summary");
-  const id = doc.createElement("code");
-  id.textContent = item.sessionId;
-  disclosure.append(summary, id);
+  disclosure.append(summary);
   const actions = doc.createElement("span");
   const beside = inspect && doc.createElement("button");
   if (beside) {
@@ -63,14 +61,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   });
   if (!actionsSlot && beside) actions.append(beside);
   let previousStatus = item.status;
-  const expanded: SlotOutletController[] = [];
-  const clearExpanded = () => {
-    for (const outlet of expanded) {
-      outlet.dispose();
-      outlet.element.remove();
-    }
-    expanded.length = 0;
-  };
+  let releaseDetails: (() => void) | undefined;
   let childCount = 0;
   let branch: { host: HTMLUListElement; level: ActivityLevel } | undefined;
   const releaseBranch = () => {
@@ -92,8 +83,15 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   };
   const toggle = () => {
     syncBranch();
-    clearExpanded();
+    releaseDetails?.();
+    releaseDetails = undefined;
     if (!disclosure.open) return;
+    const identity = doc.createElement("div");
+    disclosure.insertBefore(identity, branch?.host ?? null);
+    const release = registry.mountFactory("conversation.session.panel.details", identity, {title:item.sessionId}, {
+      focusOnRemoval:() => summary.focus(),
+    });
+    const expanded: SlotOutletController[] = [];
     for (const kind of ["details", "content"] as const) {
       const handle = slots[`conversation.session.panel.activity.item.${kind}`];
       if (handle) {
@@ -102,6 +100,14 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
         expanded.push(handle.mountOutlet(host, { entryKey: "subagents", props }));
       }
     }
+    releaseDetails = () => {
+      release();
+      identity.remove();
+      for (const outlet of expanded) {
+        outlet.dispose();
+        outlet.element.remove();
+      }
+    };
   };
   const activate = () => {
     select(item.sessionId);
@@ -136,7 +142,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
       if (beside) beside.onclick = null;
       open.removeEventListener("click", activate);
       disclosure.removeEventListener("toggle", toggle);
-      clearExpanded();
+      releaseDetails?.();
       statusSlot?.dispose();
       actionsSlot?.dispose();
       element.remove();
@@ -144,7 +150,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   };
 }
 
-export function createSessionActivity(doc: Document, slots: ActivitySlots, select: (id: string) => void,
+export function createSessionActivity(doc: Document, registry: SlotRegistry, slots: ActivitySlots, select: (id: string) => void,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("section");
   element.className = "rsi-session-panel-section";
@@ -193,7 +199,7 @@ export function createSessionActivity(doc: Document, slots: ActivitySlots, selec
       let index = 0;
       for (const agent of fold ? activeFirst(agents, branches!, expanded) : agents) {
         const existing = previous.get(agent.sessionId);
-        const row = existing ?? subagentRow(doc, slots, agent, select, mountLevel, dismissOverlay, inspect);
+        const row = existing ?? subagentRow(doc, registry, slots, agent, select, mountLevel, dismissOverlay, inspect);
         previous.delete(agent.sessionId);
         rows.set(agent.sessionId, row);
         if (refresh || !existing) row.update(agent, branches!.get(agent.sessionId)?.length ?? 0);

@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
     await checkBundleSettings(context, serverOrigin, locale);
@@ -6350,6 +6351,59 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkActivityDetails(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{window.__E2E__.childPaneProbe=true;});
+    const toggle=page.locator('[data-action="toggle-session-panel"]');
+    if(await toggle.getAttribute("aria-expanded")==="true") await toggle.click();
+    await toggle.click();
+    const section=page.locator('[data-panel-section="activity"]');
+    const fold=section.locator(".rsi-activity-fold");
+    await fold.waitFor();
+    await fold.click();
+    const closed=await section.locator("li details code").count();
+    console.info("closed identity nodes",closed);
+    assert.equal(closed,0);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.openParts=[];
+      const plugin=env.slots.forGeneration("identity@1","identity");
+      for(const kind of ["details","content"]) plugin.register({
+        slot:"conversation.session.panel.activity.item."+kind,id:kind,key:"subagents",
+        render(host,ctx) { env.openParts.push(ctx); host.textContent=kind; },
+      });
+      env.removeIdentity=plugin.registerFactory("conversation.session.panel.details",{
+        render(host,ctx) {
+          env.openParts.push(ctx);
+          const copy=document.createElement("button");
+          copy.id="identity";
+          copy.textContent=ctx.props.title;
+          host.append(copy);
+        },
+      });
+    });
+    const summary=section.locator("li summary").first();
+    await summary.click();
+    const id=page.locator("#identity");
+    assert.equal(await id.textContent(),"sess_child_1");
+    await id.focus();
+    await page.evaluate(()=>window.__E2E__.removeIdentity());
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    assert.equal(await section.locator("li details code").textContent(),"sess_child_1");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"identity-"+locale+".png")});
+    await summary.click();
+    await section.locator("li details code").waitFor({state:"detached"});
+    const end=await page.evaluate(()=>{
+      const views=window.__E2E__.openParts;
+      return [views.length,views.filter(ctx=>ctx.isActionValid()).length];
+    });
+    console.info("activity views",JSON.stringify(end));
+    assert.deepEqual(end,[3,0]);
+  } finally { await page.close(); }
 }
 
 async function checkAccountSection(context,origin,locale) {

@@ -2187,8 +2187,8 @@ conversation. A separate end button opens it in the right pane without
 changing the parent. An entry in `conversation.session.panel.activity.item.actions`
 keyed by `subagents` replaces this button for the activity. Opening either
 destination dismisses an overlay and leaves a docked panel in place when
-space permits. The disclosure shows the Session identity and mounts item
-details and expanded content while open. Collapsing a branch
+space permits. Only an open disclosure creates the Session identity,
+item details and expanded content. Collapsing a branch
 releases its descendant rows. Closing the panel or switching Sessions releases
 all item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).

@@ -194,6 +194,13 @@ and enforce the complete client composition contract:
   release the outgoing body. A focused control returns to the panel toggle
   when its renderer is removed. Keep the keyboard focus outline visible
   even at the bottom of the scrollable panel.
+- An open subagent disclosure mounts the root
+  `conversation.session.panel.details` factory with its Session identity
+  as `title`. The built-in view displays that ID as code.
+  `conversation.session.panel.activity.item.details` and
+  `conversation.session.panel.activity.item.content` are keyed by
+  `subagents` and receive the row's `itemId`. All three release on collapse.
+  Replacement of focused details returns focus to the summary.
 - The Chat panel toggle can show the inline
   `conversation.session.panel.activity.icon` keyed by `subagents` while
   the last observed subtree has running or waiting Agents. Keep the

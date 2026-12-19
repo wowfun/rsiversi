@@ -775,7 +775,7 @@ test("SessionPanel: details cancel pending MCP reads across sessions and dismiss
   const { doc } = createFakeDoc();
   const requests = [];
   const panel = createSessionPanel({
-    doc, storage:null,
+    doc, slots:new SlotRegistry(), storage:null,
     readMcpSummary: signal => new Promise(resolve => requests.push({signal, resolve})),
   });
   panel.resize(1400, 760);
@@ -818,7 +818,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   const mcpReads = [];
 
   const panel = createSessionPanel({
-    doc,
+    doc, slots:new SlotRegistry(),
     storage,
     onSelectFoldMode: m => foldModes.push(m),
     onEndInsetChange: px => insets.push(px),
@@ -1001,7 +1001,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
     } });
   }
   const opened = [];
-  const panel = createSessionPanel({doc, storage: null, panelSlots: handles,
+  const panel = createSessionPanel({doc, slots, storage: null, panelSlots: handles,
     onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
@@ -1055,7 +1055,7 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
   setLocale("en");
   const {doc} = createFakeDoc();
   const reads = [];
-  const panel = createSessionPanel({doc, storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
+  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
     readTeamTask(target, task, signal) {
       return new Promise((resolve, reject) => reads.push({target, task, signal, resolve, reject}));
     }});
@@ -1128,7 +1128,7 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
 test("shared tasks show owner names, disclose a partial view and reset on a Session change", () => {
   setLocale("en");
   const {doc} = createFakeDoc();
-  const panel = createSessionPanel({doc, storage:null, onSelectSubagent() {}, onSelectFoldMode() {}});
+  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage:null, onSelectSubagent() {}, onSelectFoldMode() {}});
   const agents = {activeCount:1, byParent:new Map([
     ["parent", [{sessionId:"agent",taskName:"Reviewer",status:"running"}]],
   ])};
@@ -1167,7 +1167,7 @@ test("long subagent lists mount active rows and retire folded actions independen
     actions.set(ctx.props.itemId,ctx);
     return () => actions.delete(ctx.props.itemId);
   }});
-  const panel = createSessionPanel({doc,storage:null,panelSlots:handles,onSelectFoldMode() {}});
+  const panel = createSessionPanel({doc,slots,storage:null,panelSlots:handles,onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   panel.resize(1600,700);
   const siblings = prefix => Array.from({length:128}, (_,i) => ({
@@ -1220,7 +1220,7 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   setLocale("en");
   const {doc} = createFakeDoc();
   const opened = [];
-  const panel = createSessionPanel({doc, storage: null, onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
+  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage: null, onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
   const subagents = {activeCount: 1, byParent: new Map([
     ["review", [{sessionId: "proof", taskName: "Check evidence", status: "waiting"}]],
     ["parent", [{sessionId: "review", taskName: "Review", status: "idle"}]],

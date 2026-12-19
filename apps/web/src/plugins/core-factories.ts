@@ -166,20 +166,11 @@ const sharedFactories = {
     });
   },
 
-  "conversation.session.panel.details": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const dl = doc.createElement("dl");
-    dl.className = "rsi-session-panel-details";
-    dl.dataset.factory = "conversation.session.panel.details";
-    const rows = Array.isArray(ctx.props?.rows) ? ctx.props.rows : [];
-    for (const row of rows as { label?: unknown; value?: unknown }[]) {
-      const dt = doc.createElement("dt");
-      dt.textContent = asString(row?.label);
-      const dd = doc.createElement("dd");
-      dd.textContent = asString(row?.value);
-      dl.append(dt, dd);
-    }
-    container.replaceChildren(dl);
+  "conversation.session.panel.details": (container, {props}) => {
+    const identity = container.ownerDocument.createElement("code");
+    identity.className = "rsi-subagent-id";
+    identity.textContent = (props as {title:string}).title;
+    container.append(identity);
   },
 
   "conversation.session.panel.fold": (container, ctx) => {

@@ -119,7 +119,7 @@ export interface SessionPanelController {
 export interface SessionPanelOptions {
   doc: Document;
   storage?: SessionPanelStorage | null;
-  slots?: SlotRegistry;
+  slots: SlotRegistry;
   panelSlots?: ActivitySlots & {
     "conversation.session.panel.section.actions"?: SlotAuthorityHandle;
     "conversation.chat.aside"?: SlotAuthorityHandle;
@@ -244,9 +244,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       dismissOverlay: () => { if (isActionValid()) dismissOverlay(); },
     });
   }
-  const showRows = slots && slotList<Owner>(rows, slots, "conversation.session.panel.environment.row",
+  const showRows = slotList<Owner>(rows, slots, "conversation.session.panel.environment.row",
     (item, host, owner) => slots.mountContribution(item, host, `environment:${item.pluginId}:${item.id}`, props(owner)), list);
-  const showSections = slots && slotList<Owner>(sections, slots, "conversation.session.panel.section", (item, host, owner) => {
+  const showSections = slotList<Owner>(sections, slots, "conversation.session.panel.section", (item, host, owner) => {
     const {title, actions} = sectionHeading(host, item.id);
     title.textContent = item.title ?? "";
     const body = doc.createElement("div");
@@ -339,8 +339,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     releaseActivity();
     sharedTasks?.clear();
     heading.actions?.show(false);
-    showRows?.(undefined);
-    showSections?.(undefined);
+    showRows(undefined);
+    showSections(undefined);
     panel.replaceChildren();
     onVisibilityChange?.(false);
   }
@@ -350,8 +350,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     panel.replaceChildren(environment, sections);
     const owner = {presentation:layoutMode};
     heading.actions?.show(true);
-    showRows?.(owner);
-    showSections?.(owner);
+    showRows(owner);
+    showSections(owner);
     renderPanelBody();
     onVisibilityChange?.(true);
     return releaseBody;
@@ -490,7 +490,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
-        activity = createSessionActivity(doc, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
+        activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
         panel.insertBefore(activity.element, environment.nextSibling);
       }
       activity.update(lastData.sessionId, activeTurns, agents);

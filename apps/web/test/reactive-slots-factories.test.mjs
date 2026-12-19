@@ -1310,7 +1310,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "conversation.chat.user.content": { text: "Hello user" },
     "conversation.content": { placeHistory: host => host.append(host.ownerDocument.createElement("ol")) },
     "conversation.images.content": { images: [{ src: "blob:1", name: "img1" }], openImage: i => factoryEvents.push(`img:${i}`) },
-    "conversation.session.panel.details": { rows: [{ label: "Env", value: "Local" }] },
+    "conversation.session.panel.details": { title:"child" },
     "conversation.session.panel.fold": { title: "Tools", description: "3 active" },
     "conversation.user.text": { text: "Token ghp_" + "a".repeat(36), interactive: true },
     "directory.browser": { initialPath: "/tmp/ws", onSelect: p => factoryEvents.push(`dir:auto:${p}`) },
@@ -1346,6 +1346,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
     if (name === "connector.account" || name === "conversation.approval.card") assert.equal(host.firstChild.tagName,"FIELDSET");
+    if (name === "conversation.session.panel.details") assert.equal(host.firstChild.textContent,"child");
     if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");

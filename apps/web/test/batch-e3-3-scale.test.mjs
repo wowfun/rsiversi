@@ -1149,7 +1149,7 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
   const { doc } = createFakeEnv();
   const selected = [];
   const panelCtrl = createSessionPanel({
-    doc,
+    doc, slots:new SlotRegistry(),
     storage: null,
     onSelectFoldMode: mode => selected.push(mode),
   });

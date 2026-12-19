@@ -5892,7 +5892,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-panel-subagents details {
   grid-column: 1 / -1;
 }
-.rsi-panel-subagents details > code {
+.rsi-subagent-id {
   display: block;
   margin-block: 4px;
   color: var(--rsi-text-muted);
