@@ -333,7 +333,9 @@ An explicit pause/cancel after restart may retain an already revoked settlement
 lease. It never grants scheduling authority. Draft arm freezes an uncharged
 baseline. Initial reserve evaluates the domain's pure command on a private
 candidate and publishes its first allocation only with the accepted input;
-Kernel does not interpret that domain's opaque JSON. Durable reserve binds the complete
+Kernel does not interpret that domain's opaque JSON. Dispatch consumes the same
+exclusive idle admission and advances the lease at the domain commit without
+an inbox record. Settlement spends no new round. Durable reserve binds the complete
 input in canonical continuation command provenance and commits its acceptance in
 the same idle transaction. Busy is a retryable deferral that preserves authority
 and budget; the idle wait is advisory and final admission rechecks activity.

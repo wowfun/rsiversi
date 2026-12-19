@@ -11,6 +11,7 @@ import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHis
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { verifyRecovery } from './native-recovery.mjs';
 import { measureBrowserFields } from './browser-storage.mjs';
+import { nativeReminder, referenceReminder } from './schedule.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
@@ -171,13 +172,17 @@ async function nativeCorpus(page) {
       assert((await denial.textContent()).includes(workspace.coordinates.path));
       if (captureScreenshots) await page.screenshot({path:join(report,'saved-rule.png')});
       await page.keyboard.press('Escape');
-      extensions = {sidebar_delta, remembered_denial:true};
+      assert.equal(service.provider.requests.length, seedRequests);
+      const schedule = await nativeReminder(page, fresh, captureScreenshots && report);
+      schedule.provider_requests = service.provider.requests.length - seedRequests;
+      extensions = {sidebar_delta, remembered_denial:true, schedule};
     }
     const history = measureTiming
       ? await timeConversation(page, page.locator('[data-session-id="' + fresh + '"]'),
         () => waitForWorkbench(page), before => nativeHistory(page, fresh, before))
       : { durable_seq: (await readSessionHistory(page, fresh)).durable_seq };
-    assert.equal(service.provider.requests.length, measureTiming ? seedRequests : prompts.length);
+    assert.equal(service.provider.requests.length, seedRequests + (extensions?.schedule.provider_requests ?? 0));
+    if (!measureTiming) assert.equal(seedRequests, prompts.length);
     sample(root, 'running');
     if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
     if (!measureTiming) await captureConversation(page);
@@ -240,7 +245,11 @@ async function referenceCorpus(page) {
       }
       if (extended) {
         const id = await selected.getAttribute('data-row-key');
-        extensions = {sidebar_delta:await resizeSidebar(page), remembered_denial:'one_time_only'};
+        const sidebar_delta = await resizeSidebar(page);
+        assert.equal(provider.requests.length, seedRequests);
+        const schedule = await referenceReminder(page, id.slice('session:'.length));
+        schedule.provider_requests = provider.requests.length - seedRequests;
+        extensions = {sidebar_delta, remembered_denial:'one_time_only', schedule};
         await page.locator('[data-row-key=' + JSON.stringify(id) + ']').click();
         await page.getByText('Reviewed: ' + prompts.at(-1), {exact:true}).last().waitFor();
       }
@@ -252,7 +261,7 @@ async function referenceCorpus(page) {
         history = await timeConversation(page, row, () => editor.waitFor(),
           (before, cursor) => referenceHistory(page, sessionId, before, cursor));
       }
-      assert.equal(provider.requests.length, seedRequests, 'viewing saved history sent a model request');
+      assert.equal(provider.requests.length, seedRequests + (extensions?.schedule.provider_requests ?? 0), 'viewing saved history sent a model request');
       sample(home, 'running');
       if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
       if (!measureTiming) await captureConversation(page);

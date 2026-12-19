@@ -281,7 +281,12 @@ Session denial with the owner command and check the saved rule after
 reopening. The reference's ordinary tool approvals only support one-time
 answers. Charge native for the additional decision without seeding simulated
 reference state. The report distinguishes this extra action from the common
-work. Do not add these writes to the default or shared blank samples.
+work. Then both products create one recurring task on a 24-hour cadence,
+request one immediate run in a fresh conversation and let its response finish.
+After reloading the browser, check the same message and destination in the
+task's history. Record the extra provider traffic separately from the 45
+original prompts. Keep the rule and receipt through shutdown so the census
+includes them. Do not add these writes to the default or shared blank samples.
 
 Use Python 3.14 for the standard Zstandard decoder. Each structured count
 is the union of observed object field paths within each owning record family. Repeated

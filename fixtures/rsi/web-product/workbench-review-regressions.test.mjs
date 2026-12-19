@@ -629,11 +629,13 @@ const shaV1 = "a".repeat(64);
 const rpcLog = [];
 const sessionPresets = new Map([["sess_a",{preset_id:"standard", revision:{kind:"durable",control_seq:5}}]]);
 const streams = new Map();
+const lastScheduleDelivery = {message_id:"scheduled-2",target_session_id:"sess_b",lifetime_round:2,
+  occurrence_ms:1750320000000,delivered_ms:1750320000000,available_ms:1750320060000};
 const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted:false, reminders:[
   {rule:{id:"review",prompt:"Send the review notes",active:true,consumed:false,due_ms:1885554000000,
     recurrence:{kind:"cron",expression:"0 9 * * 1-5",time_zone:"America/New_York"}},executing:false},
   {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,due_ms:1885554000000,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
-  {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
+  {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,new_session_interval_secs:60,last_delivery:lastScheduleDelivery,recurrence:{kind:"once"}},executing:false},
 ]};
 const settings = {
   "rsi.mcp": {scope_id:"b".repeat(32), revision:1, value:{servers:[
@@ -938,6 +940,21 @@ const mockMux = {
             {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
           ]};
     }
+    if (path.endsWith("/session/scheduled-task-history/1/read")) {
+      if (req.session_id !== "sess_a" || req.id !== "once") throw new Error("Wrong reminder");
+      if (window.__E2E__.rejectHistory) { window.__E2E__.rejectHistory=false; throw Error("History unavailable"); }
+      return {deliveries:[lastScheduleDelivery,{message_id:"manual",occurrence_ms:1750220000000,
+        delivered_ms:1750220000000,available_ms:1750220060000}]};
+    }
+    if (path.endsWith("/session/delete-inactive-schedules/1/mutation")) {
+      if (req.length !== 1 || req[0].session_id !== "sess_a" || req[0].ids.join() !== "once") throw new Error("Wrong cleanup selection");
+      if (window.__E2E__.rejectClear) { window.__E2E__.rejectClear = false; throw Error("Conflict"); }
+      scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== "once");
+      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/5/stream"));
+      stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
+      stream.handlers.onItem({kind:"complete", pages:1});
+      return 1;
+    }
     if (path.endsWith("/session/run-scheduled-task/1/mutation")) {
       if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
       if (window.holdReminder) await new Promise(resolve => {window.releaseReminder = resolve;});
@@ -946,7 +963,7 @@ const mockMux = {
     if (path.endsWith("/session/delete-scheduled-task/1/mutation")) {
       if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
       scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.id);
-      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/4/stream"));
+      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/5/stream"));
       stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
       stream.handlers.onItem({kind:"complete", pages:1});
       return true;
@@ -1379,7 +1396,7 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
-    if (path.endsWith("/session/scheduled-tasks-observe/4/stream")) {
+    if (path.endsWith("/session/scheduled-tasks-observe/5/stream")) {
       const publish = () => {
         handlers.onItem({kind:"page",index:0,sessions:[scheduleGroup]});
         handlers.onItem({kind:"complete",pages:1});
@@ -1621,6 +1638,7 @@ window.__E2E__ = {
     await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryColumns(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
+    await checkScheduleDelivery(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkChildFollowUp(context, serverOrigin, locale);
@@ -2324,7 +2342,7 @@ window.__E2E__ = {
       const stable = await row.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
         const group = {position:{session_id:'other'},archived:false,exhausted:false,reminders:[{executing:false,
           rule:{id:'review',active:true,consumed:false,prompt:'Other conversation',due_ms:1885554000000,recurrence:{kind:'once'}}}]};
         stream.handlers.onItem({kind:'page',index:1,sessions:[group]});
@@ -2342,7 +2360,7 @@ window.__E2E__ = {
       const textWrites = await reminderDetail.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
         stream.handlers.onItem({kind:'page',index:1,sessions:[{position:{session_id:'other'},reminders:[
           {executing:false,rule:{id:'more',active:true,prompt:'Other task',recurrence:{kind:'once'}}}
         ]}]});
@@ -2393,7 +2411,7 @@ window.__E2E__ = {
       await action('delete-reminder').click();
       await page.evaluate(() => {
         window.holdCatalog = true;
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
         stream.handlers.onError(new Error('Disconnected in detail'));
       });
       assert(await reminderDetail.getByText('Disconnected in detail').isVisible());
@@ -2439,15 +2457,15 @@ window.__E2E__ = {
       assert(await reminderDetail.isHidden());
       assert.equal(await row.count(), 2);
       await page.evaluate(() => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
         stream.handlers.onItem({kind:'page',index:0,sessions:[]});
       });
       await searchReminders.fill('paused');
       assert.equal(await row.count(), 1, 'unpublished catalog pages do not affect search');
-      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'))
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'))
         .handlers.onItem({kind:'complete',pages:0}));
       assert.equal(await row.count(), 0, 'completion truncates prior pages');
-      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'))
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'))
         .handlers.onError(new Error('Catalog disconnected')));
       await catalog.getByText('Catalog disconnected').waitFor();
       await action('retry-schedules').click();
@@ -10879,7 +10897,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     await activator('open-schedules').click();
     await page.waitForFunction(() => Boolean(window.publishCatalog));
     await page.evaluate(() => {
-      const catalog = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+      const catalog = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
       catalog.handlers.onItem({kind:'complete',pages:0});
     });
     await activator('reminder-options').click();
@@ -17954,4 +17972,75 @@ async function checkTerminalReturn(page,locale,compact) {
   await take.waitFor();
   assert(!await handBack.isVisible());
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.agentShell.returned),[2]);
+}
+
+async function checkScheduleDelivery(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    const action = name => page.locator('[data-action="'+name+'"]:visible').first();
+    const historyCalls = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("/scheduled-task-history/")).length);
+    const shot = async name => {
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"schedule-"+name+"-"+locale+".png")});
+    };
+    await action("open-schedules").click();
+    await action("select-reminder").click();
+    await action("edit-reminder").click();
+    const editor = page.locator("dialog.rsi-schedule-editor[open]");
+    const gap = editor.locator("[name=gap]");
+    assert(await gap.isHidden());
+    await editor.locator("[name=delivery]").selectOption("fresh");
+    assert.equal(await gap.inputValue(),"60");
+    await gap.fill("59");
+    await action("save-reminder").click();
+    assert(await gap.evaluate(el=>el.validity.rangeUnderflow));
+    await gap.fill("120");
+    await shot("edit");
+    await page.setViewportSize({width:390,height:844});
+    await shot("edit-phone");
+    assert(await editor.evaluate(el=>el.scrollWidth <= el.clientWidth));
+    await action("save-reminder").click();
+    await editor.waitFor({state:"hidden"});
+    const change = await page.evaluate(()=>window.__E2E__.rpcLog.find(c=>c.req?.input?.command==="rsi.schedule.change").req.input.arguments);
+    assert.deepEqual(change,{action:"edit",expected:change.expected,new_session_interval_secs:120});
+    await action("close-reminder").click();
+    await action("filter-ended").click();
+    await action("select-reminder").press("Enter");
+    assert.equal(await historyCalls(),0);
+    const history = page.locator(".rsi-delivery-history");
+    await page.evaluate(()=>{window.__E2E__.rejectHistory=true;});
+    await history.locator("summary").press("Enter");
+    await history.getByText("History unavailable").waitFor();
+    await action("retry-history").click();
+    const results = history.locator("li button");
+    await results.nth(1).waitFor();
+    assert.match(await results.first().innerText(),locale==="en"?/Scheduled run/:/定时运行/);
+    assert.match(await results.last().innerText(),locale==="en"?/Manual run/:/手动运行/);
+    assert(await history.evaluate(el=>el.scrollWidth <= el.clientWidth));
+    await history.locator("summary").press("Enter");
+    await history.locator("summary").press("Enter");
+    await results.first().waitFor();
+    assert.equal(await historyCalls(),2);
+    await shot("history-phone");
+    await page.setViewportSize({width:1280,height:900});
+    await shot("history");
+    await action("clear-completed").click();
+    const confirm = page.locator("dialog.rsi-risk-dialog");
+    assert(await confirm.locator("[value=cancel]").evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Escape");
+    await confirm.waitFor({state:"hidden"});
+    await page.evaluate(()=>{window.__E2E__.rejectClear=true;});
+    await action("clear-completed").click();
+    await action("confirm-clear-completed").click();
+    await page.getByText(locale==="en"?/Couldn’t finish clearing/:/未能全部清除/).waitFor();
+    await action("clear-completed").click();
+    await action("confirm-clear-completed").click();
+    await action("select-reminder").waitFor({state:"hidden"});
+    await action("filter-paused").click();
+    await page.getByText("Paused review").waitFor();
+  } finally {
+    await page.close();
+  }
 }

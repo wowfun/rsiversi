@@ -1,0 +1,391 @@
+{
+  "payload": {
+    "version": 5,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/0"
+            }
+          },
+          "allocated_rounds": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "reservation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/7"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/9"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/4"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "reminders",
+          "allocated_rounds",
+          "reservation"
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "anchor_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "due_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "recurrence": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/2"
+                }
+              ]
+            },
+            "active": {
+              "type": "boolean"
+            },
+            "consumed": {
+              "type": "boolean"
+            },
+            "last_delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/4"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "new_session_interval_secs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "prompt",
+            "anchor_ms",
+            "due_ms",
+            "recurrence",
+            "active",
+            "consumed"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "once"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "interval_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "every"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "interval_ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "cron"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "allOf": [
+                {
+                  "$ref": "#/definitions/3"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expression": {
+              "type": "string"
+            },
+            "time_zone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expression",
+            "time_zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/5"
+                }
+              ]
+            },
+            "occurrence_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "delivered_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "lifetime_round": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "target_session_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/6"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "available_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "message_id",
+            "occurrence_ms",
+            "delivered_ms",
+            "available_ms"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reminder_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "input": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/8"
+                }
+              ]
+            },
+            "occurrence_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "settled": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "reminder_id",
+            "input",
+            "occurrence_ms",
+            "settled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "round": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "message_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/5"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "owner",
+            "round",
+            "message_id",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target_session_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/6"
+                }
+              ]
+            },
+            "manual": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/10"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "target_session_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reminder_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "message_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/5"
+                }
+              ]
+            },
+            "occurrence_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "reminder_id",
+            "message_id",
+            "occurrence_ms"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "{\"reminders\":[],\"allocated_rounds\":0,\"reservation\":null}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":301000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false}],\"allocated_rounds\":0,\"reservation\":null}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":601000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000}}],\"allocated_rounds\":1,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":1,\"message_id\":\"schedule-round-1\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 301000. Automatic parent round 1/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":301000,\"settled\":false}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":601000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000}}],\"allocated_rounds\":1,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":1,\"message_id\":\"schedule-round-1\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 301000. Automatic parent round 1/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":301000,\"settled\":true},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000}]}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":601000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000}},{\"id\":\"calendar\",\"prompt\":\"Review the weekly changes\",\"anchor_ms\":52200000,\"due_ms\":52200000,\"recurrence\":{\"kind\":\"cron\",\"expression\":\"30 9 * * 1-5\",\"time_zone\":\"America/New_York\"},\"active\":true,\"consumed\":false}],\"allocated_rounds\":1,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":1,\"message_id\":\"schedule-round-1\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 301000. Automatic parent round 1/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":301000,\"settled\":true},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000}]}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":901000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000},\"new_session_interval_secs\":90},{\"id\":\"calendar\",\"prompt\":\"Review the weekly changes\",\"anchor_ms\":52200000,\"due_ms\":52200000,\"recurrence\":{\"kind\":\"cron\",\"expression\":\"30 9 * * 1-5\",\"time_zone\":\"America/New_York\"},\"active\":true,\"consumed\":false}],\"allocated_rounds\":2,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":2,\"message_id\":\"schedule-round-2\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 601000. Automatic parent round 2/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":601000,\"settled\":false},\"pending_delivery\":{\"target_session_id\":\"schedule-e1a624787777299a29d6e01b6a87c5145863aaa5795dac41b8b07df530366775\"},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000}]}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":901000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"schedule-round-2\",\"occurrence_ms\":601000,\"delivered_ms\":601001,\"lifetime_round\":2,\"target_session_id\":\"schedule-e1a624787777299a29d6e01b6a87c5145863aaa5795dac41b8b07df530366775\",\"available_ms\":691001},\"new_session_interval_secs\":90},{\"id\":\"calendar\",\"prompt\":\"Review the weekly changes\",\"anchor_ms\":52200000,\"due_ms\":52200000,\"recurrence\":{\"kind\":\"cron\",\"expression\":\"30 9 * * 1-5\",\"time_zone\":\"America/New_York\"},\"active\":true,\"consumed\":false}],\"allocated_rounds\":2,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":2,\"message_id\":\"schedule-round-2\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 601000. Automatic parent round 2/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":601000,\"settled\":true},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000},{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000}]}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":901000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"schedule-round-2\",\"occurrence_ms\":601000,\"delivered_ms\":601001,\"lifetime_round\":2,\"target_session_id\":\"schedule-e1a624787777299a29d6e01b6a87c5145863aaa5795dac41b8b07df530366775\",\"available_ms\":691001},\"new_session_interval_secs\":90},{\"id\":\"calendar\",\"prompt\":\"Review the weekly changes\",\"anchor_ms\":52200000,\"due_ms\":52200000,\"recurrence\":{\"kind\":\"cron\",\"expression\":\"30 9 * * 1-5\",\"time_zone\":\"America/New_York\"},\"active\":true,\"consumed\":false}],\"allocated_rounds\":2,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":2,\"message_id\":\"schedule-round-2\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 601000. Automatic parent round 2/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":601000,\"settled\":true},\"pending_delivery\":{\"target_session_id\":\"schedule-e1da82d131e252c28fe5ca3dabd80477075bf8a39eff0f429fec35d0f430dd16\",\"manual\":{\"reminder_id\":\"fixture\",\"message_id\":\"manual-fresh\",\"occurrence_ms\":700000}},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000},{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000}]}}",
+      "{\"reminders\":[{\"id\":\"fixture\",\"prompt\":\"Check 中🦀\",\"anchor_ms\":301000,\"due_ms\":901000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":300000},\"active\":true,\"consumed\":false,\"last_delivery\":{\"message_id\":\"manual-fresh\",\"occurrence_ms\":700000,\"delivered_ms\":701000,\"target_session_id\":\"schedule-e1da82d131e252c28fe5ca3dabd80477075bf8a39eff0f429fec35d0f430dd16\",\"available_ms\":791000},\"new_session_interval_secs\":90},{\"id\":\"calendar\",\"prompt\":\"Review the weekly changes\",\"anchor_ms\":52200000,\"due_ms\":52200000,\"recurrence\":{\"kind\":\"cron\",\"expression\":\"30 9 * * 1-5\",\"time_zone\":\"America/New_York\"},\"active\":true,\"consumed\":false}],\"allocated_rounds\":2,\"reservation\":{\"reminder_id\":\"fixture\",\"input\":{\"owner\":\"schedule\",\"round\":2,\"message_id\":\"schedule-round-2\",\"text\":\"Scheduled reminder fixture at UTC Unix ms 601000. Automatic parent round 2/100.\\nCheck 中🦀\\nThis finite round cannot create or replenish reminders.\"},\"occurrence_ms\":601000,\"settled\":true},\"history\":{\"fixture\":[{\"message_id\":\"schedule-round-1\",\"occurrence_ms\":301000,\"delivered_ms\":301000,\"lifetime_round\":1,\"available_ms\":361000},{\"message_id\":\"manual\",\"occurrence_ms\":361000,\"delivered_ms\":361000,\"available_ms\":421000},{\"message_id\":\"schedule-round-2\",\"occurrence_ms\":601000,\"delivered_ms\":601001,\"lifetime_round\":2,\"target_session_id\":\"schedule-e1a624787777299a29d6e01b6a87c5145863aaa5795dac41b8b07df530366775\",\"available_ms\":691001}]}}"
+    ]
+  },
+  "sha256": "fc8e79d6544c29aef2877eaf0462720604fc70afe33ba8ff1e7414a8ce6f6cd9"
+}

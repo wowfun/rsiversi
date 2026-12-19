@@ -260,7 +260,15 @@ impl GoalSession for LocalSessionHandle {
             .await
             .map_err(turn_error)?;
         self.continuation_service()?
-            .execute(lease, prepared, invocation, input)
+            .execute(
+                lease,
+                prepared,
+                invocation,
+                input.map_or(
+                    rsi_agent_turn_protocol::ContinuationAction::Settle,
+                    rsi_agent_turn_protocol::ContinuationAction::Reserve,
+                ),
+            )
             .await
             .map_err(turn_error)
     }

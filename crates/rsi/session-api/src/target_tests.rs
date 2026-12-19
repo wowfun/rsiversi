@@ -133,6 +133,8 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
     let excluded = [
         Operation::ScheduledTasks,
         Operation::ScheduledTasksObserve,
+        Operation::ScheduledTaskHistory,
+        Operation::DeleteInactiveSchedules,
         Operation::DeleteScheduledTask,
         Operation::RunScheduledTask,
         Operation::Create,

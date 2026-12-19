@@ -3,7 +3,9 @@ use rsi_agent_session_protocol::{
     ContinuationInput, DomainMutationSource, DomainRevision, MessageDelivery, MessageDiscardReason,
 };
 use rsi_agent_store_protocol::MailboxRead;
-use rsi_agent_turn_protocol::{ContinuationBinding, ContinuationLease, SessionContinuations};
+use rsi_agent_turn_protocol::{
+    ContinuationAction, ContinuationBinding, ContinuationLease, SessionContinuations,
+};
 
 pub(super) fn input() -> ContinuationInput {
     ContinuationInput {
@@ -137,7 +139,7 @@ async fn durable_continuation_retains_its_generation_after_resident_eviction() {
             .await
             .unwrap(),
         request,
-        None,
+        ContinuationAction::Settle,
     )
     .await
     .unwrap();
@@ -218,9 +220,15 @@ async fn a_new_generation_cannot_use_the_old_generations_continuation_lease() {
         .await
         .unwrap();
     assert_eq!(
-        SessionContinuations::execute(&fixture.kernel, &lease, prepared, request, Some(input()))
-            .await
-            .unwrap_err(),
+        SessionContinuations::execute(
+            &fixture.kernel,
+            &lease,
+            prepared,
+            request,
+            ContinuationAction::Reserve(input())
+        )
+        .await
+        .unwrap_err(),
         TurnError::ContinuationDisarmed
     );
     assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 0);
@@ -260,7 +268,7 @@ async fn settlement_retention_never_arms_and_foreign_issuer_cannot_authorize_com
                 .await
                 .unwrap(),
             request.clone(),
-            Some(input())
+            ContinuationAction::Reserve(input())
         )
         .await
         .is_err()
@@ -282,7 +290,7 @@ async fn settlement_retention_never_arms_and_foreign_issuer_cannot_authorize_com
                 .await
                 .unwrap(),
             request,
-            Some(input())
+            ContinuationAction::Reserve(input())
         )
         .await
         .is_err()
@@ -394,7 +402,7 @@ async fn reserve_with(
             .await
             .unwrap(),
         invocation.clone(),
-        Some(input()),
+        ContinuationAction::Reserve(input()),
     )
     .await
     .unwrap();
@@ -525,7 +533,7 @@ async fn internal_dispatch_authority_is_separate_and_reservation_acceptance_is_a
             .await
             .unwrap(),
         request.clone(),
-        Some(input()),
+        ContinuationAction::Reserve(input()),
     )
     .await
     .unwrap();
@@ -548,7 +556,7 @@ async fn internal_dispatch_authority_is_separate_and_reservation_acceptance_is_a
             .await
             .unwrap(),
         request.clone(),
-        Some(input()),
+        ContinuationAction::Reserve(input()),
     )
     .await
     .unwrap();
@@ -720,7 +728,7 @@ async fn pause_discards_only_pending_and_preserves_an_already_claimed_turn() {
                 .await
                 .unwrap(),
             settlement,
-            None,
+            ContinuationAction::Settle,
         )
         .await
         .unwrap();
@@ -736,7 +744,7 @@ async fn pause_discards_only_pending_and_preserves_an_already_claimed_turn() {
                     .await
                     .unwrap(),
                 allocation,
-                Some(input())
+                ContinuationAction::Reserve(input())
             )
             .await
             .is_err()
@@ -807,7 +815,7 @@ async fn frozen_receipt_rejects_changed_input_and_ordinary_route_rejects_forged_
                 .await
                 .unwrap(),
             request.clone(),
-            Some(changed),
+            ContinuationAction::Reserve(changed),
         )
         .await
         .is_err()
@@ -1432,7 +1440,7 @@ async fn busy_reservation_preserves_authority_and_budget_then_accepts_once_when_
                 .await
                 .unwrap(),
             request.clone(),
-            Some(input())
+            ContinuationAction::Reserve(input())
         )
         .await
         .unwrap_err(),
@@ -1556,7 +1564,7 @@ async fn reserve_domain(
             expected_revision: revision,
             arguments: CommandArguments::new(true.into()).unwrap(),
         },
-        Some(ContinuationInput {
+        ContinuationAction::Reserve(ContinuationInput {
             owner: lease.binding().owner.clone(),
             round,
             message_id: MessageId::new(format!("{domain}-{round}")).unwrap(),
@@ -1804,7 +1812,7 @@ async fn settlement_revision_race_retains_lease_and_retries_without_second_alloc
             .await
             .unwrap(),
         stale.clone(),
-        None,
+        ContinuationAction::Settle,
     )
     .await;
     assert!(
@@ -1828,7 +1836,7 @@ async fn settlement_revision_race_retains_lease_and_retries_without_second_alloc
             .await
             .unwrap(),
         stale,
-        None,
+        ContinuationAction::Settle,
     )
     .await
     .unwrap();
@@ -1853,7 +1861,14 @@ async fn revocation_during_committed_reservation_returns_its_receipt_without_rea
         let kernel = fixture.kernel.clone();
         let lease = lease.clone();
         async move {
-            SessionContinuations::execute(&kernel, &lease, prepared, request, Some(input())).await
+            SessionContinuations::execute(
+                &kernel,
+                &lease,
+                prepared,
+                request,
+                ContinuationAction::Reserve(input()),
+            )
+            .await
         }
     });
     store.wait_until_agent_commit_is_applied().await;
@@ -2007,59 +2022,70 @@ async fn fresh_reservation_busy_leaves_baseline_and_authority_uncharged() {
 
 #[tokio::test]
 async fn commit_time_quiescence_rejection_is_retryable_busy_without_charging() {
-    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
-    let fixture = Fixture::start(store.clone(), false).await;
-    let lease = arm(&fixture).await;
-    let request = invocation(&fixture, "reserve", "commit-busy", true).await;
-    let before = store.read_watermarks(&fixture.session_id).await.unwrap();
-    let revision = lease.revision();
-    store.reject_quiescent_commit.store(true, Ordering::Release);
-    let result = SessionContinuations::execute(
-        &fixture.kernel,
-        &lease,
-        fixture
-            .kernel
-            .prepare_resume(&fixture.session_id)
+    for (command, action) in [
+        ("reserve", ContinuationAction::Reserve(input())),
+        ("dispatch", ContinuationAction::Dispatch),
+    ] {
+        let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+        let fixture = Fixture::start(store.clone(), false).await;
+        let lease = arm(&fixture).await;
+        let request = invocation(&fixture, command, "commit-busy", true).await;
+        let before = store.read_watermarks(&fixture.session_id).await.unwrap();
+        let revision = lease.revision();
+        store.reject_quiescent_commit.store(true, Ordering::Release);
+        let result = SessionContinuations::execute(
+            &fixture.kernel,
+            &lease,
+            fixture
+                .kernel
+                .prepare_resume(&fixture.session_id)
+                .await
+                .unwrap(),
+            request.clone(),
+            action.clone(),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), TurnError::SessionBusy);
+        assert!(
+            !store.reject_quiescent_commit.load(Ordering::Acquire),
+            "test must reach the Store commit guard"
+        );
+        assert_eq!(
+            store.read_watermarks(&fixture.session_id).await.unwrap(),
+            before
+        );
+        assert!(lease.is_armed());
+        assert_eq!(lease.revision(), revision);
+        assert!(
+            fixture
+                .kernel
+                .domain_request(&fixture.session_id, &request.request_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        SessionContinuations::execute(
+            &fixture.kernel,
+            &lease,
+            fixture
+                .kernel
+                .prepare_resume(&fixture.session_id)
+                .await
+                .unwrap(),
+            request,
+            action,
+        )
+        .await
+        .unwrap();
+        let local = store
+            .read_agent_message(&fixture.session_id, &input().message_id)
             .await
-            .unwrap(),
-        request.clone(),
-        Some(input()),
-    )
-    .await;
-    assert_eq!(result.unwrap_err(), TurnError::SessionBusy);
-    assert!(
-        !store.reject_quiescent_commit.load(Ordering::Acquire),
-        "test must reach the Store commit guard"
-    );
-    assert_eq!(
-        store.read_watermarks(&fixture.session_id).await.unwrap(),
-        before
-    );
-    assert!(lease.is_armed());
-    assert_eq!(lease.revision(), revision);
-    assert!(
-        fixture
-            .kernel
-            .domain_request(&fixture.session_id, &request.request_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    SessionContinuations::execute(
-        &fixture.kernel,
-        &lease,
-        fixture
-            .kernel
-            .prepare_resume(&fixture.session_id)
-            .await
-            .unwrap(),
-        request,
-        Some(input()),
-    )
-    .await
-    .unwrap();
-    drop(lease);
-    fixture.stop().await;
+            .unwrap();
+        assert_eq!(local.is_some(), command == "reserve");
+        assert_ne!(lease.revision(), revision);
+        drop(lease);
+        fixture.stop().await;
+    }
 }
 
 #[tokio::test]

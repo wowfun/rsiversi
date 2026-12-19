@@ -568,7 +568,9 @@ keeps no prompts from completed pages.
 Cursor ownership and bounds belong to the
 [Session protocol](../session-protocol/README.md).
 The Host owner's [Schedule command](../../rsi-agent/schedule/README.md) uses
-ordinary durable command admission and receipts. Schedule owns live changes
+ordinary durable command admission and receipts. History reads use the visible source domain without opening a target.
+Inactive cleanup checks the observed ended identities again at mutation
+admission. Schedule owns live changes
 through its command publication observer. Session has no timer side effects.
 The service moves Store-validated Header/activity rows through visibility filtering
 without reconstructing summaries, revalidating Store ordering or querying their

@@ -691,6 +691,40 @@ pub struct ScheduledTaskId {
     /// ID assigned when the reminder was created.
     pub id: rsi_agent_session_protocol::DomainRequestId,
 }
+/// Confirmed deliveries in descending admission order.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledTaskHistory {
+    /// Up to twenty entries. No prompt or unfinished attempt appears here.
+    pub deliveries: Vec<rsi_agent_schedule::ReminderDelivery>,
+}
+impl ScheduledTaskHistory {
+    /// Checks the remote response against the Schedule domain bounds.
+    pub fn validate(&self) -> Result<()> {
+        if self.deliveries.len() > rsi_agent_schedule::DELIVERY_HISTORY_LIMIT
+            || !self
+                .deliveries
+                .iter()
+                .all(rsi_agent_schedule::valid_delivery)
+        {
+            return Err(SessionError::Invalid(
+                "invalid Schedule delivery history".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Completed reminders selected from one source in the caller's catalog.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InactiveSchedules {
+    /// Source of the selected reminders.
+    pub session_id: SessionId,
+    /// Exact identities confirmed for removal.
+    pub ids: Vec<rsi_agent_session_protocol::DomainRequestId>,
+}
+
 /// Current reminders in one caller-visible Session, at its observed control cut.
 #[derive(Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1401,6 +1435,14 @@ pub trait SessionService: fmt::Debug + Send + Sync + 'static {
     }
     /// Removes future occurrences, returning false if the reminder is already absent.
     async fn delete_scheduled_task(&self, _task: ScheduledTaskId) -> Result<bool> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
+    /// Reads confirmed deliveries for one visible reminder.
+    async fn scheduled_task_history(&self, _task: ScheduledTaskId) -> Result<ScheduledTaskHistory> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
+    /// Removes observed completed reminders, atomically per source Session.
+    async fn delete_inactive_schedules(&self, _groups: Vec<InactiveSchedules>) -> Result<usize> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
     /// Observes the initial visible catalog and later changes while the consumer is present.

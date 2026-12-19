@@ -255,7 +255,9 @@ before admission; plugins do not clear state after the first request.
 Internal reserve callbacks receive the authenticated continuation input in their
 captured command context, alongside the invocation's request identity, and must
 compare them with the reservation they propose.
-Ordinary and draft commands receive no continuation input.
+Dispatch allocates an idle automatic round through the bound domain without
+a local input. The domain owns the remote delivery attempt. Ordinary, dispatch,
+settlement and draft commands receive no continuation input.
 
 The frozen catalog supplies draft and durable Sessions with the same ordered
 public command descriptors. Internal continuation commands remain pure state

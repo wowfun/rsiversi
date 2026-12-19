@@ -1,10 +1,14 @@
 use super::{LocalSessionService, Result, SessionError, map_store_error, map_turn_error};
 use futures_util::StreamExt as _;
+use rsi_agent_schedule::{SCHEDULE_DOMAIN, ScheduleState};
+use rsi_agent_session_protocol::{
+    CommandArguments, CommandRevision, ContributionId, DomainRequestId, SessionCommandInvocation,
+    SessionId,
+};
 use rsi_session_protocol::{
     RecentSessionCursor, SCHEDULE_CATALOG_PAGE_SIZE, ScheduleCatalogStream, ScheduleCatalogUpdate,
     ScheduledSession,
 };
-use sha2::{Digest, Sha256};
 
 type DeliveryWatch = tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds>;
 
@@ -14,11 +18,7 @@ impl LocalSessionService {
         task: rsi_session_protocol::ScheduledTaskId,
         command: &'static str,
     ) -> Result<bool> {
-        use rsi_agent_schedule::{SCHEDULE_DELETE, SCHEDULE_DOMAIN, ScheduleState};
-        use rsi_agent_session_protocol::{
-            CommandArguments, CommandRevision, ContributionId, DomainRequestId,
-            SessionCommandInvocation,
-        };
+        use rsi_agent_schedule::SCHEDULE_DELETE;
         // Sample existing owners before this management request attaches its own handle.
         let attached = command == SCHEDULE_DELETE && self.lifecycles.attached(&task.session_id);
         let handle = self.attach_local(&task.session_id).await?;
@@ -46,26 +46,21 @@ impl LocalSessionService {
             };
             let state =
                 ScheduleState::from_snapshot(&row.snapshot).map_err(SessionError::Backend)?;
-            if !state.reminders.iter().any(|r| r.id == task.id) {
+            let Some(index) = state.reminders.iter().position(|r| r.id == task.id) else {
                 return Ok(false);
-            }
-            rsi_counters::observe!(Hashing);
-            let mut hash = Sha256::new();
-            hash.update(control_seq.to_be_bytes());
-            hash.update([u8::from(notify)]);
-            hash.update(task.id.as_str().as_bytes());
+            };
+            let operation = if command == SCHEDULE_DELETE {
+                "delete"
+            } else {
+                "run"
+            };
+            // The control cut fixes the ordering and identity of all sixteen slots.
             let invocation = SessionCommandInvocation {
                 command: ContributionId::new(command).expect("registered command"),
                 request_id: DomainRequestId::new(format!(
-                    "schedule-{}-{:x}",
-                    if command == SCHEDULE_DELETE {
-                        "delete"
-                    } else {
-                        "run"
-                    },
-                    hash.finalize()
+                    "schedule-{operation}-{control_seq}-{index}-{notify}"
                 ))
-                .expect("SHA-256 identity"),
+                .expect("bounded Schedule identity"),
                 expected_revision: CommandRevision::Durable { control_seq },
                 arguments: CommandArguments::new(if command == SCHEDULE_DELETE {
                     serde_json::json!({"id":task.id,"notify":notify})
@@ -117,41 +112,93 @@ impl LocalSessionService {
         Ok(rsi_session_protocol::ScheduleCatalogPage { sessions, next })
     }
 
+    async fn schedule_state_at(
+        &self,
+        session: &SessionId,
+        cut: Option<u64>,
+    ) -> Result<ScheduleState> {
+        let page = self
+            .store
+            .read_domain_states(session, cut, Some(SCHEDULE_DOMAIN))
+            .await
+            .map_err(map_store_error)?;
+        let row = page
+            .states
+            .into_iter()
+            .next()
+            .ok_or_else(|| SessionError::NotFound("Schedule domain".into()))?;
+        ScheduleState::from_snapshot(&row.snapshot).map_err(SessionError::Backend)
+    }
+
+    pub(super) async fn reminder_history(
+        &self,
+        task: rsi_session_protocol::ScheduledTaskId,
+    ) -> Result<rsi_session_protocol::ScheduledTaskHistory> {
+        use rsi_session_protocol::SessionReads;
+        let lease = self.acquire(self.origin.clone(), &task.session_id).await?;
+        let state = self.schedule_state_at(&task.session_id, None).await?;
+        if lease.is_retiring() {
+            return Err(SessionError::ShuttingDown);
+        }
+        let deliveries = state
+            .into_deliveries(&task.id)
+            .ok_or_else(|| SessionError::NotFound("Scheduled task".into()))?;
+        Ok(rsi_session_protocol::ScheduledTaskHistory { deliveries })
+    }
+
+    pub(super) async fn clear_completed(
+        &self,
+        groups: Vec<rsi_session_protocol::InactiveSchedules>,
+    ) -> Result<usize> {
+        use rsi_session_protocol::SessionHandle;
+        let mut deleted = 0;
+        for group in groups {
+            let handle = self.attach_local(&group.session_id).await?;
+            let cut = self
+                .store
+                .read_watermarks(&group.session_id)
+                .await
+                .map_err(map_store_error)?
+                .durable_control_seq;
+            let count = group.ids.len();
+            handle
+                .execute_command(SessionCommandInvocation {
+                    command: ContributionId::new(rsi_agent_schedule::SCHEDULE_DELETE_INACTIVE)
+                        .expect("registered command"),
+                    request_id: DomainRequestId::new(format!("schedule-clear-{cut}"))
+                        .expect("bounded Schedule identity"),
+                    expected_revision: CommandRevision::Durable { control_seq: cut },
+                    arguments: CommandArguments::new(serde_json::json!({"ids": group.ids}))
+                        .map_err(|error| SessionError::Invalid(error.to_string()))?,
+                })
+                .await?;
+            deleted += count;
+        }
+        Ok(deleted)
+    }
+
     async fn scheduled_session(
         &self,
         summary: super::SessionSummary,
         archived: Option<&rsi_navigation::ArchivedSessions>,
         holds: Option<&DeliveryWatch>,
     ) -> Result<ScheduledSession> {
-        use rsi_agent_schedule::{SCHEDULE_DOMAIN, ScheduleState};
         let position = summary.cursor();
-        let page = self
-            .store
-            .read_domain_states(
-                &position.session_id,
-                Some(summary.durable_control_seq),
-                Some(SCHEDULE_DOMAIN),
-            )
-            .await
-            .map_err(map_store_error)?;
-        let row = page.states.into_iter().next().ok_or_else(|| {
-            SessionError::Backend("scheduled domain is absent at its catalog cut".into())
-        })?;
-        let state = ScheduleState::from_snapshot(&row.snapshot).map_err(SessionError::Backend)?;
+        let state = self
+            .schedule_state_at(&position.session_id, Some(summary.durable_control_seq))
+            .await?;
         let exhausted = state.exhausted();
         let holds = holds.map(|rx| rx.borrow());
         let held = holds
             .as_ref()
             .and_then(|sessions| sessions.get(&position.session_id));
+        let pending = state.pending_id().cloned();
         let reminders = state
             .reminders
             .into_iter()
             .map(|rule| rsi_session_protocol::ScheduledReminder {
                 executing: held.is_some_and(|ids| ids.contains(&rule.id))
-                    || state
-                        .reservation
-                        .as_ref()
-                        .is_some_and(|last| !last.settled && last.reminder_id == rule.id),
+                    || pending.as_ref() == Some(&rule.id),
                 rule,
             })
             .collect();

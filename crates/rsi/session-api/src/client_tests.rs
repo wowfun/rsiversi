@@ -19,6 +19,36 @@ mod projections;
 mod resources;
 
 #[tokio::test]
+async fn schedule_history_rejects_oversized_or_impossible_confirmations() {
+    use rsi_session_protocol::ScheduledTaskId;
+    let remote = Remote::new();
+    let delivery = json!({"message_id":"fresh", "occurrence_ms":1, "delivered_ms":2,
+        "available_ms":60002,"target_session_id":"target","lifetime_round":1});
+    remote.reply(&json!({"deliveries":vec![&delivery;21]}));
+    let mut invalid = delivery.clone();
+    invalid["lifetime_round"] = json!(101);
+    remote.reply(&json!({"deliveries":[invalid]}));
+    remote.reply(&json!({"deliveries":[delivery]}));
+    let client = SessionClient::new(remote);
+    let task = ScheduledTaskId {
+        session_id: SessionId::new("source").unwrap(),
+        id: rsi_agent_session_protocol::DomainRequestId::new("one").unwrap(),
+    };
+    for _ in 0..2 {
+        assert!(client.scheduled_task_history(task.clone()).await.is_err());
+    }
+    assert_eq!(
+        client
+            .scheduled_task_history(task)
+            .await
+            .unwrap()
+            .deliveries
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn schedule_catalog_rejects_unseen_pages_and_incomplete_streams() {
     let remote = Remote::new();
     remote.stream(&[
@@ -443,10 +473,11 @@ async fn subscription_handlers_admit_actual_delivery_bytes() {
         assert_eq!(budget.used(), held_bytes, "idle source reserves no output");
         let item = source.next().await.unwrap().unwrap();
         assert!(item.json.len() < 1_024);
-        assert_eq!(budget.used(), held_bytes + item.json.len());
+        assert!(item.json.allocation_weight() >= item.json.len());
+        assert_eq!(budget.used(), held_bytes + item.json.allocation_weight());
         let clone = item.json.clone();
         drop(item);
-        assert_eq!(budget.used(), held_bytes + clone.len());
+        assert_eq!(budget.used(), held_bytes + clone.allocation_weight());
         drop(clone);
         let occupied = budget.reserve(budget.limit() - budget.used() - 1).unwrap();
         assert!(
@@ -871,7 +902,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
         (Operation::ModelObserve, 6),
-        (Operation::SurfaceObserve, 6),
+        (Operation::SurfaceObserve, 7),
         (Operation::MessageStatus, 4),
     ];
     for (operation, version) in versions {

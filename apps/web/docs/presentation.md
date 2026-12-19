@@ -1456,7 +1456,13 @@ uses the chosen conversation or a new one in the chosen workspace, without
 submitting the composer or calling a model. A new reminder can target
 a recent conversation or one already linked to a reminder, even before
 its first Turn. When the list is empty the workspace picker opens over
-the editor and preserves the prompt. The destination stays fixed on edit.
+the editor and preserves the prompt. Editing keeps the source conversation.
+Each run can deliver there or start a new conversation. For a fresh
+conversation the editor exposes the minimum interval between deliveries
+separately from the cadence. The task opens a newest-first history with a
+link to each receiving conversation. A pending delivery disables conflicting
+changes. Clearing completed tasks asks for confirmation and preserves paused
+tasks and outstanding deliveries.
 The editor shows the prompt and timing. A one-time local date, a repeating interval or a
 five-field calendar with its time zone can be set directly. The Host owner
 can also edit, pause or resume an existing reminder. Text-only edits

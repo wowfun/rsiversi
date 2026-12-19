@@ -195,6 +195,7 @@ toml_edit.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+rsi-schedule = { path = "../schedule", features = ["test-support"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-conversation = { path = "../conversation" }

@@ -262,7 +262,7 @@ pub enum DomainMutationSource {
         domain: DomainIdentity,
         /// Logical owner selected by the domain controller.
         owner: crate::DomainRequestId,
-        /// Complete charged input for reserve; absent for settlement.
+        /// Complete local input. Dispatch and settlement carry no local input.
         reservation: Option<crate::ContinuationInput>,
     },
     /// Execution contribution charged to its actual admitted Turn.

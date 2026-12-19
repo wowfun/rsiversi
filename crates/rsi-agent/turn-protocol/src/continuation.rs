@@ -257,6 +257,14 @@ impl ContinuationIssuer {
             .requested = true;
         Ok(())
     }
+    /// Seals idle admission for a domain-owned dispatch without a local input.
+    pub fn prepare_dispatch(&self, lease: &ContinuationLease) -> Result<ContinuationReservation> {
+        self.inspect(lease)?;
+        Ok(ContinuationReservation {
+            lease: lease.clone(),
+            source: None,
+        })
+    }
     /// Binds the exact source before Store admission. A private baseline must
     /// already guard its first message when that message becomes visible.
     pub fn prepare_reservation(
@@ -281,6 +289,32 @@ impl ContinuationIssuer {
             lease: lease.clone(),
             source,
         })
+    }
+}
+
+/// Admission and local mailbox effect of a durable continuation command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ContinuationAction {
+    /// Charge one round and enqueue this input locally in the same transaction.
+    Reserve(ContinuationInput),
+    /// Charge one round and commit only the domain's delivery attempt.
+    Dispatch,
+    /// Complete a previous reservation or dispatch.
+    Settle,
+}
+
+impl ContinuationAction {
+    /// Whether this action requires exclusive idle admission.
+    pub const fn reserves_round(&self) -> bool {
+        !matches!(self, Self::Settle)
+    }
+
+    /// Exact input when the command also publishes in this Session.
+    pub const fn input(&self) -> Option<&ContinuationInput> {
+        match self {
+            Self::Reserve(input) => Some(input),
+            Self::Dispatch | Self::Settle => None,
+        }
     }
 }
 
@@ -333,7 +367,7 @@ pub trait SessionContinuations: fmt::Debug + Send + Sync + 'static {
         lease: &ContinuationLease,
         session: PreparedResumeSession,
         invocation: SessionCommandInvocation,
-        reservation: Option<ContinuationInput>,
+        reservation: ContinuationAction,
     ) -> Result<DomainMutationReceipt>;
     /// Reads an internal canonical receipt without arming or allocating anything.
     async fn query(

@@ -4,20 +4,20 @@
 use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt};
 use rsi_agent_schedule::{
-    ReserveSchedule, SCHEDULE_DOMAIN, SCHEDULE_RESERVE, SCHEDULE_SETTLE, ScheduleClock,
-    ScheduleController, ScheduleControllerContract, ScheduleEpoch, ScheduleState, SettleSchedule,
-    mutation_id, owner, request_id,
+    ReserveSchedule, SCHEDULE_DISPATCH, SCHEDULE_DOMAIN, SCHEDULE_RESERVE, SCHEDULE_SETTLE,
+    ScheduleClock, ScheduleController, ScheduleControllerContract, ScheduleEpoch, ScheduleState,
+    SettleSchedule, mutation_id, owner, request_id,
 };
 use rsi_agent_session_protocol::{
     CommandArguments, CommandRevision, ContinuationInput, ContributionId, DomainMutationSource,
-    DomainStateView, MessageId, SessionCommandInvocation, SessionId,
+    DomainRequestId, DomainStateView, MessageId, SessionCommandInvocation, SessionId,
 };
 use rsi_agent_store_protocol::{SessionStore, SessionStoreContract, StoreError};
 use rsi_agent_turn_protocol::{
-    AgentCallerAuthority, ContinuationBinding, ContinuationLease, DomainMutationReceipt,
-    MessageState, SessionContinuations, SessionContinuationsContract, SessionProjections,
-    SessionProjectionsContract, SubmitSession, TurnError, TurnExecution, TurnExecutionContract,
-    TurnService, TurnServiceContract,
+    AgentCallerAuthority, ContinuationAction, ContinuationBinding, ContinuationLease,
+    DomainMutationReceipt, MessageState, SessionContinuations, SessionContinuationsContract,
+    SessionProjections, SessionProjectionsContract, SubmitSession, TurnError, TurnExecution,
+    TurnExecutionContract, TurnService, TurnServiceContract,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use std::result::Result;
@@ -28,6 +28,10 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+mod delivery;
+#[cfg(feature = "test-support")]
+pub use delivery::DELIVERY_PHASE;
 
 /// Production UTC clock. Long timers recheck wall time at most a minute apart.
 #[derive(Debug, Default)]
@@ -190,37 +194,39 @@ impl ScheduleService {
         let state = ScheduleState::from_snapshot(&view.snapshot).map_err(TurnError::Invalid)?;
         Ok((view, state, control_seq))
     }
+    async fn settle(&self, live: &Live, input: ContinuationInput) -> Result<(), TurnError> {
+        self.command(
+            live,
+            SCHEDULE_SETTLE,
+            request_id(input.round, "settle").map_err(TurnError::Invalid)?,
+            SettleSchedule {
+                message_id: input.message_id,
+                delivered_ms: None,
+            },
+            ContinuationAction::Settle,
+            None,
+        )
+        .await
+    }
+
     async fn command(
         &self,
         live: &Live,
-        input: &ContinuationInput,
-        reserve: Option<(u64, u64)>,
+        command: &str,
+        request_id: DomainRequestId,
+        arguments: impl serde::Serialize,
+        action: ContinuationAction,
+        cut: Option<u64>,
     ) -> Result<(), TurnError> {
         let session = live.lease.session_id();
-        let (command, operation, arguments) = if let Some((now_ms, _)) = reserve {
-            (
-                SCHEDULE_RESERVE,
-                "reserve",
-                serde_json::to_value(ReserveSchedule { now_ms }).expect("bounded UTC value"),
-            )
-        } else {
-            (
-                SCHEDULE_SETTLE,
-                "settle",
-                serde_json::to_value(SettleSchedule {
-                    message_id: input.message_id.clone(),
-                })
-                .expect("bounded message identity"),
-            )
-        };
+        let arguments = serde_json::to_value(arguments).expect("bounded Schedule command");
         let command =
             ContributionId::new(command).map_err(|e| TurnError::Invalid(e.to_string()))?;
-        let request_id = request_id(input.round, operation).map_err(TurnError::Invalid)?;
         let arguments =
             CommandArguments::new(arguments).map_err(|e| TurnError::Invalid(e.to_string()))?;
         retry_contention(|| async {
             let prepared = self.inner.turns.prepare_resume(session).await?;
-            let control_seq = if let Some((_, cut)) = reserve {
+            let control_seq = if let Some(cut) = cut {
                 cut
             } else {
                 self.inner
@@ -246,7 +252,7 @@ impl ScheduleService {
                         expected_revision: CommandRevision::Durable { control_seq },
                         arguments: arguments.clone(),
                     },
-                    reserve.map(|_| input.clone()),
+                    action.clone(),
                 )
                 .await?;
             Ok(())
@@ -263,7 +269,10 @@ impl ScheduleService {
             if live.stop.is_cancelled() {
                 return Ok(None);
             }
-            if let Some(input) = state
+            if state.pending_delivery.is_some() {
+                let pending = state.into_pending().ok_or("invalid pending delivery")?;
+                self.deliver(live, pending).await?;
+            } else if let Some(input) = state
                 .reservation
                 .take()
                 .filter(|r| !r.settled)
@@ -276,7 +285,7 @@ impl ScheduleService {
                     () = live.stop.cancelled() => return Err("Schedule wait cancelled".into()),
                     result = self.inner.turns.wait_idle(live.lease.session_id()) => result.map_err(display)?,
                 }
-                self.command(live, &input, None).await.map_err(display)?;
+                self.settle(live, input).await.map_err(display)?;
             } else {
                 let Some(due) = state.next_due() else {
                     return Ok(None);
@@ -285,9 +294,27 @@ impl ScheduleService {
                 if now < due || self.archived(live.lease.session_id()) {
                     return Ok(Some(due));
                 }
-                let input = state.due_input(now)?;
+                let (command, operation, action) = match state.due_input(now)? {
+                    Some(input) => (
+                        SCHEDULE_RESERVE,
+                        "reserve",
+                        ContinuationAction::Reserve(input),
+                    ),
+                    None => (SCHEDULE_DISPATCH, "dispatch", ContinuationAction::Dispatch),
+                };
+                let request = request_id(state.allocated_rounds + 1, operation)?;
                 drop(state);
-                match self.command(live, &input, Some((now, control_seq))).await {
+                match self
+                    .command(
+                        live,
+                        command,
+                        request,
+                        ReserveSchedule { now_ms: now },
+                        action,
+                        Some(control_seq),
+                    )
+                    .await
+                {
                     Ok(()) => {}
                     Err(TurnError::SessionBusy) => self
                         .inner
@@ -388,7 +415,9 @@ impl ScheduleService {
         let (_, state, _) = retry_contention(|| self.snapshot(live.lease.session_id()))
             .await
             .map_err(display)?;
-        if let Some(reservation) = state.reservation.filter(|r| !r.settled) {
+        if state.pending_delivery.is_none()
+            && let Some(reservation) = state.reservation.filter(|r| !r.settled)
+        {
             let receipt = self
                 .inner
                 .continuations
@@ -408,7 +437,7 @@ impl ScheduleService {
                 CancellationToken::new(),
             )
             .await?;
-            self.command(live, &reservation.input, None)
+            self.settle(live, reservation.input)
                 .await
                 .map_err(display)?;
         }
@@ -651,7 +680,7 @@ impl ScheduleService {
     }
 
     fn schedule(&self, session: &SessionId, state: &ScheduleState) -> bool {
-        let at = if state.reservation.as_ref().is_some_and(|r| !r.settled) {
+        let at = if state.pending_id().is_some() {
             Some(0)
         } else {
             state.next_due()
@@ -731,7 +760,7 @@ impl ScheduleService {
         let (view, state, control_seq) = retry_contention(|| self.snapshot(session))
             .await
             .map_err(display)?;
-        let recovery = state.reservation.as_ref().is_some_and(|r| !r.settled);
+        let recovery = state.pending_id().is_some();
         if !recovery
             && state
                 .next_due()
@@ -749,7 +778,7 @@ impl ScheduleService {
         drop(view);
         let lease = retry_contention(|| async {
             let prepared = SubmitSession::Resume(self.inner.turns.prepare_resume(session).await?);
-            if recovery {
+            if recovery && state.pending_delivery.is_none() {
                 self.inner
                     .continuations
                     .arm_for_recovery(prepared, binding.clone())
@@ -860,6 +889,7 @@ impl ScheduleService {
                     Ok(Some(state)) => {
                         for reminder in &state.reminders {
                             if let Some(last) = &reminder.last_delivery
+                                && last.target_session_id.is_none()
                                 && state
                                     .reservation
                                     .as_ref()

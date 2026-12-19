@@ -45,8 +45,9 @@ pub use program::*;
 pub use workflow::*;
 mod continuation;
 pub use continuation::{
-    ContinuationBinding, ContinuationIssuer, ContinuationLease, ContinuationReservation,
-    SessionContinuations, SessionContinuationsContract, WeakContinuationLease,
+    ContinuationAction, ContinuationBinding, ContinuationIssuer, ContinuationLease,
+    ContinuationReservation, SessionContinuations, SessionContinuationsContract,
+    WeakContinuationLease,
 };
 mod projection;
 mod resource;

@@ -8,7 +8,7 @@ their committed state, including existing reminders. A consumed one-shot or
 inactive reminder stays inactive. An accepted occurrence is reconciled by its
 original message identity before another occurrence can reserve a Turn.
 An unclaimed input left by an interrupted Host keeps its original admission.
-The current Schedule callback and exact committed reservation must still match
+For linked delivery the current Schedule callback and exact committed reservation must still match
 before the Kernel can claim it. Claimed or terminal occurrences keep their
 existing Turn identity.
 `SCHEDULE_CODEC_VERSION` owns the exact codec shared by domain registration and
@@ -22,13 +22,21 @@ message remains the authority for delivery and recovery.
 The Host owner can schedule work in a retained root Session through the
 ordinary `rsi.schedule.change` Session command. It accepts one of two actions.
 
-- `create` takes a prompt and rule. The command request ID identifies the reminder.
+- `create` takes a prompt, rule and optional `new_session_interval_secs`. The command request ID identifies the reminder.
 - `edit` takes the exact observed reminder in `expected` and a patch to
-  `prompt`, `rule` or `active`. The command refuses stale edits, including
+  `prompt`, `rule`, `active` or `new_session_interval_secs`. The command refuses stale edits, including
   changes to delivery state since the observation. Each patch affects only
   that reminder. Editing text or toggling a reminder keeps the existing UTC
   anchor and deadline. An explicit replacement rule starts a new cadence
   at the controller's current clock reading.
+
+Absent or null on creation, `new_session_interval_secs` selects the linked
+Session. A whole number from 60 through 604800 selects a fresh independent
+Session per delivery and sets the minimum delay in seconds from confirmed
+admission, for manual and automatic runs alike. On edit, omission preserves the
+destination and null restores linked delivery. An edit never shortens an
+existing hold. Protected sources cannot dispatch to an unprotected destination.
+The rule determines recurrence independently of this delay.
 
 Independent conversations, including independent history forks, can host
 their own reminders. Drafts and delegated children cannot. In Plan mode the
@@ -41,7 +49,8 @@ notifies the captured controller after durable acceptance. Rejection and
 unknown persistence never activate work. Saving does not submit a Turn.
 
 An operator can delete a retained reminder directly. Deletion removes its future
-occurrences. Any accepted input keeps its exact identity, prompt, lifetime charge
+occurrences and display history. An outstanding cross-Session attempt must
+finish before its reminder can be changed or deleted. Any accepted linked input keeps its exact identity, prompt, lifetime charge
 and settlement, including across Host restart. The confirming client identifies
 the reminder and its Session; deleting an absent reminder has no side effects.
 For an attached or executing Session, the manager also injects a held change
@@ -92,18 +101,32 @@ checked. One due reminder reserves through the shared idle
 continuation admission; Busy neither spends budget nor revokes the owner.
 Ordinary Tool execution remains available during the resulting finite Turn.
 
-An operator may run any retained reminder in its linked Session, including a
+An operator may run any retained reminder in its selected destination, including a
 paused or consumed reminder and one in a Session with no automatic rounds
-left. The manual follow-up starts a new Turn with Schedule command provenance.
+left. The linked manual follow-up starts a new Turn with Schedule command provenance.
 It keeps the original deadline, recurrence, enabled status and automatic
 allowance. An archived target holds delivery while the navigation service
 reports it archived.
 
 Each reminder retains the latest delivery's mailbox identity and the UTC
 instant when it may be delivered again. Both delivery paths hold a reused
-target through its activity. The one-minute interval starts at the scheduled
+target through its activity. The linked one-minute interval starts at the scheduled
 occurrence for a recurring automatic delivery and at admission for a one-shot
 or operator delivery. The catalog and Session projection share that deadline.
+
+For fresh delivery the source commits a single `DeliveryAttempt` before
+creating the destination. The reminder, UTC occurrence and lifetime round
+identify an automatic attempt. The existing reservation holds its exact input.
+An operator attempt uses its command message identity and admission time
+without allocating a round. Both retain a stable destination Session ID.
+Presence means pending. Only confirmed admission transitions the attempt to
+a delivery receipt and frees the source for another round. It never queues
+input in the source or waits for the independent Turn to finish.
+The latest receipt and up to 19 older receipts per reminder contain message,
+destination, occurrence, optional round and admission times, without prompt
+copies. Trimming the oldest receipt cannot touch a pending attempt.
+Only history reads include older receipts. Sessions without Schedule activity
+allocate no durable Schedule state.
 
 Resume accepts one to sixteen distinct reminder identities. It validates the
 entire selection before changing any rule and keeps the lifetime

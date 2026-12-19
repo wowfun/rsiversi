@@ -4,11 +4,22 @@ import { icon } from "../primitives/icon.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
 
+export type ReminderDelivery = {
+  message_id: string;
+  occurrence_ms: number;
+  delivered_ms: number;
+  available_ms: number;
+  lifetime_round?: number;
+  target_session_id?: string;
+};
+
 export type Reminder = {
   id: string;
   prompt: string;
   active: boolean;
   consumed: boolean;
+  last_delivery?: ReminderDelivery | null;
+  new_session_interval_secs?: number;
   due_ms: number;
   recurrence: {kind: "once"} | {kind: "every"; interval_ms: number} |
     {kind: "cron"; expression: string; time_zone: string};
@@ -19,8 +30,8 @@ export type ScheduleGroup = {position: {session_id: string}; archived: boolean; 
 
 type Timing = {kind:"at"; at_ms:number} | {kind:"every"; interval_ms:number} |
   {kind:"cron"; expression:string; time_zone:string};
-type Change = {action:"create"; prompt:string; rule:Timing}
-  | {action:"edit"; expected:Reminder; prompt?:string; rule?:Timing; active?:boolean};
+type Change = {action:"create"; prompt:string; rule:Timing; new_session_interval_secs?:number}
+  | {action:"edit"; expected:Reminder; prompt?:string; rule?:Timing; active?:boolean; new_session_interval_secs?:number | null};
 
 export async function reminderCommand(controller: WorkbenchController, target: string, change: Change, workspace?: string) {
   const revision = await controller.prepareApplicationCommand(target, workspace);
@@ -137,6 +148,16 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
       picker?.close();
     }, {once:true});
   }
+  const delivery = field("select", "delivery");
+  option(delivery, "linked", t("schedule.linked"));
+  option(delivery, "fresh", t("schedule.fresh"));
+  const gap = field("input", "gap");
+  gap.type = "number";
+  gap.min = "60";
+  gap.max = "604800";
+  gap.value = String(expected?.new_session_interval_secs ?? 60);
+  delivery.value = expected?.new_session_interval_secs ? "fresh" : "linked";
+  const freshInterval = () => delivery.value === "fresh" ? gap.valueAsNumber : undefined;
   const cadence = field("select", "frequency");
   for (const value of ["once", "interval", "daily", "weekdays", "cron"]) option(cadence, value, t("schedule." + value));
   const once = field("input", "date");
@@ -209,6 +230,7 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
   }
   function showSchedule() {
     const value = cadence.value;
+    show(gap, delivery.value === "fresh");
     show(once, value === "once");
     show(interval, value === "interval");
     show(time, value === "daily" || value === "weekdays");
@@ -219,11 +241,12 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
     fields.disabled = busy || !!retry;
     save.textContent = t(retry ? "tasks.retry" : "schedule.save");
     save.disabled = busy || !available || destination?.value === "" || !prompt.value.trim() ||
-      (!!expected && prompt.value === expected.prompt && !changed(timing()));
+      (!!expected && prompt.value === expected.prompt && !changed(timing()) &&
+        freshInterval() === expected.new_session_interval_secs);
     if (!available) notice.textContent = t("schedule.disconnected");
   }
   if (destination) destination.oninput = () => { target = ""; };
-  cadence.oninput = showSchedule;
+  cadence.oninput = delivery.oninput = showSchedule;
   form.oninput = () => { notice.textContent = ""; refresh(); };
   form.onkeydown = event => {
     if (event.key === "Enter" && event.isComposing) event.preventDefault();
@@ -241,9 +264,11 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
     try {
       if (!retry) {
         const rule = timing();
+        const seconds = freshInterval();
         const change: Change = expected ? {action:"edit", expected,
-          ...(expected.prompt !== prompt.value && {prompt:prompt.value}), ...(changed(rule) && {rule})}
-          : {action:"create", prompt:prompt.value, rule};
+          ...(expected.prompt !== prompt.value && {prompt:prompt.value}), ...(changed(rule) && {rule}),
+          ...(expected.new_session_interval_secs !== seconds && {new_session_interval_secs:seconds ?? null})}
+          : {action:"create", prompt:prompt.value, rule, ...(seconds && {new_session_interval_secs:seconds})};
         if (destination && !target) {
           workspace = destination.selectedOptions[0]!.dataset.workspace;
           target = workspace ? "sess_" + randomHex() : destination.value;

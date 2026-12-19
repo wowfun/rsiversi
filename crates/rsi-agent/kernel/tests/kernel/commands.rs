@@ -346,6 +346,10 @@ impl Fixture {
                 rsi_agent_composition_protocol::ContinuationCommand::RecoverableReserve,
             ),
             (
+                "dispatch",
+                rsi_agent_composition_protocol::ContinuationCommand::Dispatch,
+            ),
+            (
                 "settle",
                 rsi_agent_composition_protocol::ContinuationCommand::Settle,
             ),
@@ -959,7 +963,7 @@ async fn command_capacity_precedes_callback_and_shutdown_cancels_precommit_work(
                 .await
                 .unwrap(),
             settlement,
-            None,
+            rsi_agent_turn_protocol::ContinuationAction::Settle,
         )
         .await
         .unwrap_err(),

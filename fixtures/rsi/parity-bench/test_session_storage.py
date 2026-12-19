@@ -116,7 +116,13 @@ class StorageSchemaTest(unittest.TestCase):
             run["extensions"] = {"sidebar_delta": 48}
         self.assertFalse(report(extended=True)["passed"])
         runs["native"]["extensions"]["remembered_denial"] = True
+        self.assertFalse(report(extended=True)["passed"])
+        for run in runs.values():
+            run["extensions"]["schedule"] = {"target":"new", "message":"run", "deliveries":1,
+                                             "history_reopened": True, "provider_requests":1}
         self.assertTrue(report(extended=True)["passed"])
+        with patch.dict(runs["reference"]["extensions"]["schedule"], {"deliveries": 2}):
+            self.assertFalse(report(extended=True)["passed"])
         with patch.dict(runs["reference"], {"turns": 44}):
             self.assertFalse(report(extended=True)["passed"])
         with patch.dict(reference["schema"], clear=True), patch.dict(reference["fields"], {"log": 33}):

@@ -1,9 +1,12 @@
 //! Validated durable data and effect-free timer arithmetic.
-use rsi_agent_session_protocol::{ContinuationInput, DomainRequestId, MessageId};
+use rsi_agent_session_protocol::{ContinuationInput, DomainRequestId, MessageId, SessionId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub(crate) const MIN_INTERVAL_MS: u64 = 60_000;
 const MAXIMUM_REMINDERS: usize = 16;
+/// Maximum number of confirmed deliveries retained for each reminder.
+pub const DELIVERY_HISTORY_LIMIT: usize = 20;
 const OWNER: &str = "schedule";
 
 /// Relative, absolute or calendar-based timer requested by the caller.
@@ -80,14 +83,27 @@ pub struct Reminder {
     /// Most recent automatic or operator delivery to the linked Session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_delivery: Option<ReminderDelivery>,
+    /// Start a fresh Session per delivery and wait at least this many seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_session_interval_secs: Option<u32>,
 }
-/// Receipt retained with the reminder rule in its atomic mailbox publication.
+/// Confirmed delivery. A missing target identifies the source Session.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ReminderDelivery {
-    /// Exact command or continuation message accepted in the owning Session.
+    /// Exact command or continuation message in the receiving Session.
     pub message_id: MessageId,
+    /// UTC instant represented by this delivery.
+    pub occurrence_ms: u64,
+    /// UTC time of confirmed admission.
+    pub delivered_ms: u64,
+    /// Absent for operator runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_round: Option<u64>,
+    /// Present only when a fresh Session was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<SessionId>,
     /// Earliest UTC time when the next delivery may be admitted.
     pub available_ms: u64,
 }
@@ -111,9 +127,45 @@ pub struct ScheduleReservation {
     pub input: ContinuationInput,
     /// Latest anchored occurrence represented by a coalesced round.
     pub occurrence_ms: u64,
-    /// True only after a canonical mailbox discard or terminal Turn.
+    /// True after a linked discard, terminal Turn or confirmed fresh delivery.
     pub settled: bool,
 }
+/// A pending cross-Session delivery. The existing reservation owns automatic inputs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct DeliveryAttempt {
+    /// Reserved once, before creating the target.
+    pub target_session_id: SessionId,
+    /// An explicit run uses the frozen reminder and command identity without a round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<ManualAttempt>,
+}
+
+/// Manual delivery key retained until the destination accepts the message.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ManualAttempt {
+    /// Retained reminder, immutable while pending.
+    pub reminder_id: DomainRequestId,
+    /// Source command message identity.
+    pub message_id: MessageId,
+    /// Time the operator requested delivery.
+    pub occurrence_ms: u64,
+}
+
+/// Input for the destination. Its receipt remains in the source domain.
+#[derive(Debug)]
+pub struct PendingDelivery {
+    /// Original target, never replaced on recovery.
+    pub target_session_id: SessionId,
+    /// Exact input identity.
+    pub message_id: MessageId,
+    /// Immutable scheduled message.
+    pub text: String,
+}
+
 /// One bounded Session-wide allowance, never reset by reminder replacement.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,6 +177,12 @@ pub struct ScheduleState {
     pub allocated_rounds: u64,
     /// Latest acceptance only; history remains in canonical controls.
     pub reservation: Option<ScheduleReservation>,
+    /// Pending until acknowledged by the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_delivery: Option<DeliveryAttempt>,
+    /// Earlier receipts, oldest first. The most recent receipt lives on the rule.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    history: BTreeMap<DomainRequestId, Vec<ReminderDelivery>>,
 }
 /// Validates a bounded set of reminders returned by a Store or remote catalog.
 ///
@@ -139,6 +197,7 @@ pub fn validate_reminders<'a>(
     let mut ids = [None; MAXIMUM_REMINDERS];
     for (index, reminder) in reminders.enumerate() {
         prompt(&reminder.prompt)?;
+        validate_interval(reminder.new_session_interval_secs)?;
         let id = Some(&reminder.id);
         if ids[..index].contains(&id)
             || reminder.anchor_ms == 0
@@ -159,7 +218,7 @@ pub fn validate_reminders<'a>(
             || reminder
                 .last_delivery
                 .as_ref()
-                .is_some_and(|last| last.available_ms <= MIN_INTERVAL_MS)
+                .is_some_and(|last| !valid_delivery(last))
         {
             return Err("invalid reminder identity or anchored time".into());
         }
@@ -167,7 +226,54 @@ pub fn validate_reminders<'a>(
     }
     Ok(())
 }
+fn validate_interval(interval: Option<u32>) -> Result<(), String> {
+    if interval.is_some_and(|seconds| !(60..=604_800).contains(&seconds)) {
+        return Err("New Session interval must be 60 to 604800 seconds".into());
+    }
+    Ok(())
+}
+
+/// Validates the confirmation fields carried by the history read.
+pub fn valid_delivery(delivery: &ReminderDelivery) -> bool {
+    delivery.occurrence_ms > 0
+        && delivery.delivered_ms > 0
+        && delivery.available_ms > MIN_INTERVAL_MS
+        && delivery
+            .lifetime_round
+            .is_none_or(|round| (1..=100).contains(&round))
+}
+
+fn target_id(source: &SessionId, message: &MessageId) -> SessionId {
+    use sha2::{Digest, Sha256};
+    // Both components can occupy the whole ID limit. Hash the delimited pair once.
+    rsi_counters::observe!(Hashing);
+    let mut hash = Sha256::new();
+    hash.update(source.as_str());
+    hash.update([0]);
+    hash.update(message.as_str());
+    SessionId::new(format!("schedule-{:x}", hash.finalize())).expect("bounded session identity")
+}
+
+fn record_delivery(
+    history: &mut BTreeMap<DomainRequestId, Vec<ReminderDelivery>>,
+    reminder: &mut Reminder,
+    receipt: ReminderDelivery,
+) {
+    if let Some(previous) = reminder.last_delivery.replace(receipt) {
+        let older = history.entry(reminder.id.clone()).or_default();
+        if older.len() == DELIVERY_HISTORY_LIMIT - 1 {
+            older.remove(0);
+        }
+        older.push(previous);
+    }
+}
+
 impl ScheduleState {
+    pub(crate) fn summary(mut self) -> Self {
+        self.history.clear();
+        self
+    }
+
     /// Whether the Session has spent its lifetime automatic Turn allowance.
     pub const fn exhausted(&self) -> bool {
         self.allocated_rounds >= 100
@@ -221,6 +327,39 @@ impl ScheduleState {
                 .ok_or("invalid frozen Schedule input")?;
             prompt(body)?;
         }
+        for (id, older) in &self.history {
+            if older.is_empty()
+                || older.len() >= DELIVERY_HISTORY_LIMIT
+                || !self
+                    .reminders
+                    .iter()
+                    .any(|r| &r.id == id && r.last_delivery.is_some())
+                || !older.iter().all(valid_delivery)
+            {
+                return Err("invalid Schedule delivery history".into());
+            }
+        }
+        if let Some(attempt) = &self.pending_delivery {
+            let id = match &attempt.manual {
+                Some(run) if run.occurrence_ms > 0 && self.open_reservation().is_none() => {
+                    &run.reminder_id
+                }
+                None => {
+                    &self
+                        .open_reservation()
+                        .ok_or("missing dispatched reservation")?
+                        .reminder_id
+                }
+                Some(_) => return Err("invalid pending Schedule delivery".into()),
+            };
+            if !self
+                .reminders
+                .iter()
+                .any(|r| &r.id == id && r.new_session_interval_secs.is_some())
+            {
+                return Err("missing fresh-Session reminder".into());
+            }
+        }
         Ok(())
     }
     /// Adds new intent without spending or replenishing its Session allowance.
@@ -233,8 +372,10 @@ impl ScheduleState {
         text: String,
         rule: ScheduleRule,
         now_ms: u64,
+        new_session_interval_secs: Option<u32>,
     ) -> Result<(), String> {
         prompt(&text)?;
+        validate_interval(new_session_interval_secs)?;
         if self.exhausted()
             || self.reminders.len() >= MAXIMUM_REMINDERS
             || self.reminders.iter().any(|r| r.id == id)
@@ -251,6 +392,7 @@ impl ScheduleState {
             active: true,
             consumed: false,
             last_delivery: None,
+            new_session_interval_secs,
         });
         Ok(())
     }
@@ -266,7 +408,10 @@ impl ScheduleState {
         rule: Option<ScheduleRule>,
         active: Option<bool>,
         now_ms: u64,
+        new_session_interval_secs: Option<u32>,
     ) -> Result<(), String> {
+        self.require_editable(&expected.id)?;
+        validate_interval(new_session_interval_secs)?;
         if expected.consumed || (self.exhausted() && active.unwrap_or(expected.active)) {
             return Err("The reminder has ended or its Session allowance is spent".into());
         }
@@ -285,12 +430,14 @@ impl ScheduleState {
             current.recurrence = recurrence;
         } else if text.as_ref().is_none_or(|s| s == &current.prompt)
             && active.is_none_or(|value| value == current.active)
+            && new_session_interval_secs == current.new_session_interval_secs
         {
             return Err("No reminder changes".into());
         }
         if let Some(text) = text {
             current.prompt = text;
         }
+        current.new_session_interval_secs = new_session_interval_secs;
         if let Some(active) = active {
             current.active = active;
         }
@@ -302,6 +449,9 @@ impl ScheduleState {
     /// Rejects empty, duplicate or unknown selections; consumed or exhausted
     /// selections are accepted only to clean up their unsettled reservation.
     pub fn resume(&mut self, ids: &[DomainRequestId]) -> Result<(), String> {
+        if self.pending_delivery.is_some() {
+            return Err("A scheduled delivery is pending".into());
+        }
         let available = !self.exhausted();
         let cleanup = self.reservation.as_ref().filter(|r| !r.settled);
         if ids.is_empty()
@@ -331,13 +481,44 @@ impl ScheduleState {
     /// # Errors
     /// Rejects an unknown reminder identity.
     pub fn delete(&mut self, id: &DomainRequestId) -> Result<Reminder, String> {
+        self.require_editable(id)?;
         let index = self
             .reminders
             .iter()
             .position(|r| &r.id == id)
             .ok_or("reminder not found")?;
+        self.history.remove(id);
         Ok(self.reminders.remove(index))
     }
+    /// Confirmed deliveries from newest to oldest for a retained reminder.
+    pub fn into_deliveries(mut self, id: &DomainRequestId) -> Option<Vec<ReminderDelivery>> {
+        let reminder = self.reminders.into_iter().find(|r| &r.id == id)?;
+        let mut deliveries = self.history.remove(id).unwrap_or_default();
+        deliveries.extend(reminder.last_delivery);
+        deliveries.reverse();
+        Some(deliveries)
+    }
+
+    fn open_reservation(&self) -> Option<&ScheduleReservation> {
+        self.reservation.as_ref().filter(|r| !r.settled)
+    }
+
+    /// The reminder whose delivery is still outstanding.
+    pub fn pending_id(&self) -> Option<&DomainRequestId> {
+        self.pending_delivery
+            .as_ref()
+            .and_then(|attempt| attempt.manual.as_ref())
+            .map(|run| &run.reminder_id)
+            .or_else(|| self.open_reservation().map(|r| &r.reminder_id))
+    }
+
+    fn require_editable(&self, id: &DomainRequestId) -> Result<(), String> {
+        if self.pending_delivery.is_some() && self.pending_id() == Some(id) {
+            return Err("The scheduled delivery is pending".into());
+        }
+        Ok(())
+    }
+
     /// Stages an operator follow-up without changing the retained rule or automatic budget.
     /// The owner checks target availability and any outstanding execution before publication.
     ///
@@ -348,19 +529,21 @@ impl ScheduleState {
         id: &DomainRequestId,
         message_id: MessageId,
         now_ms: u64,
-    ) -> Result<(String, Option<MessageId>), String> {
-        if self
-            .reservation
-            .as_ref()
-            .is_some_and(|r| !r.settled && &r.reminder_id == id)
-        {
-            return Err("reminder execution is still active".into());
-        }
+        source: &SessionId,
+    ) -> Result<(Option<String>, Option<MessageId>), String> {
+        let (same, busy) = match self.pending_id() {
+            Some(pending) => (pending == id, true),
+            None => (false, false),
+        };
         let reminder = self
             .reminders
             .iter_mut()
-            .find(|row| &row.id == id)
+            .find(|r| &r.id == id)
             .ok_or("reminder not found")?;
+        let fresh = reminder.new_session_interval_secs.is_some();
+        if same || fresh && busy {
+            return Err("reminder execution is still active".into());
+        }
         if now_ms == 0
             || reminder
                 .delivery_floor_ms()
@@ -368,19 +551,40 @@ impl ScheduleState {
         {
             return Err("reminder delivery interval is still active".into());
         }
-        let text = format!(
-            "[SCHEDULE REMINDER]\nThis is a scheduled message from the user\nschedule_id_json: {}\noccurrence_at_unix_ms: {now_ms}\nreminder_prompt_json: {}",
-            serde_json::json!(id),
-            serde_json::json!(reminder.prompt),
+        let previous = reminder
+            .last_delivery
+            .as_ref()
+            .filter(|last| last.target_session_id.is_none())
+            .map(|last| last.message_id.clone());
+        if fresh {
+            self.pending_delivery = Some(DeliveryAttempt {
+                target_session_id: target_id(source, &message_id),
+                manual: Some(ManualAttempt {
+                    reminder_id: id.clone(),
+                    message_id,
+                    occurrence_ms: now_ms,
+                }),
+            });
+            return Ok((None, previous));
+        }
+        let text = manual_input(reminder, now_ms);
+        record_delivery(
+            &mut self.history,
+            reminder,
+            ReminderDelivery {
+                message_id,
+                occurrence_ms: now_ms,
+                delivered_ms: now_ms,
+                available_ms: now_ms.saturating_add(MIN_INTERVAL_MS),
+                lifetime_round: None,
+                target_session_id: None,
+            },
         );
-        let previous = reminder.last_delivery.replace(ReminderDelivery {
-            message_id,
-            available_ms: now_ms.saturating_add(MIN_INTERVAL_MS),
-        });
-        Ok((text, previous.map(|receipt| receipt.message_id)))
+        Ok((Some(text), previous))
     }
+
     fn can_reserve(&self) -> bool {
-        !self.exhausted() && self.reservation.as_ref().is_none_or(|r| r.settled)
+        !self.exhausted() && self.pending_id().is_none()
     }
     /// Earliest eligible due time, absent while the previous accepted round is open.
     pub fn next_due(&self) -> Option<u64> {
@@ -393,24 +597,30 @@ impl ScheduleState {
             .map(Reminder::eligible_at)
             .min()
     }
-    /// Previews the input for the first due reminder without advancing its rule.
+    /// Preview a local input. A fresh delivery renders its input once inside the dispatch command.
     ///
     /// # Errors
     /// Rejects an unsettled round or absent due work.
-    pub fn due_input(&self, now_ms: u64) -> Result<ContinuationInput, String> {
-        self.due(now_ms).map(|(_, _, input)| input)
-    }
-    fn due(&self, now_ms: u64) -> Result<(usize, u64, ContinuationInput), String> {
-        if !self.can_reserve() {
-            return Err("no due Schedule round".into());
+    pub fn due_input(&self, now_ms: u64) -> Result<Option<ContinuationInput>, String> {
+        let (_, reminder) = self.next_reminder(now_ms).ok_or("no due Schedule round")?;
+        if reminder.new_session_interval_secs.is_some() {
+            return Ok(None);
         }
-        let (index, reminder) = self
-            .reminders
+        self.input(reminder, now_ms).map(|(_, input)| Some(input))
+    }
+
+    fn next_reminder(&self, now_ms: u64) -> Option<(usize, &Reminder)> {
+        if !self.can_reserve() {
+            return None;
+        }
+        self.reminders
             .iter()
             .enumerate()
             .filter(|(_, r)| r.active && r.eligible_at() <= now_ms)
             .min_by_key(|(_, r)| (r.due_ms, &r.id))
-            .ok_or("no due Schedule round")?;
+    }
+
+    fn input(&self, reminder: &Reminder, now_ms: u64) -> Result<(u64, ContinuationInput), String> {
         let occurrence_ms = match &reminder.recurrence {
             Recurrence::Once => reminder.due_ms,
             Recurrence::Every { interval_ms } => {
@@ -425,14 +635,38 @@ impl ScheduleState {
             message_id: message_id(round)?,
             text: render_input(&reminder.id, &reminder.prompt, occurrence_ms, round),
         };
-        Ok((index, occurrence_ms, input))
+        Ok((occurrence_ms, input))
     }
     /// Proposes one due input for atomic idle admission. Failure preserves state.
     ///
     /// # Errors
     /// Rejects an unsettled round, absent due work or overflowing anchored arithmetic.
     pub fn reserve(&mut self, now_ms: u64) -> Result<&ContinuationInput, String> {
-        let (index, occurrence_ms, input) = self.due(now_ms)?;
+        self.admit(now_ms, None)
+    }
+
+    /// Commits a fresh destination identity and advances the cadence without local input.
+    ///
+    /// # Errors
+    /// Rejects a linked reminder, unavailable admission or overflowing deadline.
+    pub fn dispatch(
+        &mut self,
+        source: &SessionId,
+        now_ms: u64,
+    ) -> Result<&ContinuationInput, String> {
+        self.admit(now_ms, Some(source))
+    }
+
+    fn admit(
+        &mut self,
+        now_ms: u64,
+        source: Option<&SessionId>,
+    ) -> Result<&ContinuationInput, String> {
+        let (index, reminder) = self.next_reminder(now_ms).ok_or("no due Schedule round")?;
+        if reminder.new_session_interval_secs.is_some() != source.is_some() {
+            return Err("Schedule destination changed".into());
+        }
+        let (occurrence_ms, input) = self.input(reminder, now_ms)?;
         let reminder = &mut self.reminders[index];
         let next = match &reminder.recurrence {
             Recurrence::Once => None,
@@ -443,15 +677,30 @@ impl ScheduleState {
             ),
             Recurrence::Cron(cron) => cron.next_after(now_ms),
         };
-        reminder.last_delivery = Some(ReminderDelivery {
-            message_id: input.message_id.clone(),
-            available_ms: if next.is_some() {
-                occurrence_ms
-            } else {
-                now_ms
-            }
-            .saturating_add(MIN_INTERVAL_MS),
-        });
+        if let Some(source) = source {
+            self.pending_delivery = Some(DeliveryAttempt {
+                target_session_id: target_id(source, &input.message_id),
+                manual: None,
+            });
+        } else {
+            record_delivery(
+                &mut self.history,
+                reminder,
+                ReminderDelivery {
+                    message_id: input.message_id.clone(),
+                    occurrence_ms,
+                    delivered_ms: now_ms,
+                    lifetime_round: Some(input.round),
+                    target_session_id: None,
+                    available_ms: if next.is_some() {
+                        occurrence_ms
+                    } else {
+                        now_ms
+                    }
+                    .saturating_add(MIN_INTERVAL_MS),
+                },
+            );
+        }
         if let Some(next) = next {
             reminder.due_ms = next;
         } else {
@@ -467,11 +716,113 @@ impl ScheduleState {
         });
         Ok(&reservation.input)
     }
+    /// Consume a validated snapshot to deliver its original attempt, without copying the input.
+    pub fn into_pending(self) -> Option<PendingDelivery> {
+        let attempt = self.pending_delivery?;
+        let (message_id, text) = if let Some(manual) = attempt.manual {
+            let reminder = self.reminders.iter().find(|r| r.id == manual.reminder_id)?;
+            (
+                manual.message_id,
+                manual_input(reminder, manual.occurrence_ms),
+            )
+        } else {
+            let input = self.reservation?.input;
+            (input.message_id, input.text)
+        };
+        Some(PendingDelivery {
+            target_session_id: attempt.target_session_id,
+            message_id,
+            text,
+        })
+    }
+
+    /// Confirm only a matching cross-Session acceptance. Retries use the command receipt.
+    ///
+    /// # Errors
+    /// Rejects a different destination, absent attempt or invalid timestamp.
+    pub fn confirm(&mut self, message: &MessageId, delivered_ms: u64) -> Result<(), String> {
+        let attempt = self
+            .pending_delivery
+            .as_ref()
+            .ok_or("no pending Schedule delivery")?;
+        let (id, occurrence_ms, round) = match &attempt.manual {
+            Some(manual) if &manual.message_id == message => {
+                (&manual.reminder_id, manual.occurrence_ms, None)
+            }
+            None => {
+                let reserved = self
+                    .reservation
+                    .as_ref()
+                    .filter(|r| !r.settled && &r.input.message_id == message)
+                    .ok_or("Schedule reservation changed")?;
+                (
+                    &reserved.reminder_id,
+                    reserved.occurrence_ms,
+                    Some(reserved.input.round),
+                )
+            }
+            Some(_) => return Err("Schedule command identity changed".into()),
+        };
+        let reminder = self
+            .reminders
+            .iter_mut()
+            .find(|r| &r.id == id)
+            .ok_or("missing pending reminder")?;
+        let seconds = reminder
+            .new_session_interval_secs
+            .ok_or("Schedule destination changed")?;
+        if delivered_ms == 0 {
+            return Err("Invalid Schedule delivery time".into());
+        }
+        record_delivery(
+            &mut self.history,
+            reminder,
+            ReminderDelivery {
+                message_id: message.clone(),
+                occurrence_ms,
+                delivered_ms,
+                lifetime_round: round,
+                available_ms: delivered_ms.saturating_add(1000 * u64::from(seconds)),
+                target_session_id: Some(attempt.target_session_id.clone()),
+            },
+        );
+        if let Some(reservation) = self.reservation.as_mut() {
+            reservation.settled = true;
+        }
+        self.pending_delivery = None;
+        Ok(())
+    }
+
+    /// Delete a bounded selection of observed completed reminders atomically.
+    ///
+    /// # Errors
+    /// Rejects any duplicate, missing, paused, active or pending reminder.
+    pub fn delete_inactive(&mut self, ids: &[DomainRequestId]) -> Result<(), String> {
+        if ids.is_empty()
+            || ids.len() > MAXIMUM_REMINDERS
+            || ids.iter().enumerate().any(|(index, id)| {
+                ids[..index].contains(id)
+                    || self.pending_id() == Some(id)
+                    || !self.reminders.iter().any(|r| &r.id == id && r.consumed)
+            })
+        {
+            return Err("Choose completed reminders without pending deliveries".into());
+        }
+        self.reminders.retain(|r| !ids.contains(&r.id));
+        for id in ids {
+            self.history.remove(id);
+        }
+        Ok(())
+    }
+
     /// Settles only the exact allocated input; accepted rounds are never refunded.
     ///
     /// # Errors
     /// Rejects a message that is not the current reservation.
     pub fn settle(&mut self, message: &MessageId) -> Result<(), String> {
+        if self.pending_delivery.is_some() {
+            return Err("Schedule destination acknowledgement required".into());
+        }
         let reservation = self
             .reservation
             .as_mut()
@@ -481,6 +832,14 @@ impl ScheduleState {
         Ok(())
     }
 }
+fn manual_input(reminder: &Reminder, now_ms: u64) -> String {
+    format!(
+        "[SCHEDULE REMINDER]\nThis is a scheduled message from the user\nschedule_id_json: {}\noccurrence_at_unix_ms: {now_ms}\nreminder_prompt_json: {}",
+        serde_json::json!(reminder.id),
+        serde_json::json!(reminder.prompt),
+    )
+}
+
 /// Stable logical owner for one Session's Schedule domain.
 ///
 /// # Panics
@@ -548,6 +907,7 @@ rsi_persistence_testkit::payload_contract!(
                     interval_ms: 300_000,
                 },
                 1000,
+                None,
             )
             .unwrap();
         samples.push(state.clone());
@@ -560,6 +920,7 @@ rsi_persistence_testkit::payload_contract!(
                 &DomainRequestId::new("fixture").unwrap(),
                 MessageId::new("manual").unwrap(),
                 361_000,
+                &SessionId::new("source").unwrap(),
             )
             .unwrap();
         samples.push(state.clone());
@@ -572,8 +933,25 @@ rsi_persistence_testkit::payload_contract!(
                 }))
                 .unwrap(),
                 361_000,
+                None,
             )
             .unwrap();
+        samples.push(state.clone());
+        let source = SessionId::new("source").unwrap();
+        let task = state.reminders[0].clone();
+        state
+            .edit(&task, None, None, None, 400_000, Some(90))
+            .unwrap();
+        let accepted = state.dispatch(&source, 601_000).unwrap().message_id.clone();
+        samples.push(state.clone());
+        state.confirm(&accepted, 601_001).unwrap();
+        samples.push(state.clone());
+        let manual = MessageId::new("manual-fresh").unwrap();
+        state
+            .run_now(&task.id, manual.clone(), 700_000, &source)
+            .unwrap();
+        samples.push(state.clone());
+        state.confirm(&manual, 701_000).unwrap();
         samples.push(state);
 
         let samples: Vec<ScheduleState> = samples;

@@ -157,6 +157,10 @@ result. A definite precommit refusal records rejection before notifying any
 observer. Uncertain Store outcomes retain the observer's uncertainty. A
 nonempty notification batch shares one five-second deadline. A failed acknowledgement does not revoke a stored
 receipt or allow the callback to run again on an identical request.
+Durable continuation dispatch checks the same execution authority, revision,
+idle subtree and fair turn as local reservation. It publishes the domain
+change alone, advances the lease to the committed cut and schedules no local
+mailbox scan.
 Initial automatic continuation reservations accept one bound-domain proposal and
 no publication observers; their existing first-message admission owns the receipt.
 

@@ -450,7 +450,11 @@ The editor offers retained conversations and creates a new target only on
 Save. It never publishes another composer's draft. Setting up a new target
 publishes its own command baseline. A retry keeps that target. An edit
 submits the original catalog reminder and the changed fields. The catalog
-stream owns the saved result. Lost acknowledgements follow the Session
+stream owns the saved result. A pending independent delivery remains visible
+through recovery. History loads only for the selected task and does not
+subscribe to each receiving conversation. Clearing completed tasks submits
+the observed IDs grouped by conversation. After a failed or interrupted
+clear, refresh the catalog because some groups may already have committed. Lost acknowledgements follow the Session
 command receipt path.
 
 The Review pane opens the most recently accepted comparison in the active

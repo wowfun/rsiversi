@@ -33,11 +33,15 @@ The Host owner can author reminders through `execute-command` using the
 command predecessor.
 
 The caller can run or delete a scheduled task through the
-`run-scheduled-task` and `delete-scheduled-task` mutations. Run queues one explicit follow-up in the
-linked Session. Delete removes the reminder. Both use the Session protection
+`run-scheduled-task` and `delete-scheduled-task` mutations. Run requests one explicit delivery to the configured destination. Delete removes the reminder. Both use the Session protection
 and mutation admission of an attached writer.
-The caller-scoped `scheduled-tasks` v4 Data read and
-`scheduled-tasks-observe` v4 Subscription report the one-shot, interval or
+`scheduled-task-history` v1 reads one reminder's delivery receipts.
+`delete-inactive-schedules` v1 takes the completed reminder IDs grouped by
+visible source Session. Each group commits together through owner mutation
+admission. A later conflict leaves earlier groups committed and observable.
+A successful request returns the number removed.
+The caller-scoped `scheduled-tasks` v5 Data read and
+`scheduled-tasks-observe` v5 Subscription report the one-shot, interval or
 zoned cron recurrence, current execution holds and the linked
 Session archive state alongside visible reminders without
 attaching their Sessions. The subscription sends changed, zero-based pages of up
@@ -52,10 +56,10 @@ The attached Session also exposes `plugin-records` v1, `plugin-record-segment` v
 and `append-plugin-records` v1 for bounded multi-producer CAS plugin records
 (`rsi.plugin-records`), supporting idle appends without an active Turn, fork
 prefix retention, and automatic CAS reference cleanup on `purge` v2.
-The interface carries Session format 52, typed Spill references,
+The interface carries the current Session format, typed Spill references,
 `session/terminal-shells` v1 (`Data`, `Read`) returning the target `terminal::Catalog`
 (location, actual sandbox policy, discovered shells, and caller bindings),
-`session/terminal` v4 (`Control`, `Mutation`) admitting verified `shell`/`title`
+`session/terminal` v5 (`Control`, `Mutation`) admitting verified `shell`/`title`
 creation parameters and `rename` alongside scope operations, and
 request tool inspection through the attached Session evidence operation.
 `purge` v2 and `purge-status` v2 report independent Store, Navigation and Spill

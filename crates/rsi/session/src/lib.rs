@@ -870,6 +870,18 @@ impl SessionService for LocalSessionService {
         let archived = self.navigation().map(|owner| owner.archived_sessions());
         self.catalog_page(after, archived.as_ref()).await
     }
+    async fn scheduled_task_history(
+        &self,
+        task: rsi_session_protocol::ScheduledTaskId,
+    ) -> Result<rsi_session_protocol::ScheduledTaskHistory> {
+        self.reminder_history(task).await
+    }
+    async fn delete_inactive_schedules(
+        &self,
+        groups: Vec<rsi_session_protocol::InactiveSchedules>,
+    ) -> Result<usize> {
+        self.clear_completed(groups).await
+    }
     async fn delete_scheduled_task(
         &self,
         task: rsi_session_protocol::ScheduledTaskId,

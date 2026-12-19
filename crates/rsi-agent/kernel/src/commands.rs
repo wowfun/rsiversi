@@ -12,7 +12,7 @@ use rsi_agent_session_protocol::{
     DomainStateCommit, DomainStateUpdate, DomainStateView, MessageDelivery,
     SessionCommandInvocation,
 };
-use rsi_agent_turn_protocol::{DomainMutationReceipt, SessionCommands};
+use rsi_agent_turn_protocol::{ContinuationAction, DomainMutationReceipt, SessionCommands};
 
 type CommandKey = (SessionId, DomainRequestId);
 type CommandResult = TurnResult<DomainMutationReceipt>;
@@ -408,10 +408,9 @@ impl AgentKernel {
             return matching_receipt(receipt, &request).map(Ok);
         }
         if let CommandAuthorization::Continuation {
-            lease,
-            reservation: Some(_),
-            ..
+            lease, reservation, ..
         } = authorization
+            && reservation.reserves_round()
         {
             self.inner.continuation_issuer.request_round(lease)?;
         }
@@ -468,7 +467,9 @@ impl AgentKernel {
             }),
             request_id: request.request_id.clone(),
             continuation_input: match authorization {
-                CommandAuthorization::Continuation { reservation, .. } => reservation.clone(),
+                CommandAuthorization::Continuation { reservation, .. } => {
+                    reservation.input().cloned()
+                }
                 CommandAuthorization::Ordinary(_) | CommandAuthorization::Agent(_) => None,
             },
             header: Arc::new(header.clone()),
@@ -593,10 +594,9 @@ impl AgentKernel {
             .map_err(turn_store_error)?;
         let watermarks = page.watermarks();
         if let CommandAuthorization::Continuation {
-            lease,
-            reservation: Some(_),
-            ..
+            lease, reservation, ..
         } = &candidate.request.authorization
+            && reservation.reserves_round()
             && (!self.automatic_turn_selected(lease)
                 || !self.automatic_session_idle(&session_id).await?)
         {
@@ -748,7 +748,7 @@ impl AgentKernel {
         }
         let continuation = if let CommandAuthorization::Continuation {
             lease,
-            reservation: Some(input),
+            reservation: ContinuationAction::Reserve(input),
             ..
         } = &candidate.request.authorization
         {
@@ -798,6 +798,13 @@ impl AgentKernel {
             );
             inbox::append_resume(&mut controls, self.inner.clock.now_ms().max(1))?;
             Some(reservation)
+        } else if let CommandAuthorization::Continuation {
+            lease,
+            reservation: ContinuationAction::Dispatch,
+            ..
+        } = &candidate.request.authorization
+        {
+            Some(self.inner.continuation_issuer.prepare_dispatch(lease)?)
         } else {
             None
         };
@@ -861,10 +868,10 @@ impl AgentKernel {
                 execution_admission::admit(caller.header(), caller.execution())?
             }
             CommandAuthorization::Continuation {
-                lease,
-                reservation: Some(_),
-                ..
-            } => execution_admission::admit(candidate.session.header(), lease.execution())?,
+                lease, reservation, ..
+            } if reservation.reserves_round() => {
+                execution_admission::admit(candidate.session.header(), lease.execution())?
+            }
             _ if publishes_inputs => execution_admission::admit(
                 candidate.session.header(),
                 candidate.session.execution(),
@@ -894,7 +901,15 @@ impl AgentKernel {
             })
         });
         // A successful Store commit has already notified observers of the durable change.
-        let notify_after_publication = result.is_err() || reserves_round || publishes_inputs;
+        let local_input = publishes_inputs
+            || matches!(
+                &candidate.request.authorization,
+                CommandAuthorization::Continuation {
+                    reservation: ContinuationAction::Reserve(_),
+                    ..
+                }
+            );
+        let notify_after_publication = result.is_err() || local_input;
         if let Err(error) = result {
             match self
                 .domain_request(&session_id, &candidate.request.request_id)
@@ -916,9 +931,9 @@ impl AgentKernel {
         outcome.committed(&command_publication(&receipt));
         self.inner.execution_messages.publish(command_execution);
         if let Some(reservation) = continuation {
-            reservation.committed(receipt.control_seq() + 1);
+            reservation.committed(control_seq);
         }
-        if reserves_round || publishes_inputs {
+        if local_input {
             self.request_ready_scan();
         }
         if notify_after_publication {

@@ -24,6 +24,8 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::Recent
             | Operation::ScheduledTasks
             | Operation::ScheduledTasksObserve
+            | Operation::ScheduledTaskHistory
+            | Operation::DeleteInactiveSchedules
             | Operation::DeleteScheduledTask
             | Operation::RunScheduledTask
             | Operation::ReadSummary

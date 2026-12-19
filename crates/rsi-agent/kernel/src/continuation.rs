@@ -11,7 +11,8 @@ use rsi_agent_session_protocol::{
     SessionCommandInvocation,
 };
 use rsi_agent_turn_protocol::{
-    ContinuationBinding, ContinuationLease, DomainMutationReceipt, SessionContinuations,
+    ContinuationAction, ContinuationBinding, ContinuationLease, DomainMutationReceipt,
+    SessionContinuations,
 };
 
 pub(super) enum ContinuationClaim {
@@ -27,7 +28,7 @@ pub(super) enum CommandAuthorization {
     Continuation {
         expected: CommandRevision,
         lease: ContinuationLease,
-        reservation: Option<ContinuationInput>,
+        reservation: ContinuationAction,
     },
 }
 
@@ -41,7 +42,7 @@ impl CommandAuthorization {
                 invocation,
                 domain: lease.binding().domain.clone(),
                 owner: lease.binding().owner.clone(),
-                reservation: reservation.clone(),
+                reservation: reservation.input().cloned(),
             },
         }
     }
@@ -95,17 +96,23 @@ impl CommandAuthorization {
             Self::Continuation {
                 lease, reservation, ..
             } => {
-                kernel.validate_continuation(lease, header, composition, reservation.is_some())?;
+                kernel.validate_continuation(
+                    lease,
+                    header,
+                    composition,
+                    reservation.reserves_round(),
+                )?;
                 match (command.continuation_kind(), reservation) {
                     (
                         Some(
                             ContinuationCommand::Reserve | ContinuationCommand::RecoverableReserve,
                         ),
-                        Some(input),
+                        ContinuationAction::Reserve(input),
                     ) if input.owner == lease.binding().owner => input
                         .validate()
                         .map_err(|error| TurnError::Invalid(error.to_string())),
-                    (Some(ContinuationCommand::Settle), None) => Ok(()),
+                    (Some(ContinuationCommand::Dispatch), ContinuationAction::Dispatch)
+                    | (Some(ContinuationCommand::Settle), ContinuationAction::Settle) => Ok(()),
                     _ => Err(TurnError::Invalid(
                         "internal command reservation contract differs".into(),
                     )),
@@ -123,9 +130,9 @@ impl CommandAuthorization {
         match self {
             Self::Continuation {
                 expected,
-                reservation: Some(_),
+                reservation,
                 ..
-            } if *expected != actual => Err(TurnError::SessionBusy),
+            } if reservation.reserves_round() && *expected != actual => Err(TurnError::SessionBusy),
             Self::Ordinary(expected) | Self::Continuation { expected, .. }
                 if *expected != actual =>
             {
@@ -151,7 +158,12 @@ impl CommandAuthorization {
                 lease, reservation, ..
             } => {
                 let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
-                kernel.validate_continuation(lease, header, composition, reservation.is_some())
+                kernel.validate_continuation(
+                    lease,
+                    header,
+                    composition,
+                    reservation.reserves_round(),
+                )
             }
         }
     }
@@ -285,7 +297,7 @@ impl SessionContinuations for AgentKernel {
         lease: &ContinuationLease,
         session: PreparedResumeSession,
         invocation: SessionCommandInvocation,
-        reservation: Option<ContinuationInput>,
+        reservation: ContinuationAction,
     ) -> TurnResult<DomainMutationReceipt> {
         let result = self
             .execute_command_authorized(

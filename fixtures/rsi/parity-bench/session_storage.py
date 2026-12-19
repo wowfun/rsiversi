@@ -114,6 +114,11 @@ def storage_report(runs, blanks, disks, *, extended=False):
     if extended:
         checks["sidebar_reopened"] = all(run.get("extensions", {}).get("sidebar_delta") == 48 for run in runs.values())
         checks["remembered_denial"] = runs["native"].get("extensions", {}).get("remembered_denial") is True
+        checks["scheduled_delivery"] = all(
+            bool(task.get("target") and task.get("message")) and task.get("deliveries") == 1
+            and task.get("history_reopened") is True and task.get("provider_requests", 0) > 0
+            for task in (run.get("extensions", {}).get("schedule", {}) for run in runs.values())
+        )
     else:
         checks["default_storage_target"] = stopped <= 60_000
     return {"workload": "session_storage_extended" if extended else "session_storage",

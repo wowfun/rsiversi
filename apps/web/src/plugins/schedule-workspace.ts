@@ -1,7 +1,8 @@
+import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { selectStore } from "../kernel/store.ts";
-import { openScheduleEditor, reminderCommand, type Reminder, type ScheduleGroup } from "./schedule-editor.ts";
+import { openScheduleEditor, reminderCommand, type Reminder, type ReminderDelivery, type ScheduleGroup } from "./schedule-editor.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon } from "../primitives/icon.ts";
@@ -76,6 +77,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const tab = button("filter-" + value, () => {
       if (filter === value) return;
       filter = value;
+      clearStatus.hidden = true;
       select(null);
       renderList();
     }, "rsi-btn-ghost");
@@ -86,7 +88,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   field.className = "rsi-list-search";
   const search = doc.createElement("input");
   search.type = "search";
-  search.oninput = () => { select(null); renderList(); };
+  search.oninput = () => { clearStatus.hidden = true; select(null); renderList(); };
   field.append(icon(doc, "search"), search);
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
@@ -102,7 +104,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const emptyGlyph = icon(doc, "reminders-empty");
   emptyGlyph.classList.add("rsi-schedule-empty-glyph");
   const setup = button("create-reminder", () => showEditor());
-  column.append(header, filters, field, emptyGlyph, notice, retry, list, setup, suggestions);
+  const clear = button("clear-completed", confirmClear, "rsi-btn-ghost");
+  const clearStatus = doc.createElement("p");
+  clearStatus.setAttribute("role", "status");
+  clearStatus.hidden = true;
+  column.append(header, filters, field, clear, clearStatus, emptyGlyph, notice, retry, list, setup, suggestions);
   pane.append(column);
 
   const detail = doc.createElement("section");
@@ -146,7 +152,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   });
   const feedback = doc.createElement("p");
   feedback.setAttribute("role", "status");
-  detail.append(detailBack, name, info, session, edit, toggle, run, remove, confirming, feedback);
+  const history = doc.createElement("details");
+  history.className = "rsi-delivery-history";
+  const historyTitle = doc.createElement("summary");
+  const records = doc.createElement("ol");
+  const historyStatus = doc.createElement("p");
+  historyStatus.setAttribute("role", "status");
+  const retryHistory = button("retry-history", () => void loadHistory());
+  history.append(historyTitle, historyStatus, retryHistory, records);
+  history.ontoggle = () => { if (history.open) void loadHistory(); };
+  detail.append(detailBack, name, info, session, edit, toggle, run, remove, confirming, feedback, history);
   detail.hidden = confirming.hidden = true;
   root.replaceChildren(pane, detail);
 
@@ -157,6 +172,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   type Row = ReturnType<typeof makeRow>;
   let selected: Row | null = null;
   const pending = new Set<string>();
+  let clearing = false;
+  let canClear = false;
+  let clearDialog: HTMLDialogElement | undefined;
+  let historyRequest: AbortController | undefined;
+  let lastShown: string | undefined;
   let date: Intl.DateTimeFormat;
   const units = new Map<string, Intl.NumberFormat>();
 
@@ -198,8 +218,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       cadence = t("schedule.every", {interval: formatter.format(interval / divisor)});
     }
     const parts = [t("tasks." + status), cadence];
+    if (rule.new_session_interval_secs) parts.push(t("schedule.freshSummary"));
     if (!rule.consumed && !(rule.active && (group.archived || group.exhausted))) {
-      const next = new Date(rule.due_ms);
+      const next = new Date(Math.max(rule.due_ms, rule.last_delivery?.available_ms ?? 0));
       if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
     return parts.join(" · ");
@@ -208,6 +229,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (view === selected) return;
     selected?.row.removeAttribute("aria-current");
     selected = view;
+    history.open = false;
+    resetHistory();
     detail.hidden = !view;
     confirming.hidden = true;
     remove.hidden = false;
@@ -221,18 +244,29 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function showText(view: Row) {
     name.textContent = view.entry.rule.prompt;
     info.textContent = view.metadata.textContent;
+    const rule = view.entry.rule;
+    session.textContent = t(rule.new_session_interval_secs ? "schedule.openSource" : "schedule.openSession");
+    history.hidden = !rule.last_delivery;
+    if (rule.last_delivery?.message_id !== lastShown) {
+      resetHistory();
+      lastShown = rule.last_delivery?.message_id;
+      if (history.open) void loadHistory();
+    }
   }
   function syncActions() {
     const before = selected && !ready ? session : list;
     if (retry.parentNode !== before.parentNode) before.before(notice, retry);
     const author = owner.getSnapshot();
     options.hidden = !author;
+    clear.hidden = !author || filter !== "ended" || !rows.size;
+    clear.disabled = !ready || clearing || !canClear;
     manual.disabled = !ready;
     setup.hidden = !author || emptyGlyph.hasAttribute("hidden");
     editor?.setAvailable(author && ready);
     if (!selected) return;
     const {group, executing, rule} = selected.entry;
-    const busy = !ready || pending.has(selected.key);
+    const busy = !ready || pending.has(selected.key) || (clearing && rule.consumed) ||
+      (executing && !!rule.new_session_interval_secs);
     session.disabled = group.archived;
     edit.hidden = toggle.hidden = !author || rule.consumed;
     edit.disabled = busy;
@@ -266,10 +300,12 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const focused = doc.activeElement;
     const hadRowFocus = list.contains(focused);
     const hadDetailFocus = detail.contains(focused);
+    canClear = false;
     let cursor = list.firstElementChild;
     for (const page of pages) for (const group of page) for (const {rule, executing} of group.reminders) {
       const state = rule.consumed ? "ended" : rule.active ? "active" : "paused";
       if ((filter !== "all" && filter !== state) || (needle && !rule.prompt.toLocaleLowerCase().includes(needle))) continue;
+      if (rule.consumed && !executing) canClear = true;
       const key = group.position.session_id + "\0" + rule.id;
       let view = rows.get(key);
       if (!view || view.entry.group !== group || relabel) {
@@ -308,6 +344,90 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (offerPresets && !suggestions.firstChild) suggestions.append(schedulePresets(doc, create, lifetime.signal));
     if (!offerPresets && suggestions.firstChild) suggestions.replaceChildren();
   }
+  function resetHistory() {
+    historyRequest?.abort();
+    historyRequest = undefined;
+    lastShown = undefined;
+    records.replaceChildren();
+    historyStatus.hidden = retryHistory.hidden = true;
+  }
+  async function loadHistory() {
+    if (!selected || !lastShown || historyRequest || records.childElementCount) return;
+    const {group, rule} = selected.entry;
+    const source = group.position.session_id;
+    const request = historyRequest = new AbortController();
+    retryHistory.hidden = true;
+    historyStatus.hidden = false;
+    historyStatus.textContent = t("files.loading");
+    try {
+      const result = await mux.call<{deliveries: ReminderDelivery[]}>(api + "scheduled-task-history/1/read",
+        {session_id: source, id: rule.id}, request.signal);
+      if (request.signal.aborted) return;
+      historyStatus.hidden = true;
+      for (const delivery of result.deliveries) {
+        const li = doc.createElement("li");
+        const open = doc.createElement("button");
+        open.type = "button";
+        open.dataset.action = "open-delivery";
+        open.onclick = () => openSession(delivery.target_session_id ?? source);
+        const label = delivery.lifetime_round
+          ? t("schedule.automatic") : t("schedule.manualRun");
+        const stamp = date.format(delivery.delivered_ms);
+        const time = doc.createElement("time");
+        time.dateTime = new Date(delivery.delivered_ms).toISOString();
+        time.textContent = stamp;
+        open.setAttribute("aria-label", [t("schedule.openSession"), label, stamp].join(" · "));
+        open.append(label, time, icon(doc, "open-external"));
+        li.append(open);
+        records.append(li);
+      }
+    } catch (error) {
+      if (request.signal.aborted) return;
+      retryHistory.hidden = false;
+      historyStatus.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (historyRequest === request) historyRequest = undefined;
+    }
+  }
+  function confirmClear() {
+    const groups = new Map<string, string[]>();
+    let count = 0;
+    for (const {entry} of rows.values()) {
+      if (!entry.rule.consumed || entry.executing) continue;
+      const source = entry.group.position.session_id;
+      const ids = groups.get(source);
+      if (ids) ids.push(entry.rule.id);
+      else groups.set(source, [entry.rule.id]);
+      count++;
+    }
+    if (!count) return;
+    clearDialog = showConfirmation(doc, {
+      action: "confirm-clear-completed", title: t("schedule.clearConfirm"), danger: true,
+      message: t("schedule.clearHint", {count}), confirm: t("schedule.clear"),
+    }, async confirmed => {
+      clearDialog = undefined;
+      if (!confirmed || !ready || !owner.getSnapshot() || lifetime.signal.aborted) return;
+      clearing = true;
+      clearStatus.hidden = true;
+      syncActions();
+      try {
+        const deleted = await mux.call<number>(api + "delete-inactive-schedules/1/mutation",
+          Array.from(groups, ([session_id, ids]) => ({session_id, ids})));
+        clearStatus.textContent = t("schedule.cleared", {count: deleted});
+      } catch {
+        if (lifetime.signal.aborted) return;
+        clearStatus.textContent = t("schedule.clearFailed");
+        observe();
+      } finally {
+        clearing = false;
+        clearStatus.hidden = false;
+        if (!lifetime.signal.aborted) {
+          syncActions();
+          (clear.hidden ? search : clear).focus();
+        }
+      }
+    });
+  }
   function observe() {
     stop?.();
     ready = false;
@@ -321,7 +441,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       renderList();
     }
     try {
-      stop = mux.subscribe<Update>(api + "scheduled-tasks-observe/4/stream", null, {
+      stop = mux.subscribe<Update>(api + "scheduled-tasks-observe/5/stream", null, {
         onItem(update) {
           if (update.kind === "page") { changes.set(update.index, update.sessions); return; }
           for (const [index, groups] of changes) pages[index] = groups;
@@ -353,7 +473,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       const changed = await mux.call<boolean>(api + action + "-scheduled-task/1/mutation",
         {id: entry.rule.id, session_id: entry.group.position.session_id});
       if (selected?.key === key) {
-        feedback.textContent = t(!changed ? "schedule.gone" : action === "run" ? "schedule.queued" : "schedule.deleted");
+        feedback.textContent = t(!changed ? "schedule.gone" : action === "delete" ? "schedule.deleted"
+          : entry.rule.new_session_interval_secs ? "schedule.freshQueued" : "schedule.queued");
         confirming.hidden = true;
         remove.hidden = false;
       }
@@ -383,17 +504,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     search.placeholder = t("schedule.search");
     search.setAttribute("aria-label", search.placeholder);
     detailBack.setAttribute("aria-label", t("workspace.back"));
-    session.textContent = t("schedule.openSession");
+    historyTitle.textContent = t("schedule.history");
+    clear.textContent = t("schedule.clear");
     run.textContent = t("schedule.run");
     remove.textContent = confirm.textContent = t("files.delete");
     cancel.textContent = t("common.cancel");
     question.textContent = t("schedule.confirm");
-    retry.textContent = t("tasks.retry");
+    retryHistory.textContent = retry.textContent = t("tasks.retry");
   }
   localize();
   observe();
   title.focus();
-  const stopLocale = localeStore.subscribe(() => { localize(); renderList(true); });
+  const stopLocale = localeStore.subscribe(() => { localize(); resetHistory(); renderList(true); });
   const stopOwner = owner.subscribe(syncActions);
-  return {dispose() { lifetime.abort(); editor?.dialog.close(); stop?.(); stopLocale(); stopOwner(); root.replaceChildren(); }};
+  return {dispose() { lifetime.abort(); historyRequest?.abort(); clearDialog?.close(); editor?.dialog.close(); stop?.(); stopLocale(); stopOwner(); root.replaceChildren(); }};
 }

@@ -67,6 +67,8 @@ pub enum Operation {
     Recent,
     ScheduledTasks,
     ScheduledTasksObserve,
+    ScheduledTaskHistory,
+    DeleteInactiveSchedules,
     DeleteScheduledTask,
     RunScheduledTask,
     Submit,
@@ -132,7 +134,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 88] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -158,6 +160,8 @@ impl Operation {
         Self::Recent,
         Self::ScheduledTasks,
         Self::ScheduledTasksObserve,
+        Self::ScheduledTaskHistory,
+        Self::DeleteInactiveSchedules,
         Self::DeleteScheduledTask,
         Self::RunScheduledTask,
         Self::Submit,
@@ -267,6 +271,14 @@ impl Operation {
             Self::Attach => (ATTACH_NAME, Data, Read, 4096, HEADER_REPLY),
             Self::Recent => ("recent", Data, Read, 4096, LARGE_REPLY),
             Self::ScheduledTasks => ("scheduled-tasks", Data, Read, 4096, LARGE_REPLY),
+            Self::ScheduledTaskHistory => ("scheduled-task-history", Data, Read, 4096, 32 * 1024),
+            Self::DeleteInactiveSchedules => (
+                "delete-inactive-schedules",
+                Data,
+                Mutation,
+                256 * 1024,
+                4096,
+            ),
             Self::DeleteScheduledTask => ("delete-scheduled-task", Data, Mutation, 4096, 4096),
             Self::RunScheduledTask => ("run-scheduled-task", Data, Mutation, 4096, 4096),
             Self::ScheduledTasksObserve => (
@@ -425,7 +437,7 @@ impl Operation {
             Self::MessageStatus => 4,
             Self::Create => 12,
             Self::ConversationHistory => 14,
-            Self::ScheduledTasks | Self::ScheduledTasksObserve => 4,
+            Self::ScheduledTasks | Self::ScheduledTasksObserve => 5,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::ListWorkflows => 3,
             Self::Submit => 8,

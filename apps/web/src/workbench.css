@@ -5689,6 +5689,14 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 .rsi-schedule-detail h2 { font-size: 1.15rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rsi-schedule-detail p { overflow-wrap: anywhere; }
 .rsi-schedule-detail .rsi-btn { margin: 0 6px 8px 0; }
+.rsi-schedule-column [data-action="clear-completed"] { margin-top: 12px; color: var(--rsi-danger-ink); }
+.rsi-delivery-history { margin-top: 16px; border-top: 1px solid var(--rsi-border); }
+.rsi-delivery-history summary { padding: 14px 0; cursor: pointer; font-weight: 600; }
+.rsi-delivery-history ol { list-style: none; padding: 0; margin: 0; }
+.rsi-delivery-history button { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; width: 100%; padding: 10px 8px; border: 0; border-radius: 8px; text-align: start; font: inherit; background: transparent; color: inherit; cursor: pointer; }
+.rsi-delivery-history button:hover { background: var(--rsi-hover-bg); }
+.rsi-delivery-history time { grid-row: 2; font-size: .875rem; color: var(--rsi-text-muted); }
+.rsi-delivery-history .rsi-icon { grid-area: 1 / 2 / span 2; color: var(--rsi-text-muted); }
 @container (max-width: 680px) {
   .rsi-schedule-list-pane:has(+ .rsi-schedule-detail:not([hidden])) { display: none; }
   .rsi-schedule-detail { flex-basis: 100%; border: 0; }
@@ -5735,6 +5743,7 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 }
 @media (pointer: coarse) {
   .rsi-schedules :is(.rsi-schedule-detail, .rsi-schedule-options, .rsi-schedule-editor) button { min-height: 44px; }
+  .rsi-schedule-column [data-action="clear-completed"] { min-height: 44px; }
   .rsi-schedule-column header > button { min-width: 44px; min-height: 44px; }
   .rsi-schedule-filters { gap: 16px 8px; }
   .rsi-list-search { height: 36px; }

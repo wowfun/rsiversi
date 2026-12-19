@@ -155,6 +155,14 @@ async fn boot_controller(
     fixture: &Fixture,
     controller: Arc<dyn rsi_meta::PluginFactory>,
 ) -> RunningRsi {
+    boot_controller_at(fixture.paths.clone(), &fixture.profile, controller).await
+}
+
+async fn boot_controller_at(
+    paths: HostPaths,
+    profile: &std::path::Path,
+    controller: Arc<dyn rsi_meta::PluginFactory>,
+) -> RunningRsi {
     let mut addon = rsi::StandardAddonBuilder::new("fixture.schedule");
     addon
         .register_linked(
@@ -164,11 +172,9 @@ async fn boot_controller(
             controller,
         )
         .unwrap();
-    let composition = composition(fixture.paths.clone())
+    let composition = composition(paths)
         .with_addons(rsi::StandardAddonSet::new([addon.build().unwrap()]).unwrap());
-    RunningRsi::boot(composition, &fixture.profile)
-        .await
-        .unwrap()
+    RunningRsi::boot(composition, profile).await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1417,4 +1423,284 @@ fn operator_run_provider(
             }
         }
     }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() {
+    const PHASE: &str = "RSI_TEST_SCHEDULE_PHASE";
+    const PATHS: &str = "RSI_TEST_SCHEDULE_PATHS";
+    const TEST: &str =
+        "schedule::new_session_delivery_recovers_one_attempt_across_three_process_exits";
+    let child = std::env::var_os(PATHS);
+    if let Some(encoded) = child {
+        let dirs = std::env::split_paths(&encoded).collect::<Vec<_>>();
+        let paths = HostPaths::new(&dirs[0], &dirs[1], &dirs[2], &dirs[3], &dirs[4]).unwrap();
+        rsi_schedule::DELIVERY_PHASE
+            .set(|phase, target| {
+                if std::env::var(PHASE).unwrap() == phase {
+                    std::fs::write(
+                        std::env::var_os("RSI_TEST_TARGET").unwrap(),
+                        target.as_str(),
+                    )
+                    .unwrap();
+                    std::process::exit(71);
+                }
+            })
+            .unwrap();
+        let clock = ManualClock::new();
+        clock.advance(1);
+        let running = boot_controller_at(
+            paths,
+            &dirs[5],
+            Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
+        )
+        .await;
+        let source = running
+            .session_service()
+            .unwrap()
+            .attach(&SessionId::new("source").unwrap())
+            .await
+            .unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(10), settled(&source, 1)).await;
+        panic!(
+            "delivery phase did not interrupt the process, settled = {result:?}, state = {:?}",
+            state(&source).await
+        );
+    }
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let source = create(&running, &fixture, "source").await;
+    let revision = source.prepare_application_commands(Some(0)).await.unwrap();
+    source
+        .execute_command(command(
+            "fresh",
+            revision,
+            json!({
+                "action":"create", "prompt":"Check once", "rule":{"kind":"after","delay_ms":1},
+                "new_session_interval_secs":60
+            }),
+        ))
+        .await
+        .unwrap();
+    drop(source);
+    assert!(running.shutdown().await.is_clean());
+
+    let paths = &fixture.paths;
+    let encoded = std::env::join_paths([
+        paths.config(),
+        paths.data(),
+        paths.state(),
+        paths.cache(),
+        paths.tmp(),
+        &fixture.profile,
+    ])
+    .unwrap();
+    let mut reserved = None;
+    for phase in ["before-create", "before-submit", "before-confirm"] {
+        let marker = fixture.temporary.path().join(phase);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(PATHS, &encoded)
+            .env(PHASE, phase)
+            .env("RSI_TEST_TARGET", &marker)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(71), "{phase} failed: {output:?}");
+        let target = SessionId::new(std::fs::read_to_string(marker).unwrap()).unwrap();
+        assert_eq!(reserved.get_or_insert(target.clone()), &target);
+    }
+    clock.advance(2);
+    let running = boot_with_clock(&fixture, clock).await;
+    let service = running.session_service().unwrap();
+    let source = service
+        .attach(&SessionId::new("source").unwrap())
+        .await
+        .unwrap();
+    let snapshot = settled(&source, 1).await;
+    let delivery = snapshot.reminders[0].last_delivery.as_ref().unwrap();
+    assert!(snapshot.pending_delivery.is_none());
+    assert_eq!(delivery.target_session_id, reserved);
+    assert!(source.message_status(&delivery.message_id).await.is_err());
+    assert!(
+        source
+            .history_before(None, 32)
+            .await
+            .unwrap()
+            .facts
+            .is_empty()
+    );
+    let target = service.attach(reserved.as_ref().unwrap()).await.unwrap();
+    let receipt = target.message_status(&delivery.message_id).await.unwrap();
+    let actual = target
+        .read_message(&delivery.message_id, receipt.accepted_control_seq)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actual.source,
+        rsi_agent_session_protocol::AgentMessageSource::Application { .. }
+    ));
+    assert_eq!(
+        actual.content,
+        [rsi_agent_session_protocol::AgentMessageContent::Text {
+            text: snapshot.reservation.unwrap().input.text,
+        }]
+    );
+    assert_eq!(
+        service.list_recent(None, 8).await.unwrap().sessions.len(),
+        2
+    );
+    drop((target, source, service));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cleanup() {
+    use rsi_agent_session_protocol::SessionPermission;
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<serde_json::Value>| async move {
+            assert!(body["messages"].to_string().contains("Check deployment"));
+            response(None)
+        }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let service = running.session_service().unwrap();
+    let session = SessionId::new("independent").unwrap();
+    let handle = create(&running, &fixture, session.as_str()).await;
+    let revision = handle.prepare_application_commands(Some(0)).await.unwrap();
+    let selected = handle
+        .execute_command(SessionCommandInvocation {
+            command: ContributionId::new(SessionPermission::COMMAND).unwrap(),
+            request_id: DomainRequestId::new("restrict-source").unwrap(),
+            expected_revision: revision,
+            arguments: CommandArguments::new(json!("read-only")).unwrap(),
+        })
+        .await
+        .unwrap();
+    let created = handle
+        .execute_command(command(
+            "fresh-task",
+            selected.revision(),
+            json!({
+                "action":"create","prompt":"Check deployment","rule":{"kind":"after","delay_ms":1},
+            }),
+        ))
+        .await
+        .unwrap();
+    let rule = state(&handle).await.reminders.remove(0);
+    let edit = handle
+        .execute_command(command(
+            "new-destination",
+            created.revision(),
+            json!({
+                "action":"edit", "expected":rule, "new_session_interval_secs":75
+            }),
+        ))
+        .await
+        .unwrap();
+    let independent = state(&handle).await.reminders.remove(0);
+    assert_eq!(independent.due_ms, rule.due_ms);
+    let restored = handle
+        .execute_command(command(
+            "linked-again",
+            edit.revision(),
+            json!({
+                "action":"edit","expected":independent,"new_session_interval_secs":null
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(state(&handle).await.reminders[0], rule);
+    handle
+        .execute_command(command(
+            "fresh-again",
+            restored.revision(),
+            json!({
+                "action":"edit","expected":rule,"new_session_interval_secs":75
+            }),
+        ))
+        .await
+        .unwrap();
+    let task = rsi_session_protocol::ScheduledTaskId {
+        session_id: session.clone(),
+        id: rule.id.clone(),
+    };
+    let clear = || {
+        vec![rsi_session_protocol::InactiveSchedules {
+            session_id: session.clone(),
+            ids: vec![rule.id.clone()],
+        }]
+    };
+    assert!(service.delete_inactive_schedules(clear()).await.is_err());
+    clock.advance(1);
+    let automatic = settled(&handle, 1).await;
+    assert!(automatic.reminders[0].consumed);
+    let target = automatic.reminders[0].last_delivery.as_ref().unwrap();
+    let first = service
+        .attach(target.target_session_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    let receipt = first.message_status(&target.message_id).await.unwrap();
+    let message = first
+        .read_message(&target.message_id, receipt.accepted_control_seq)
+        .await
+        .unwrap();
+    assert_eq!(
+        message.options.sandbox,
+        Some(rsi_sandbox::SandboxMode::ReadOnly)
+    );
+    wait_message_terminal(&first, &receipt).await;
+    assert!(service.run_scheduled_task(task.clone()).await.is_err());
+    clock.advance(75_000);
+    let mut changes = handle.observe_projections().await.unwrap();
+    assert!(service.run_scheduled_task(task.clone()).await.unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let state = projected_state(&changes.next().await.unwrap().unwrap());
+            assert_eq!(state.allocated_rounds, 1);
+            if state.reminders[0]
+                .last_delivery
+                .as_ref()
+                .is_some_and(|last| last.lifetime_round.is_none())
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("manual delivery");
+    drop(changes);
+    let history = service.scheduled_task_history(task.clone()).await.unwrap();
+    assert_eq!(history.deliveries.len(), 2);
+    assert_eq!(history.deliveries[1], *target);
+    let manual = &history.deliveries[0];
+    assert!(manual.lifetime_round.is_none());
+    assert_ne!(manual.target_session_id, target.target_session_id);
+    let second = service
+        .attach(manual.target_session_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    wait_message_terminal(
+        &second,
+        &second.message_status(&manual.message_id).await.unwrap(),
+    )
+    .await;
+    assert_eq!(service.delete_inactive_schedules(clear()).await.unwrap(), 1);
+    assert!(service.scheduled_task_history(task).await.is_err());
+    assert!(state(&handle).await.reminders.is_empty());
+    assert_eq!(
+        service.list_recent(None, 4).await.unwrap().sessions.len(),
+        3
+    );
+    drop((handle, first, second, service));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
 }

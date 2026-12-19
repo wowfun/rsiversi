@@ -152,6 +152,15 @@ fn register_root_operations(
             ScheduledTasks,
             |owner, after: Option<RecentSessionCursor>| owner.scheduled_tasks(after.as_ref()).await
         ),
+        root!(ScheduledTaskHistory, |owner, task: ScheduledTaskId| owner
+            .scheduled_task_history(task)
+            .await),
+        root!(DeleteInactiveSchedules, |owner,
+                                        groups: Vec<
+            rsi_session_protocol::InactiveSchedules,
+        >| owner
+            .delete_inactive_schedules(groups)
+            .await),
         root!(RunScheduledTask, |owner, task: ScheduledTaskId| owner
             .run_scheduled_task(task)
             .await),

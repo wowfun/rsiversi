@@ -478,6 +478,27 @@ impl SessionService for SessionClient {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::ScheduleCatalogStream> {
         super::client_stream::scheduled_tasks(&self.state).await
     }
+    async fn scheduled_task_history(
+        &self,
+        task: rsi_session_protocol::ScheduledTaskId,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::ScheduledTaskHistory> {
+        let history: rsi_session_protocol::ScheduledTaskHistory = self
+            .state
+            .call(Operation::ScheduledTaskHistory, &task)
+            .await?;
+        history
+            .validate()
+            .map_err(|_| malformed(Operation::ScheduledTaskHistory))?;
+        Ok(history)
+    }
+    async fn delete_inactive_schedules(
+        &self,
+        groups: Vec<rsi_session_protocol::InactiveSchedules>,
+    ) -> rsi_session_protocol::Result<usize> {
+        self.state
+            .call(Operation::DeleteInactiveSchedules, &groups)
+            .await
+    }
     async fn delete_scheduled_task(
         &self,
         task: rsi_session_protocol::ScheduledTaskId,

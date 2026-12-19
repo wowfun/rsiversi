@@ -15,6 +15,17 @@ Sessions can execute concurrently, with one automatic round per Session through
 Kernel admission. Its Agent-side Local interface and durable semantics belong to
 [rsi-agent-schedule](../../rsi-agent/schedule/README.md).
 
+A fresh-Session dispatch uses the same source idle and lifetime admission.
+Before creating a destination and on recovery, the driver checks the reserved
+Session and message. A matching accepted application message is sufficient
+to confirm delivery. Only a known absent destination permits creation at
+that same ID. An occupied ID with different input or an unknown outcome
+leaves the attempt pending. The driver uses the source workspace and preset
+and restricts execution to the source and target permissions. The private
+draft publishes its Header and first input together through normal Session
+submission. Shutdown leaves an unconfirmed dispatch recoverable. It cannot
+discard a destination message as a local continuation.
+
 A due reminder for an archived Session stays in the calendar with its original
 deadline. Restoring the Session wakes the existing dispatcher. Other Sessions
 continue to run. An already claimed Turn can finish and settle its original
@@ -29,7 +40,7 @@ Arming is serialized per Session; a short generation gate only covers admission
 and publication, never Store or continuation I/O. At most 64 arming operations
 are retained alongside the 64 drivers. Host stop cancels in-flight arming before
 joining it. Shutdown revokes leases, discards pending automatic input or cancels
-its claimed Turn, and durably settles the accepted reservation before joining.
+its claimed Turn, and durably settles the linked reservation before joining.
 Cleanup failure is retained in a bounded per-Session diagnostic, exposed by
 `schedule_list`, and makes Host stop fail rather than report clean disarming.
 The Host discovers edited Schedule domains at startup and restores their next

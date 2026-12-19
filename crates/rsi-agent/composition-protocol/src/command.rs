@@ -223,6 +223,8 @@ pub enum ContinuationCommand {
     Reserve,
     /// Also permits cold claim of the exact pending input of a committed reserve.
     RecoverableReserve,
+    /// Charges one idle round for delivery outside the local mailbox.
+    Dispatch,
     /// May reconcile with a retained revoked lease; cannot authorize input.
     Settle,
 }

@@ -789,6 +789,10 @@ included. Each group reports whether its target Session is archived under the
 current navigation owner. Without that owner, the target is eligible for delivery.
 Deleted tasks disappear from the catalog. An unsettled occurrence identifies its
 reminder so the manager can disable edits while its delivery is outstanding.
+The catalog includes the fresh-Session interval and latest receipt.
+An explicit history read returns at most 20 receipts newest first for one
+visible reminder. Inactive cleanup selects ended reminders by ID, grouped by visible
+Session, with one atomic publication per source. A paused, pending or changed selection cannot be removed.
 An active observer subscribes before its initial read and rechecks caller
 visibility on domain edits, retirement, archive and policy changes. It retains a digest
 per page of visible nonempty groups. Identical visible content emits no frames.
