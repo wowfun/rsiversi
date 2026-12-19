@@ -1322,7 +1322,10 @@ history. Moving, changing or deleting the file affects subsequent opens.
 No historical copy of its bytes is kept by the declaration. Workspace
 comparison retention follows the [Review contract](../../../crates/rsi/workspace-review/README.md).
 
-The final reply groups its presented files above the reply actions. Workspace
+The final reply groups its presented files above the reply actions.
+Additional file actions wrap beneath each card. Changed-file actions
+use the active comparison path and open the current workspace version.
+A collapsed group hides and releases its additional controls. Workspace
 comparison and exact Turn usage share that action row. If the Turn ends
 without a closing reply, its files and available actions still appear together
 at the end of the Turn. Controls wrap on narrow screens.

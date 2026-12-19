@@ -1270,6 +1270,8 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-radius: 12px;
 }
 .rsi-delivery:only-child { grid-column: 1 / -1; }
+.rsi-file-actions { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; }
+.rsi-delivery .rsi-file-actions { padding-inline-start: 10px; }
 .rsi-delivery-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -1310,6 +1312,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-delivery > [role="status"] { grid-column: 1 / -1; padding: 0 0 8px 10px; font-size: 12px; }
 .rsi-deliveries summary { padding-block: 10px; cursor: pointer; color: var(--rsi-accent); }
 @media (pointer: coarse), (max-width: 768px) {
+  .rsi-file-actions button,
   .rsi-delivery .rsi-open-in-split > button,
   .rsi-open-in-menu > button { min-width: 44px; min-height: 44px; }
   .rsi-deliveries summary { min-height: 44px; }

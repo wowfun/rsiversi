@@ -192,6 +192,15 @@ and enforce the complete client composition contract:
   owns focus, keyboard activation, the tooltip and the accessible name.
   A title change updates just that occurrence. Closing the pane,
   changing Session or removing the tab releases its renderer.
+- `deliverables.file.actions` attaches to each visible file in the
+  current Session's Chat reply. `deliverables.review.file.actions`
+  attaches to the selected file of a ready comparison. Each receives the
+  display `name`, workspace-relative `path` (null for non-UTF-8) and
+  `preview()`. Preview opens the current workspace file through Files,
+  using the original byte path for a delivery. A removed file can be
+  absent in the workspace. Neither action accepts a replacement path.
+  Folding, leaving Chat, recycling a row, changing comparison or closing
+  the corresponding pane retires the affected actions.
 - After a successful child history read, `sidebar.chat.conversation`
   presents the read-only list. Its fallback uses `conversation.content`.
   Both receive `childSessionId` and `placeHistory(element)` to place the

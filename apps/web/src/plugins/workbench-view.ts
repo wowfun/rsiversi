@@ -1,7 +1,7 @@
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
-import { renderPresentedFiles } from "../features/conversation/presented-files.ts";
+import { fileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
 import { createInspectorTabs, inspectorKey } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -2644,7 +2644,7 @@ export function mountWorkbenchApp(
     let activeQuery: RegExp | undefined;
     let filtering = false;
     let lastRunning = false;
-    const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode}>();
+    const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
       const previous = tails.get(actions);
@@ -2655,24 +2655,29 @@ export function mountWorkbenchApp(
       const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
         && old?.turnId === tail.turnId && old.turnNumber === tail.turnNumber;
       const files = tail?.files;
+      let deliveries = previous?.deliveries;
       const sameFiles = sameTurn && (files === old?.files || (files && old?.files && files.length === old.files.length
         && files.every((file, i) => file.path === old.files![i]!.path && file.description === old.files![i]!.description)));
       if (!sameFiles) {
-        if (old?.files) actions.previousElementSibling!.remove();
+        deliveries?.region.remove();
+        deliveries = undefined;
         if (files) {
           const current = () => session && session === controller.store.getSnapshot().activeSessionId;
-          actions.before(renderPresentedFiles(doc, files, localLauncher,
+          deliveries = renderPresentedFiles(doc, files, localLauncher,
             () => current() ? controller.localSessionWorkspace : undefined,
             (path, name) => { if (current()) openPresentedFile({path, name}); },
-          ));
+            ownHistory ? composition.handles["deliverables.file.actions"] : undefined,
+          );
+          actions.before(deliveries.region);
         }
-      } else if (files && !actions.isConnected) {
-        localLauncher.refresh(actions.previousElementSibling!);
+      } else if (deliveries && !actions.isConnected) {
+        localLauncher.refresh(deliveries.region);
       }
       if (sameTurn && old.tokens === tail.tokens && old.compare === tail.compare) {
         if (tail.compare && !actions.isConnected) updateTurnComparison(actions.querySelector(".rsi-turn-changes")!, state);
         if (old !== tail) previous.tail = tail;
-        return;
+        previous.deliveries = deliveries;
+        return deliveries;
       }
       if (old?.tokens) {
         const usage = actions.querySelector<HTMLButtonElement>('[data-action="turn-usage"]')!;
@@ -2698,7 +2703,8 @@ export function mountWorkbenchApp(
         updateTurnComparison(button, state);
         actions.insertBefore(button, clock);
       }
-      tails.set(actions, {tail, session, locale:activeLocale});
+      tails.set(actions, {tail, session, locale:activeLocale, deliveries});
+      return deliveries;
     }
 
     let lastTurns: readonly AssembledTurn[] = [];
@@ -2884,8 +2890,8 @@ export function mountWorkbenchApp(
               row.append(actions);
             }
             const actions = row.lastElementChild as HTMLElement;
-            renderTurnTail(actions, source.tail);
-            messages?.renderTurn(row, actions, source.tail);
+            const files = renderTurnTail(actions, source.tail);
+            messages?.renderTurn(row, actions, source.tail, files);
             return row;
           }
           if (source.kind === "turn-fold" || source.kind === "tool-fold") {
@@ -2960,8 +2966,8 @@ export function mountWorkbenchApp(
           else delete el.dataset.turnNumber;
         }
         if (entry.role === "assistant") {
-          if (row.actions) renderTurnTail(row.actions, item?.tail);
-          messages?.renderTurn(el, row.actions, item?.tail);
+          const files = row.actions && renderTurnTail(row.actions, item?.tail);
+          messages?.renderTurn(el, row.actions, item?.tail, files);
         }
         if (row.restoreMasks) {
           row.restoreMasks();
@@ -3374,7 +3380,7 @@ export function mountWorkbenchApp(
     readPane?.dispose();
     readPane = undefined;
     clearSecondary();
-    clearReviewHighlights();
+    releaseReview();
     paneOutlet?.dispose();
     paneOutlet = undefined;
     customPane = false;
@@ -3475,7 +3481,24 @@ export function mountWorkbenchApp(
 
   let reviewView: ReviewView = {mode:"unified", page:1};
 
+  let reviewActions: SlotOutletController | undefined;
+  function releaseReview() {
+    reviewActions?.dispose();
+    reviewActions = undefined;
+    clearReviewHighlights();
+  }
+
   function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
+    reviewActions?.dispose();
+    reviewActions = undefined;
+    const owner = composition.handles["deliverables.review.file.actions"];
+    const path = state.reviewFile;
+    if (owner && path && state.reviewStatus === "ready") {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      reviewActions = fileActions(owner, content, name, path,
+        () => openPresentedFile({path:workspacePathHex(path), name}),
+        () => doc.getElementById("rsi-inspector-selected")?.focus());
+    }
     const review = state.reviewPage;
     if (state.reviewTurn) {
       const latest = doc.createElement("button");
@@ -3622,7 +3645,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     if (dockState.secondaryTab === "review") {
       renderReviewResult(secondary, state);
-      secondaryDispose = clearReviewHighlights;
+      secondaryDispose = releaseReview;
     } else if (state.activeSessionId) {
       const close = rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')!;
       const files = mountFiles(secondary, close, state.activeSessionId);
@@ -3689,7 +3712,7 @@ export function mountWorkbenchApp(
           readPane?.layout?.(false);
           readPane?.dispose();
           readPane = undefined;
-          if (tab.kind === "builtin" && tab.tab === "review") clearReviewHighlights();
+          if (tab.kind === "builtin" && tab.tab === "review") releaseReview();
         }
         customPane = !!layer;
         if (layer) unmountRightPlugin();

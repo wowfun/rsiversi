@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkDeliveryActions(context, serverOrigin, locale);
     await checkNavigatorParts(context, serverOrigin, locale);
     await checkInspectorBodies(context, serverOrigin, locale);
     await checkInspectorTitles(context, serverOrigin, locale);
@@ -6253,6 +6254,93 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkDeliveryActions(context, origin, locale) {
+  const page=await context.newPage();
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).map(c=>c.req.input));
+  try {
+    await page.setViewportSize({width:390,height:812});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.delivery=[];
+      const owner=env.slots.forGeneration("delivery@1","delivery");
+      for(const slot of ["deliverables.file.actions","deliverables.review.file.actions"]) {
+        owner.register({slot,id:slot,render(host,ctx){
+          env.delivery.push(ctx);
+          const b=document.createElement("button");
+          b.className="rsi-btn-ghost";
+          b.textContent=locale==="en"?"View "+ctx.props.name:"查看 "+ctx.props.name;
+          b.dataset.file=ctx.props.name;
+          b.onclick=ctx.props.preview;
+          host.append(b);
+        }});
+      }
+      const files=["space dir/笔记 1.txt","notes.txt","readme.txt","summary.txt","intro.txt","end.txt"];
+      env.controller.store.setState(s=>({...s,viewMode:"chat",activeSessionRunning:false,entries:[
+        {id:"delivery-user",turnId:"delivery",role:"user",text:"Share the review files."},
+        {id:"delivery-tool",turnId:"delivery",role:"tool",toolName:"present",text:"",
+         toolResult:{is_error:false,content:[],value:{presented:{version:1,files:files.map(path=>({
+           path_hex:new TextEncoder().encode(path).toHex(),description:"",length:10,
+         }))}}}},
+        {id:"delivery-answer",turnId:"delivery",role:"assistant",text:"Ready for review."},
+      ]}));
+    },locale);
+    const actions=page.locator('[data-slot="deliverables.file.actions"] button');
+    const more=page.locator(".rsi-deliveries summary");
+    await actions.nth(3).waitFor();
+    assert.equal(await actions.count(),4);
+    const height=(await actions.first().boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
+    assert(await actions.evaluateAll(els=>els.every(el=>el.closest(".rsi-delivery").scrollWidth<=el.closest(".rsi-delivery").clientWidth)));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"deliveries-"+locale+".png")});
+    await more.click();
+    await actions.nth(5).waitFor();
+    const initial=await reads();
+    await more.evaluate(el=>{
+      el.click();
+      window.__E2E__.delivery.at(-1).props.preview();
+    });
+    await actions.nth(4).waitFor({state:"detached"});
+    assert.deepEqual(await reads(),initial);
+    await page.locator("#rsi-tab-trajectory").click();
+    await actions.first().waitFor({state:"detached"});
+    const retired=await page.evaluate(()=>{
+      const hooks=window.__E2E__.delivery;
+      for(const ctx of hooks) ctx.props.preview();
+      return hooks.filter(ctx=>ctx.isActionValid()).length;
+    });
+    assert.equal(retired,0);
+    assert.deepEqual(await reads(),initial);
+    await page.locator("#rsi-tab-chat").click();
+    await actions.first().click();
+    await page.waitForFunction(n=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length>n,initial.length);
+    const current=await reads();
+    assert.deepEqual(current.slice(initial.length),[Buffer.from("space dir/笔记 1.txt").toString("hex")]);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
+      return env.controller.loadDiffReview();
+    });
+    const review=page.locator('[data-slot="deliverables.review.file.actions"] button');
+    await review.and(page.locator('[data-file="one.txt"]')).waitFor();
+    await page.locator('[data-review-control="file"]').selectOption("two.txt");
+    await review.and(page.locator('[data-file="two.txt"]')).waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.previous=env.delivery.slice();
+      return env.controller.selectSession("sess_b");
+    });
+    await review.and(page.locator('[data-file="two.txt"]')).waitFor({state:"detached"});
+    assert.equal(await page.evaluate(()=>{
+      const hooks=window.__E2E__.previous;
+      for(const ctx of hooks) ctx.props.preview();
+      return hooks.filter(ctx=>ctx.isActionValid()).length;
+    }),0);
+    assert.deepEqual(await reads(),current);
+    console.info("file actions",JSON.stringify({height,retired,reads:current.length-initial.length}));
   } finally { await page.close(); }
 }
 

@@ -1,3 +1,4 @@
+import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import { createFileTypeIcon, fileExtension } from "../../primitives/file-type-icon.ts";
@@ -24,17 +25,33 @@ export function collectPresentedFiles(entry: ConversationEntry, files?: Map<stri
   return files;
 }
 
+export function fileActions(owner: SlotAuthorityHandle, parent: HTMLElement, name: string,
+  path: string | null, preview: () => void, focusOnRemoval: () => void, visible = true) {
+  const row = parent.ownerDocument.createElement("div");
+  row.className = "rsi-file-actions";
+  parent.append(row);
+  return owner.mountOutlet(row, {
+    visible, focusOnRemoval,
+    props:valid => ({name, path, preview() { if (valid()) preview(); }}),
+  });
+}
+
+export type PresentedFilesView = ReturnType<typeof renderPresentedFiles>;
+
 export function renderPresentedFiles(
   doc: Document,
   files: readonly PresentedFile[],
   launcher: LocalLauncher,
   workspace: () => string | undefined,
   open: (path: string, name: string) => void,
+  owner: SlotAuthorityHandle | undefined,
 ) {
   const region = doc.createElement("section");
   region.className = "rsi-deliveries";
   region.setAttribute("aria-label", t("files.presented"));
-  function grid(start: number, end: number) {
+  const outlets: SlotOutletController[] = [];
+  let visible = false;
+  function grid(start: number, end: number, more?: HTMLDetailsElement) {
     const list = doc.createElement("div");
     list.className = "rsi-delivery-grid";
     for (let i = start; i < end; i++) {
@@ -56,7 +73,8 @@ export function renderPresentedFiles(
       description.textContent = file.description || fileExtension(name).toUpperCase() || t("files.genericFile");
       card.setAttribute("aria-label", t("files.previewDelivery", {name}) + " · " + description.textContent);
       card.append(tile, title, description);
-      card.onclick = () => { if (card.isConnected) open(file.path, name); };
+      const preview = () => { if (card.isConnected && (!more || more.open)) open(file.path, name); };
+      card.onclick = preview;
       row.append(card);
       if (path !== null) {
         const action = launcher.button({
@@ -74,6 +92,7 @@ export function renderPresentedFiles(
         });
         row.append(action.element);
       }
+      if (owner) outlets.push(fileActions(owner, row, name, path, preview, () => card.focus({preventScroll:true}), visible));
       list.append(row);
     }
     return list;
@@ -85,10 +104,18 @@ export function renderPresentedFiles(
     summary.textContent = t("files.moreDeliveries", {count: files.length - 4});
     more.append(summary);
     more.ontoggle = () => {
-      if (!more.open) summary.nextElementSibling?.remove();
-      else if (!summary.nextElementSibling) more.append(grid(4, files.length));
+      if (!more.open) {
+        while (outlets.length > 4) outlets.pop()!.dispose();
+        summary.nextElementSibling?.remove();
+      } else if (!summary.nextElementSibling) more.append(grid(4, files.length, more));
     };
     region.append(more);
   }
-  return region;
+  return {
+    region,
+    show(next: boolean) {
+      visible = next;
+      for (const outlet of outlets) outlet.show(next);
+    },
+  };
 }

@@ -4,6 +4,7 @@ import type { SlotName } from "../../kernel/slot-catalog.ts";
 import { mountFences } from "./markdown-fences.ts";
 import type { MarkdownStream } from "../../plugins/markdown.ts";
 import type { createToolDisclosure } from "./tool-output.ts";
+import type { PresentedFilesView } from "./presented-files.ts";
 import type { TurnTail } from "./process-folding.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
@@ -340,12 +341,16 @@ export function createMessageSlots(
   }
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
-  const mounted = new Map<HTMLElement, {tail: TurnTail; outlet: SlotOutletController}>();
+  const mounted = new Map<HTMLElement, {
+    tail: TurnTail; outlet?: SlotOutletController; files?: PresentedFilesView;
+  }>();
 
   function releaseTurn(row: HTMLElement) {
     const old = mounted.get(row);
     if (!old) return;
     mounted.delete(row);
+    old.files?.show(false);
+    if (!old.outlet) return;
     const host = old.outlet.element;
     const focused = host.contains(host.ownerDocument.activeElement);
     old.outlet.dispose();
@@ -358,15 +363,21 @@ export function createMessageSlots(
     (copy ?? options.transcript).focus({preventScroll:true});
   }
 
-  function renderTurn(row: HTMLElement, actions: HTMLElement | undefined, tail?: TurnTail) {
-    if (!tail?.seq && !mounted.size) return;
+  function renderTurn(row: HTMLElement, actions: HTMLElement | undefined, tail?: TurnTail, files?: PresentedFilesView) {
+    if (!tail?.seq && !files && !mounted.size) return;
     const previous = mounted.get(row);
     if (previous && tail && previous.tail.turnId === tail.turnId && previous.tail.turnNumber === tail.turnNumber
-        && previous.tail.seq === tail.seq && previous.outlet.element.parentNode === actions) return;
+        && previous.tail.seq === tail.seq && previous.files === files
+        && (!previous.outlet || previous.outlet.element.parentNode === actions)) return;
     if (previous) releaseTurn(row);
-    if (!actions || !tail?.seq) return;
-    const handle = turnControls();
-    if (!handle) return;
+    if (!actions || !tail) return;
+    const handle = tail.seq && turnControls();
+    if (!handle && !files) return;
+    files?.show(mode === "chat");
+    if (!handle) {
+      mounted.set(row,{tail,files});
+      return;
+    }
     const host = row.ownerDocument.createElement("div");
     host.dataset.slot = handle.name;
     actions.prepend(host);
@@ -378,7 +389,7 @@ export function createMessageSlots(
       }),
       focusOnRemoval:() => focusTurn(row),
     });
-    mounted.set(row,{tail,outlet});
+    mounted.set(row,{tail,outlet,files});
   }
 
   function update(row: MessageRow) {
@@ -456,7 +467,10 @@ export function createMessageSlots(
       if (mode === next) return;
       mode = next;
       const visible = mode === "chat";
-      for (const {outlet} of mounted.values()) outlet.show(visible);
+      for (const {outlet,files} of mounted.values()) {
+        outlet?.show(visible);
+        files?.show(visible);
+      }
       refresh();
     },
     render(row: MessageRow) {
