@@ -203,7 +203,7 @@ checksummed Zstandard frames
 (`~512 KiB` uncompressed, using plain level `1` Zstandard below `4 KiB` raw,
 level `3` with the crate's static UTF-8 protocol/tool-schema dictionary
 `session_log_dict.txt` for hot live `tail_frame`/`session_index` blobs `>= 4 KiB`
-raw, and level `6` with `session_log_dict.txt` for cold sealed `.log.zst` frames
+raw, and level `4` with `session_log_dict.txt` for cold sealed `.log.zst` frames
 `>= 4 KiB` raw) into `.log.zst`, sharing an LZ77 window across repeated
 protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard

@@ -609,7 +609,7 @@ fn encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
 fn sealed_encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
     static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
         std::sync::OnceLock::new();
-    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 6))
+    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 4))
 }
 
 fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
