@@ -107,7 +107,8 @@ child items. Right-click, the context menu key and Shift+F10 on either
 control open the same menu. Escape returns focus to the row's action
 button. Pressing that button again closes the menu. A menu stays within
 the viewport and scrolls when necessary, including after an open menu
-receives more content.
+receives more content. Resizing keeps the menu open and its focused
+item in view.
 Arrow keys, Home and End move among enabled choices. Tab closes the
 menu and continues from the trigger. Removing the row retires its menu. Files offer original-byte Download, Save As when the
 browser can choose a destination, and Copy Image for raster files when

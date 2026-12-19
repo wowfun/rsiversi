@@ -110,6 +110,24 @@ async function checkFilePrompts(browser, origin, locale) {
     assert(await focused(opener));
     assert.equal(await opener.getAttribute("aria-expanded"), "false");
     await page.setViewportSize({width:320,height:844});
+    await nested.press("Shift+F10");
+    const resize=await actions.evaluate(menu=>{
+      const focused=document.activeElement;
+      window.dispatchEvent(new Event("resize"));
+      return [menu.matches(":popover-open"),focused===document.activeElement,menu.contains(document.activeElement)];
+    });
+    console.info("resize during menu",JSON.stringify(resize));
+    assert.deepEqual(resize,[true,true,true]);
+    await page.keyboard.press("End");
+    await page.setViewportSize({width:320,height:240});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("role")==="menuitem" &&
+      document.activeElement.getBoundingClientRect().bottom<=innerHeight);
+    const end=await last.boundingBox();
+    assert(end && end.y>=0 && end.y+end.height<=240 && await focused(last),JSON.stringify(end));
+    console.info("focused menu end",JSON.stringify(end));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"menu-resize-"+locale+".png")});
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({width:320,height:844});
     for (const key of ["Shift+F10", "ContextMenu"]) {
       await nested.press(key);
       await actions.waitFor({timeout:1900});

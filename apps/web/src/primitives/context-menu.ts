@@ -31,13 +31,17 @@ export function createContextMenu(doc: Document) {
     close();
     trigger?.focus({preventScroll:true});
   }
+  function keepFocusVisible() {
+    const active = doc.activeElement;
+    if (active && menu.contains(active)) active.scrollIntoView({block:"nearest", inline:"nearest"});
+  }
   function outside(event: Event) {
     const node = event.target as Node;
     if (!menu.contains(node) && !opener!.contains(node)) close();
   }
   menu.addEventListener("beforetoggle", event => {
     if (event.newState !== "closed") return;
-    doc.defaultView!.removeEventListener("resize", close);
+    doc.defaultView!.removeEventListener("resize", keepFocusVisible);
     doc.removeEventListener("pointerdown", outside, true);
     doc.removeEventListener("focusin", outside, true);
     if (opener!.hasAttribute("aria-haspopup")) opener!.setAttribute("aria-expanded", "false");
@@ -88,11 +92,10 @@ export function createContextMenu(doc: Document) {
       if (!opener) return cleanup();
       release = cleanup;
     }
-    const win = doc.defaultView!;
     const rect = point && (point.clientX || point.clientY) ? null : trigger.getBoundingClientRect();
     menu.style.setProperty("--menu-x", (rect ? rect.left : point!.clientX) + "px");
     menu.style.setProperty("--menu-y", (rect ? rect.bottom + 4 : point!.clientY) + "px");
-    win.addEventListener("resize", close);
+    doc.defaultView!.addEventListener("resize", keepFocusVisible);
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("focusin", outside, true);
     (menu.querySelector<HTMLButtonElement>("button:enabled") ?? menu).focus();
