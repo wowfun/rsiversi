@@ -1328,7 +1328,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "sidebar.files.tree": { placeContent: host => host.append(doc.createElement("ul")) },
     "sidebar.panel.icon": { id:"tasks", size:16, active:false, fallback:doc.createElement("svg") },
     "sidebar.panel.trailing": { id:"tasks", wide:true, active:false },
-    "workspace.picker": { workspaces: [{ id: "ws1", name: "Repo" }], selectedId: "ws1", onSelect: id => factoryEvents.push(`ws:${id}`) },
+    "workspace.picker": { placeContent: host => host.append(doc.createElement("select")) },
     "workspace.toast.content": { message: "Workspace added" },
   };
 
@@ -1348,6 +1348,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "connector.account" || name === "conversation.approval.card") assert.equal(host.firstChild.tagName,"FIELDSET");
     if (name === "conversation.session.panel.details") assert.equal(host.firstChild.textContent,"child");
     if (name === "conversation.session.panel.fold") assert.equal(host.textContent,"Show fewer");
+    if (name === "workspace.picker") assert.equal(host.firstChild.tagName,"SELECT");
     if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
@@ -1384,7 +1385,6 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   assert.ok(factoryEvents.includes("ctx:menu"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
   assert.ok(factoryEvents.includes("plugin:open"));
-  assert.ok(factoryEvents.includes("ws:ws1"));
 
   comp.dispose();
   for (const name of Object.keys(CLIENT_SLOT_CATALOG)) {

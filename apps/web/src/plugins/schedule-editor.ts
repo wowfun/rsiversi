@@ -1,4 +1,6 @@
 import { t } from "../kernel/i18n.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
+import { icon } from "../primitives/icon.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
 
@@ -32,7 +34,8 @@ function localDate(time: number) {
 
 type EditorTarget = {session: string; rule: Reminder} | {
   pages: ScheduleGroup[][];
-  pickWorkspace(picked: (id: string) => void): void;
+  slots: SlotRegistry;
+  pickWorkspace(picked: (id: string) => void): HTMLDialogElement;
   created(): void;
 };
 
@@ -70,6 +73,7 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
   prompt.rows = 4;
   prompt.value = expected?.prompt ?? "";
   let destination: HTMLSelectElement | undefined;
+  let addDirectory: HTMLButtonElement | undefined;
   if ("pages" in source) {
     const select = field("select", "destination");
     destination = select;
@@ -93,23 +97,45 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
       linkedConversations.delete(item.sessionId);
     }
     for (const [id, title] of linkedConversations) option(select, id, title);
-    if (!select.length) {
-      const choose = doc.createElement("button");
-      choose.type = "button";
-      choose.className = "rsi-btn";
-      choose.textContent = t("workspace.choose");
-      choose.dataset.action = "schedule-workspace";
-      select.parentElement!.hidden = select.disabled = true;
-      fields.append(choose);
-      choose.onclick = () => source.pickWorkspace(id => {
-        const workspace = controller.store.getSnapshot().workspaces.find(item => item.id === id)!;
-        addWorkspace(id, workspace.name);
-        choose.remove();
-        select.parentElement!.hidden = select.disabled = false;
-        notice.textContent = "";
-        refresh();
-      });
+    const host = doc.createElement("div");
+    const controls = doc.createElement("div");
+    controls.className = "rsi-schedule-destination";
+    const label = select.parentElement!;
+    const choose = doc.createElement("button");
+    addDirectory = choose;
+    choose.type = "button";
+    choose.className = "rsi-btn";
+    choose.title = t("workspace.add");
+    choose.setAttribute("aria-label", choose.title);
+    choose.dataset.action = "schedule-workspace";
+    function showDestination() {
+      label.hidden = select.disabled = !select.length;
+      choose.replaceChildren(label.hidden ? choose.title : icon(doc, "folder-plus"));
     }
+    showDestination();
+    controls.append(label, choose);
+    fields.append(host);
+    let picker: HTMLDialogElement | undefined;
+    choose.onclick = () => {
+      picker = source.pickWorkspace(id => {
+        select.value = id;
+        if (select.selectedIndex < 0) {
+          const workspace = controller.store.getSnapshot().workspaces.find(item => item.id === id)!;
+          addWorkspace(id, workspace.name).selected = true;
+          if (label.hidden) showDestination();
+        }
+        select.dispatchEvent(new Event("input", {bubbles:true}));
+      });
+      picker.addEventListener("close", () => { picker = undefined; }, {once:true});
+    };
+    const release = source.slots.mountFactory("workspace.picker", host, valid => ({
+      get selectedId() { return select.selectedOptions[0]?.dataset.workspace; },
+      placeContent(parent: HTMLElement) { if (valid()) parent.append(controls); },
+    }), {requiredContent:controls, focusOnRemoval:() => choose.focus()});
+    dialog.addEventListener("close", () => {
+      release();
+      picker?.close();
+    }, {once:true});
   }
   const cadence = field("select", "frequency");
   for (const value of ["once", "interval", "daily", "weekdays", "cron"]) option(cadence, value, t("schedule." + value));
@@ -223,7 +249,7 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
           target = workspace ? "sess_" + randomHex() : destination.value;
         }
         retry = await reminderCommand(controller, target, change, workspace);
-        if (destination && workspace) destination.disabled = true;
+        if (destination && workspace) addDirectory!.disabled = destination.disabled = true;
         workspace = undefined;
       }
       await controller.dispatchSessionCommand(target, retry);

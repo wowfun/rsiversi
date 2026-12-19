@@ -268,33 +268,7 @@ const sharedFactories = {
   "sidebar.files.navigator.toggle": placeContent,
   "sidebar.files.tree": placeContent,
 
-  "workspace.picker": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const select = doc.createElement("select");
-    select.className = "rsi-workspace-picker-select";
-    select.dataset.factory = "workspace.picker";
-    select.setAttribute("aria-label", asString(ctx.props?.label, "Workspace"));
-    const items = Array.isArray(ctx.props?.workspaces) ? ctx.props.workspaces : [];
-    const selectedId = asString(ctx.props?.selectedId);
-    for (const item of items as { id?: unknown; name?: unknown }[]) {
-      const opt = doc.createElement("option");
-      opt.value = asString(item?.id);
-      opt.textContent = asString(item?.name, opt.value);
-      opt.selected = opt.value === selectedId;
-      select.append(opt);
-    }
-    if (selectedId) select.value = selectedId;
-    const onSelect = asCallback<[string]>(ctx.props?.onSelect);
-    const onChange = () => {
-      if (ctx.isActionValid()) onSelect?.(select.value);
-    };
-    select.addEventListener("change", onChange);
-    disposers.push(() => select.removeEventListener("change", onChange));
-    container.replaceChildren(select);
-    return withCleanup(disposers);
-  },
-
+  "workspace.picker": placeContent,
   "workspace.toast.content": workspaceToast,
 } satisfies Partial<Record<FactoryName, FactoryRenderer>>;
 

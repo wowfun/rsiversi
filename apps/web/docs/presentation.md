@@ -977,7 +977,12 @@ Changing pickers cancels pending listings and withdraws earlier picker callbacks
 A registration already sent to the Host may finish there. Its late result
 cannot select a workspace after dismissal or picker replacement.
 The active request selects the returned workspace, or supplies it to
-the Schedule editor when that editor opened the picker.
+the Schedule editor when that editor opened the picker. The new-task
+destination offers Add workspace alongside existing destinations.
+Choosing an existing folder reuses its option. Selecting a folder here
+changes only this task’s destination and keeps the task text intact.
+Once preparation binds the task to a new Session, its destination stays
+fixed for the command.
 [Additional header actions](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
 follow Add workspace and use the New Session flow in the returned workspace.
 A Host rejection opens a dismissible error with no automatic retry.

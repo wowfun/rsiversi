@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
@@ -6354,6 +6355,71 @@ async function openSettingsPage(page) {
   await open.click();
 }
 
+async function checkWorkspacePicker(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    const size=page.viewportSize();
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    const action=name=>page.locator('[data-action="'+name+'"]:visible').first();
+    const editor=page.locator("dialog.rsi-schedule-editor");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const plugin=env.slots.forGeneration("schedule@1","schedule");
+      env.pickViews=[];
+      env.dropPicker=plugin.registerFactory("workspace.picker",{
+        render(host,ctx) {
+          env.pickViews.push(ctx);
+          ctx.props.placeContent(host);
+        },
+      });
+    });
+    await action("open-schedules").click();
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    await editor.waitFor();
+    await page.setViewportSize(size);
+    const destination=editor.locator("select[name=destination]");
+    const add=action("schedule-workspace");
+    const before=[await add.count(),await page.evaluate(()=>window.__E2E__.pickViews.length)];
+    console.log("task picker",JSON.stringify(before));
+    assert.deepEqual(before,[1,1]);
+    const text=editor.locator("textarea");
+    await text.fill(locale==="en"?"Weekly summary":"每周小结");
+    await destination.selectOption("sess_b");
+    assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId===undefined));
+    await destination.evaluate(el=>{window.destination=el;});
+    const count=await destination.locator("option").count();
+    for (let i=0;i<2;i++) {
+      await add.click();
+      const dialog=page.locator("dialog.rsi-workspace-picker[open]");
+      await dialog.locator("input[name=directory]").fill("/new");
+      await dialog.locator("button[type=submit]").click();
+      await dialog.waitFor({state:"detached"});
+      assert.equal(await destination.inputValue(),"ws_extra");
+      assert.equal(await destination.locator("option").count(),count+1);
+    }
+    assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId==="ws_extra"));
+    if (process.env.RSI_WEB_REPORT) await editor.screenshot({path:join(process.env.RSI_WEB_REPORT,"picker-"+locale+".png")});
+    assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await destination.focus();
+    const result=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.dropPicker();
+      return [document.activeElement===window.destination,env.controller.store.getSnapshot().activeWorkspaceId===env.wsA,
+        env.pickViews.length,env.pickViews[0].isActionValid(),window.destination.value];
+    });
+    console.log("task selection",JSON.stringify(result));
+    assert.deepEqual(result,[true,true,1,false,"ws_extra"]);
+    assert.equal(await text.inputValue(),locale==="en"?"Weekly summary":"每周小结");
+    await page.keyboard.press("Escape");
+    await editor.waitFor({state:"detached"});
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkActivityFold(context,origin,locale) {
   const page=await context.newPage();
   try {
@@ -10377,7 +10443,8 @@ async function checkDirectoryFlows(context, origin, locale) {
     await activator('schedule-workspace').click();
     await dialog.getByRole('button',{name:'Schedule folder'}).click();
     await dialog.waitFor({state:'detached'});
-    assert.equal(await activator('schedule-workspace').count(),0);
+    assert.equal(await page.locator('select[name=destination]').inputValue(),'ws_extra');
+    assert(await activator('schedule-workspace').isEnabled());
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId),null);
     assert.deepEqual(await requests(),['/shared','/denied','/new','/new']);
   } finally {

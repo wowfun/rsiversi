@@ -1,4 +1,5 @@
 import { localeStore, t } from "../kernel/i18n.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { selectStore } from "../kernel/store.ts";
 import { openScheduleEditor, reminderCommand, type Reminder, type ScheduleGroup } from "./schedule-editor.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
@@ -11,9 +12,10 @@ type Update = {kind: "page"; index: number; sessions: ScheduleGroup[]} | {kind: 
 type Entry = {group: ScheduleGroup; rule: Reminder; executing: boolean};
 const api = `/api/v2/${SESSION_API}/session/`;
 
-export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, navigation: HTMLElement | null, close: () => void,
+export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
+  navigation: HTMLElement | null, close: () => void,
   create: (prompt: string) => void, openSession: (id: string) => void,
-  pickWorkspace: (picked: (id: string) => void) => void) {
+  pickWorkspace: (picked: (id: string) => void) => HTMLDialogElement) {
   const {mux} = controller;
   const owner = selectStore(controller.store, state => state.canArchive);
   const doc = root.ownerDocument;
@@ -163,7 +165,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const source = doc.activeElement;
     editor = openScheduleEditor(root, controller, entry
       ? {rule:entry.rule, session:entry.group.position.session_id}
-      : {pages, pickWorkspace, created() {
+      : {pages, slots, pickWorkspace, created() {
           filter = "active";
           search.value = "";
           select(null);

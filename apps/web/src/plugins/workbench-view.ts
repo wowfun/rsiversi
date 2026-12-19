@@ -1288,7 +1288,7 @@ export function mountWorkbenchApp(
     const close = () => showConversation(true);
     const toggle = leading?.element ?? null;
     const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles)
-      : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
+      : mountScheduleWorkspace(panelArea, controller, slots, toggle, close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();

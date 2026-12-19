@@ -4889,6 +4889,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-schedule-editor label { display: grid; gap: 6px; min-width: 0; }
 .rsi-schedule-editor :is(input, select, textarea) { min-width: 0; width: 100%; }
 .rsi-schedule-editor textarea { resize: vertical; }
+.rsi-schedule-editor fieldset > div { min-width: 0; }
+.rsi-schedule-destination { display: flex; align-items: end; gap: 8px; }
+.rsi-schedule-destination label { flex: 1; }
+.rsi-schedule-destination button { min-width: 44px; }
 .rsi-schedule-editor p { color: var(--rsi-danger); overflow-wrap: anywhere; }
 .rsi-schedule-editor p:empty { display: none; }
 .rsi-schedule-editor footer { display: flex; gap: 8px; justify-content: end; flex-wrap: wrap; margin-top: 20px; }

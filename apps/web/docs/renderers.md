@@ -997,6 +997,13 @@ renderer inside the open popover. An empty outlet uses the searchable
 workspace list. Losing a focused renderer returns focus to the trigger.
 The trigger opens directory selection directly when there are no workspaces.
 
+When creating a scheduled task the root factory `workspace.picker` presents
+the destination. Its live `selectedId` identifies the selected workspace or
+is absent for a Session. `placeContent(host)` places the original destination
+control and Add workspace action. They remain available when a renderer is
+replaced or omits them. The caller owns selection and the directory flow
+for the editor lifetime.
+
 Directory selection uses the single root `conversation.hero.workspace.directoryFlow`
 in the empty conversation, `sidebar.workspaces.directoryFlow` in the sidebar
 and New Session action, and `workspace.picker.directoryFlow` for a caller
