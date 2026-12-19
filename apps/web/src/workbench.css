@@ -2823,7 +2823,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 
 @media (pointer: coarse) and (width < 768px) {
   .rsi-composer-bar { margin-inline: -6px; }
-  .rsi-composer-bar [data-action="model-options"] { flex-basis: 54px; }
   .rsi-stat-dock { justify-content: space-between; }
   .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
   .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) {
