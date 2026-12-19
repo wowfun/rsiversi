@@ -349,24 +349,7 @@ const sharedFactories = {
     return withCleanup(cleanups);
   },
 
-  "settings.section.view": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const section = doc.createElement("section");
-    section.className = "rsi-settings-section-view";
-    section.dataset.factory = "settings.section.view";
-    const heading = doc.createElement("h2");
-    heading.textContent = asString(ctx.props?.title, "Settings");
-    const body = doc.createElement("div");
-    body.className = "rsi-settings-section-body";
-    if (!mountLocalSlot(ctx, "body", body, disposers)) {
-      body.textContent = asString(ctx.props?.description);
-    }
-    section.append(heading, body);
-    container.replaceChildren(section);
-    return withCleanup(disposers);
-  },
-
+  "settings.section.view": placeContent,
   "sidebar.files.navigator": placeContent,
   "sidebar.files.navigator.toggle": placeContent,
   "sidebar.files.tree": placeContent,

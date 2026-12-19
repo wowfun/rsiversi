@@ -140,9 +140,7 @@ export function createSettingsDialogController(
   let view: ReturnType<typeof createView> | undefined;
   type Tab = SettingsTabId | RegisteredSlotContribution;
   let activeTab: Tab = "general";
-  function refreshTab(tab: Tab) {
-    if (tab === "models") void controller.setup.refreshProviderSettings();
-  }
+  let updateModels: (() => void) | undefined;
   let editorAutoOpenedOnce = false;
   let draft: ProviderEditorDraft | null = null;
   let discovery: {owner: ProviderEditorDraft; controller: AbortController; content: HTMLElement} | undefined;
@@ -153,7 +151,7 @@ export function createSettingsDialogController(
   }
   let pendingDelete: {name: string; revision: string} | null = null;
   let localValidationError: string | null = null;
-  let mountedSection: RegisteredSlotContribution | "general" | undefined;
+  let mountedSection: Tab | undefined;
   let unmountSection: (() => void) | undefined;
   let unsubscribeSections: (() => void) | undefined;
   let navSections: readonly RegisteredSlotContribution[] | undefined;
@@ -324,15 +322,6 @@ export function createSettingsDialogController(
     }
 
     const editor = setupSnap.allowed ? draft : null;
-    unmountSection = () => {
-      lifetime.abort();
-      if (editor?.keyField && (draft !== editor || activeTab !== "models" || !controller.setup.store.getSnapshot().allowed)) {
-        editor.keyField.value = "";
-        delete editor.keyField;
-        delete editor.lookup;
-        clearDiscovery();
-      }
-    };
     if (!setupSnap.allowed && !setupSnap.loading) {
       const roBanner = doc.createElement("p");
       roBanner.className = "rsi-muted-note";
@@ -1013,8 +1002,58 @@ export function createSettingsDialogController(
       }
       panel.appendChild(recBox);
     }
+    return (leaving: boolean) => {
+      lifetime.abort();
+      if (editor?.keyField && (leaving || draft !== editor || !controller.setup.store.getSnapshot().allowed)) {
+        editor.keyField.value = "";
+        delete editor.keyField;
+        delete editor.lookup;
+        clearDiscovery();
+      }
+    };
   };
 
+  function mountSection(panel: HTMLElement, selected: Tab) {
+    const id = typeof selected === "string" ? selected : selected.id;
+    let readModels = false;
+    let releaseContent: (() => void) | undefined;
+    function mount(host: HTMLElement) {
+      if (selected === "general") return renderGeneralSettings(host, slots);
+      if (selected !== "models") {
+        const body = doc.createElement("div");
+        host.append(body);
+        return slots.mountContribution(selected, body, `settings:${selected.pluginId}:${id}`, current => ({
+          close() { if (current()) close(); },
+        }), "root");
+      }
+      if (!readModels) {
+        readModels = true;
+        void controller.setup.refreshProviderSettings();
+      }
+      let release = renderModelsTab(host);
+      updateModels = () => {
+        release(false);
+        host.replaceChildren();
+        release = renderModelsTab(host);
+      };
+      return () => {
+        updateModels = undefined;
+        release(true);
+      };
+    }
+
+    return slots.mountFactory("settings.section.view", panel, valid => ({
+      id,
+      close() { if (valid()) close(); },
+      placeContent(host: HTMLElement) { if (valid()) releaseContent ??= mount(host); },
+    }), {
+      releaseContent() {
+        releaseContent?.();
+        releaseContent = undefined;
+      },
+      focusOnRemoval:() => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(),
+    });
+  }
 
   function createView() {
     const dialogEl = doc.createElement("dialog");
@@ -1175,7 +1214,6 @@ export function createSettingsDialogController(
           activeTab = id;
           localValidationError = null;
           rerender();
-          refreshTab(id);
         });
         tabsBarEl.appendChild(tabBtn);
       };
@@ -1201,32 +1239,18 @@ export function createSettingsDialogController(
       view.syncMarks();
     }
 
-    if (mountedSection !== activeTab && (!navigationOnly || previousTab !== activeTab)) {
+    if (mountedSection !== activeTab) {
       const selected = activeTab;
       const dispose = unmountSection;
       unmountSection = undefined;
-      mountedSection = selected === "models" ? undefined : selected;
+      mountedSection = selected;
       dispose?.();
       if (panelEl !== view?.panelEl || activeTab !== selected) return;
-      panelEl.replaceChildren();
-      if (selected === "models") renderModelsTab(panelEl);
-      else if (selected === "general") {
-        const release = renderGeneralSettings(panelEl, slots);
-        if (view?.panelEl === panelEl && activeTab === selected) unmountSection = release;
-        else { release(); return; }
-      }
-      else {
-        const host = doc.createElement("div");
-        panelEl.append(host);
-        const release = slots.mountContribution(selected, host, `settings:${selected.pluginId}:${selected.id}`, isActionValid => ({
-          close: () => { if (isActionValid()) close(); },
-        }), "root");
-        if (view?.panelEl === panelEl && host.parentElement === panelEl) unmountSection = release;
-        else { release(); return; }
-      }
-    }
+      const release = mountSection(panelEl, selected);
+      if (panelEl !== view?.panelEl || activeTab !== selected) { release(); return; }
+      unmountSection = release;
+    } else if (activeTab === "models" && !navigationOnly) updateModels?.();
 
-    if (previousTab !== activeTab) refreshTab(activeTab);
     if (view?.dialogEl === dialogEl && priorHadFocusInDialog) {
       if (dialogEl.contains(doc.activeElement)) return;
       let target: HTMLElement | null = null;
@@ -1283,7 +1307,6 @@ export function createSettingsDialogController(
         selected.autofocus = true;
         current.dialogEl.showModal();
       }
-      refreshTab(activeTab);
     },
     close,
     handleKeyDown(ev) {

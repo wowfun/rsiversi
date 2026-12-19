@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkSectionFactory(context, serverOrigin, locale);
     await checkProviderLifetime(context, serverOrigin, locale);
     await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
@@ -6331,11 +6332,103 @@ async function checkReviewRows(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function openSettingsPage(page) {
+  if (page.viewportSize().width<768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+  await page.locator('[data-action="open-settings"]').click();
+}
+
+async function checkSectionFactory(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("/providers/read/1/read")).length);
+    await page.evaluate(()=>{
+      const env=window.__E2E__, slots=env.slots;
+      env.pages=[];
+      env.notes=slots.forGeneration("notes@1","notes").register({
+        id:"notes",title:"Notebook",slot:"settings.section",render(host,ctx) {
+          const text=document.createElement("input");
+          text.id="page-note";
+          host.append(text);
+          env.notePage=ctx;
+        },
+      });
+      env.installPage=cover=>slots.forGeneration("page@1","page").registerFactory("settings.section.view",{
+        render(host,ctx) {
+          env.pages.push(ctx);
+          const panel=document.createElement("section");
+          panel.dataset.view=ctx.props.id;
+          panel.style.display="contents";
+          host.append(panel);
+          if (cover&&ctx.props.id==="models") {
+            panel.textContent="Custom page";
+            return;
+          }
+          ctx.props.placeContent(panel);
+        },
+      });
+      env.removePage=env.installPage(true);
+    });
+    await openSettingsPage(page);
+    const log=()=>page.evaluate(()=>window.__E2E__.pages.map(ctx=>[ctx.props.id,ctx.isActionValid()]));
+    console.info("section pages",JSON.stringify(await log()));
+    assert.deepEqual(await log(),[["general",true]]);
+    await page.locator('[data-view="general"] .rsi-font-toggle').waitFor();
+    await page.locator('[data-settings-tab="notes"]').click();
+    const note=page.locator("#page-note");
+    await note.fill("draft");
+    const input=await note.elementHandle();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.pages[0].props.close();
+      env.slots.forGeneration("more@1","more").register({
+        id:"extra",slot:"settings.section",render(host){host.textContent="Extra";},
+      });
+    });
+    assert(await input.evaluate(el=>el.isConnected&&el===document.activeElement&&el.value==="draft"));
+    await page.locator('[data-settings-tab="models"]').click();
+    await page.locator('[data-view="models"]').filter({hasText:"Custom page"}).waitFor();
+    const retired=await page.evaluate(()=>!window.__E2E__.notePage.isActionValid());
+    console.info("page retired",retired);
+    assert(retired);
+    assert.equal(await reads(),0);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.notePage.props.close();
+      env.removePage();
+    });
+    const edit=page.locator('[data-action="edit-provider-deepseek-prod"]');
+    await edit.waitFor();
+    assert.equal(await reads(),1);
+    await page.evaluate(()=>{window.__E2E__.installPage(false);});
+    await page.locator('[data-view="models"] [data-action="edit-provider-deepseek-prod"]').click();
+    const mounted=await log();
+    assert.deepEqual(mounted,[["general",false],["notes",false],["models",false],["models",true]]);
+    assert.equal(await reads(),1);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const host=document.createElement("div");
+      for (const ctx of env.pages.slice(0,-1)) {
+        ctx.props.close();
+        ctx.props.placeContent(host);
+      }
+      if(host.firstChild) throw Error("retired page");
+    });
+    await page.locator("#rsi-prov-secret").waitFor();
+    const keys=await page.evaluate(()=>Object.keys(window.__E2E__.pages.at(-1).props).sort());
+    assert.deepEqual(keys,["close","id","placeContent"]);
+    await page.evaluate(()=>window.__E2E__.pages.at(-1).props.close());
+    assert.equal(await page.locator("dialog.rsi-modal").count(),0);
+    assert((await log()).every(([,alive])=>!alive));
+    console.info("page mounts",JSON.stringify(mounted));
+  } finally { await page.close(); }
+}
+
 async function checkProviderLifetime(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
-    await page.locator('[data-action="open-settings"]').click();
+    await openSettingsPage(page);
     const models=page.locator('[data-settings-tab="models"]');
     await models.click();
     await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
@@ -6423,7 +6516,7 @@ async function checkSettingsMarks(context, origin, locale) {
   try {
     await page.setViewportSize({width:1024,height:768});
     await page.goto(origin+"/workbench");
-    await page.locator('[data-action="open-settings"]').click();
+    await openSettingsPage(page);
     const tab=page.locator('[data-settings-tab="general"]');
     await tab.waitFor();
     const name=await tab.innerText();

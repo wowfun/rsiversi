@@ -1104,9 +1104,11 @@ test("slot and factory failures neither stringify thrown values nor keep their a
         throw cause;
       };
       if (factory) slots.registerFactory(name, {pluginId:"unavailable", render});
-      const dispose = factory ? slots.mountFactory(name, host) :
+      let releases = 0;
+      const dispose = factory ? slots.mountFactory(name, host, undefined, {releaseContent() { releases++; }}) :
         slots.mountContribution({slot:"sidebar.footer.action", pluginId:"unavailable", id:"link", order:0, render}, host, "probe");
       assert.equal(active(), false);
+      assert.equal(releases, Number(factory));
       assert.equal(host.firstChild.getAttribute("role"), "status");
       assert.equal(host.firstChild.dataset.error, undefined);
       assert.match(host.textContent, /unavailable/);
@@ -1317,7 +1319,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
       primaryAction: {label:"Configure", onClick: () => factoryEvents.push("plugin:open")},
       facts: {title:"Package", items:[{label:"Name", value:"compiler", mono:true, packageName:true}]},
     },
-    "settings.section.view": { title: "General", description: "Prefs" },
+    "settings.section.view": {id:"general", placeContent: host => host.append(doc.createElement("form"))},
     "sidebar.files.navigator": { placeContent: host => host.append(doc.createElement("input")) },
     "sidebar.files.navigator.toggle": { placeContent: host => host.append(doc.createElement("svg")) },
     "sidebar.files.tree": { placeContent: host => host.append(doc.createElement("ul")) },
@@ -1340,6 +1342,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "sidebar.files.navigator") assert.equal(host.hidden,true);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
+    if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
     if (name === "sidebar.files.tree") assert.equal(host.firstChild.tagName,"UL");

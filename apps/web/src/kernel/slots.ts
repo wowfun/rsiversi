@@ -93,6 +93,13 @@ export type FactoryRenderer = (
   context: FactoryRenderContext,
 ) => void | (() => void);
 
+interface FactoryMountOptions {
+  localSlots?: FactoryRenderContext["localSlots"];
+  instanceId?: string;
+  focusOnRemoval?(): void;
+  releaseContent?(): void;
+}
+
 export interface FactoryRegistration {
   pluginId: string;
   pluginGenerationId?: string;
@@ -772,12 +779,10 @@ export class SlotRegistry {
     name: FactoryName,
     container: HTMLElement,
     props?: Record<string, unknown> | ((valid: () => boolean, reject?: () => void) => Record<string, unknown>),
-    {localSlots, instanceId = `factory:${name}`, focusOnRemoval}: {
-      localSlots?: Record<string, SlotRenderer>;
-      instanceId?: string;
-      focusOnRemoval?(): void;
-    } = {},
+    options?: FactoryMountOptions,
   ): () => void {
+    const instanceId = options?.instanceId ?? `factory:${name}`;
+    const focusOnRemoval = options?.focusOnRemoval;
     const bucket = this.#factoryBucket(name);
     const group = bucket.outlets ??= new SlotOutlets(this, notify => this.subscribeFactory(name, notify));
     let failed = false;
@@ -806,7 +811,7 @@ export class SlotRegistry {
           refresh();
         })
         : props;
-      release = this.#mountRenderer(registration, container, instanceId, input, current, undefined, localSlots)
+      release = this.#mountRenderer(registration, container, instanceId, input, current, undefined, options)
         ?? showUnavailable(container, registration.pluginId);
       if (restore && !pending() && !disposed) {
         if (container.contains(active)) (active as HTMLElement).focus({preventScroll:true});
@@ -1137,7 +1142,7 @@ export class SlotRegistry {
     props?: SlotOutletOptions["props"],
     scope: SlotScope = "session",
     renderChildren?: SlotRenderContext["renderChildren"],
-    localSlots?: FactoryRenderContext["localSlots"],
+    factory?: FactoryMountOptions,
   ): (() => void) | undefined {
     const capturedEpoch = this.#sessionEpoch;
     let disposed = false;
@@ -1159,6 +1164,7 @@ export class SlotRegistry {
           // Isolate plugin unmount errors from workbench lifecycle.
         }
       }
+      factory?.releaseContent?.();
       container.replaceChildren();
     };
 
@@ -1190,7 +1196,7 @@ export class SlotRegistry {
       };
       if (authorizedSlots) context.authorizedSlots = authorizedSlots;
       if (renderChildren) context.renderChildren = renderChildren;
-      if (localSlots) context.localSlots = localSlots;
+      if (factory?.localSlots) context.localSlots = factory.localSlots;
       cleanup = contribution.render(container, context);
       return dispose;
     } catch {

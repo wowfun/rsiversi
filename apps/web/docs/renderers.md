@@ -47,7 +47,9 @@ focused reasoning renderer returns focus to the disclosure summary.
 The caller owns the visibility of the factory host, including across replacement.
 Installing defaults does not overwrite an active definition. On unload the
 default renders again if available. Cleanup runs before the next mount,
-including when a renderer changes its own definition. Occurrences of the
+including when a renderer changes its own definition. When an owner
+supplies `releaseContent`, it releases the child it placed even if the
+factory did not return a disposer. Occurrences of the
 same factory share change notifications. The last removal releases them.
 
 Each slot exposes an ordered snapshot and notifies its subscribers when its
@@ -829,6 +831,16 @@ same root election. The heading names both the dialog and its
 tab list. The button owns dismissal and keyboard focus. Contributions supply
 accessible, non-interactive content. The localized defaults return when the
 contributions leave, and closing Settings releases both mounts.
+
+The root factory `settings.section.view` receives the selected section
+`id`, a mount-scoped `close()` action and `placeContent(host)`. The default
+places that section directly in the tab panel. A wrapper can place it once.
+The section owner releases that content on factory teardown, including
+when the wrapper returns no cleanup or fails after placement. Selecting
+another section or replacing the factory retires the previous actions.
+General, Models and contributed sections share this lifetime. Models reads
+providers only when its content is placed. Data refreshes leave its outer
+factory mounted. The factory receives no provider draft or credential data.
 
 On the vertical Settings rail, each tab accepts inline
 `settings.section.icon` contributions with the same ID. They receive
