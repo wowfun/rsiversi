@@ -3054,7 +3054,19 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-team-indicator .rsi-icon { width: 16px; height: 16px; }
 
+.rsi-team-badge { flex: none; color: var(--rsi-accent-ink); }
+.rsi-team-badge:empty { display: none; }
+.rsi-team-command {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline-start: 8px;
+  font-size: 13px;
+}
+.rsi-team-command button { margin-inline-start: auto; }
+
 @container model-control (width < 86px) {
+  .rsi-team-badge { display: none; }
   .rsi-model-trigger:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
   .rsi-composer-bar .rsi-model-trigger > .rsi-model-label { display: none; }
 }
@@ -5906,16 +5918,28 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.rsi-goal-summary { flex: 1 1 15em; min-width: 0; }
-.rsi-goal-summary strong { margin-inline-end: 8px; }
-.rsi-goal-summary span {
+.rsi-goal-summary:not([hidden]) {
+  flex: 1 1 15em;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.rsi-goal-command code { color: var(--rsi-accent-ink); font-weight: 600; }
+.rsi-goal-command {
+  background: var(--rsi-surface-muted);
+  border-radius: 12px;
+  margin-inline-start: auto;
+  width: fit-content;
+  padding: 4px 10px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.rsi-goal-summary small { display: block; color: var(--rsi-text-muted); }
+.rsi-goal-summary small { flex-basis: 100%; color: var(--rsi-text-muted); }
 .rsi-goal-fields { flex: 1 1 26em; min-width: 0; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .rsi-goal-fields label { flex: 1 1 9em; min-width: 0; display: grid; gap: 4px; }
 .rsi-goal-fields label:last-child { flex-basis: 10.5em; max-width: 15em; }

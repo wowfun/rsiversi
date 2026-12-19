@@ -20,6 +20,9 @@ export function createTeamMode(
   indicator.className = "rsi-team-indicator";
   indicator.setAttribute("aria-hidden", "true");
   indicator.hidden = true;
+  const badge = doc.createElement("span");
+  badge.className = "rsi-team-badge";
+  badge.setAttribute("aria-hidden", "true");
   const outlet = teamIcon?.mountOutlet(indicator, {
     visible: false, props: {size: 16}, fallback: () => icon(doc, "team"),
   });
@@ -49,6 +52,7 @@ export function createTeamMode(
     const team = session?.team.getSnapshot();
     const enabled = team?.value.enabled === true;
     outlet?.show(enabled);
+    badge.textContent = enabled ? t("team.badge") : "";
     if (enabled) selector.setAttribute("aria-describedby", summary.id);
     else selector.removeAttribute("aria-describedby");
     element.hidden = !team;
@@ -108,6 +112,7 @@ export function createTeamMode(
   return {
     element,
     indicator,
+    badge,
     get confirmation() { return dialog; },
     bind(next: SessionObservations | undefined) {
       if (session !== next) {
@@ -129,4 +134,18 @@ export function createTeamMode(
       dialog = undefined;
     },
   };
+}
+
+export function createTeamCommandRow(doc: Document, enabled: boolean, dismiss: () => void) {
+  const row = doc.createElement("div");
+  row.className = "rsi-team-command";
+  row.setAttribute("role", "status");
+  const close = doc.createElement("button");
+  close.type = "button";
+  close.className = "rsi-btn-ghost";
+  close.setAttribute("aria-label", t("card.dismiss"));
+  close.append(icon(doc, "close"));
+  close.onclick = dismiss;
+  row.append(icon(doc, "team"), t(enabled ? "team.enabled" : "team.disabled"), close);
+  return row;
 }

@@ -48,7 +48,7 @@ import { sidebarPanels } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker, workspaceHeaderActions } from "./workspace-picker.ts";
-import { createTeamMode } from "../features/composer/team-mode.ts";
+import { createTeamCommandRow, createTeamMode } from "../features/composer/team-mode.ts";
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
@@ -410,8 +410,8 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
       ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
-  }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
-  modelButton.append(icon(doc, "models"), teamMode.indicator, modelLabel, icon(doc, "chevron-down"));
+  }, (enabled, revision) => executeSlash({id:"rsi.team.mode",name:"team"}, revision, enabled));
+  modelButton.append(icon(doc, "models"), teamMode.indicator, teamMode.badge, modelLabel, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
   const modelFields = [effortSelect, scopeSelect].map(select => {
@@ -692,10 +692,11 @@ export function mountWorkbenchApp(
     outlet?.element.remove();
   }
   function executeSlash({id, name}: Pick<CommandClaim, "id" | "name">, revision: CommandClaim["revision"],
-    argument = "", files?: readonly PublishedFileRef[]) {
+    argument: string | boolean = "", files?: readonly PublishedFileRef[]) {
     clearCommandView();
     const owner = composition.handles["conversation.chat.commandview"];
-    if (!owner || !slots.contributionsFor(owner.name).some(item => item.key === name)) {
+    const team = id === "rsi.team.mode" && typeof argument === "boolean";
+    if (!owner || (!team && !slots.contributionsFor(owner.name).some(item => item.key === name))) {
       return controller.executeSessionCommand(id, argument, revision, files);
     }
     const pending = {};
@@ -706,17 +707,19 @@ export function mountWorkbenchApp(
       const host = doc.createElement("div");
       host.className = "rsi-interactions";
       interactionZone.before(host);
+      const dismiss = () => {
+        if (commandView !== pending) return;
+        clearCommandView();
+        promptInput.focus({preventScroll:true});
+      };
       const outlet = owner.mountOutlet(host, {
         entryKey:name,
+        fallback:team ? () => createTeamCommandRow(doc, argument, dismiss) : undefined,
         props:valid => ({
           node:{id, name, outcome},
-          dismiss() {
-            if (!valid()) return;
-            clearCommandView();
-            promptInput.focus({preventScroll:true});
-          },
+          dismiss() { if (valid()) dismiss(); },
         }),
-        onSelection(layer) { if (!layer && commandView === pending) clearCommandView(); },
+        onSelection(layer) { if (!layer && !team && commandView === pending) clearCommandView(); },
       });
       if (commandView === pending) commandView.outlet = outlet;
       else {

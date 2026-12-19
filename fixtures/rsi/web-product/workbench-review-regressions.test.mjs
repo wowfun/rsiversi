@@ -2985,6 +2985,10 @@ window.__E2E__ = {
     const baseGoal = {id:created.input.action.id, objective:'Prepare the report',phase:'active',reason:null,
       max_rounds:3,allocated_rounds:1,reservation:null};
     await goalOpen(baseGoal,13);
+    const bubble = goalRegion.locator('.rsi-goal-command');
+    assert.equal(await bubble.locator('code').textContent(), '/goal');
+    assert.equal(await bubble.textContent(), '/goal Prepare the report');
+    assert.equal(await bubble.locator('button').count(), 0);
     assert.equal(await goalStreams(),1);
     const liveGoal = armed => page.evaluate(value => [...window.__E2E__.streams.values()].find(s => s.path.includes('/goal-observe/'))
       .handlers.onItem({target:'sess_a',body:{available:true,armed:value,stage:value?'running':'disarmed'}}),armed);
@@ -14994,6 +14998,9 @@ async function checkTeamIndicator(page, locale, compact) {
   }, enabled);
   await team(true);
   await indicator.locator('[data-icon="team"]').waitFor();
+  const badge = button.locator('.rsi-team-badge');
+  assert.equal(await badge.textContent(), locale === 'en' ? 'Team' : '团队');
+  assert.equal(await badge.isVisible(), await button.evaluate(el => el.clientWidth >= 86));
   assert.equal(await button.getAttribute('aria-describedby'), 'rsi-team-summary');
   assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
   assert(await button.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
@@ -15041,6 +15048,18 @@ async function checkTeamIndicator(page, locale, compact) {
   assert.equal(await button.getAttribute('aria-describedby'), null);
   assert.equal(await page.evaluate(() => window.__teamIcon.isActionValid()), false);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("team@1"));
+  assert(await badge.isHidden());
+  await button.click();
+  if (!await change.isVisible()) await menu.locator("#rsi-team-summary").click();
+  await change.click();
+  await page.keyboard.press("Escape");
+  const command = page.locator(".rsi-team-command");
+  await command.waitFor({timeout:3000});
+  assert.equal(await command.textContent(), locale === 'en' ? 'Teamwork enabled' : '已开启团队协作');
+  assert(await indicator.isHidden(), 'a receipt alone cannot change the saved mode');
+  await command.getByRole("button").press("Enter");
+  await command.waitFor({state:"detached"});
+  assert(await page.locator('textarea[name=prompt]').evaluate(el => el === document.activeElement));
 }
 
 async function checkPlugins(page, locale, compact) {

@@ -408,6 +408,7 @@ and enforce the complete client composition contract:
   `conversation.chat.commandview` under its name without the slash.
   `node` contains only the command `id`, `name` and Host `outcome`
   (`draft_changed` with `revision` or `committed` with `control_seq`).
+  The `team` key can replace the native teamwork status row.
   `dismiss()` releases that presentation. Only a matching receipt can
   recover a lost response. Arguments, request IDs and digests stay private.
 - In the current native Chat, `conversation.chat.node` may present the

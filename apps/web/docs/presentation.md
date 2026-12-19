@@ -1488,6 +1488,10 @@ Neither view executes the script.
 Closing the inspector or switching Sessions releases its reads and rows.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows the saved Agent teamwork mode and an expandable setting.
+When enabled the model button carries a Team label beside the icon. Compact
+buttons retain the icon and accessible description. A confirmed mode change
+shows a dismissible status in Chat under the same lifetime as other command
+results. The button continues to reflect the saved projection.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
 The model menu closes before the confirmation opens with Cancel focused.
@@ -2488,6 +2492,9 @@ user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
 The dock aligns its left and right edges with the composer in both empty
 and active conversations. The Goal editor and the queue share that width.
+The saved objective appears as a command bubble with a single highlighted
+`/goal` prefix. Its body is literal text. It has no message actions and
+creates no transcript entry.
 When the keyboard reduces the available height, the conversation scrolls
 between the transcript, input dock and prompt. The transcript keeps room
 for a touch target between its vertical insets. Its contents and session

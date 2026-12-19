@@ -17,9 +17,14 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   const summary = doc.createElement("div");
   summary.className = "rsi-goal-summary";
   const phase = doc.createElement("strong");
+  const bubble = doc.createElement("div");
+  bubble.className = "rsi-goal-command";
+  const prefix = doc.createElement("code");
+  prefix.textContent = "/goal";
   const objective = doc.createElement("span");
+  bubble.append(prefix, " ", objective);
   const reason = doc.createElement("small");
-  summary.append(phase, objective, reason);
+  summary.append(phase, bubble, reason);
   const fields = doc.createElement("div");
   fields.className = "rsi-goal-fields";
   function field(control: HTMLElement) {
