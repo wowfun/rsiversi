@@ -72,6 +72,9 @@ Choosing a destination dismisses the popover. The tab context menu
 can show an inactive tab, hide the active panel or close a
 Browser tab. Escape returns focus to the originating tab.
 Repeatable tabs support close and middle-click actions.
+Switching the primary tab retains the header and any unchanged secondary
+pane, including its input, scroll position, active viewer and directory
+watch. Selecting the secondary destination as primary ends the split.
 Adding or removing an unrelated tab keeps the current panes, input, focus
 and scroll positions. A new registration of the selected plugin
 releases its old renderer even when the function is reused. The secondary

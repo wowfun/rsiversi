@@ -209,7 +209,8 @@ and enforce the complete client composition contract:
   or the full plugin dock key. The renderer receives `tabId` (including
   the occurrence for Browser), `title` and `selected`. The native button
   owns focus, keyboard activation, the tooltip and the accessible name.
-  A title change updates just that occurrence. Closing the pane,
+  A title change updates just that occurrence. Selection refreshes
+  the previous and next titles in the same tab strip. Closing the pane,
   changing Session or removing the tab releases its renderer.
 - `deliverables.file.actions` attaches to each visible file in the
   current Session's Chat reply. `deliverables.review.file.actions`

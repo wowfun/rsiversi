@@ -7010,6 +7010,48 @@ async function checkInspectorPeers(context, origin, locale) {
     assert(await input.evaluate(el=>el===document.activeElement));
     assert.equal(await input.inputValue(),"note");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"peers-"+locale+".png")});
+    const switched=await page.evaluate(async()=>{
+      const env=window.__E2E__,{dock}=env.app;
+      const start=env.rpcLog.length,field=document.activeElement;
+      const header=document.querySelector(".rsi-dock-header");
+      const strip=document.querySelector(".rsi-dock-tablist");
+      const first=document.querySelector('[data-dock-strip-tab="files"]');
+      const rootWatch=[...env.fileWatches].find(w=>w.input.path==="");
+      for(const tab of ["tasks","review","tasks","review"]) dock.selectRightTab({kind:"builtin",tab});
+      await new Promise(requestAnimationFrame);
+      return {
+        field:field.isConnected,focus:document.activeElement===field,
+        header:header.isConnected,strip:strip.isConnected,first:first.isConnected,
+        reads:env.rpcLog.slice(start).filter(c=>c.path.endsWith("/files/tree/1/read")).length,
+        watching:env.fileWatches.has(rootWatch),
+      };
+    });
+    console.info("switch primary",JSON.stringify(switched));
+    assert.deepEqual(switched,{field:true,focus:true,header:true,strip:true,first:true,reads:0,watching:true});
+    assert.equal(await input.inputValue(),"note");
+    const selected=page.locator("#rsi-inspector-selected");
+    assert.equal(await selected.getAttribute("data-dock-strip-tab"),"review");
+    await selected.press("ArrowRight");
+    await page.locator('[data-dock-strip-tab="tasks"]').press("Enter");
+    assert.equal(await selected.getAttribute("data-dock-strip-tab"),"tasks");
+    assert.equal(await input.inputValue(),"note");
+    const side=page.locator(".rsi-dock-secondary");
+    await input.fill("");
+    await side.locator(".rsi-file-dir-summary").click();
+    await side.getByRole("button",{name:"notes.txt",exact:true}).click();
+    const frame=side.frameLocator("iframe").locator("pre");
+    await frame.waitFor();
+    await frame.evaluate(el=>{window.beforeSwitch=el;});
+    const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length);
+    const before=await docReads();
+    await page.locator('[data-dock-strip-tab="review"]').click();
+    assert(await frame.evaluate(el=>window.beforeSwitch===el));
+    assert.equal(await docReads(),before);
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"retained-"+locale+".png")});
+    await page.locator('[data-dock-strip-tab="files"]').click();
+    assert.equal(await selected.getAttribute("data-dock-strip-tab"),"files");
+    assert.equal(await page.locator(".rsi-dock-secondary").count(),0);
+    assert.equal(await page.locator(".rsi-dock-header").count(),1);
   } finally { await page.close(); }
 }
 

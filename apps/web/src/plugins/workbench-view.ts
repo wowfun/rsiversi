@@ -3360,17 +3360,20 @@ export function mountWorkbenchApp(
     if (saved) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
   }
 
-  let dockTabs: ReturnType<typeof createInspectorTabs> | undefined;
+  let dockTabs: ReturnType<typeof buildDockHeader> | undefined;
   let paneOutlet: SlotOutletController | undefined;
   let customPane = false;
-  function releaseDockViews() {
+  function releasePrimary() {
     readPane?.dispose();
     readPane = undefined;
-    clearSecondary();
-    releaseReview();
     paneOutlet?.dispose();
     paneOutlet = undefined;
     customPane = false;
+  }
+  function releaseDockViews() {
+    releasePrimary();
+    clearSecondary();
+    releaseReview();
     dockTabs?.dispose();
     dockTabs = undefined;
   }
@@ -3384,7 +3387,7 @@ export function mountWorkbenchApp(
     header.className = "rsi-dock-header";
     const grip = doc.createElement("span");
     grip.className = "rsi-dock-grip";
-    dockTabs = createInspectorTabs(doc, dockState.rightTab, pluginTabs, slots, composition.handles, {
+    const tabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
       hide:() => toggleInspector(),
       select(tab, keyboard) {
         dock.selectRightTab(tab);
@@ -3398,8 +3401,8 @@ export function mountWorkbenchApp(
         mountedBrowsers.get(id)?.handle.focusAddress();
       },
     });
-    dockTabs.update(dockState, browserFeatureEnabled);
-    header.append(grip, dockTabs.strip);
+    tabs.update(dockState, browserFeatureEnabled);
+    header.append(grip, tabs.strip);
 
     const toggle = (action: "split" | "float" | "fullscreen", pressed: boolean, invoke: () => void) => {
       const button = iconButton(action, t(`dock.${action}`), invoke);
@@ -3422,7 +3425,7 @@ export function mountWorkbenchApp(
       }, window.innerWidth, window.innerHeight);
     });
 
-    return { header, closeBtn };
+    return {header, closeBtn, update:tabs.update, dispose:tabs.dispose};
   }
 
   let secondaryDispose: (() => void) | undefined;
@@ -3687,8 +3690,8 @@ export function mountWorkbenchApp(
     return content;
   }
 
-  function renderPrimaryPane(dockState: DockLayoutState) {
-    const {header, closeBtn} = buildDockHeader(dockState);
+  function renderPrimaryPane(dockState: DockLayoutState, previous?: HTMLElement) {
+    const {header, closeBtn} = dockTabs ??= buildDockHeader(dockState);
     const owner = composition.handles["sidebar.right.pane.tab"];
     const tab = dockState.rightTab;
     let displayed: HTMLElement | undefined;
@@ -3711,6 +3714,7 @@ export function mountWorkbenchApp(
         pane.setAttribute("role", "tabpanel");
         pane.setAttribute("aria-labelledby", "rsi-inspector-selected");
         if (displayed) displayed.replaceWith(pane);
+        else if (previous) previous.replaceWith(pane);
         else if (pane.parentNode === rightAside) rightAside.firstElementChild!.replaceWith(header);
         else rightAside.replaceChildren(header, pane);
         if (displayed && !layer) activateInspectorTab(tab, false);
@@ -4206,15 +4210,22 @@ export function mountWorkbenchApp(
     const tabsChanged = next.browserTabs !== prevDock.browserTabs;
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
-    if (primaryChanged) {
+    if (primaryChanged && (!dockTabs || !next.rightOpen)) {
       renderRightDock();
     } else {
-      if (tabsChanged) dockTabs?.update(next, browserFeatureEnabled);
-      if (secondaryChanged || compactChanged) {
+      if (secondaryChanged) clearSecondary();
+      if (primaryChanged || tabsChanged) dockTabs?.update(next, browserFeatureEnabled);
+      if (primaryChanged) {
+        const previous = doc.getElementById("rsi-inspector-content")!;
+        readPane?.layout?.(false);
+        releasePrimary();
+        if (prevDock.rightTab.kind === "builtin" && prevDock.rightTab.tab === "review") releaseReview();
+        renderPrimaryPane(next, previous);
+        revealSelectedTab();
+      } else if (secondaryChanged || compactChanged) {
         readPane?.layout?.(next.isCompactViewport && !next.secondaryTab);
       }
       if (secondaryChanged) {
-        clearSecondary();
         updateDockAction("split", next.secondaryTab !== null);
         showSecondary(next);
       } else if (next.splitRatio !== prevDock.splitRatio) {

@@ -12,7 +12,7 @@ export function inspectorKey(tab: RightDockTab) {
   return tab.kind === "plugin" ? tab.key : tab.kind === "builtin" ? tab.tab : "browser";
 }
 
-type Tab = {button:HTMLButtonElement; close?:HTMLButtonElement; title?:SlotOutletController};
+type Tab = {button:HTMLButtonElement; current?:boolean; close?:HTMLButtonElement; title?:SlotOutletController};
 
 function eachInspectorTab(state: DockLayoutState,
   plugins: ReadonlyMap<string, RegisteredSlotContribution>,
@@ -94,7 +94,7 @@ export function mountInspectorGuide(
   });
 }
 
-export function createInspectorTabs(doc: Document, active: RightDockTab,
+export function createInspectorTabs(doc: Document,
   plugins: ReadonlyMap<string, RegisteredSlotContribution>, slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
   actions: {
@@ -114,7 +114,7 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
   const titles = handles["sidebar.right.pane.tab.title"];
   let menu: ReturnType<typeof createContextMenu> | undefined;
 
-  function openMenu(button: HTMLButtonElement, tab: RightDockTab, current: boolean, event: MouseEvent | KeyboardEvent) {
+  function openMenu({button, current}: Tab, tab: RightDockTab, event: MouseEvent | KeyboardEvent) {
     if (event.defaultPrevented) return;
     event.preventDefault();
     const commands: ContextAction[] = [];
@@ -158,26 +158,18 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
     doc.getElementById("rsi-inspector-selected")?.focus();
   }
 
-
   function create(tab: RightDockTab, tabId: string): Tab {
     const button = doc.createElement("button");
-    const current = rightDockTabEquals(active, tab);
     button.type = "button";
     button.setAttribute("role", "tab");
-    button.setAttribute("aria-selected", String(current));
-    button.tabIndex = current ? 0 : -1;
-    if (current) {
-      button.id = "rsi-inspector-selected";
-      button.setAttribute("aria-controls", "rsi-inspector-content");
-    }
     button.dataset.dockStripTab = tabId;
     button.className = "rsi-dock-tab";
     button.onclick = event => {
-      if (current) strip.closest<HTMLElement>("[popover]")?.hidePopover();
+      if (row.current) strip.closest<HTMLElement>("[popover]")?.hidePopover();
       else actions.select(tab, event.detail === 0);
     };
-    button.oncontextmenu = event => openMenu(button, tab, current, event);
-    button.onkeydown = event => { if (isMenuKey(event)) openMenu(button, tab, current, event); };
+    button.oncontextmenu = event => openMenu(row, tab, event);
+    button.onkeydown = event => { if (isMenuKey(event)) openMenu(row, tab, event); };
     const row: Tab = {button};
     if (tab.kind === "browser") {
       button.onauxclick = event => {
@@ -204,17 +196,30 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
       const tabId = rightDockTabDatasetValue(tab);
       const row = rows.get(tabId) ?? create(tab, tabId);
       const {button, close} = row;
-      if (button.title !== title) {
+      const current = rightDockTabEquals(state.rightTab, tab);
+      if (button.title !== title || current !== row.current) {
         if (menu?.opener === button) {
           menu.close();
           button.focus();
+        }
+        if (current !== row.current) {
+          row.current = current;
+          button.setAttribute("aria-selected", String(current));
+          button.tabIndex = current ? 0 : -1;
+          if (current) {
+            button.id = "rsi-inspector-selected";
+            button.setAttribute("aria-controls", "rsi-inspector-content");
+          } else {
+            button.removeAttribute("id");
+            button.removeAttribute("aria-controls");
+          }
         }
         button.title = title;
         button.setAttribute("aria-label", title);
         const label = truncateDockTabTitle(title);
         if (titles) {
           const options = {
-            props:{tabId, title, selected:rightDockTabEquals(active, tab)},
+            props:{tabId, title, selected:current},
             mountFallback(host: HTMLElement) { host.textContent = label; return undefined; },
           };
           if (row.title) row.title.update(options);
