@@ -2276,8 +2276,13 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
             "control frame disagrees with index metadata".into(),
         ));
     }
-    AgentControlRecord::new(record.seq, record.ms, decode_body(record.body)?)
-        .map_err(|error| StoreError::Corrupt(error.to_string()))
+    AgentControlRecord::from_durable_parts(
+        record.seq,
+        record.ms,
+        decode_body(record.body)?,
+        meta.encoded_bytes(),
+    )
+    .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 type Claim = (InputMessageSource, Vec<AgentMessageContent>);

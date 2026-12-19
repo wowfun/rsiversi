@@ -18,7 +18,11 @@ One read subscription carries tagged Session updates under the authenticated
 Session ID. A draft receives projections and Goal state. A
 durable reader also supplies its Fact/control cursors and receives history,
 interactions and incremental model pages. Each source keeps the bounds and
-validation of its individual read. Cancelling the surface releases every source.
+validation of its individual read. Live history and direct observation reuse
+the admitted Fact or control body inside their existing, independently bounded
+JSON envelopes. Each outgoing message owns its API byte reservation and
+releases its observation before yielding. A delayed subscriber retains only
+the encoded message in this adapter. Cancelling the surface releases every source.
 
 Opening a background job starts a `background-job-output` subscription for its
 attached Session and originating Tool invocation. Its bounded initial sample,

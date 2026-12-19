@@ -734,11 +734,14 @@ and deserialization.
 Custom deserialization revalidates nested protocol values, exact format,
 identifiers, paths, diagnostics, Fact size, and sequence rules. Older formats
 are rejected; this pre-release contract has no migration or compatibility
-reader. A constructed immutable `SessionFact` retains its exact compact-JSON
-length. Model and manual-compaction settlements use the same measured body
-length for their 32 MiB limit and their enclosing Fact. In-process consumers
-use the Fact length for accounting and check sequence
-and aggregate bounds in the context of the destination page or batch.
+reader. Newly admitted Facts and Agent control records encode their body
+once into bounded compact JSON. Their immutable body allocation is shared by
+clones, with the same field order and bytes as Serde. The exact flattened
+record length includes the sequence and timestamp. Model and manual-compaction
+settlements enforce their 32 MiB body limit in that pass. Records restored
+from a verified Store index may carry just the proven length. The optional
+encoded body is transient, independent of equality, and excluded from the wire
+and schema. Consumers own their outer envelopes, page and batch admission.
 
 Compaction identifies each source by its immutable Session, Turn, exclusive
 start and inclusive end Fact positions. Summary eligibility also binds the

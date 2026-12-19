@@ -114,13 +114,7 @@ pub(super) async fn serve(
                     Err(error) => Err(ApiError::Domain(budget.encode(&error, 8192)?))?,
                 };
                 let message = match update {
-                    SurfaceUpdate::History(record) => frame(
-                        &budget,
-                        &target,
-                        SurfaceSource::History,
-                        false,
-                        history_body(&record),
-                    )?,
+                    SurfaceUpdate::History(record) => HistoryFrame::Surface.encode(&budget, &target, record)?,
                     SurfaceUpdate::Interactions(value) => {
                         frame(&budget, &target, SurfaceSource::Interactions, false, value)?
                     }
@@ -154,29 +148,120 @@ pub(super) async fn serve(
     )))
 }
 
-pub(super) fn history_body(
-    record: &SessionObservation,
-) -> wire::Observation<
-    &rsi_agent_session_protocol::AgentControlRecord,
-    &rsi_agent_session_protocol::SessionFact,
-> {
-    match record {
-        SessionObservation::Control {
-            record,
-            fact_cursor,
-            durable_control_seq,
-        } => wire::Observation::Control {
-            record: &**record,
-            fact_cursor: *fact_cursor,
-            durable_control_seq: *durable_control_seq,
-        },
-        SessionObservation::Fact {
-            fact,
-            durable_fact_seq,
-        } => wire::Observation::Fact {
-            fact: &**fact,
-            durable_fact_seq: *durable_fact_seq,
-        },
+pub(super) enum HistoryFrame {
+    Surface,
+    Direct(usize),
+}
+
+impl HistoryFrame {
+    fn replay<T: Serialize>(
+        &self,
+        budget: &ByteBudget,
+        target: &SessionId,
+        body: T,
+    ) -> rsi_api_protocol::Result<ApiMessage> {
+        match self {
+            Self::Surface => frame(budget, target, SurfaceSource::History, false, body),
+            Self::Direct(maximum) => Ok(ApiMessage {
+                json: budget.encode(&wire::HandleReply { target, body }, *maximum)?,
+                binary: None,
+            }),
+        }
+    }
+
+    // Session IDs have a closed ASCII grammar. The shared body is a compact
+    // tagged object, so removing its opening brace flattens it after the two
+    // numeric coordinates without parsing it or touching any other fields.
+    pub(super) fn encode(
+        self,
+        budget: &ByteBudget,
+        target: &SessionId,
+        record: SessionObservation,
+    ) -> rsi_api_protocol::Result<ApiMessage> {
+        use arrayvec::ArrayString;
+        use std::fmt::Write as _;
+
+        let (source, maximum) = match self {
+            Self::Surface => (
+                r#","source":"history""#,
+                wire::surface_frame_limit(SurfaceSource::History),
+            ),
+            Self::Direct(maximum) => ("", maximum),
+        };
+        let mut suffix = ArrayString::<96>::new();
+        let (tag, seq, ms, encoded) = match &record {
+            SessionObservation::Control {
+                record,
+                fact_cursor,
+                durable_control_seq,
+            } => {
+                let Some(bytes) = record.encoded_body() else {
+                    return self.replay(
+                        budget,
+                        target,
+                        wire::Observation::<_, ()>::Control {
+                            record: &**record,
+                            fact_cursor: *fact_cursor,
+                            durable_control_seq: *durable_control_seq,
+                        },
+                    );
+                };
+                write!(suffix, r#","fact_cursor":{fact_cursor},"durable_control_seq":{durable_control_seq}}}}}"#)
+                    .expect("two decimal u64 cursors fit");
+                (
+                    r#""kind":"control","record""#,
+                    record.seq(),
+                    record.timestamp_ms(),
+                    bytes,
+                )
+            }
+            SessionObservation::Fact {
+                fact,
+                durable_fact_seq,
+            } => {
+                let Some(bytes) = fact.encoded_body() else {
+                    return self.replay(
+                        budget,
+                        target,
+                        wire::Observation::<(), _>::Fact {
+                            fact: &**fact,
+                            durable_fact_seq: *durable_fact_seq,
+                        },
+                    );
+                };
+                write!(suffix, r#","durable_fact_seq":{durable_fact_seq}}}}}"#)
+                    .expect("one decimal u64 cursor fits");
+                (
+                    r#""kind":"fact","fact""#,
+                    fact.seq(),
+                    fact.timestamp_ms(),
+                    bytes,
+                )
+            }
+        };
+        let mut prefix = ArrayString::<
+            { rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 160 },
+        >::new();
+        write!(
+            prefix,
+            r#"{{"target":"{target}"{source},"body":{{{tag}:{{"seq":{seq},"timestamp_ms":{ms},"#
+        )
+        .expect("two decimal u64 coordinates and the fixed envelope fit");
+        let payload = &encoded[1..];
+        let size = prefix.len() + payload.len() + suffix.len();
+        if size > maximum {
+            return Err(ApiError::Invalid(
+                "observation exceeds its frame limit".into(),
+            ));
+        }
+        let mut receiver = budget.reserve(size)?.receive();
+        receiver.append(prefix.as_bytes())?;
+        receiver.append(payload)?;
+        receiver.append(suffix.as_bytes())?;
+        Ok(ApiMessage {
+            json: receiver.finish(),
+            binary: None,
+        })
     }
 }
 
@@ -269,4 +354,155 @@ pub(super) async fn open(
         }
         model.finish()?;
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_session_protocol::{
+        AgentControlRecord, AgentControlRecordBody, SessionFact, SessionFactBody, StepId, TurnId,
+    };
+    use rsi_agent_turn_protocol::ObservationRetention;
+    use std::sync::Arc;
+
+    fn fact() -> SessionFact {
+        SessionFact::new(
+            u64::MAX,
+            u64::MAX,
+            SessionFactBody::StepStarted {
+                turn_id: TurnId::new("turn").unwrap(),
+                step_id: StepId::new("step").unwrap(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn expected<T: Serialize>(surface: bool, target: &SessionId, body: T) -> Vec<u8> {
+        if surface {
+            serde_json::to_vec(&Outgoing {
+                target,
+                source: SurfaceSource::History,
+                stopped: false,
+                body,
+            })
+            .unwrap()
+        } else {
+            serde_json::to_vec(&wire::HandleReply { target, body }).unwrap()
+        }
+    }
+
+    #[test]
+    fn slow_subscriber_keeps_its_api_charge_and_releases_the_source_before_delivery() {
+        let target =
+            SessionId::new("x".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES))
+                .unwrap();
+        for surface in [false, true] {
+            let retention = ObservationRetention::default();
+            let value = Arc::new(fact());
+            let expected = expected(
+                surface,
+                &target,
+                wire::Observation::<(), _>::Fact {
+                    fact: &*value,
+                    durable_fact_seq: u64::MAX,
+                },
+            );
+            let budget = ByteBudget::new(expected.len()).unwrap();
+            let old = Arc::downgrade(&value);
+            let observe = |value| SessionObservation::Fact {
+                fact: retention.retain_fact(value).unwrap(),
+                durable_fact_seq: u64::MAX,
+            };
+            let frame = || {
+                if surface {
+                    HistoryFrame::Surface
+                } else {
+                    HistoryFrame::Direct(expected.len())
+                }
+            };
+            let message = frame().encode(&budget, &target, observe(value)).unwrap();
+            assert_eq!(message.json.as_bytes(), expected);
+            assert!(old.upgrade().is_none());
+            assert_eq!(retention.retained_bytes(), 0);
+            let delayed = message.json.into_bytes();
+            assert_eq!(budget.used(), expected.len());
+            assert!(matches!(
+                frame().encode(&budget, &target, observe(Arc::new(fact()))),
+                Err(ApiError::Capacity)
+            ));
+            assert_eq!(retention.retained_bytes(), 0);
+            drop(delayed);
+            assert_eq!(budget.used(), 0);
+
+            let original = fact();
+            let replay = SessionFact::from_durable_parts(
+                original.seq(),
+                original.timestamp_ms(),
+                original.body().clone(),
+                original.encoded_len(),
+            )
+            .unwrap();
+            assert_eq!(original, replay);
+            let message = frame()
+                .encode(&budget, &target, observe(Arc::new(replay)))
+                .unwrap();
+            assert_eq!(message.json.as_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn control_envelopes_keep_both_cursors_and_match_the_serde_wire_bytes() {
+        let target = SessionId::new("session:live").unwrap();
+        let retention = ObservationRetention::default();
+        for surface in [false, true] {
+            let value = Arc::new(
+                AgentControlRecord::new(u64::MAX, u64::MAX, AgentControlRecordBody::InboxPaused)
+                    .unwrap(),
+            );
+            let expected = expected(
+                surface,
+                &target,
+                wire::Observation::<_, ()>::Control {
+                    record: &*value,
+                    fact_cursor: u64::MAX,
+                    durable_control_seq: u64::MAX,
+                },
+            );
+            let replay = AgentControlRecord::from_durable_parts(
+                value.seq(),
+                value.timestamp_ms(),
+                value.body().clone(),
+                value.encoded_len(),
+            )
+            .unwrap();
+            assert!(replay.encoded_body().is_none());
+            assert_eq!(replay, *value);
+            for value in [value, Arc::new(replay)] {
+                let old = Arc::downgrade(&value);
+                let record = retention
+                    .retain_controls(vec![value])
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                let observation = SessionObservation::Control {
+                    record,
+                    fact_cursor: u64::MAX,
+                    durable_control_seq: u64::MAX,
+                };
+                let frame = if surface {
+                    HistoryFrame::Surface
+                } else {
+                    HistoryFrame::Direct(expected.len())
+                };
+                let budget = ByteBudget::new(expected.len()).unwrap();
+                let message = frame.encode(&budget, &target, observation).unwrap();
+                assert_eq!(message.json.as_bytes(), expected);
+                assert!(old.upgrade().is_none());
+                assert_eq!(retention.retained_bytes(), 0);
+                assert_eq!(budget.used(), expected.len());
+                drop(message);
+                assert_eq!(budget.used(), 0);
+            }
+        }
+    }
 }

@@ -23,7 +23,7 @@ impl RawLogRecord {
             record.timestamp_ms(),
             record.encoded_len(),
         );
-        write_body(&mut line, record.body())?;
+        append_body(&mut line, record.encoded_body(), record.body())?;
         let meta = ControlEntryMeta(
             fact_seq,
             u32::try_from(record.encoded_len()).expect("bounded control"),
@@ -44,6 +44,20 @@ fn start_line(seq: u64, fact_seq: Option<u64>, ms: u64, reserve: usize) -> Vec<u
     }
     .expect("writing into a Vec");
     line
+}
+
+fn append_body(
+    line: &mut Vec<u8>,
+    bytes: Option<&[u8]>,
+    body: &impl serde::Serialize,
+) -> Result<()> {
+    if let Some(bytes) = bytes {
+        line.extend_from_slice(bytes);
+        line.extend_from_slice(b"}\n");
+        Ok(())
+    } else {
+        write_body(line, body)
+    }
 }
 
 fn write_body(line: &mut Vec<u8>, body: &impl serde::Serialize) -> Result<()> {
@@ -81,7 +95,7 @@ pub(crate) fn fact_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<V
         Ok(line)
     } else {
         let mut line = start_line(fact.seq(), None, fact.timestamp_ms(), fact.encoded_len());
-        write_body(&mut line, fact.body())?;
+        append_body(&mut line, fact.encoded_body(), fact.body())?;
         Ok(line)
     }
 }
@@ -158,6 +172,43 @@ pub(super) fn iter_frame_records<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_envelopes_reuse_the_compact_body_and_preserve_every_byte() {
+        use rsi_agent_session_protocol::{AgentControlRecordBody, TurnId};
+        let control =
+            AgentControlRecord::new(u64::MAX, 11, AgentControlRecordBody::InboxPaused).unwrap();
+        let mut expected = start_line(u64::MAX, Some(7), 11, 0);
+        write_body(&mut expected, control.body()).unwrap();
+        assert_eq!(RawLogRecord::control(&control, 7).unwrap().line, expected);
+        let replay = AgentControlRecord::from_durable_parts(
+            control.seq(),
+            control.timestamp_ms(),
+            control.body().clone(),
+            control.encoded_len(),
+        )
+        .unwrap();
+        assert!(replay.encoded_body().is_none());
+        assert_eq!(control, replay);
+        assert_eq!(RawLogRecord::control(&replay, 7).unwrap().line, expected);
+
+        let fact = SessionFact::new(
+            9,
+            u64::MAX,
+            SessionFactBody::CancelRequested {
+                turn_id: TurnId::new("turn").unwrap(),
+                reason: None,
+            },
+        )
+        .unwrap();
+        let mut expected = start_line(9, None, u64::MAX, 0);
+        write_body(&mut expected, fact.body()).unwrap();
+        assert_eq!(fact_line(&fact, None).unwrap(), expected);
+        let length = fact.encoded_len();
+        let replay =
+            SessionFact::from_durable_parts(9, u64::MAX, fact.into_body(), length).unwrap();
+        assert_eq!(fact_line(&replay, None).unwrap(), expected);
+    }
 
     #[test]
     fn parity_observer_equivalence() {

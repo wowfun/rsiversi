@@ -98,9 +98,8 @@ impl ApiHandler for Handler {
                     async_stream::try_stream! {
                         while let Some(update) = source.next().await {
                             let update = match wire::domain(update)? { Ok(update) => update, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
-                            let body = crate::surface::history_body(&update);
-                            let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
-                            yield ApiMessage { json, binary: None };
+                            yield crate::surface::HistoryFrame::Direct(maximum)
+                                .encode(&budget, &request.target, update)?;
                         }
                     },
                 )))

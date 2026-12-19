@@ -14,6 +14,7 @@ parity-counters = [
 ]
 
 [dependencies]
+arrayvec.workspace = true
 rsi-counters.workspace = true
 web-time.workspace = true
 async-trait.workspace = true

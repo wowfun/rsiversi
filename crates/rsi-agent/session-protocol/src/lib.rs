@@ -44,6 +44,8 @@ pub fn transient_digest(value: &(impl std::hash::Hash + ?Sized)) -> [u8; 32] {
 pub const MAXIMUM_LIVE_TURNS: usize = 256;
 
 mod application_tools;
+mod bounded_json;
+use bounded_json::Encoded;
 mod attribution;
 pub use attribution::MessageAttribution;
 mod step_input;
@@ -1308,7 +1310,7 @@ pub struct AgentControlRecord {
     #[serde(flatten)]
     body: AgentControlRecordBody,
     #[serde(skip)]
-    encoded_len: usize,
+    encoded: Encoded,
 }
 
 impl<'de> Deserialize<'de> for AgentControlRecord {
@@ -1331,6 +1333,26 @@ impl<'de> Deserialize<'de> for AgentControlRecord {
 impl AgentControlRecord {
     /// Creates one bounded record.
     pub fn new(seq: u64, timestamp_ms: u64, body: AgentControlRecordBody) -> Result<Self> {
+        Self::admit(seq, timestamp_ms, body, None)
+    }
+
+    /// Reconstructs a control after the Store checked its exact compact length
+    /// against its index and outer frame. Semantic checks still apply.
+    pub fn from_durable_parts(
+        seq: u64,
+        timestamp_ms: u64,
+        body: AgentControlRecordBody,
+        encoded_len: usize,
+    ) -> Result<Self> {
+        Self::admit(seq, timestamp_ms, body, Some(encoded_len))
+    }
+
+    fn admit(
+        seq: u64,
+        timestamp_ms: u64,
+        body: AgentControlRecordBody,
+        indexed: Option<usize>,
+    ) -> Result<Self> {
         if seq == 0 || rsi_counters::observe!(Verification, timestamp_ms == 0) {
             return Err(SessionError::Invalid(
                 "control sequence and timestamp must be nonzero".into(),
@@ -1344,29 +1366,33 @@ impl AgentControlRecord {
                 "queue control boundary disagrees with its record".into(),
             ));
         }
-        let mut record = Self {
-            seq,
-            timestamp_ms,
-            body,
-            encoded_len: 0,
-        };
-        record.encoded_len = compact_json_len(&record)?;
-        let maximum = if matches!(
-            record.body,
-            AgentControlRecordBody::DomainStateCommitted { .. }
-        ) {
+        let maximum = if matches!(body, AgentControlRecordBody::DomainStateCommitted { .. }) {
             MAXIMUM_DOMAIN_CONTROL_BYTES
         } else {
             MAXIMUM_SESSION_FACT_BYTES
         };
-        if record.encoded_len > maximum {
-            return Err(SessionError::TooLarge {
-                kind: "Agent control record",
+        let encoded = match indexed {
+            Some(len) => Encoded::indexed("Agent control record", len, maximum)?,
+            None => Encoded::new(
+                &body,
+                seq,
+                timestamp_ms,
+                "Agent control record",
                 maximum,
-                actual: record.encoded_len,
-            });
-        }
-        Ok(record)
+                None,
+            )?,
+        };
+        Ok(Self {
+            seq,
+            timestamp_ms,
+            body,
+            encoded,
+        })
+    }
+
+    /// Shared compact body for an append, or no retained bytes for indexed replay.
+    pub fn encoded_body(&self) -> Option<&[u8]> {
+        self.encoded.body.as_deref()
     }
 
     /// Returns the per-session control sequence.
@@ -1391,7 +1417,7 @@ impl AgentControlRecord {
 
     /// Returns exact compact JSON bytes counted at construction.
     pub const fn encoded_len(&self) -> usize {
-        self.encoded_len
+        self.encoded.len
     }
 }
 
@@ -2862,10 +2888,13 @@ impl SessionFactBody {
     /// Revalidates all bounded semantic fields.
     pub fn validate(&self) -> Result<()> {
         rsi_counters::observe!(Verification);
-        self.validate_at(None).map(|_| ())
+        if let Some(limit) = self.validate_at(None)? {
+            bounded_compact_json_len(self, limit)?;
+        }
+        Ok(())
     }
 
-    /// Returns the measured body length for variants with a separate wire ceiling.
+    /// Returns the separate body ceiling for settlement variants.
     #[allow(clippy::too_many_lines)] // One exhaustive owning boundary for each semantic Fact variant.
     fn validate_at(&self, coordinate: Option<(u64, u64)>) -> Result<Option<usize>> {
         rsi_counters::observe!(Verification);
@@ -3025,7 +3054,7 @@ impl SessionFactBody {
                             "manual compaction cannot schedule automatic retry".into(),
                         ));
                     }
-                    return bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES).map(Some);
+                    return Ok(Some(MAXIMUM_MODEL_ATTEMPT_BYTES));
                 }
             },
             Self::ModelIntent {
@@ -3094,7 +3123,7 @@ impl SessionFactBody {
                         "scheduled retry must start a distinct model effect".into(),
                     ));
                 }
-                return bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES).map(Some);
+                return Ok(Some(MAXIMUM_MODEL_ATTEMPT_BYTES));
             }
             Self::ToolIntent {
                 identity,
@@ -3391,7 +3420,7 @@ pub struct SessionFact {
     #[serde(flatten)]
     body: SessionFactBody,
     #[serde(skip)]
-    encoded_len: usize,
+    encoded: Encoded,
 }
 
 impl<'de> Deserialize<'de> for SessionFact {
@@ -3420,32 +3449,27 @@ impl SessionFact {
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
         }
-        let measured_body = body.validate_at(Some((seq, timestamp_ms)))?;
-        let mut fact = Self {
+        let body_limit = body.validate_at(Some((seq, timestamp_ms)))?;
+        let encoded = Encoded::new(
+            &body,
+            seq,
+            timestamp_ms,
+            "session Fact",
+            MAXIMUM_SESSION_FACT_BYTES,
+            body_limit,
+        )?;
+        Ok(Self {
             seq,
             timestamp_ms,
             body,
-            encoded_len: 0,
-        };
-        let encoded_len = match measured_body {
-            // Flattening keeps both body braces and adds these two fields before its tag.
-            Some(bytes) => {
-                bytes
-                    + br#""seq":,"timestamp_ms":,"#.len()
-                    + (seq.ilog10() + timestamp_ms.ilog10() + 2) as usize
-            }
-            None => compact_json_len(&fact)?,
-        };
-        rsi_counters::observe!(Budgets);
-        if encoded_len > MAXIMUM_SESSION_FACT_BYTES {
-            return Err(SessionError::TooLarge {
-                kind: "session Fact",
-                maximum: MAXIMUM_SESSION_FACT_BYTES,
-                actual: encoded_len,
-            });
-        }
-        fact.encoded_len = encoded_len;
-        Ok(fact)
+            encoded,
+        })
+    }
+
+    /// Compact body bytes for a newly admitted Fact. A verified indexed read
+    /// retains only the length and can serialize the typed body when needed.
+    pub fn encoded_body(&self) -> Option<&[u8]> {
+        self.encoded.body.as_deref()
     }
 
     /// Reconstructs one already-validated durable Fact whose compact JSON byte
@@ -3462,26 +3486,17 @@ impl SessionFact {
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
         }
-        if encoded_len == 0
-            || rsi_counters::observe!(Budgets, encoded_len > MAXIMUM_SESSION_FACT_BYTES)
-        {
-            return Err(SessionError::TooLarge {
-                kind: "session Fact",
-                maximum: MAXIMUM_SESSION_FACT_BYTES,
-                actual: encoded_len,
-            });
-        }
         Ok(Self {
             seq,
             timestamp_ms,
             body,
-            encoded_len,
+            encoded: Encoded::indexed("session Fact", encoded_len, MAXIMUM_SESSION_FACT_BYTES)?,
         })
     }
 
     /// Returns the exact compact-JSON byte length proven at construction.
     pub const fn encoded_len(&self) -> usize {
-        self.encoded_len
+        self.encoded.len
     }
 
     /// Returns the nonzero sequence within its session.

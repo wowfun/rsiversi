@@ -152,7 +152,10 @@ appends also require the control sequence. Creation sets the initial activity
 timestamp from the Header. Row readers borrow identifiers, coordinate fields and catalog metadata within
 the SQLite row lifetime. Only returned values need owned strings. The Header
 projection checks the indexed location and path against the decoded Header
-without serializing it again. The writer projects activity as it processes Facts
+without serializing it again. New log lines copy the admitted body bytes into the Store's existing envelope.
+A normalized input claim retains its compact acceptance reference. Recovered
+records without retained bytes serialize the typed body. The writer projects
+activity as it processes Facts
 and controls. Each append updates the Session log, catalog metadata and any
 qualifying activity together in one row update. Activity never regresses.
 Appends without activity and explicit tail seals leave the activity indexes
