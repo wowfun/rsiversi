@@ -25,9 +25,9 @@ impl SqliteStore {
         if let Some(pin) = pins.get(id).and_then(std::sync::Weak::upgrade) {
             return Ok(SessionValidationLease::new(pin));
         }
-        if pins.len() == VALIDATED_SESSION_CACHE_CAPACITY {
+        if pins.len() == SESSION_PIN_CAPACITY {
             pins.retain(|_, pin| pin.strong_count() > 0);
-            if pins.len() == VALIDATED_SESSION_CACHE_CAPACITY {
+            if pins.len() == SESSION_PIN_CAPACITY {
                 return Err(StoreError::ValidationBusy);
             }
         }

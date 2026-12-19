@@ -1,8 +1,8 @@
-use super::catalog_records::{MAXIMUM_SESSION_META_BYTES, SessionCatalogMeta};
+use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
 use super::text::{borrowed_text, optional_borrowed_text};
 use super::{
-    Connection, Result, SessionId, SqliteStore, StoreError, TransactionBehavior, bounded_text,
-    decode_json, decode_u64, encode_json, sql_error, sqlite_u64,
+    Connection, Result, SessionId, SqliteStore, StoreError, TransactionBehavior, decode_json,
+    decode_u64, encode_json, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_agent_store_protocol::{
@@ -31,38 +31,62 @@ fn selected_activity_sql(count: usize, columns: &str) -> String {
     sql
 }
 
-#[derive(Serialize)]
-struct CompactCoordinatesRef<'a> {
-    l: String,
-    p: &'a str,
-}
-
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CompactCoordinatesOwned {
-    l: String,
-    p: String,
+struct CompactCoordinates<'a> {
+    #[serde(borrow)]
+    l: Cow<'a, str>,
+    #[serde(borrow)]
+    p: Cow<'a, str>,
 }
 
-pub(super) fn location_key(location: &ExecutionLocation) -> String {
+fn location_key(location: &ExecutionLocation) -> Cow<'_, str> {
     match location {
-        ExecutionLocation::Local => "L".to_owned(),
-        ExecutionLocation::Ssh { target } => ["S:", target.as_str()].concat(),
+        ExecutionLocation::Local => Cow::Borrowed("L"),
+        ExecutionLocation::Ssh { target } => Cow::Owned(["S:", target.as_str()].concat()),
     }
 }
 
 pub(super) fn coordinates_key(coordinates: &ExecutionCoordinates) -> Result<String> {
     encode_json(
         "execution coordinates",
-        &CompactCoordinatesRef {
+        &CompactCoordinates {
             l: location_key(coordinates.location()),
-            p: coordinates.path(),
+            p: Cow::Borrowed(coordinates.path()),
         },
     )
 }
 
+// The index uses the canonical JSON text for equality. A reordered or
+// whitespace-padded object would be missing from coordinate-filtered reads.
+pub(super) fn coordinates_match(expected: &ExecutionCoordinates, raw: &str) -> Result<bool> {
+    let Some((location, path)) = raw
+        .strip_prefix(r#"{"l":""#)
+        .and_then(|key| key.strip_suffix(r#""}"#))
+        .and_then(|key| key.split_once(r#"","p":""#))
+    else {
+        return Ok(false);
+    };
+    let matches = match expected.location() {
+        ExecutionLocation::Local => location == "L",
+        ExecutionLocation::Ssh { target } => location.strip_prefix("S:") == Some(target.as_str()),
+    };
+    if !matches {
+        return Ok(false);
+    }
+    let expected = expected.path();
+    if expected
+        .bytes()
+        .any(|b| b == b'\\' || b == b'"' || b < 0x20)
+    {
+        let quoted = encode_json("coordinate path", &expected)?;
+        return Ok(&quoted[1..quoted.len() - 1] == path);
+    }
+    Ok(path == expected)
+}
+
 fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
-    let compact: CompactCoordinatesOwned = decode_json("indexed execution coordinates", raw)?;
+    let compact: CompactCoordinates<'_> = decode_json("indexed execution coordinates", raw)?;
     let location = if compact.l == "L" {
         ExecutionLocation::Local
     } else if let Some(target) = compact.l.strip_prefix("S:") {
@@ -74,7 +98,7 @@ fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
             "indexed execution location has unsupported tag".into(),
         ));
     };
-    ExecutionCoordinates::new(location, compact.p)
+    ExecutionCoordinates::new(location, compact.p.into_owned())
         .map_err(|error| StoreError::Corrupt(format!("indexed execution coordinates: {error}")))
 }
 fn compact_cut(blanks: &super::blanks::BlankView<'_>, id: SessionId) -> Result<StoreActivityCut> {
@@ -145,7 +169,7 @@ impl SqliteStore {
                     Ok(()) => {
                         let meta_raw = optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
-                        SessionCatalogMeta::decode(meta_raw).map(|meta| {
+                        ActivityMeta::decode(meta_raw).map(|meta| {
                             StoreActivityCut {
                                 session_id: session,
                                 durable_fact_seq: meta.fs,
@@ -313,8 +337,15 @@ impl SqliteStore {
             let mut members = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
                 members.push((
-                    SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    SessionId::new(
+                        borrowed_text(
+                            row,
+                            0,
+                            rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
+                        )
+                        .map_err(sql_error)?,
+                    )
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                     row_coordinates(row, coordinates.as_ref())?,
                     decode_u64("member creation", row.get(2).map_err(sql_error)?)?,
                     decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
@@ -368,19 +399,26 @@ fn activity_row(
     coordinates: Option<&ExecutionCoordinates>,
 ) -> Result<StoreActivityRow> {
     let coordinates = row_coordinates(row, coordinates)?.into_owned();
-    let meta = SessionCatalogMeta::decode(
+    let meta = ActivityMeta::decode(
         optional_borrowed_text(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
     let working_directory = super::validation::indexed_working_directory(
         &coordinates,
         meta.cs,
         sqlite_u64("directory change", meta.ds)?,
-        meta.wd,
+        meta.wd.map(|path| path.0.into_owned()),
     )?;
     Ok(StoreActivityRow {
-        prompt_title: meta.t,
-        session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        prompt_title: meta.t.map(|title| title.0.into_owned()),
+        session_id: SessionId::new(
+            borrowed_text(
+                row,
+                0,
+                rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
+            )
+            .map_err(sql_error)?,
+        )
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
         coordinates,
         working_directory,
         created_at_ms: decode_u64("indexed creation timestamp", row.get(2).map_err(sql_error)?)?,
@@ -424,7 +462,7 @@ fn membership_query(
                 sql.push(',');
             }
             sql.push('?');
-            parameters.push(location_key(location).into());
+            parameters.push(location_key(location).into_owned().into());
         }
         sql.push(')');
     }
@@ -505,7 +543,7 @@ pub(super) fn ordered_query(
                 if !sql.is_empty() {
                     sql.push_str(" UNION ALL ");
                 }
-                parameters.push(location_key(location).into());
+                parameters.push(location_key(location).into_owned().into());
                 write!(
                     sql,
                     "SELECT * FROM ({query}{FILTER}?{}{tail})",
@@ -517,7 +555,7 @@ pub(super) fn ordered_query(
             return Ok((sql, parameters));
         }
         if let Some(location) = selected.first() {
-            parameters.push(location_key(location).into());
+            parameters.push(location_key(location).into_owned().into());
             write!(query, "{FILTER}?{}", parameters.len()).unwrap();
         } else {
             query.push_str(" AND 0");
@@ -530,7 +568,38 @@ pub(super) fn ordered_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog_records::SessionCatalogMeta;
     use rusqlite::params;
+    #[test]
+    fn activity_metadata_borrows_plain_strings_and_decodes_escaped_values() {
+        let meta = ActivityMeta::decode(Some(r#"{"t":"讨论","wd":"C:\\work","ck":{"gen":1,"fp":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","seq":1,"enc":1}}"#)).unwrap();
+        assert!(matches!(meta.t.unwrap().0, Cow::Borrowed("讨论")));
+        assert!(matches!(meta.ck.unwrap().fp.0, Cow::Borrowed(_)));
+        assert_eq!(meta.wd.unwrap().0, r"C:\work");
+        assert!(
+            ActivityMeta::decode(Some(r#"{"ck":{"gen":1,"fp":"short","seq":1,"enc":1}}"#)).is_err()
+        );
+    }
+
+    #[test]
+    fn coordinate_comparison_preserves_the_exact_index_spelling() {
+        let ssh = ExecutionLocation::Ssh {
+            target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+        };
+        for (location, path) in [
+            (ExecutionLocation::Local, "/文档"),
+            (ssh, "/repo"),
+            (ExecutionLocation::Local, r"C:\repo"),
+        ] {
+            let coordinates = ExecutionCoordinates::new(location, path).unwrap();
+            let key = coordinates_key(&coordinates).unwrap();
+            assert!(coordinates_match(&coordinates, &key).unwrap());
+            assert!(!coordinates_match(&coordinates, &format!(" {key}")).unwrap());
+            assert!(!coordinates_match(&coordinates, &key.replace(r#""p":"#, r#""p": "#)).unwrap());
+            assert_eq!(decode_coordinates_key(&key).unwrap(), coordinates);
+        }
+    }
+
     #[test]
     fn activity_directory_uses_the_same_control_cut_as_the_original_workspace() {
         let connection = Connection::open_in_memory().unwrap();

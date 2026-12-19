@@ -73,17 +73,17 @@ const fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CatalogCheckpointMeta {
+pub(super) struct CatalogCheckpointMeta<T = String> {
     #[serde(rename = "gen")]
     pub generation: u64,
-    pub fp: String,
+    pub fp: T,
     pub seq: u64,
     pub enc: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<u64>,
 }
 
-impl CatalogCheckpointMeta {
+impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
     pub(super) fn validate(&self) -> Result<()> {
         rsi_counters::observe!(Verification);
         if self.enc == 0 {
@@ -91,7 +91,7 @@ impl CatalogCheckpointMeta {
         }
         if rsi_counters::observe!(Verification, self.generation == 0)
             || self.seq == 0
-            || self.fp.len() != 64
+            || self.fp.as_ref().len() != 64
         {
             return Err(StoreError::Corrupt(
                 "invalid session checkpoint metadata".into(),
@@ -111,7 +111,7 @@ impl CatalogCheckpointMeta {
 /// Compact scalar metadata stored in `sessions.meta_json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SessionCatalogMeta {
+pub(super) struct SessionMeta<T> {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub fs: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -123,13 +123,26 @@ pub(super) struct SessionCatalogMeta {
     #[serde(default, skip_serializing_if = "is_false")]
     pub p: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t: Option<String>,
+    pub t: Option<T>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wd: Option<String>,
+    pub wd: Option<T>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ck: Option<CatalogCheckpointMeta>,
+    pub ck: Option<CatalogCheckpointMeta<T>>,
+}
+
+pub(super) type SessionCatalogMeta = SessionMeta<String>;
+pub(super) type ActivityMeta<'a> = SessionMeta<MetaText<'a>>;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(super) struct MetaText<'a>(#[serde(borrow)] pub Cow<'a, str>);
+
+impl AsRef<str> for MetaText<'_> {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 impl SessionCatalogMeta {
@@ -138,42 +151,6 @@ impl SessionCatalogMeta {
             super::text::optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
                 .map_err(sql_error)?,
         )
-    }
-
-    pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
-        if self.ls > self.cs {
-            return Err(StoreError::Corrupt(
-                "last_settled_control_seq exceeds control_seq".into(),
-            ));
-        }
-        if let Some(title) = &self.t
-            && (title.is_empty()
-                || rsi_counters::observe!(
-                    Budgets,
-                    title.len()
-                        > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
-                            .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
-                ))
-        {
-            return Err(StoreError::Corrupt(
-                "prompt_title exceeds valid byte range".into(),
-            ));
-        }
-        if let Some(wd) = &self.wd
-            && rsi_counters::observe!(
-                Budgets,
-                wd.len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
-            )
-        {
-            return Err(StoreError::Corrupt(
-                "working_directory exceeds byte bound".into(),
-            ));
-        }
-        if let Some(ck) = &self.ck {
-            ck.validate()?;
-        }
-        Ok(())
     }
 
     pub(super) fn encode(&self) -> Result<String> {
@@ -189,8 +166,49 @@ impl SessionCatalogMeta {
         }
         Ok(encoded)
     }
+}
 
-    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+impl<T: AsRef<str>> SessionMeta<T> {
+    pub(super) fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        if self.ls > self.cs {
+            return Err(StoreError::Corrupt(
+                "last_settled_control_seq exceeds control_seq".into(),
+            ));
+        }
+        if let Some(title) = &self.t
+            && (title.as_ref().is_empty()
+                || rsi_counters::observe!(
+                    Budgets,
+                    title.as_ref().len()
+                        > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
+                            .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
+                ))
+        {
+            return Err(StoreError::Corrupt(
+                "prompt_title exceeds valid byte range".into(),
+            ));
+        }
+        if let Some(wd) = &self.wd
+            && rsi_counters::observe!(
+                Budgets,
+                wd.as_ref().len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
+            )
+        {
+            return Err(StoreError::Corrupt(
+                "working_directory exceeds byte bound".into(),
+            ));
+        }
+        if let Some(ck) = &self.ck {
+            ck.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode<'a>(raw: Option<&'a str>) -> Result<Self>
+    where
+        Self: Deserialize<'a>,
+    {
         let Some(raw) = raw else {
             return Err(StoreError::Corrupt(
                 "session metadata exceeds byte bound".into(),

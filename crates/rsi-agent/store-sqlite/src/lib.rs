@@ -74,7 +74,22 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES: usize = 4096;
 
 const MAXIMUM_ORPHANED_CAS_STAGING_FILES: usize = 64;
-const VALIDATED_SESSION_CACHE_CAPACITY: usize = 256;
+const VALIDATED_SESSION_CACHE_CAPACITY: usize = 4096;
+const SESSION_PIN_CAPACITY: usize = 256;
+const VALIDATED_SESSION_CACHE_BYTES: usize = 2 * 1024 * 1024;
+
+// Charge a maximum-size non-inline ID and 20 words for ownership, links,
+// table buckets and pin bookkeeping. Include the entry inserted before LRU eviction.
+const _: () = {
+    let per_key = rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES
+        + size_of::<SessionId>()
+        + 20 * size_of::<usize>();
+    assert!(
+        size_of::<ValidatedSessionCache>()
+            + (VALIDATED_SESSION_CACHE_CAPACITY + SESSION_PIN_CAPACITY + 1) * per_key
+            <= VALIDATED_SESSION_CACHE_BYTES
+    );
+};
 const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 
 const EXPECTED_TABLES: [(&str, &str); 5] = [
@@ -620,14 +635,23 @@ fn run_connection<T>(
     result.expect("panic handled")
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ValidatedSessionCache {
-    recent: VecDeque<SessionId>,
-    reused: VecDeque<SessionId>,
-    ghost: VecDeque<SessionId>,
+    proofs: hashlink::LruCache<SessionId, ()>,
     pins: BTreeMap<SessionId, std::sync::Weak<()>>,
     #[cfg(test)]
     pin_entries_examined: usize,
+}
+
+impl Default for ValidatedSessionCache {
+    fn default() -> Self {
+        Self {
+            proofs: hashlink::LruCache::new(VALIDATED_SESSION_CACHE_CAPACITY),
+            pins: BTreeMap::new(),
+            #[cfg(test)]
+            pin_entries_examined: 0,
+        }
+    }
 }
 
 impl ValidatedSessionCache {
@@ -644,55 +668,12 @@ impl ValidatedSessionCache {
         self.touch(id)
     }
 
-    fn len(&self) -> usize {
-        self.recent.len() + self.reused.len()
-    }
-
     fn touch(&mut self, session_id: &SessionId) -> bool {
-        if let Some(index) = self
-            .reused
-            .iter()
-            .position(|candidate| candidate == session_id)
-        {
-            let id = self.reused.remove(index).expect("located reused proof");
-            self.reused.push_back(id);
-            true
-        } else {
-            self.recent.contains(session_id)
-        }
+        self.proofs.get(session_id).is_some()
     }
 
     fn insert(&mut self, session_id: SessionId) {
-        if self.touch(&session_id) {
-            return;
-        }
-        let returning = self
-            .ghost
-            .iter()
-            .position(|candidate| candidate == &session_id);
-        if let Some(index) = returning {
-            self.ghost.remove(index);
-        }
-        if self.len() == VALIDATED_SESSION_CACHE_CAPACITY {
-            rsi_counters::observe!(Budgets);
-            if self.recent.len() > VALIDATED_SESSION_CACHE_CAPACITY / 4 {
-                let evicted = self
-                    .recent
-                    .pop_front()
-                    .expect("full cache has recent proofs");
-                if self.ghost.len() == VALIDATED_SESSION_CACHE_CAPACITY {
-                    self.ghost.pop_front();
-                }
-                self.ghost.push_back(evicted);
-            } else {
-                self.reused.pop_front();
-            }
-        }
-        if returning.is_some() {
-            self.reused.push_back(session_id);
-        } else {
-            self.recent.push_back(session_id);
-        }
+        self.proofs.insert(session_id, ());
     }
 }
 

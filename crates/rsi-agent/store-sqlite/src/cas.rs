@@ -447,7 +447,7 @@ pub(super) fn encode_json(label: &str, value: &impl serde::Serialize) -> Result<
         .map_err(|error| StoreError::Invalid(format!("cannot encode {label}: {error}")))
 }
 
-pub(super) fn decode_json<T: serde::de::DeserializeOwned>(label: &str, json: &str) -> Result<T> {
+pub(super) fn decode_json<'a, T: serde::Deserialize<'a>>(label: &str, json: &'a str) -> Result<T> {
     rsi_counters::observe!(Serialization);
     serde_json::from_str(json)
         .map_err(|error| StoreError::Corrupt(format!("invalid {label}: {error}")))

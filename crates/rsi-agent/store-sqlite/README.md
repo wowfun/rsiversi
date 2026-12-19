@@ -149,7 +149,10 @@ loading the immutable Header. Both append paths read the session head once in
 the writer transaction and check the expected sequences before decoding the
 compressed index. Fact-only appends require the Fact sequence. Atomic Agent
 appends also require the control sequence. Creation sets the initial activity
-timestamp from the Header. The writer projects activity as it processes Facts
+timestamp from the Header. Row readers borrow identifiers, coordinate fields and catalog metadata within
+the SQLite row lifetime. Only returned values need owned strings. The Header
+projection checks the indexed location and path against the decoded Header
+without serializing it again. The writer projects activity as it processes Facts
 and controls. Each append updates the Session log, catalog metadata and any
 qualifying activity together in one row update. Activity never regresses.
 Appends without activity and explicit tail seals leave the activity indexes
@@ -671,15 +674,13 @@ their payload from canonical acceptance controls, not a derived mailbox body.
 Explicit `validate_session` and `prepare_session`, indexed turn, mailbox, domain,
 lineage, checkpoint, and append access validate the selected session's mechanical
 durable invariants in one snapshot.
-A bounded cache retains 256 Session proofs across a recent FIFO and a reused
-LRU. Successful first validations enter recent; successful revalidation of a
-recently evicted identity enters reused. At capacity, recent entries above a
-64-entry target are evicted first; otherwise reused entries are evicted (or
-recent when reused is empty). Recent hits preserve FIFO order; reused hits
-refresh LRU order. At most 256 evicted recent identities are remembered only as
-admission hints, never as validation proofs. Failed validations publish no hint
-or proof. The serialized validation lane checks the cache again after admission;
-miss checks alone never change queue membership. Metadata reads neither fill nor touch the cache. The
+A single least-recently-used cache holds at most 4,096 validated Session
+identities. Each hit moves the selected proof to the back. A miss changes
+nothing and eviction requires fresh validation in the absence of a live pin.
+The 2 MiB bound covers maximum-length identities, their table and list nodes,
+the independent 256 pin entries and one transient insertion. Charge the
+worst-case size at compile time. No historical keys are kept after eviction.
+The serialized validation lane checks the cache again after admission. Metadata reads neither fill nor touch the cache. The
 cache reuse and post-commit marking are optional: poisoning disables both,
 while in-use pins remain independent. Pins retain proof and admission capacity,
 not the Store or its writer lock; they confer no authority after the Store closes.
@@ -975,7 +976,7 @@ Context checks the cursor and validates the projection in the checkpoint bytes.
 
 Only successful validation or committed typed writes establish a Session proof.
 Within a Store generation a resident cache key or live pin records this fact.
-A ghost key is only an admission hint. The same lock protects pin lookup and
+The same lock protects pin lookup and
 recency updates.
 
 Prepared operations keep validation available independently of eviction.

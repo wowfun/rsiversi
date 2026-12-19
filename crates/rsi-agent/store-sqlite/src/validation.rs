@@ -364,7 +364,7 @@ pub(super) fn decode_header_projection(
             "session creation timestamp differs from its durable header".into(),
         ));
     }
-    if super::activity::coordinates_key(header.coordinates())? != coordinates_key
+    if !super::activity::coordinates_match(header.coordinates(), &coordinates_key)?
         || last_activity_ms < header.created_at_ms()
     {
         return Err(StoreError::Corrupt(

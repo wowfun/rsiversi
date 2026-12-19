@@ -122,7 +122,10 @@ async fn cuts_keep_per_item_corruption_separate_from_valid_sessions() {
             .unwrap()
             .execute(
                 "DELETE FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
-                params![format!("ot:{}\x01", bad.as_str()), format!("ot:{}\x02", bad.as_str())],
+                params![
+                    format!("ot:{}\x01", bad.as_str()),
+                    format!("ot:{}\x02", bad.as_str())
+                ],
             )
             .unwrap();
     }
@@ -160,7 +163,7 @@ async fn admitted_cut_survives_eviction_without_pinning_or_republishing() {
     let capture = tokio::spawn(async move { worker.session_activity_cuts(&selected).await });
     started.await.unwrap();
     assert_eq!(store.active_pin_count(), 0);
-    for index in 0..300 {
+    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY {
         seed_session(&store, &format!("churn-{index}")).await;
     }
     {

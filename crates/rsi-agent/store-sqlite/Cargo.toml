@@ -19,6 +19,7 @@ test-support = []
 rsi-counters.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 async-trait.workspace = true
+hashlink = "0.12"
 hex.workspace = true
 memchr.workspace = true
 once_cell = "1.21"

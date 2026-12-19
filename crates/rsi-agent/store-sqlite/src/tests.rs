@@ -1202,35 +1202,21 @@ fn prepared_store_charge_includes_inline_and_dynamic_config_state() {
 }
 
 #[test]
-fn validation_cache_ghosts_are_admission_hints_not_proofs() {
-    let first = SessionId::new("session-000").unwrap();
+fn validation_cache_refreshes_only_hits_and_evicts_the_oldest_proof() {
     let mut cache = ValidatedSessionCache::default();
-    cache.insert(first.clone());
-    for index in 1..=VALIDATED_SESSION_CACHE_CAPACITY {
-        cache.insert(SessionId::new(format!("session-{index:03}")).unwrap());
+    let key = |index| SessionId::new(format!("{index:0256}")).unwrap();
+    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY {
+        cache.insert(key(index));
     }
-
-    let ghosts = cache.ghost.clone();
-    assert!(!cache.touch(&first));
-    assert!(!cache.touch(&first));
-    assert_eq!(
-        cache.ghost, ghosts,
-        "miss checks cannot publish or promote proofs"
-    );
-    assert!(cache.touch(&SessionId::new("session-001").unwrap()));
-    assert_eq!(cache.len(), VALIDATED_SESSION_CACHE_CAPACITY);
-    cache.insert(first.clone());
-    assert_eq!(cache.reused.back(), Some(&first));
-    assert!(!cache.ghost.contains(&first));
-    for index in 0..1_024 {
-        cache.insert(SessionId::new(format!("archive-{index}")).unwrap());
-        assert!(
-            cache.touch(&first),
-            "archive scans must preserve the active reused proof"
-        );
-        assert_eq!(cache.len(), VALIDATED_SESSION_CACHE_CAPACITY);
-        assert!(cache.ghost.len() <= VALIDATED_SESSION_CACHE_CAPACITY);
-    }
+    assert!(cache.touch(&key(0)));
+    assert!(!cache.touch(&key(4096)));
+    assert!(!cache.touch(&key(4096)));
+    assert_eq!(cache.proofs.len(), 4096);
+    cache.insert(key(4096));
+    assert!(!cache.touch(&key(1)));
+    assert!(cache.touch(&key(0)));
+    assert!(cache.touch(&key(4096)));
+    assert_eq!(cache.proofs.len(), 4096);
 }
 
 #[test]
@@ -1242,10 +1228,9 @@ fn repeated_validation_retains_one_entry_without_displacing_a_neighbor() {
     for _ in 0..=VALIDATED_SESSION_CACHE_CAPACITY {
         cache.insert(id.clone());
     }
-    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.proofs.len(), 2);
     assert!(cache.touch(&neighbor));
     assert!(cache.touch(&id));
-    assert!(cache.ghost.is_empty());
 }
 
 #[test]
@@ -2231,7 +2216,7 @@ async fn control_pages_admit_stored_lengths_before_materializing_the_next_body()
 async fn metadata_catalog_larger_than_validation_cache_never_validates_history() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    for index in 0..512 {
+    for index in 0..=VALIDATED_SESSION_CACHE_CAPACITY {
         let id = SessionId::new(format!("metadata-{index:03}")).unwrap();
         store
             .append(AppendBatch {
@@ -2267,7 +2252,10 @@ async fn metadata_catalog_larger_than_validation_cache_never_validates_history()
         }
     }
     assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 0);
-    assert_eq!(store.inner.validated_sessions.lock().unwrap().len(), 0);
+    assert_eq!(
+        store.inner.validated_sessions.lock().unwrap().proofs.len(),
+        0
+    );
 }
 
 #[cfg(unix)]
@@ -2462,11 +2450,7 @@ async fn queued_reusable_validation_survives_last_waiter_cancellation() {
 #[tokio::test]
 #[cfg(unix)]
 async fn operational_reads_reuse_proofs_under_bounded_scan_pressure() {
-    for (count, expected) in [
-        (256, [256, 0, 0, 0, 0]),
-        (257, [257, 193, 4, 4, 4]),
-        (512, [512, 448, 321, 448, 259]),
-    ] {
+    for count in [256, 257, 512] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         let mut sessions = Vec::new();
@@ -2475,7 +2459,7 @@ async fn operational_reads_reuse_proofs_under_bounded_scan_pressure() {
         }
         drop(store);
         let store = SqliteStore::open(root.path()).unwrap();
-        for misses in expected {
+        for misses in [count, 0, 0, 0, 0] {
             let previous = store.inner.validation_runs.load(Ordering::Relaxed);
             for id in &sessions {
                 let _proof = store.prepare_session(id).await.unwrap();
@@ -2494,7 +2478,10 @@ async fn operational_reads_reuse_proofs_under_bounded_scan_pressure() {
                 store.inner.validation_runs.load(Ordering::Relaxed),
                 previous + misses
             );
-            assert_eq!(store.inner.validated_sessions.lock().unwrap().len(), 256);
+            assert_eq!(
+                store.inner.validated_sessions.lock().unwrap().proofs.len(),
+                sessions.len()
+            );
         }
     }
 }
@@ -3069,9 +3056,11 @@ async fn mixed_archive_scans_preserve_hot_validation_proofs_and_allow_writes() {
                 .unwrap();
             fact_seq += 1;
         }
-        // Each hot identity validates once more when probation eviction promotes its ghost.
-        assert_eq!(hot_misses, if cycle == 0 { 32 } else { 0 }, "cycle {cycle}");
-        assert!(store.inner.validated_sessions.lock().unwrap().len() <= 256);
+        assert_eq!(hot_misses, 0, "cycle {cycle}");
+        assert_eq!(
+            store.inner.validated_sessions.lock().unwrap().proofs.len(),
+            hot.len() + archive.len()
+        );
     }
 }
 
@@ -3085,7 +3074,7 @@ async fn nested_preparation_refuses_saturated_pins_without_waiting_for_held_leas
         ids.push(seed_session(&store, &format!("nested-pin-{index}")).await);
     }
     let mut occupied = Vec::new();
-    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY - 2 {
+    for index in 0..SESSION_PIN_CAPACITY - 2 {
         let id = seed_session(&store, &format!("other-pin-{index}")).await;
         occupied.push(store.prepare_session(&id).await.unwrap());
     }
@@ -3120,12 +3109,12 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     for id in &ids[..256] {
         leases.push(store.prepare_session(id).await.unwrap());
     }
-    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
+    assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY);
     let duplicate = store.prepare_session(&ids[0]).await.unwrap();
-    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
+    assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY);
     drop(duplicate);
     let before = store.inner.validation_runs.load(Ordering::Relaxed);
-    for index in 0..512 {
+    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY {
         seed_session(&store, &format!("churn-{index}")).await;
     }
     store.validate_session(&ids[0]).await.unwrap();
@@ -3140,6 +3129,10 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
         .unwrap();
     assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), before);
     store.validate_session(&ids[256]).await.unwrap();
+    assert_eq!(
+        store.inner.validation_runs.load(Ordering::Relaxed),
+        before + 1
+    );
     let (first, second) = {
         let (first, second) = tokio::join!(
             store.prepare_session(&ids[256]),
@@ -3164,7 +3157,7 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
         );
         (first.unwrap(), second.unwrap())
     };
-    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
+    assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY);
     let page = store
         .read_fact_suffix(&ids[256], 1, MAXIMUM_SESSION_FACT_BYTES)
         .await
@@ -3172,12 +3165,9 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     assert_eq!(page.through_seq, 2);
     assert_eq!(page.facts[0].seq(), 2);
     drop(first);
-    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
+    assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY);
     drop(second);
-    assert_eq!(
-        store.active_pin_count(),
-        VALIDATED_SESSION_CACHE_CAPACITY - 1
-    );
+    assert_eq!(store.active_pin_count(), SESSION_PIN_CAPACITY - 1);
     drop(leases);
     // The registry was full. The next admission must reclaim its expired entries.
     let lease = store.prepare_session(&ids[0]).await.unwrap();
@@ -3218,7 +3208,7 @@ async fn prepared_proof_reuse_examines_one_pin_regardless_of_unrelated_leases() 
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut leases = Vec::new();
-    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY {
+    for index in 0..SESSION_PIN_CAPACITY {
         let id = seed_session(&store, &format!("pin-work-{index}")).await;
         leases.push(store.prepare_session(&id).await.unwrap());
     }

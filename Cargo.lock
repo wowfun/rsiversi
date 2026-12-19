@@ -5386,6 +5386,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "flate2",
+ "hashlink",
  "hex",
  "jsonschema",
  "memchr",
