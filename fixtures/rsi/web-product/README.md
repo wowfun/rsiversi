@@ -13,6 +13,12 @@ real focus loss. It observes Mux traffic from two tabs, checks stale and
 future marks against the Host, and interrupts one reply before delivery.
 Only the provider and that transport fault are synthetic.
 
+With the same inputs, `node markdown-verify.mjs` follows real replies
+through the installed launcher. Ordinary Markdown incurs no formula module
+request. Settled formulas share one local module and render accessible
+MathML. The check also covers CJK emphasis, task lists, diff highlighting,
+inert HTML and a workspace link.
+
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
 and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against

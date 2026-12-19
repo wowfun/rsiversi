@@ -1,3 +1,7 @@
+import { Marked, type MarkedToken, type Token, type Tokens } from "marked";
+import markedCjkFriendly from "marked-cjk-friendly";
+import { decodeHTMLStrict } from "entities/decode";
+import { workspaceLink } from "../features/files/file-path.ts";
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { t } from "../kernel/i18n.ts";
@@ -13,16 +17,9 @@ export function sanitizeLinkHref(rawHref: string): string | null {
   const trimmed = rawHref.trim();
   if (!trimmed) return null;
   try {
-    const parsed = new URL(trimmed, "https://example.invalid");
-    if (
-      (trimmed.startsWith("http://") ||
-        trimmed.startsWith("https://") ||
-        trimmed.startsWith("mailto:")) &&
-      (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:")
-    ) {
-      return trimmed;
-    }
-    return null;
+    if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return null;
+    new URL(trimmed);
+    return trimmed;
   } catch {
     return null;
   }
@@ -82,230 +79,46 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
   return img;
 }
 
-interface InlineTail {
-  element: HTMLElement;
-  offset: number;
-  children: number;
-}
 
-function appendInlineTokens(parent: HTMLElement, text: string, doc: Document, tail?: InlineTail): void {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\))/g;
-  let lastIndex = tail?.offset ?? 0;
-  if (tail) {
-    while (parent.childNodes.length > tail.children) parent.lastChild!.remove();
-    pattern.lastIndex = lastIndex;
-  }
-  let match: RegExpExecArray | null;
+const gfm = new Marked(markedCjkFriendly());
+let formulas: Marked | undefined;
 
-  while ((match = pattern.exec(text)) !== null) {
-    const token = match[0];
-    const gap = text.slice(lastIndex, match.index);
-    // An unmatched opener can absorb later tokens. [![alt](image) also
-    // parses as a plain link until the outer destination arrives.
-    if (tail && (/[`\[]|\*\*/.test(gap) || match[7]?.startsWith("!["))) {
-      tail.offset = lastIndex;
-      tail.children = parent.childNodes.length;
-      tail = undefined;
-    }
-    if (gap) parent.appendChild(doc.createTextNode(gap));
-    if (token.startsWith("`") && token.endsWith("`")) {
-      const code = doc.createElement("code");
-      code.className = "rsi-md-inline-code";
-      code.textContent = token.slice(1, -1);
-      parent.appendChild(code);
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      const strong = doc.createElement("strong");
-      strong.textContent = token.slice(2, -2);
-      parent.appendChild(strong);
-    } else if (match[2] !== undefined && match[3] !== undefined && match[4] !== undefined) {
-      const safeHref = sanitizeLinkHref(match[4]);
-      const safeImg = sanitizeImageSrc(match[3]);
-      if (safeHref && safeImg) {
-        const a = doc.createElement("a");
-        a.href = safeHref;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.append(markdownImage(doc, safeImg, match[2]));
-        parent.appendChild(a);
-      } else {
-        parent.appendChild(doc.createTextNode(token));
-      }
-    } else if (match[5] !== undefined && match[6] !== undefined) {
-      const safeImg = sanitizeImageSrc(match[6]);
-      if (safeImg) {
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.className = "rsi-md-image-btn";
-        btn.dataset.action = "open-lightbox";
-        btn.setAttribute("aria-label", match[5] ? `${t("lightbox.open")}: ${match[5]}` : t("lightbox.open"));
-        btn.append(markdownImage(doc, safeImg, match[5]));
-        parent.appendChild(btn);
-      } else {
-        parent.appendChild(doc.createTextNode(token));
-      }
-    } else if (match[7] !== undefined && match[8] !== undefined) {
-      const safeHref = sanitizeLinkHref(match[8]);
-      if (safeHref) {
-        const a = doc.createElement("a");
-        a.href = safeHref;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        const glyph = createSiteGlyph(doc, { href: safeHref, size: 14 });
-        if (glyph) a.append(glyph, doc.createTextNode(match[7]));
-        else a.textContent = match[7];
-        parent.appendChild(a);
-      } else {
-        parent.appendChild(doc.createTextNode(token));
-      }
-    }
-    lastIndex = pattern.lastIndex;
-  }
-  const rest = text.slice(lastIndex);
-  // A trailing ! can start an image, and CR may be the first half of CRLF.
-  if (tail && rest && !/[`\[]|\*\*|[!*\r]$/.test(rest)) {
-    const last = parent.lastChild;
-    if (last?.nodeType === 3) (last as Text).appendData(rest);
-    else parent.appendChild(doc.createTextNode(rest));
-    lastIndex = text.length;
-  }
-  if (tail) {
-    tail.offset = lastIndex;
-    tail.children = parent.childNodes.length;
-  }
-  if (lastIndex < text.length) parent.appendChild(doc.createTextNode(rest));
-}
-
-export function renderSafeMarkdown(
-  container: HTMLElement,
-  markdown: string,
-  onCopyCode?: CopyText,
-): void {
-  container.replaceChildren();
-  appendMarkdown(container, markdown, onCopyCode);
-}
-
-interface OpenFence {
-  block: FenceBlock;
-  code: Text;
-  start: number;
-  read: number;
-}
-
-interface MarkdownTail {
-  offset: number;
-  partial?: Element;
-  inline?: InlineTail;
-  restoreHeader?: Element;
-  fence?: OpenFence;
-  headerStart?: number;
-  table?: OpenTable;
-  list?: HTMLElement;
-}
-
-interface OpenTable {
-  body: HTMLTableSectionElement;
-  align: string[];
-}
-
-function tableCells(line: string, columns = Infinity): string[] {
-  const source = line.trim();
-  const cells: string[] = [];
-  let start = source.startsWith("|") ? 1 : 0;
-  for (let i = start; i < source.length; i++) {
-    if (source[i] === "\\") i++;
-    else if (source[i] === "|") {
-      cells.push(source.slice(start, i).trim().replaceAll("\\|", "|"));
-      if (cells.length === columns) return cells;
-      start = i + 1;
-    }
-  }
-  if (start < source.length || !cells.length) cells.push(source.slice(start).trim().replaceAll("\\|", "|"));
-  return cells;
-}
-
-function tableRow(section: HTMLTableSectionElement, tag: "th" | "td", cells: string[], align: string[]) {
-  const doc = section.ownerDocument;
-  const row = section.insertRow();
-  for (let i = 0; i < align.length; i++) {
-    const cell = doc.createElement(tag);
-    if (tag === "th") cell.scope = "col";
-    if (align[i]) cell.className = "rsi-md-align-" + align[i];
-    const text = cells[i];
-    if (text) appendInlineTokens(cell, text, doc);
-    row.append(cell);
-  }
-  return row;
-}
-
-function openTable(header: Element, source: string, delimiter: string): OpenTable | undefined {
-  const markers = tableCells(delimiter);
-  if (!markers.every(cell => /^:?-+:?$/.test(cell))) return;
-  const cells = tableCells(source);
-  if (cells.length !== markers.length) return;
-  const align = markers.map(cell => {
-    if (cell.startsWith(":")) return cell.endsWith(":") ? "center" : "left";
-    return cell.endsWith(":") ? "right" : "";
+function grammar(text: string, streaming: boolean) {
+  if (streaming || !text.includes("$")) return gfm;
+  return formulas ??= new Marked(markedCjkFriendly(), {
+    extensions:[{
+      name:"math", level:"inline", start:source => source.indexOf("$"),
+      tokenizer(source) {
+        if (source[0] !== "$") return;
+        const match = /^\$\$(?!\$)([\s\S]+?)\$\$(?!\$)|^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])/.exec(source);
+        if (match) return {type:"math", raw:match[0], text:match[1] ?? match[2], display:!!match[1]};
+      },
+    }],
   });
-  const doc = header.ownerDocument;
-  const wrapper = doc.createElement("div");
-  wrapper.className = cells.length >= 4 ? "rsi-md-table rsi-md-table-wide" : "rsi-md-table";
-  if (cells.length >= 4) wrapper.tabIndex = 0;
-  const table = doc.createElement("table");
-  tableRow(table.createTHead(), "th", cells, align);
-  wrapper.append(table);
-  header.replaceWith(wrapper);
-  return { body: table.createTBody(), align };
 }
 
-function openFence(
-  container: HTMLElement, language: string, start: number, onCopy?: CopyText,
-): OpenFence {
-  const doc = container.ownerDocument;
-  const code = doc.createTextNode("");
-  const block = createFenceBlock(doc, code, language);
-  block.className = "rsi-md-codeblock";
-  const bar = doc.createElement("div");
-  bar.className = "rsi-md-codebar";
-  const label = doc.createElement("span");
-  label.textContent = language || "text";
-  bar.append(label);
-
-  if (onCopy) bar.append(copyButton(doc, "code", () => code.data, onCopy));
-  const pre = doc.createElement("pre");
-  const source = doc.createElement("code");
-  source.append(code);
-  pre.append(source);
-  block.append(bar, pre);
-  container.append(block);
-  return { block, code, start, read: start };
+function formula(doc: Document, source: string, raw: string, display: boolean) {
+  const el = doc.createElement("span");
+  el.className = display ? "rsi-math-display" : "rsi-math";
+  el.textContent = raw;
+  void import("katex").then(({default:katex}) => {
+    if (!el.isConnected) return;
+    // Build separately because render() clears its target before parsing.
+    const container = doc.createElement("span");
+    katex.render(source, container, {output:"mathml", displayMode:display, trust:false, throwOnError:true});
+    el.replaceChildren(...container.childNodes);
+  }).catch(() => { /* The original TeX remains readable when typesetting fails. */ });
+  return el;
 }
 
-/** Appends literal source. A closing fence can begin in the last three previously displayed characters. */
-function extendFence(fence: OpenFence, markdown: string): number {
-  const { code, start, read } = fence;
-  const close = markdown.indexOf("\n```", Math.max(start - 1, read - 3));
-  const beforeClose = markdown[close - 1] === "\r" ? close - 1 : close;
-  const end = close < 0 ? markdown.length : Math.max(start, beforeClose);
-  if (end < read) {
-    const removed = markdown.slice(end, read).replaceAll("\r\n", "\n").length;
-    code.deleteData(code.length - removed, removed);
-    fence.block.highlight?.("");
-  } else if (end > read) {
-    // A CR displayed in the preceding update may now be the first half of CRLF.
-    if (read > start && markdown[read - 1] === "\r" && markdown[read] === "\n") {
-      code.deleteData(code.length - 1, 1);
-    }
-    const appended = markdown.slice(read, end).replaceAll("\r\n", "\n");
-    code.appendData(appended);
-    fence.block.highlight?.(appended);
-  }
-  fence.read = end;
-  return close < 0 ? -1 : markdown.indexOf("\n", close + 1);
+export interface MarkdownFiles {
+  readonly root?: string;
+  open(path: string, line?: number): void;
 }
 
 export interface MarkdownStream {
   (markdown: string): void;
-  open?: HTMLElement;
+  open?: FenceBlock;
   fences?: {
     reset(): void;
     add(block: HTMLElement, open: boolean): void;
@@ -313,163 +126,290 @@ export interface MarkdownStream {
   };
 }
 
-/** Keep completed blocks mounted while the current reply grows. */
-export function streamMarkdown(container: HTMLElement, onCopyCode?: CopyText) {
-  let tail: MarkdownTail | undefined;
-  let previous = "";
-  const stream: MarkdownStream = markdown => {
-    if (markdown === previous) return;
-    if (!tail || !markdown.startsWith(previous)) {
-      stream.fences?.reset();
-      container.replaceChildren();
-      tail = { offset: 0 };
-    } else if (tail.restoreHeader) {
-      container.lastElementChild!.replaceWith(tail.restoreHeader);
-      tail.restoreHeader = undefined;
-    } else if (tail.partial && !tail.inline) {
-      tail.partial.remove();
-      tail.partial = undefined;
-    }
-    previous = markdown;
-    appendMarkdown(container, markdown, onCopyCode, tail, stream.fences);
-    if (tail.fence || stream.open) stream.open = tail.fence?.block;
-  };
-  return stream;
+interface Rendering {
+  copy?: CopyText;
+  files?: MarkdownFiles;
+  stream?: MarkdownStream;
 }
 
-function appendMarkdown(
-  container: HTMLElement, markdown: string, onCopyCode?: CopyText,
-  tail?: MarkdownTail, fences?: MarkdownStream["fences"],
-) {
-  const doc = container.ownerDocument;
-  let start = tail?.offset ?? 0;
-  if (tail?.fence) {
-    const end = extendFence(tail.fence, markdown);
-    fences?.update(end < 0);
-    if (end < 0) return;
-    start = end + 1;
-    tail.fence = undefined;
+function decoded(text: string): string {
+  return text.includes("&") ? decodeHTMLStrict(text) : text;
+}
+
+function image(doc: Document, token: Tokens.Image, linked: boolean) {
+  const src = sanitizeImageSrc(decoded(token.href));
+  if (!src) return doc.createTextNode(token.raw);
+  const alt = decoded(token.text);
+  const img = markdownImage(doc, src, alt);
+  if (token.title) img.title = decoded(token.title);
+  if (linked) return img;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-md-image-btn";
+  button.dataset.action = "open-lightbox";
+  button.setAttribute("aria-label", alt ? t("lightbox.open") + ": " + alt : t("lightbox.open"));
+  button.append(img);
+  return button;
+}
+
+function link(doc: Document, token: Tokens.Link, view: Rendering) {
+  const destination = decoded(token.href);
+  const href = sanitizeLinkHref(destination);
+  let node: HTMLElement;
+  if (href) {
+    const a = doc.createElement("a");
+    a.href = href;
+    if (!/^mailto:/i.test(href)) {
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    }
+    if (!token.tokens.some(part => part.type === "image")) {
+      const glyph = createSiteGlyph(doc, {href, size:14});
+      if (glyph) a.append(glyph);
+    }
+    node = a;
+  } else {
+    const files = view.files;
+    const file = files && workspaceLink(destination, files.root);
+    if (!file) return doc.createTextNode(token.raw);
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-md-file";
+    button.title = destination;
+    button.onclick = () => files.open(file.path, file.line);
+    node = button;
   }
-  // Reuse the unfinished line only if this append preserves its block type.
-  // A changed type retires the old root (the whole list for its first item).
-  const first = start;
-  const previous = tail?.inline;
-  let obsolete = tail?.partial;
-  if (tail) {
-    tail.inline = undefined;
-    tail.partial = undefined;
+  if (token.title) node.title = decoded(token.title);
+  content(node, token.tokens, view, undefined, true);
+  return node;
+}
+
+function fence(doc: Document, token: Tokens.Code, view: Rendering, previous?: FenceBlock) {
+  const language = token.lang ?? "";
+  if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
+    return formula(doc, token.text, token.raw, true);
   }
-  let list = tail?.list;
-  let headerStart = tail?.headerStart;
-  let table = tail?.table;
-
-  const lineElement = (tag: string, source: string, position: number, pending?: MarkdownTail) => {
-    const existing = obsolete && previous && position === first && previous.element.tagName === tag.toUpperCase()
-      ? previous : undefined;
-    if (existing) obsolete = undefined;
-    const element = existing?.element ?? doc.createElement(tag);
-    const cursor = existing ?? (pending && {element, offset: 0, children: 0});
-    appendInlineTokens(element, source, doc, cursor);
-    if (pending) {
-      pending.inline = cursor;
-      pending.partial = element;
-    }
-    return element;
-  };
-
-  while (start <= markdown.length) {
-    const lineStart = start;
-    const lf = markdown.indexOf("\n", start);
-    // Only the last, unterminated line needs a restart position.
-    const pending = lf < 0 ? tail : undefined;
-    if (pending) {
-      pending.offset = start;
-      pending.headerStart = headerStart;
-      pending.table = table;
-      pending.list = list;
-    }
-    const end = lf < 0 ? markdown.length : lf;
-    const line = markdown.slice(start, lf > start && markdown[lf - 1] === "\r" ? lf - 1 : end);
-    start = end + 1;
-    if (table) {
-      const content = line.trim();
-      if (!content && lf < 0) break;
-      if (content && !/^ {0,3}(?:```|~~~|#{1,6}(?:\s|$)|>|(?:[-*+]|1[.)])\s|(?:-\s*){3,}$|(?:\*\s*){3,}$|(?:_\s*){3,}$)/.test(line)) {
-        const row = tableRow(table.body, "td", tableCells(line, table.align.length), table.align);
-        if (pending) pending.partial = row;
-        continue;
-      }
-      table = undefined;
-    }
-    if (headerStart !== undefined && /^[ \t]*[|:-][|:\- \t\r]*$/.test(line)) {
-      const source = markdown.slice(headerStart, lineStart);
-      if (line.includes("|") || line.includes(":") || source.includes("|")) {
-        obsolete?.remove();
-        obsolete = undefined;
-        const header = container.lastElementChild!;
-        table = openTable(header, source, line);
-        if (table) {
-          // More columns can invalidate this delimiter. Keep the original paragraph.
-          if (pending) pending.restoreHeader = header;
-          headerStart = undefined;
-          continue;
-        }
-      }
-    }
-    const continued = headerStart !== undefined;
-    headerStart = undefined;
-    if (line.startsWith("- ") || line.startsWith("* ")) {
-      const item = lineElement("li", line.slice(2), lineStart, pending);
-      if (!list) {
-        list = item.parentElement ?? doc.createElement("ul");
-        if (!list.parentNode) container.appendChild(list);
-        if (pending) pending.partial = list;
-      }
-      if (!item.parentNode) list.appendChild(item);
-      continue;
-    }
-    list = undefined;
-    if (line.startsWith("```")) {
-      if (lf < 0) break;
-      const fence = openFence(container, line.slice(3).trim(), start, onCopyCode);
-      const closedAt = extendFence(fence, markdown);
-      fences?.add(fence.block, closedAt < 0);
-      if (closedAt < 0) {
-        if (tail) {
-          tail.fence = fence;
-          tail.headerStart = undefined;
-          tail.table = undefined;
-          tail.list = undefined;
-        }
-        break;
-      }
-      start = closedAt + 1;
-      continue;
-    }
-
-    if (!line.trim()) continue;
-
-    // Lines are already split on LF. A pending CR still belongs to this heading.
-    const headingMatch = /^(#{1,4})\s+(.*)$/s.exec(line);
-    if (headingMatch) {
-      const level = Math.min(4, headingMatch[1]?.length ?? 2);
-      const h = lineElement(`h${level + 1}`, headingMatch[2] ?? "", lineStart, pending);
-      if (!h.parentNode) container.appendChild(h);
-      continue;
-    }
-
-    if (/^ {0,3}<\/?[A-Za-z][\w-]*(?:\s[^>]*)?\/?>/.test(line)) {
-      const p = doc.createElement("p");
-      p.className = "rsi-md-literal";
-      p.textContent = line;
-      container.appendChild(p);
-      if (pending) pending.partial = p;
+  const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(token.raw)?.[1];
+  const closing = opening && /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(token.raw)?.[1];
+  const open = !!opening && !(closing && opening[0] === closing[0] && closing.length >= opening.length);
+  const text = open && token.raw.endsWith("\n") && token.raw.indexOf("\n") < token.raw.length - 1
+    ? token.text + "\n" : token.text;
+  let block = previous;
+  if (block) {
+    const code = block.source;
+    if (text.startsWith(code.data)) {
+      const appended = text.slice(code.data.length);
+      code.appendData(appended);
+      block.highlight?.(appended);
     } else {
-      const p = lineElement("p", line, lineStart, pending);
-      if (continued) p.className = "rsi-md-continuation";
-      if (!p.parentNode) container.appendChild(p);
-      headerStart = lineStart;
+      code.data = text;
+      block.highlight?.("");
+    }
+    view.stream?.fences?.update(open);
+  } else {
+    const code = doc.createTextNode(text);
+    block = createFenceBlock(doc, code, language);
+    block.className = "rsi-md-codeblock";
+    const bar = doc.createElement("div");
+    bar.className = "rsi-md-codebar";
+    const label = doc.createElement("span");
+    label.textContent = language || "text";
+    bar.append(label);
+    if (view.copy) bar.append(copyButton(doc, "code", () => code.data, view.copy));
+    const pre = doc.createElement("pre");
+    const source = doc.createElement("code");
+    source.append(code);
+    pre.append(source);
+    block.append(bar, pre);
+    view.stream?.fences?.add(block, open);
+  }
+  if (view.stream) view.stream.open = open ? block : undefined;
+  return block;
+}
+
+function table(doc: Document, token: Tokens.Table, view: Rendering, previous?: HTMLElement, before?: Tokens.Table) {
+  const wrapper = previous ?? doc.createElement("div");
+  const grid = previous?.firstElementChild as HTMLTableElement ?? doc.createElement("table");
+  if (!previous) {
+    const wide = token.header.length >= 4;
+    wrapper.className = wide ? "rsi-md-table rsi-md-table-wide" : "rsi-md-table";
+    if (wide) wrapper.tabIndex = 0;
+    wrapper.append(grid);
+  }
+
+  function row(section: HTMLTableSectionElement, cells: Tokens.TableCell[]) {
+    const tr = section.insertRow();
+    for (const cell of cells) {
+      const td = doc.createElement(cell.header ? "th" : "td");
+      if (cell.header) td.scope = "col";
+      if (cell.align) td.className = "rsi-md-align-" + cell.align;
+      content(td, cell.tokens, view);
+      tr.append(td);
     }
   }
-  obsolete?.remove();
+  if (!previous) row(grid.createTHead(), token.header);
+  const body = previous ? grid.tBodies[0]! : grid.createTBody();
+  const stable = before ? Math.max(0, before.rows.length - (before.raw.endsWith("\n") ? 0 : 1)) : 0;
+  while (body.childElementCount > stable) body.lastChild!.remove();
+  for (let i = stable; i < token.rows.length; i++) row(body, token.rows[i]!);
+  return wrapper;
+}
+
+type MarkdownToken = MarkedToken | {type:"math"; raw:string; text:string; display:boolean};
+
+function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node {
+  const previous = old?.type === token.type ? node : undefined;
+  switch (token.type) {
+    case "math": return formula(doc, token.text, token.raw, token.display);
+    case "code": return fence(doc, token, view, old?.type === 'code' && old.lang === token.lang ? previous as FenceBlock : undefined);
+    case "codespan": {
+      const code = doc.createElement("code");
+      code.className = "rsi-md-inline-code";
+      code.textContent = token.text;
+      return code;
+    }
+    case "link": return link(doc, token, view);
+    case "image": return image(doc, token, linked);
+    case "checkbox": {
+      const box = doc.createElement("input");
+      box.type = "checkbox";
+      box.disabled = true;
+      box.checked = token.checked;
+      box.setAttribute("aria-label", token.raw);
+      return box;
+    }
+    case "table": {
+      const prior = old?.type === "table" && token.align.every((value: string | null, i: number) =>
+        old.align[i] === value) && old.align.length === token.align.length ? old : undefined;
+      return table(doc, token, view, prior && previous, prior);
+    }
+    case "html":
+      if (token.block) {
+        const p = doc.createElement("p");
+        p.className = "rsi-md-literal";
+        p.textContent = token.text;
+        return p;
+      }
+      return doc.createTextNode(token.text);
+    case "hr": case "br": return doc.createElement(token.type);
+    case "escape": return doc.createTextNode(token.text);
+    case "text":
+      if (!token.tokens) return doc.createTextNode(decoded(token.text));
+  }
+  const tag = token.type === "list" ? token.ordered ? "ol" : "ul"
+    : token.type === "list_item" ? "li" : token.type === "text" ? "span"
+    : token.type === "heading" ? "h" + Math.min(6, token.depth + 1)
+    : token.type === "paragraph" ? "p" : token.type;
+  const reuse = previous?.tagName === tag.toUpperCase();
+  const el = reuse ? previous : doc.createElement(tag);
+  if (token.type === "list") {
+    if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
+    content(el, token.items, view, reuse && old?.type === "list" ? old.items : undefined);
+  } else if ("tokens" in token && token.tokens) {
+    content(el, token.tokens, view, reuse && old && "tokens" in old ? old.tokens : undefined, linked);
+  }
+  return el;
+}
+
+/** Only the changing branch has previous tokens. Completed siblings keep their DOM and focus. */
+function content(
+  parent: HTMLElement, tokens: Token[], view: Rendering, before?: Token[], linked = false,
+  index = before ? 0 : parent.childNodes.length,
+) {
+  let prior = 0;
+  for (const token of tokens) {
+    if (token.type === "space" || token.type === "def") continue;
+    while (before?.[prior]?.type === "space" || before?.[prior]?.type === "def") prior++;
+    const old = before?.[prior++];
+    const current = parent.childNodes[index++];
+    if (old?.type === token.type && old.raw === token.raw) continue;
+    if (current?.nodeType === 3 && token.type === "text" && !token.tokens) {
+      current.textContent = decoded(token.text);
+      continue;
+    }
+    const next = element(parent.ownerDocument, token as MarkdownToken, view, linked,
+      old as MarkdownToken | undefined, current as HTMLElement);
+    if (!current) parent.append(next);
+    else if (current !== next) current.replaceWith(next);
+  }
+  while (parent.childNodes.length > index) parent.lastChild!.remove();
+}
+
+function parse(source: string, streaming: boolean): Token[] {
+  // A single prose line is by far the most common message.
+  if (!/[\n\r\\`*_[\]<>&~@:$]|^(?: {2}|[ \t#>+-]|[0-9]+[.)])|www\./i.test(source)) {
+    return [{type:"paragraph", raw:source, text:source, tokens:[{type:"text", raw:source, text:source}]}];
+  }
+  try {
+    const tokens = grammar(source, streaming).lexer(source);
+    // A terminal CR can still be the first byte of a split CRLF.
+    const tail = tokens.at(-1);
+    if (source.endsWith("\r") && tail?.type === "code" && tail.raw.endsWith("\n")) {
+      tail.raw = tail.raw.slice(0, -1) + "\r";
+      if (tail.raw.includes("\n") && !/\n *(?:`{3,}|~{3,}) *\r$/.test(tail.raw)) tail.text += "\r";
+    }
+    return tokens;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // Pathologically deep nesting can exhaust the lexer stack.
+    return [{type:"html", block:true, raw:source, text:source}];
+  }
+}
+
+export function renderSafeMarkdown(
+  container: HTMLElement, markdown: string, copy?: CopyText, files?: MarkdownFiles,
+): void {
+  container.replaceChildren();
+  if (markdown) content(container, parse(markdown, false), {copy, files});
+}
+
+/** Lex the unsettled block again when it grows. Reference definitions can affect earlier blocks. */
+export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: MarkdownFiles) {
+  let offset = 0;
+  let before: Token[] | undefined;
+  let retained = 0;
+  let previous = "";
+  let references = false;
+  const stream: MarkdownStream = markdown => {
+    if (markdown === previous) return;
+    const reset = !previous || !markdown.startsWith(previous) || references
+      || /(?:^|\n) {0,3}\[[^\]\n]+\]:/.test(markdown.slice(offset));
+    if (reset) {
+      references = /(?:^|\n) {0,3}\[[^\]\n]+\]:/.test(markdown);
+      stream.fences?.reset();
+      stream.open = undefined;
+      container.replaceChildren();
+      offset = 0;
+      before = undefined;
+      retained = 0;
+    }
+    const delta = markdown.slice(previous.length);
+    previous = markdown;
+    if (stream.open && delta && !/[`~\r]/.test(delta) && !/[`~\r]$/.test(stream.open.source.data)) {
+      const block = stream.open;
+      block.source.appendData(delta);
+      block.highlight?.(delta);
+      stream.fences?.update(true);
+      return;
+    }
+    const source = markdown.slice(offset);
+    const tokens = parse(source, true);
+    content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
+    // A bare # can become a heading or continue the preceding table or list.
+    let end = tokens.length;
+    retained = 0;
+    while (end && retained < 2) {
+      const token = tokens[--end]!;
+      if (token.type !== "space" && token.type !== "def") retained++;
+    }
+    before = tokens.slice(end);
+    // Marked normalizes CRLF. Recover a source offset without rebuilding the whole message.
+    let length = 0;
+    for (let i = 0; i < end; i++) length += tokens[i]!.raw.length;
+    if (length && source.includes("\r")) {
+      for (let i = 0; i < length; i++) if (source[i] === "\r" && source[i + 1] === "\n") length++;
+    }
+    offset += length;
+  };
+  return stream;
 }

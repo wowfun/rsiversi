@@ -5,6 +5,7 @@ import { workspacePathText } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
 export interface WorkspaceFileSelection {
+  line?: number;
   path: string;
   name: string;
 }

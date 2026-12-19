@@ -116,6 +116,10 @@ class FakeTextNode {
   set textContent(v) {
     this.data = String(v);
   }
+  replaceWith(node) {
+    this.parentNode.insertBefore(node, this);
+    this.remove();
+  }
   appendData(text) {
     this.data += text;
   }
@@ -2586,8 +2590,7 @@ test("inline additions leave earlier tokens mounted and reparse unfinished marku
   update("**[temporary](https://example.com)");
   assert.ok(host.querySelector("a"));
   update("**[temporary](https://example.com)**");
-  assert.equal(host.querySelector("a"), null);
-  assert.equal(host.querySelector("strong").textContent, "[temporary](https://example.com)");
+  assert.equal(host.querySelector("strong").querySelector("a").textContent, "temporary");
   update("[![preview](/preview.png)");
   update("[![preview](/preview.png)](https://example.com)");
   assert.ok(host.querySelector("a").querySelector("img"));
@@ -2609,7 +2612,7 @@ test("appending bullets keeps completed list items and replaces only a partial r
     update(start + next);
     assert.equal(host.querySelector("li"), first);
   }
-  assert.equal(host.querySelectorAll("ul").length, 1);
+  assert.equal(host.querySelectorAll("ul").length, 3, "a change of bullet marker begins another GFM list");
   assert.deepEqual([...host.querySelectorAll("li")].map(item => item.textContent), ["one", "two", "three"]);
   update("- replacement");
   assert.equal(host.querySelectorAll("li").length, 1);
@@ -2627,10 +2630,10 @@ test("chat paragraphs preserve soft lines, blank separation and inert markup whi
   assert.equal(host.firstChild,first);
   for (let i = 0; i < 2; i++) {
     const paragraphs = host.querySelectorAll("p");
-    assert.equal(paragraphs.length,4);
-    assert.equal(paragraphs[1].className,"rsi-md-continuation");
-    assert.notEqual(paragraphs[2].className,"rsi-md-continuation");
-    assert.equal(paragraphs[3].textContent,"<div>[inert](https://example.com)</div>");
+    assert.equal(paragraphs.length,3);
+    assert.equal(paragraphs[0].textContent, "line one\nline two");
+    assert.equal(paragraphs[1].textContent, "New paragraph");
+    assert.equal(paragraphs[2].textContent,"<div>[inert](https://example.com)</div>");
     assert.equal(host.querySelector("a"),null);
     renderSafeMarkdown(host,source);
   }
@@ -2800,4 +2803,49 @@ test("workspace labels distinguish peers before filtering and preserve roots, ho
   const tail = "/x".repeat(8000);
   const deep = workspaceLabels([local("/one" + tail), local("/two" + tail)]);
   assert.equal(deep.get("/two" + tail).detail, "two" + tail);
+});
+
+test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  renderSafeMarkdown(host, [
+    "请**「检查」**它 &amp; ~~obsolete~~ <https://example.org>.",
+    "", "> 3. [x] _Nested_", ">    - child", "",
+    "[read][doc]", "", "[doc]: https://example.com/docs", "",
+    "<script>alert(1)</script>", "", "[bad](javascript:alert%280%29)",
+  ].join("\n"));
+  assert.equal(host.querySelector("strong").textContent, "「检查」");
+  assert.equal(host.querySelector("del").textContent, "obsolete");
+  assert.equal(host.querySelector("blockquote").querySelector("input").disabled, true);
+  assert.equal(host.querySelector("ol").getAttribute("start"), "3");
+  assert.equal(host.querySelector("em").textContent, "Nested");
+  assert.equal(host.querySelector("ul").textContent, "child");
+  assert.equal(host.querySelector("script"), null);
+  assert.match(host.textContent, /& obsolete/);
+  assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
+});
+
+test("workspace file links resolve only within the selected root and preserve source line numbers", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const opened = [];
+  renderSafeMarkdown(host, [
+    "[read](./docs/a%20b.md#L11)", "[edit](/work/src/app.rs:3:5)", "[external](/workspace/outside.md)",
+    "[parent](../private.txt)", "[scheme](data:text/html,hi)", "[escaped](%2e%2e/outside)",
+  ].join(" "), undefined, {root:"/work", open:(...args) => opened.push(args)});
+  assert.equal(host.querySelector("a"), null);
+  for (const link of host.querySelectorAll("button")) link.onclick();
+  assert.deepEqual(opened, [["docs/a b.md",11],["src/app.rs",3]]);
+});
+
+test("GFM stream treats an invalid closing fence as code and leaves incomplete math alone", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const stream = streamMarkdown(host);
+  const start = "```diff\n+added\n-removed\n";
+  stream(start);
+  stream(start + "```ignored\nmore\n```");
+  assert.equal(host.querySelector("code").textContent, "+added\n-removed\n```ignored\nmore");
+  stream("**$unfinished and `$code$`");
+  assert.equal(host.querySelector(".rsi-math"), null);
 });

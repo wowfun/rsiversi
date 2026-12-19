@@ -94,17 +94,28 @@ async function collectTsModules(srcRoot) {
 async function buildWithNativeStrip(srcRoot) {
   const rawModules = await collectTsModules(srcRoot);
   const outputFiles = new Map();
-  outputFiles.set("assets/vendor/uqr.js", await readFile(new URL(import.meta.resolve("uqr"))));
+  const { build } = await import("esbuild");
+  const dependencies = ["uqr", "marked", "marked-cjk-friendly", "katex", "entities/decode"];
+  const vendor = await build({
+    absWorkingDir: webDir, outdir: "assets/vendor", bundle: true, format: "esm", write: false,
+    entryPoints: dependencies.map(name =>
+      ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
+  });
+  for (const file of vendor.outputFiles) {
+    outputFiles.set(relative(webDir, file.path).split("\\").join("/"), file.contents);
+  }
   for (const [rel, tsSource] of rawModules) {
     const js = stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
     const rewritten = js.replace(
       /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
       "$1$2.js$3",
-    ).replace(/from\s+["']uqr["']/g, () => {
-      const path = relative(dirname(jsRel), "vendor/uqr.js").split("\\").join("/");
-      return 'from "' + (path.startsWith(".") ? path : "./" + path) + '"';
-    });
+    ).replace(/(from\s+|import\()(["'])([^"']+)\2/g,
+      (match, prefix, quote, name) => {
+        if (!dependencies.includes(name)) return match;
+        const path = relative(dirname(jsRel), "vendor/" + name + ".js").split("\\").join("/");
+        return prefix + quote + (path.startsWith(".") ? path : "./" + path) + quote;
+      });
     outputFiles.set(`assets/${jsRel}`, Buffer.from(rewritten, "utf8"));
   }
   return {
@@ -141,8 +152,11 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   }
   files.set("assets/mcp-import-LICENSE.txt", await readFile(join(webDir, "node_modules/smol-toml/LICENSE")));
   files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
-  const licenses = await Promise.all(["dompurify", "papaparse", "fflate", "xlsx", "xmlchars"].map(async name =>
+  const licenseTexts = names => Promise.all(names.map(async name =>
     name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));
+  const markdown = await licenseTexts(["marked", "marked-cjk-friendly", "entities", "katex"]);
+  files.set("assets/markdown-LICENSE.txt", Buffer.from(markdown.join("\n\n")));
+  const licenses = await licenseTexts(["dompurify", "papaparse", "fflate", "xlsx", "xmlchars"]);
   // saxes 6.0.0 omits its upstream LICENSE from the npm tarball.
   licenses.push("saxes\n\n" + await readFile(join(webDir, "viewers/saxes-LICENSE.txt"), "utf8"));
   files.set("assets/preview-sheet-LICENSE.txt", Buffer.from(licenses.join("\n\n")));
@@ -155,6 +169,8 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       ],
       outdir: "assets",
       format: "esm",
+      splitting: true,
+      chunkNames: "vendor/[name]",
       bundle: true,
       minify: true,
       sourcemap: "linked",

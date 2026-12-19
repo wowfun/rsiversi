@@ -14576,7 +14576,7 @@ async function checkStreamingMarkdown(page) {
     for (const [fragment, expected] of [
       ['one\r', 'one\r'], ['\n', 'one\n'], ['two\r\n\r\n', 'one\ntwo\n\n'],
       ['`', 'one\ntwo\n\n`'], ['`', 'one\ntwo\n\n``'], ['`', 'one\ntwo\n'],
-      ['ignored on closing line\r\nAfter', 'one\ntwo\n'],
+      ['   \r\nAfter', 'one\ntwo\n'],
     ]) {
       fence += fragment;
       const live = show(fence);
@@ -14650,7 +14650,7 @@ async function checkStreamingMarkdown(page) {
       }
     }
     const quoted = show('A | B\n-|-\nx | y\n> quote');
-    const endsAtQuote = quoted.querySelectorAll('tbody tr').length === 1 && quoted.lastElementChild.textContent === '> quote';
+    const endsAtQuote = quoted.querySelectorAll('tbody tr').length === 1 && quoted.lastElementChild.matches('blockquote') && quoted.lastElementChild.textContent === 'quote';
     const controlMutations = controls.takeRecords().length;
     controls.disconnect();
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");

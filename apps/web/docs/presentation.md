@@ -2253,6 +2253,17 @@ Dismissing the overlay preserves focus in the editor. When the panel hides
 with focus inside, focus returns to the available toggle. Dismissing an overlay
 leaves the dock preference intact.
 
+### Conversation evidence
+
+Chat renders GitHub Flavored Markdown, including nested lists, read-only
+task boxes, quotes, tables, strikethrough, autolinks and emphasis beside
+CJK punctuation. Literal HTML remains inert. Preserve focused links and
+code controls as replies grow. Highlight unified diffs while keeping the
+source intact for copying. Complete inline and display math in settled
+replies can replace their TeX source with accessible MathML. Keep the
+source on failure. A local file mention opens its workspace preview,
+including a requested line when available.
+
 General and the Session panel offer the same four Work details modes.
 Web starts in **Detailed** and Desktop in **Standard**. **Compact** and
 **Standard** group running steps. Standard previews the first nonempty line

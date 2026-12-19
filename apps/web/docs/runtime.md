@@ -6,6 +6,12 @@ Source Map v3 files accompany both assets. The development profile exposes
 individual source modules for browser inspection. Both builds resolve the QR
 encoder locally. The development build serves the pinned ESM distribution
 beside the workbench modules and the release build bundles the used exports.
+Markdown uses the local Marked GFM lexer with CJK emphasis. Only a
+complete formula in settled content imports the separate KaTeX module.
+There is no formula preload, stylesheet, font download or network fallback.
+The browser renders MathML. Untrusted Markdown and TeX never supply HTML,
+script, CSS or navigation authority. Local links enter the selected
+workspace's existing file preview route on activation.
 
 `node apps/web/build.mjs ABSOLUTE_EMPTY_DIRECTORY [--dev]` builds an independent
 zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,

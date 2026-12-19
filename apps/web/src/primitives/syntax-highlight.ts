@@ -1,6 +1,6 @@
 /** Single-pass O(n) syntax tokenizer and zero-DOM-bloat CSS Custom Highlight API helper. */
 
-export type TokenKind = "kw" | "str" | "cmt" | "num" | "typ" | "tag";
+export type TokenKind = "kw" | "str" | "cmt" | "num" | "typ" | "tag" | "add" | "del";
 
 export interface SyntaxToken {
   readonly kind: TokenKind;
@@ -22,6 +22,7 @@ const KEYWORDS_C_LIKE = new Set([
 const maxLineLength = 1000;
 
 const EXT_TO_LANG: Record<string, string> = {
+  diff: "diff", patch: "diff",
   typescript: "ts", javascript: "js", rust: "rust", python: "python", shell: "sh",
   ts: "ts", tsx: "ts", mts: "ts", cts: "ts",
   js: "js", jsx: "js", mjs: "js", cjs: "js",
@@ -68,6 +69,11 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
   if (!line || lang === "text") return [];
   const tokens: SyntaxToken[] = [];
   const len = line.length;
+  if (lang === "diff") {
+    const kind = line.startsWith("@@") || line.startsWith("diff ") ? "kw"
+      : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined;
+    return kind ? [{kind, start:0, end:len}] : [];
+  }
   const hashComment = lang === "python" || lang === "sh" || lang === "toml" || lang === "yaml";
   const slashComment = !hashComment && lang !== "html" && lang !== "md";
 
@@ -181,7 +187,7 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
   return tokens;
 }
 
-const HIGHLIGHT_NAMES: readonly TokenKind[] = ["kw", "str", "cmt", "num", "typ", "tag"];
+const HIGHLIGHT_NAMES: readonly TokenKind[] = ["kw", "str", "cmt", "num", "typ", "tag", "add", "del"];
 
 export interface HighlightTarget {
   readonly textNode: Text;
@@ -197,6 +203,7 @@ function tokenRange(source: Text, offset: number, token: SyntaxToken): StaticRan
 }
 
 export interface FenceBlock extends HTMLElement {
+  source: Text;
   highlight?(appended: string): void;
 }
 
@@ -285,7 +292,7 @@ function registerCodeBlock() {
 export function createFenceBlock(doc: Document, source: Text, info: string): FenceBlock {
   const label = info.split(/\s/, 1)[0]!.toLowerCase();
   const grammar = Object.hasOwn(EXT_TO_LANG, label) && EXT_TO_LANG[label];
-  if (!grammar || !globalThis.CSS?.highlights) return doc.createElement("div");
+  if (!grammar || !globalThis.CSS?.highlights) return Object.assign(doc.createElement("div"), {source});
   if (!customElements.get("rsi-code-block")) registerCodeBlock();
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
 }

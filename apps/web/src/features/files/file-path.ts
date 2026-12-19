@@ -22,3 +22,23 @@ export function localFileTarget(root: string | undefined, path: string | null): 
   const separator = root.endsWith("/") || (windows && root.endsWith("\\")) ? "" : "/";
   return root + separator + path;
 }
+
+/** Interpret a Markdown destination within the current workspace only. */
+export function workspaceLink(href: string, root?: string) {
+  let path: string;
+  try { path = decodeURIComponent(href); }
+  catch { return; }
+  const suffix = /(?:#L|:)(\d+)(?:(?:C|:)\d+)?(?:-L?\d+)?$/.exec(path);
+  if (suffix) path = path.slice(0, suffix.index);
+  if (/^file:\/\/\//i.test(path)) path = path.slice(7).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+  if (/^[a-z]:[\\/]/i.test(path) || root?.includes("\\")) path = path.replaceAll("\\", "/");
+  if (path.startsWith("/") || /^[a-z]:\//i.test(path)) {
+    const prefix = root?.replaceAll("\\", "/").replace(/\/?$/, "/");
+    if (!prefix || !path.startsWith(prefix)) return;
+    path = path.slice(prefix.length);
+  }
+  path = path.replace(/^(?:\.\/)+/, "");
+  if (!path || /(?:^|\/)\.{0,2}(?:\/|$)|[\\:#?\0\r\n]/.test(path)) return;
+  const line = suffix && Number(suffix[1]);
+  return { path, line: line && Number.isSafeInteger(line) ? line : undefined };
+}

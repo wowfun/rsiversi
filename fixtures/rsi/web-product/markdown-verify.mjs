@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {closePaired, paired} from './paired-env.mjs';
+import {startService, waitUntil} from './service.mjs';
+import {
+  connectWithDeviceReceipt, fixtureDefaultWorkspace, isSessionSettled,
+  launchBrowserOptions, writeBrowserResult,
+} from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Set RSI_WEB_REPORT to a fresh report directory');
+await mkdir(report, {recursive:true});
+let service, browser;
+try {
+  service = await startService({binary:paired.binary, assets:paired.assets, report, defaultWorkspace:true});
+  browser = await chromium.launch(launchBrowserOptions());
+  const page = await browser.newPage({locale:'en', ignoreHTTPSErrors:true, viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  let imports = 0;
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/vendor/katex.js')) imports++;
+  });
+  await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
+  const ws = await fixtureDefaultWorkspace(page, service.home);
+  await writeFile(join(ws.coordinates.path, 'sample.md'), '# Local preview\n\nThe link reached the workspace.');
+  async function turn(prompt, marker) {
+    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-action=send-prompt]').click();
+    const reply = page.locator('.rsi-entry-assistant').filter({hasText:marker}).last();
+    await reply.waitFor();
+    const session = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+    await waitUntil(() => isSessionSettled(page, session), 'settled reply');
+    return reply;
+  }
+  const ordinary = await turn([
+    'Release notes', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
+    '> The change is ready.', '', '- [x] ~~Old~~ *New*', '- [ ] Follow up',
+    '', '```diff', '@@ -1 +1 @@', '-old', '+new', '```',
+  ].join('\n'), 'Release notes');
+  assert.equal(await ordinary.locator('strong').textContent(), '「完成」');
+  assert.equal(await ordinary.locator('del').textContent(), 'Old');
+  assert.deepEqual(await ordinary.locator('input[type=checkbox]').evaluateAll(items =>
+    items.map(item => [item.checked, item.disabled])), [[true,true],[false,true]]);
+  await ordinary.locator('pre code').scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => CSS.highlights.get('rsi-md-add')?.size && CSS.highlights.get('rsi-md-del')?.size);
+  assert.equal(await page.evaluate(() => !!window.untrustedExecuted), false);
+  assert.equal(imports, 0);
+  const formulas = await turn('Two formulas\n\nThe identity $a^2+b^2=c^2$ and $$\\frac{1}{2}$$', 'Two formulas');
+  await formulas.locator('math').nth(1).waitFor();
+  assert.equal(await formulas.locator('mfrac').count(), 1);
+  assert.equal(imports, 1);
+  await page.screenshot({path:join(report, 'formulas.png')});
+  await ordinary.locator('button.rsi-md-file').click();
+  await page.frameLocator('.rsi-file-viewer iframe[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
+  await page.screenshot({path:join(report, 'workspace-link.png')});
+  assert.deepEqual(errors, []);
+  await writeBrowserResult(join(report, 'result.json'), browser,
+    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, workspacePreview:true});
+} finally {
+  await browser?.close();
+  try { await service?.close(); } finally { await closePaired(); }
+}

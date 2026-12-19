@@ -2163,10 +2163,38 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   line-height: calc(1em + 10px);
 }
 .rsi-entry-assistant .rsi-entry-body > p { margin: 0; }
-.rsi-entry-assistant .rsi-entry-body > p + p:not(.rsi-md-continuation, .rsi-md-literal) {
+.rsi-entry-assistant .rsi-entry-body > p + p:not(.rsi-md-literal) {
   margin-block-start: 16px;
 }
-.rsi-md-literal { white-space: pre-wrap; }
+.rsi-md-literal, .rsi-entry-body p { white-space: pre-wrap; }
+.rsi-entry-body blockquote, .rsi-plan-body blockquote {
+  margin: 8px 0;
+  padding-inline-start: 14px;
+  border-inline-start: 3px solid var(--rsi-border);
+  color: var(--rsi-text-muted);
+}
+.rsi-entry-body :is(ul, ol) { padding-inline-start: 1.6em; margin-block: 0.45em; }
+.rsi-entry-body li:has(> input[type=checkbox]) { list-style: none; }
+.rsi-entry-body input[type=checkbox] { margin-inline: -1.25em 0.45em; }
+.rsi-md-file {
+  color: var(--rsi-accent-ink);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.rsi-math-display { display: block; padding: 8px; overflow-x: auto; }
+::highlight(rsi-tok-add), ::highlight(rsi-md-add) {
+  color: light-dark(#126c3d, #65df99);
+  background-color: light-dark(#108a3e12, #55b87919);
+}
+::highlight(rsi-tok-del), ::highlight(rsi-md-del) {
+  color: light-dark(#a62c3f, #ff99a4);
+  background-color: light-dark(#c30b2410, #d84c6321);
+}
 .rsi-entry-user .rsi-entry-body {
   white-space: pre-wrap;
   text-align: start;

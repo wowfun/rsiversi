@@ -2457,14 +2457,21 @@ export function mountWorkbenchApp(
     if (focused) focusCopy(row);
   }
 
+  const markdownFiles = {
+    get root() { return controller.store.getSnapshot().activeWorkspace?.path; },
+    open(path: string, line?: number) {
+      openPresentedFile({path:workspacePathHex(path), name:path.slice(path.lastIndexOf("/") + 1), line});
+    },
+  };
+
   function renderAssistant(row: MessageRow) {
     const source = row.displayText ?? row.entry.text;
     const body = row.bodyEl!;
     row.needsMarkdown = false;
     if (row.entry.streaming && row.renderedMode === "chat") {
-      row.stream = streamMarkdown(body, copyText);
+      row.stream = streamMarkdown(body, copyText, markdownFiles);
       row.stream(source);
-    } else renderSafeMarkdown(body, source, copyText);
+    } else renderSafeMarkdown(body, source, copyText, markdownFiles);
   }
 
   const buildOrUpdateArticle = (
@@ -2497,6 +2504,11 @@ export function mountWorkbenchApp(
       if (streaming) {
         if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
         return;
+      }
+      const settled = displayText ?? entry.text;
+      if (settled.includes("$") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(settled)) {
+        row.stream?.fences?.reset();
+        renderSafeMarkdown(row.bodyEl, settled, copyText, markdownFiles);
       }
       streamedBody = row.bodyEl;
     }
