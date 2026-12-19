@@ -1,5 +1,5 @@
 use crate::SettingsMutation;
-use crate::wire::{Clear, List, Operation, Read, Replace, SetFields, result};
+use crate::wire::{Clear, List, Operation, Read, Replace, ResetField, SetFields, result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use rsi_api_protocol::{
@@ -99,6 +99,29 @@ impl SettingsApi {
                                 input.parent.as_deref(),
                                 input.fields,
                             )
+                            .await,
+                    )
+                }
+            }),
+        )?);
+        let service = settings.clone();
+        let reset_policy = policy.clone();
+        registrations.push(registrar.register(
+            Operation::ResetField.spec(),
+            json_handler(move |context, input: ResetField| {
+                let service = service.clone();
+                let policy = reset_policy.clone();
+                async move {
+                    let _admission = policy
+                        .admit(
+                            &context.origin,
+                            &input.namespace,
+                            SettingsMutation::ResetField(&input.field),
+                        )
+                        .await?;
+                    result(
+                        service
+                            .reset_field(&input.namespace, &input.expected, &input.field)
                             .await,
                     )
                 }

@@ -4,7 +4,7 @@ import { createStore } from "../kernel/store.ts";
 
 export const CONFIG_API = "rsi-configuration-api/14";
 export const MODELS_API = "rsi-ai-models-api/3";
-export const SETTINGS_API = "rsi-settings-api/6";
+export const SETTINGS_API = "rsi-settings-api/7";
 
 export interface AgentPresetRow {
   id: string;

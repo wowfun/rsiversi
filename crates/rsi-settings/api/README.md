@@ -8,7 +8,7 @@ visible state; it does not acknowledge the failed mutation as durable.
 The [Settings contract](../protocol/README.md) owns the shared domain types and semantics.
 
 Ordinary endpoint and client plugins expose the registered-namespace
-`SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields and clear operations.
+`SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields, reset-field and clear operations.
 They do not expose registration, validators, raw documents or unregistered
 sections. Namespaces and section values retain their protocol-owned bounds.
 Finite requests and snapshots use at most 8 MiB including envelope metadata;
@@ -16,10 +16,13 @@ snapshot decoding applies the 4 MiB section limit on both finite and streaming
 responses. The authenticated `settings/observe/1`
 subscription carries one snapshot per item. All finite operations use the Data lane.
 
-All three writes carry both registration identity and revision. Successful
+All writes carry both registration identity and revision. Successful
 responses must retain that identity and advance the revision exactly once.
 The `settings/set_fields/2` request can name the parent object of its fields.
-The application mutation policy receives the same parent and field assignments.
+The `settings/reset_field/1` request takes the namespace, expected version
+and one literal top-level `field`. The application mutation policy receives
+the exact assignment or reset. `settings/describe/2` includes the names
+of overridden schema properties as defined by the Settings protocol.
 Retired scope identities and stale revisions remain distinct domain failures.
 Malformed mutation responses and uncertain native publication/commit-task failures preserve unknown
 outcomes; clients never replay writes. Connection failures retain their API

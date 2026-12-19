@@ -755,6 +755,14 @@ mod tests {
         ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
             unreachable!()
         }
+        async fn reset_field(
+            &self,
+            _: &str,
+            _: &SettingsVersion,
+            _: &str,
+        ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
+            unreachable!()
+        }
         async fn set_fields(
             &self,
             _: &str,

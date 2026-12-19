@@ -249,7 +249,25 @@ impl SettingsAccess for Service {
             .get(namespace)
             .filter(|entry| !entry.retiring)
             .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))?;
+        let mut overridden = Vec::new();
+        if let Some(properties) = entry
+            .spec
+            .metadata
+            .schema
+            .get("properties")
+            .and_then(Value::as_object)
+            && let Some(user) = state.raw.get(namespace).and_then(|value| value.as_object())
+        {
+            overridden.extend(
+                properties
+                    .keys()
+                    .filter(|key| user.contains_key(*key))
+                    .cloned(),
+            );
+            overridden.sort_unstable();
+        }
         Ok(SettingsDescription {
+            overridden,
             namespace: namespace.into(),
             version: SettingsVersion {
                 scope_id: entry.scope_id.clone(),
@@ -310,6 +328,28 @@ impl SettingsAccess for Service {
         let scope = self.resolve_scope(namespace, Some(expected))?;
         scope.clear(expected.revision).await
     }
+    async fn reset_field(
+        &self,
+        namespace: &str,
+        expected: &SettingsVersion,
+        field: &str,
+    ) -> Result<SettingsSnapshot> {
+        let scope = self.resolve_scope(namespace, Some(expected))?;
+        scope
+            .update(expected.revision, |raw| {
+                let Some(raw) = raw else { return Ok(None) };
+                let mut section = raw
+                    .as_object()
+                    .ok_or_else(|| {
+                        SettingsError::InvalidInput("field reset requires an object section".into())
+                    })?
+                    .clone();
+                section.remove(field);
+                Ok((!section.is_empty()).then_some(Value::Object(section)))
+            })
+            .await
+    }
+
     async fn set_fields(
         &self,
         namespace: &str,

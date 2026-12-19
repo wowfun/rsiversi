@@ -101,6 +101,9 @@ pub struct SettingsDescription {
     pub version: SettingsVersion,
     /// Schema-owned default layer, before composition and user overlays.
     pub defaults: Value,
+    /// Declared top-level properties explicitly present in the user layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overridden: Vec<String>,
     /// Whether the current provider accepts changes.
     pub writable: bool,
     /// Non-executable owner declaration.
@@ -116,7 +119,23 @@ impl SettingsDescription {
             ));
         }
         validate_section(&self.defaults)?;
-        self.metadata.validate()
+        self.metadata.validate()?;
+        let properties = self
+            .metadata
+            .schema
+            .get("properties")
+            .and_then(Value::as_object);
+        if self
+            .overridden
+            .iter()
+            .any(|key| !properties.is_some_and(|p| p.contains_key(key)))
+            || !self.overridden.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return Err(SettingsError::InvalidInput(
+                "invalid overridden Settings fields".into(),
+            ));
+        }
+        Ok(())
     }
 }
 

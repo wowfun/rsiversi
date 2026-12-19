@@ -42,7 +42,10 @@ A field assignment updates the current raw user section or one named object
 within it in one revision. The optional `parent` is a literal property name.
 An absent target starts empty. Each supplied field replaces that whole
 property, including an explicit JSON null. Omitted fields retain their layer.
-An existing non-object target rejects the assignment.
+An existing non-object target rejects the assignment. Resetting a single
+literal top-level field removes its user override and restores inheritance.
+An empty result removes the section. Reset neither copies defaults to disk
+nor interprets dots within field names as paths.
 
 The package contains no files, environment access, plugin lifecycle, or global
 registry.
@@ -56,7 +59,7 @@ admission; provider and registry suites cover the stateful uses of those pure
 validators.
 
 `SettingsAccess` is the asynchronous namespace projection for clients. It exposes
-list, describe, read, observe, replace, set-fields and clear for registered namespaces, with no registration
+list, describe, read, observe, replace, set-fields, reset-field and clear for registered namespaces, with no registration
 or raw-document access. A snapshot includes an opaque registration identity and
 a revision. Remote writes compare both: the identity changes on re-registration
 and service restart, so revision zero from an old owner cannot authorize a write
@@ -75,6 +78,11 @@ from an inherited value and preserve other user fields during an edit.
 Remote projections preserve common API errors, including uncertain write outcomes,
 without exposing namespace registration or raw-document authority. Section sizing
 counts bounded JSON before allocating an encoded payload.
+
+A description reports `overridden` only for declared top-level schema
+properties present in the current raw user object, in lexical order at the
+captured revision. An explicit value equal to a default is still an override.
+No custom keys, raw values or override state accompany ordinary observations.
 
 Discovery lists only active registered names in lexical order, at most 64 per
 page. An exclusive namespace cursor continues enumeration; concurrent registration

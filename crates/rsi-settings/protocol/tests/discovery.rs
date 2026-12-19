@@ -72,10 +72,14 @@ fn discovery_checks_cursor_progress_count_binding_and_default_bounds() {
             revision: 0,
         },
         defaults: json!({}),
+        overridden: Vec::new(),
         writable: false,
         metadata: metadata(),
     };
     description.validate("ui").unwrap();
+    description.overridden.push("not_declared".into());
+    assert!(description.validate("ui").is_err());
+    description.overridden.clear();
     assert!(description.validate("foreign").is_err());
     description.defaults = json!("x".repeat(MAXIMUM_SETTINGS_SECTION_BYTES));
     assert!(description.validate("ui").is_err());

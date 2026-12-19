@@ -117,7 +117,7 @@ fn spec() -> SettingsSpec {
         defaults: json!({"enabled":true}),
         base: json!({}),
         metadata: rsi_settings_protocol::SettingsMetadata {
-            schema: serde_json::json!({"type":"object"}),
+            schema: serde_json::json!({"type":"object","properties":{"enabled":{"type":"boolean"},"optional":true,"selected":{"type":"object"}}}),
             applies: rsi_settings_protocol::SettingsApply::Live,
             description: "Fixture values apply live".into(),
             sensitive_fields: vec![],
@@ -277,11 +277,41 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
         Err(SettingsError::InvalidInput(_))
     ));
     assert_eq!(access.read("ui").await.unwrap(), created);
-    let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let durable: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         durable["ui"],
         json!({"keep":true,"selected":{"new":7,"another":9},"optional":null,"new.group":{"theme":"dark"}})
     );
+    let description = access.describe("ui").await.unwrap();
+    assert_eq!(description.overridden, ["optional", "selected"]);
+    assert_eq!(description.version, created.version());
+    let reset = access
+        .reset_field("ui", &description.version, "optional")
+        .await
+        .unwrap();
+    assert!(reset.value.get("optional").is_none());
+    assert_eq!(reset.value["selected"]["another"], 9);
+    assert!(matches!(
+        access
+            .reset_field("ui", &description.version, "selected")
+            .await,
+        Err(SettingsError::Conflict { .. })
+    ));
+    let reset = access
+        .reset_field("ui", &reset.version(), "new.group")
+        .await
+        .unwrap();
+    let reset = access
+        .reset_field("ui", &reset.version(), "selected")
+        .await
+        .unwrap();
+    let reset = access
+        .reset_field("ui", &reset.version(), "keep")
+        .await
+        .unwrap();
+    assert_eq!(*reset.value, json!({"enabled":true}));
+    let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(durable.get("ui").is_none());
 }
 
 #[tokio::test]

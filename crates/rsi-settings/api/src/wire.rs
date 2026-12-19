@@ -20,18 +20,21 @@ pub enum Operation {
     Replace,
     /// Set individual top-level fields.
     SetFields,
+    /// Restore inheritance for a single user override.
+    ResetField,
     /// Clear operation.
     Clear,
 }
 impl Operation {
     /// All operation identities owned by this protocol.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::List,
         Self::Describe,
         Self::Read,
         Self::Observe,
         Self::Replace,
         Self::SetFields,
+        Self::ResetField,
         Self::Clear,
     ];
     /// Local request and response policy for this operation.
@@ -46,6 +49,7 @@ impl Operation {
             Self::Observe => ("observe", OperationEffect::Read),
             Self::Replace => ("replace", OperationEffect::Mutation),
             Self::SetFields => ("set_fields", OperationEffect::Mutation),
+            Self::ResetField => ("reset_field", OperationEffect::Mutation),
             Self::Clear => ("clear", OperationEffect::Mutation),
         };
         OperationSpec {
@@ -53,7 +57,7 @@ impl Operation {
             id: OperationId::new(
                 "settings",
                 name,
-                if matches!(self, Self::SetFields) {
+                if matches!(self, Self::SetFields | Self::Describe) {
                     2
                 } else {
                     1
@@ -107,6 +111,13 @@ pub(crate) struct SetFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     pub fields: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResetField {
+    pub namespace: String,
+    pub expected: SettingsVersion,
+    pub field: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -194,7 +205,12 @@ mod tests {
 
     #[test]
     fn browser_writes_retain_the_device_behind_the_cookie() {
-        for operation in [Operation::Replace, Operation::SetFields, Operation::Clear] {
+        for operation in [
+            Operation::Replace,
+            Operation::SetFields,
+            Operation::ResetField,
+            Operation::Clear,
+        ] {
             assert_eq!(
                 operation.spec().access,
                 rsi_api_protocol::OperationAccess::Credential
