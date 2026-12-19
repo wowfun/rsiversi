@@ -699,6 +699,32 @@ async fn output_page_coalesces_small_native_chunks_without_splitting_utf8() {
     scope.retire().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn streaming_bursts_share_a_page_and_a_short_tail_is_not_stranded() {
+    let (scope, term, _) = fixture();
+    let first = term.read("writer", 1, 0, false).await.unwrap();
+    let mut next = Box::pin(term.read("writer", 1, first.next_cursor, true));
+    let chunk = "x".repeat(4096);
+    for _ in 0..2 {
+        term.feed(chunk.as_bytes()).unwrap();
+        assert!(futures_util::poll!(&mut next).is_pending());
+    }
+    term.feed(&vec![b'y'; MAXIMUM_OUTPUT_PAGE_BYTES - 8192]).unwrap();
+    let full = next.await.unwrap();
+    assert_eq!(full.text.len(), MAXIMUM_OUTPUT_PAGE_BYTES);
+    assert!(full.text.starts_with(&chunk.repeat(2)));
+    term.feed(chunk.as_bytes()).unwrap();
+    let tail = tokio::time::timeout(
+        Duration::from_secs(1),
+        term.read("writer", 1, full.next_cursor, true),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(tail.text, chunk);
+    scope.retire().await.unwrap();
+}
+
 #[tokio::test]
 async fn repeated_close_waits_for_the_first_native_reap() {
     let (scope, _term, process) = fixture();

@@ -269,6 +269,7 @@ struct Record {
     receipt: InputState,
 }
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    rsi_counters::observe!(Locking);
     value
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -290,6 +291,7 @@ fn native(error: rsi_process::ProcessError) -> PtyError {
     }
 }
 fn reserve(budget: &Arc<Semaphore>, bytes: usize) -> Result<OwnedSemaphorePermit> {
+    rsi_counters::observe!(Budgets);
     budget
         .clone()
         .try_acquire_many_owned(u32::try_from(bytes).map_err(|_| PtyError::Capacity)?)
@@ -312,6 +314,7 @@ fn snapshot(
     if bytes.len() > maximum {
         return Err(PtyError::Capacity);
     }
+    rsi_counters::observe!(Encoding);
     let text = String::from_utf8(bytes)
         .map_err(|_| PtyError::Io("terminal snapshot was not UTF-8".into()))?;
     Ok(Arc::new(Snapshot { text, permit }))

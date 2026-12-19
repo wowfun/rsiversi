@@ -7505,6 +7505,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hex",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files",
  "rsi-files-protocol",

@@ -14,109 +14,111 @@ enum State {
 #[derive(Debug, Default)]
 pub struct Filter {
     state: State,
-    pending: Vec<u8>,
+    pending: String,
     oversized: bool,
     utf8: Vec<u8>,
 }
+// Each sentinel is ASCII or the leading byte of a C1 scalar, so it starts a character.
+fn ordinary(raw: &[u8]) -> usize {
+    raw.iter()
+        .position(|&b| matches!(b, 0x18 | 0x1a | 0x1b | 0xc2))
+        .unwrap_or(raw.len())
+}
 impl Filter {
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut utf8 = std::mem::take(&mut self.utf8);
-        // Bound the decoder's transient prefix even when its caller batches output.
-        for chunk in bytes.chunks(8192) {
-            utf8.extend_from_slice(chunk);
-            let mut offset = 0;
-            loop {
-                match std::str::from_utf8(&utf8[offset..]) {
-                    Ok(text) => {
-                        self.text(text, &mut out);
-                        offset = utf8.len();
-                        break;
-                    }
-                    Err(error) => {
-                        let end = offset + error.valid_up_to();
-                        let text = std::str::from_utf8(&utf8[offset..end])
-                            .expect("validated UTF-8 prefix");
-                        self.text(text, &mut out);
-                        offset = end;
-                        if let Some(length) = error.error_len() {
-                            self.text("�", &mut out);
-                            offset += length;
-                        } else {
-                            break;
-                        }
-                    }
-                }
+    pub fn feed<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        rsi_counters::observe!(Encoding);
+        if self.utf8.is_empty()
+            && matches!(self.state, State::Ground)
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            let n = ordinary(bytes);
+            if n == bytes.len() {
+                return Cow::Borrowed(text);
             }
-            utf8.drain(..offset);
+            let mut out = String::with_capacity(bytes.len());
+            out.push_str(&text[..n]);
+            self.text(&text[n..], &mut out);
+            return Cow::Owned(out);
         }
-        self.utf8 = utf8;
-        out
+        let mut out = String::new();
+        let mut prefix = std::mem::take(&mut self.utf8);
+        let input = if prefix.is_empty() {
+            bytes
+        } else {
+            prefix.extend_from_slice(bytes);
+            &prefix
+        };
+        let mut chunks = input.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            self.text(chunk.valid(), &mut out);
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            // An incomplete scalar at a read boundary belongs to the next input.
+            if chunks.peek().is_none()
+                && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
+            {
+                self.utf8.extend_from_slice(invalid);
+            } else {
+                self.text("�", &mut out);
+            }
+        }
+        Cow::Owned(out)
     }
-    fn text(&mut self, text: &str, out: &mut Vec<u8>) {
-        let raw = text.as_bytes();
-        let mut i = 0;
-        while i < raw.len() {
+    fn text(&mut self, mut text: &str, out: &mut String) {
+        while !text.is_empty() {
             if matches!(self.state, State::Ground) {
-                let mut j = i;
-                while j < raw.len() {
-                    let b = raw[j];
-                    if matches!(b, 0x18 | 0x1a | 0x1b | 0xc2) {
-                        break;
-                    }
-                    j += 1;
-                }
-                if j > i {
-                    out.extend_from_slice(&raw[i..j]);
-                    i = j;
-                    continue;
+                let end = ordinary(text.as_bytes());
+                out.push_str(&text[..end]);
+                text = &text[end..];
+                if text.is_empty() {
+                    break;
                 }
             }
-            let character = text[i..].chars().next().expect("non-empty UTF-8 slice");
-            i += character.len_utf8();
+            let character = text.chars().next().expect("non-empty UTF-8 slice");
+            text = &text[character.len_utf8()..];
             // Normalize C1 controls so the Rust and browser parsers see the same grammar.
             let replacement = match character {
-                '\u{90}' => Some(b'P'),
-                '\u{98}' => Some(b'X'),
-                '\u{9b}' => Some(b'['),
-                '\u{9c}' => Some(b'\\'),
-                '\u{9d}' => Some(b']'),
-                '\u{9e}' => Some(b'^'),
-                '\u{9f}' => Some(b'_'),
+                '\u{90}' => Some('P'),
+                '\u{98}' => Some('X'),
+                '\u{9b}' => Some('['),
+                '\u{9c}' => Some('\\'),
+                '\u{9d}' => Some(']'),
+                '\u{9e}' => Some('^'),
+                '\u{9f}' => Some('_'),
                 _ => None,
             };
             if let Some(next) = replacement {
-                self.byte(0x1b, out);
-                self.byte(next, out);
+                self.control('\x1b', out);
+                self.control(next, out);
             } else if !('\u{80}'..='\u{9f}').contains(&character) {
-                let mut encoded = [0; 4];
-                for byte in character.encode_utf8(&mut encoded).bytes() {
-                    self.byte(byte, out);
-                }
+                self.control(character, out);
             }
         }
     }
-    fn keep(&mut self, byte: u8) {
+    fn keep(&mut self, byte: char) {
         if self.oversized {
             return;
         }
-        if self.pending.len() == CAP {
+        if self.pending.len() + byte.len_utf8() > CAP {
             self.pending.clear();
             self.oversized = true;
         } else {
             self.pending.push(byte);
         }
     }
-    fn finish(&mut self, out: &mut Vec<u8>) {
+    fn finish(&mut self, out: &mut String) {
         if !self.oversized && !matches!(self.state, State::String { .. }) {
-            out.append(&mut self.pending);
+            out.push_str(&self.pending);
         }
         self.pending.clear();
         self.oversized = false;
         self.state = State::Ground;
     }
-    fn byte(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if matches!(byte, 0x18 | 0x1a) {
+    fn control(&mut self, byte: char, out: &mut String) {
+        if matches!(byte, '\x18' | '\x1a') {
             self.pending.clear();
             self.oversized = false;
             self.state = State::Ground;
@@ -124,7 +126,7 @@ impl Filter {
         }
         match self.state {
             State::Ground => {
-                if byte == 0x1b {
+                if byte == '\x1b' {
                     self.keep(byte);
                     self.state = State::Escape;
                 } else {
@@ -132,7 +134,7 @@ impl Filter {
                 }
             }
             State::Escape => {
-                if byte == 0x1b {
+                if byte == '\x1b' {
                     self.pending.clear();
                     self.oversized = false;
                     self.keep(byte);
@@ -140,19 +142,20 @@ impl Filter {
                 }
                 self.keep(byte);
                 match byte {
-                    b'[' => self.state = State::Csi,
-                    b']' | b'P' | b'X' | b'^' | b'_' => {
+                    '[' => self.state = State::Csi,
+                    ']' | 'P' | 'X' | '^' | '_' => {
+                        self.pending.clear();
                         self.state = State::String {
-                            osc: byte == b']',
+                            osc: byte == ']',
                             escape: false,
                         }
                     }
-                    0x30..=0x7e => self.finish(out),
+                    '0'..='~' => self.finish(out),
                     _ => {}
                 }
             }
             State::Csi => {
-                if byte == 0x1b {
+                if byte == '\x1b' {
                     self.pending.clear();
                     self.oversized = false;
                     self.keep(byte);
@@ -160,18 +163,17 @@ impl Filter {
                     return;
                 }
                 self.keep(byte);
-                if (0x40..=0x7e).contains(&byte) {
+                if ('@'..='~').contains(&byte) {
                     self.finish(out);
                 }
             }
             State::String { osc, escape } => {
-                self.keep(byte);
-                if (osc && byte == 7) || (escape && byte == b'\\') {
+                if (osc && byte == '\x07') || (escape && byte == '\\') {
                     self.finish(out);
                 } else {
                     self.state = State::String {
                         osc,
-                        escape: byte == 0x1b,
+                        escape: byte == '\x1b',
                     };
                 }
             }
@@ -187,6 +189,18 @@ impl Filter {
 mod tests {
     use super::Filter;
     #[test]
+    fn plain_output_borrows_input_and_partial_scalars_are_decoded_once() {
+        let mut filter = Filter::default();
+        let plain = "abc 界🚀";
+        assert_eq!(filter.feed(plain.as_bytes()).as_ptr(), plain.as_ptr());
+        assert_eq!(filter.feed(b"ab\xe2\x82"), "ab");
+        assert_eq!(filter.retained(), 2);
+        assert_eq!(filter.feed(b"\xac\xfe\xfeX"), "€��X");
+        assert!(filter.feed(b"\x1b]long payload").is_empty());
+        assert_eq!(filter.retained(), 0);
+        assert_eq!(filter.feed(b"\x18Z"), "Z");
+    }
+    #[test]
     fn huge_unterminated_controls_are_bounded_before_both_consumers() {
         for introducer in ["\x1b]0;", "\x1bP", "\u{9d}0;"] {
             let mut filter = Filter::default();
@@ -195,12 +209,12 @@ mod tests {
             for _ in 0..8192 {
                 let bytes = filter.feed(&[b'x'; 1024]);
                 assert!(bytes.is_empty());
-                parser.process(&bytes);
+                parser.process(bytes.as_bytes());
                 assert!(filter.retained() <= 8195);
             }
             let output = filter.feed(b"\x1b\\OK");
-            parser.process(&output);
-            assert_eq!(output, b"OK");
+            parser.process(output.as_bytes());
+            assert_eq!(output, "OK");
             assert_eq!(parser.screen().contents(), "OK");
         }
     }
@@ -210,7 +224,7 @@ mod tests {
         let mut parser = vt100::Parser::new(24, 80, 1000);
         let script = "\x1b[31m界e\u{301}\x1b[0m\r\nsecond\x1b[?1049hALT\x1b[?1049l\x1b[3;4Hcursor";
         for byte in script.bytes() {
-            parser.process(&filter.feed(&[byte]));
+            parser.process(filter.feed(&[byte]).as_bytes());
         }
         parser.screen_mut().set_size(40, 120);
         assert!(parser.screen().contents().contains("界e\u{301}"));
@@ -230,11 +244,11 @@ mod tests {
         let mut sequence = b"\x1b[".to_vec();
         sequence.resize(8191, b'0');
         sequence.push(b'm');
-        assert_eq!(filter.feed(&sequence), sequence);
+        assert_eq!(filter.feed(&sequence).as_bytes(), sequence);
         let mut oversized = b"\x1b[".to_vec();
         oversized.resize(8192, b'0');
         assert!(filter.feed(&oversized).is_empty());
-        assert_eq!(filter.feed(b"mtext"), b"text");
+        assert_eq!(filter.feed(b"mtext"), "text");
     }
     #[test]
     fn application_strings_never_reach_either_parser_at_any_partition() {
@@ -253,10 +267,10 @@ mod tests {
         ] {
             for split in 0..=sequence.len() {
                 let mut filter = Filter::default();
-                let mut output = filter.feed(&sequence.as_bytes()[..split]);
-                output.extend(filter.feed(&sequence.as_bytes()[split..]));
-                output.extend(filter.feed(b"visible"));
-                assert_eq!(output, b"visible", "sequence {sequence:?}, split {split}");
+                let mut output = filter.feed(&sequence.as_bytes()[..split]).into_owned();
+                output.push_str(&filter.feed(&sequence.as_bytes()[split..]));
+                output.push_str(&filter.feed(b"visible"));
+                assert_eq!(output, "visible", "sequence {sequence:?}, split {split}");
             }
         }
     }
@@ -287,7 +301,7 @@ mod tests {
             let mut parser = vt100::Parser::new(24, 10, 1000);
             for chunk in payload.chunks(chunk_size) {
                 let cleaned = filter.feed(chunk);
-                parser.process(&cleaned);
+                parser.process(cleaned.as_bytes());
             }
             (
                 parser.screen().contents(),

@@ -9,6 +9,7 @@ impl Scope {
         operation: Operation,
         lease: Option<rsi_execution::ExecutionLease>,
     ) -> Result<Reply> {
+        rsi_counters::observe!(Verification);
         operation.validate()?;
         match operation {
             Operation::List => Ok(Reply::List(
@@ -167,6 +168,7 @@ impl Term {
         let process = self.process.view(lease).map_err(super::native)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| PtyError::Unavailable("Tokio runtime is unavailable".into()))?;
+        rsi_counters::observe!(Hashing);
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
         {
             let mut state = lock(&self.inner);

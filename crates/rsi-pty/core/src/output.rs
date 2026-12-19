@@ -125,6 +125,7 @@ impl Follower {
             .end
             .checked_add(text.len() as u64)
             .ok_or(PtyError::Capacity)?;
+        rsi_counters::observe!(Budgets);
         self.bytes += chunk_cost(text.len());
         self.chunks.push_back(Chunk { start, text });
         while self.bytes > MAXIMUM_FOLLOWER_BYTES {
@@ -192,19 +193,19 @@ impl Term {
         Ok(())
     }
     pub(super) fn feed(&self, bytes: &[u8]) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if bytes.len() > rsi_process::MAXIMUM_PTY_IO_BYTES {
             return Err(PtyError::Invalid(
                 "native PTY output exceeds its bound".into(),
             ));
         }
         let mut state = lock(&self.inner);
-        let bytes = state.filter.feed(bytes);
-        if bytes.is_empty() {
+        let text = state.filter.feed(bytes);
+        if text.is_empty() {
             return Ok(());
         }
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| PtyError::Io("filtered terminal output is not UTF-8".into()))?;
-        let text: Arc<str> = text.into();
+        let text: Arc<str> = text.as_ref().into();
+        rsi_counters::observe!(Budgets);
         state.unparsed_bytes += text.len();
         state.unparsed.push_back(text.clone());
         while state.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
@@ -270,6 +271,7 @@ impl Term {
     ) -> Result<OutputPage> {
         let mut reader = None;
         let mut yields = 2;
+        let mut bulk_deadline = None;
         loop {
             let changed = self.changed.notified();
             let partial = {
@@ -305,6 +307,7 @@ impl Term {
                 }
                 let reset = epoch != follower.stream_epoch;
                 let cursor = if reset { 0 } else { cursor };
+                rsi_counters::observe!(Budgets);
                 let available = follower
                     .end
                     .checked_sub(cursor)
@@ -315,6 +318,7 @@ impl Term {
                 if reset
                     || available == MAXIMUM_OUTPUT_PAGE_BYTES as u64
                     || yields == 0
+                    || bulk_deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
                     || !matches!(state.status.phase, Phase::Running)
                 {
                     let text =
@@ -331,9 +335,16 @@ impl Term {
                     });
                 }
                 reader.get_or_insert_with(|| follower.reader.clone());
-                available > 0
+                available
             };
-            if partial {
+            if wait_for_output && partial >= 2048 {
+                // Follow the producer during a burst. New chunks never extend the deadline.
+                let deadline = *bulk_deadline
+                    .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(1));
+                if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                    yields = 0;
+                }
+            } else if partial > 0 {
                 // Let ready pipe chunks coalesce without paying for OS timer ticks.
                 yields -= 1;
                 tokio::task::yield_now().await;

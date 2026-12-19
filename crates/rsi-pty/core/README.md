@@ -19,8 +19,11 @@ not copy the terminal status list or acquire a controller.
 The generation admits at most 32 followers; detached shells need no follower
 reservation. Follower reclamation follows the [family lease contract](../README.md).
 Pages coalesce consecutive ready native chunks into at most 64 KiB of UTF-8
-bytes without artificial timer delays; one-byte echoes do not require one remote
-request each. Server-side `vt100`
+bytes. Interactive echoes never wait for a timer. A subscription receiving
+a partial bulk page (at least 2 KiB) can collect more data for up to one
+millisecond before publishing the page. A full page, reset or exit releases
+the batch immediately. The UTF-8 filter borrows ordinary text directly and
+discards application strings without storing their payloads. Server-side `vt100`
 screen emulation catches up lazily from a bounded 2 MiB unparsed queue before
 snapshot serialization or resize so active live output streams do not pay eager
 double-emulation under the state lock. Finite reads wait at most
@@ -28,8 +31,8 @@ double-emulation under the state lock. Finite reads wait at most
 terminal lock. The lock excludes other readers while a page can return
 immediately. Reads that must yield or wait hold the only extra reference
 to the attachment's reader token until completion or cancellation. Only a
-reader holding the terminal lock can take that reference. A partial live page may
-coalesce for up to two scheduler yields. A subscription keeps a weak reference
+reader holding the terminal lock can take that reference. Short fragments
+can coalesce for up to two scheduler yields. A subscription keeps a weak reference
 to its original scope and owns the two identifiers. Each demanded page resolves
 the live terminal and borrows those identifiers. Closing a terminal, detaching
 the follower or retiring the scope makes subsequent reads unavailable. Overflow
