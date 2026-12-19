@@ -42,7 +42,9 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       const last = body.messages.at(-1);
       const input = JSON.stringify(last);
       const seed = scriptedTurn?.seed;
-      const prompt = seed && input.includes(seed) ? seed
+      const child = scriptedTurn?.child;
+      const prompt = child && input.includes(child.prompt) ? child.prompt
+        : seed && input.includes(seed) ? seed
         : holdPrompt && input.includes(holdPrompt) ? holdPrompt
         : input.match(/Storage corpus turn [0-9]+/)?.[0];
       const titleRequest = Array.isArray(last?.content) && last.content.some(
@@ -71,6 +73,9 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       } else if (completed) {
         scriptedTurn.onToolResult?.();
         delta(reviewedToolReply);
+        finish();
+      } else if (!titleRequest && child && prompt === child.prompt) {
+        delta(child.answer);
         finish();
       } else if (!titleRequest && holdPrompt && prompt === holdPrompt) {
         assert(!finishHeld, 'only one workflow reply may be held');

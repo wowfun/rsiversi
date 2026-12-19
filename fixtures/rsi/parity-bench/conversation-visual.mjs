@@ -12,6 +12,19 @@ const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../act
 
 const task = {subject:'Verify the release checklist', description:'Report the observed result.'};
 
+const child = {task:'check-release-notes', prompt:'Inspect the release checklist.', answer:'The release checklist is ready.'};
+
+async function showChild(page, native) {
+  await showPanel(page, native);
+  const panel = page.locator('[data-session-panel]');
+  const action = native ? panel.locator('.rsi-open-subagent') :
+    panel.getByRole('button', {name:/^Open .+ in sidebar$|^在侧边栏打开 /});
+  await action.click();
+  const pane = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]');
+  await pane.getByText(child.answer, {exact:true}).waitFor();
+  assert.equal(await pane.locator(native ? 'textarea' : '[data-composer-input][contenteditable=true]').isEditable(), true);
+}
+
 const todos = [
   {content:'Read the release notes', status:'completed'},
   {content:'Check the workspace', status:'in_progress'},
@@ -144,10 +157,13 @@ export async function startConversation(options) {
   const {home, product, binary, assets, surface} = options;
   const native = product === 'native';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
+    : surface === 'subagent-sidechat' ? native
+      ? {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}}
+      : {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}}
     : surface === 'deliverables' ? presentFile(file)
     : surface === 'todo-and-plan' ? {name:'todo_write', input:{todos}}
     : null;
-  const scriptedTurn = {seed, tool};
+  const scriptedTurn = {seed, tool, child:surface === 'subagent-sidechat' ? child : undefined};
   const reply = tool ? reviewedToolReply : answer;
   const delivery = native ? '.rsi-delivery-card' : '[data-presented-file]';
   const service = native ? await startService({binary, assets, report:home, localWeb: true, defaultWorkspace: true, scriptedTurn, foregroundHost:process.platform === 'win32'}) : null;
@@ -197,6 +213,11 @@ export async function startConversation(options) {
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
+        if (surface === 'subagent-sidechat') {
+          await showChild(page,native);
+          assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(child.prompt)).length,1);
+          return;
+        }
         if (surface === 'trajectory') {
           const tab = page.getByRole('tab', {name:/^(Trajectory|轨迹)$/});
           await tab.click();

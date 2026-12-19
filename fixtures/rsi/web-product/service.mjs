@@ -85,6 +85,10 @@ async function startProvider(onRequest, scriptedTurn) {
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
+      if (scriptedTurn?.child && prompt.includes(scriptedTurn.child.prompt)) {
+        response.end(sse({content:scriptedTurn.child.answer}));
+        return;
+      }
       if (prompt.includes("SETTLEMENT_OUTPUT_LIMIT") || prompt.includes("UI Goal hold") || (prompt.includes("observe background job") && completedTool)) {
         const truncated = prompt.includes("SETTLEMENT_OUTPUT_LIMIT");
         response.write(`data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", content: truncated ? "流式预览 🦀 · first boundary\n" : "Waiting for fixture release." }, finish_reason: null }] })}\n\n`);

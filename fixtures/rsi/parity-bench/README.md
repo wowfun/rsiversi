@@ -84,6 +84,11 @@ an extra provider turn. `trajectory` switches the restored session from
 Chat to Trajectory and requires the original prompt inside its record table.
 `sidebar-guide` opens the right pane of that conversation and requires
 the workspace file and terminal actions on Start without launching either.
+`subagent-sidechat` delegates the same task through each product's local
+spawn tool. The same child reply and a writable follow-up field must appear
+beside the restored parent. Completion notifications may prompt the parent.
+Each view reuses the original child and the provider must handle just one
+delegation and one child prompt.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
