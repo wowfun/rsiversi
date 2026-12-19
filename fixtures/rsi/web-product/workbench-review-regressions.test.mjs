@@ -4033,13 +4033,22 @@ window.__E2E__ = {
     assert.deepEqual(await watchPaths(), ['', 'docs']);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     await iconFile.waitFor();
-    const oldFiles = await preview.elementHandle();
+    const oldFiles = await preview.evaluateHandle(pane => ({
+      pane,
+      reveal: pane.querySelector('.rsi-file-nav-header button:last-child'),
+      toggle: pane.querySelector('header [aria-controls="rsi-file-navigator"]'),
+      back: pane.querySelector('header button:last-child'),
+    }));
     const beforeClose = await revealCalls();
     await fileInspector.locator('[data-action="close-inspector"]').click();
-    await oldFiles.evaluate(pane => {
-      if (pane.isConnected) throw new Error("Files still mounted");
-      pane.querySelector('.rsi-file-nav-header button:last-child').click();
-      pane.querySelector('header button:last-child').click();
+    await oldFiles.evaluate(({pane, reveal, toggle, back}) => {
+      if (pane.isConnected || reveal.isConnected || toggle.isConnected || back.isConnected) {
+        throw new Error("Files still mounted");
+      }
+      reveal.click();
+      toggle.click();
+      toggle.click();
+      back.click();
     });
     await oldFiles.dispose();
     assert.deepEqual(await watchPaths(), [], 'closed navigator cannot restart a watch');
