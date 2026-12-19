@@ -164,6 +164,64 @@ function capturedMeasurements(t) {
   };
 }
 
+test("append revisits the changed suffix but refreshes mounted rows and the last gap", t => {
+  const measure = capturedMeasurements(t);
+  const doc = makeFakeDoc();
+  const scrollPort = doc.createElement("section");
+  const host = doc.createElement("div");
+  doc.root.append(scrollPort);
+  scrollPort.append(host);
+  let estimates=0, reads=0, renders=0, gap=4;
+  const list = createVirtualList({
+    doc, scrollPort, host, getGap:()=>gap,
+    getKey(row) { reads++; return row.id; },
+    estimateHeight(row, mode) { estimates++; return mode==="chat" ? row.height : 30; },
+    renderItem(item, existing) {
+      renders++;
+      const el = existing ?? doc.createElement("article");
+      el.dataset.key=item.id;
+      return el;
+    },
+  });
+  const rows = Object.freeze(Array.from({length:400}, (_,i)=>({id:"row"+i,height:50})));
+  list.update(rows,"chat");
+  measure(list.getMountedElement("row0"),90);
+  const base=list.getTotalHeight();
+  assert.equal(base,400*54-4+40);
+  const extended=Object.freeze([...rows,{id:"end",height:71}]);
+  estimates=reads=renders=0;
+  list.update(extended,"chat");
+  assert.equal(reads,1,"read just the appended key");
+  assert(estimates<=2);
+  assert.equal(renders,list.getMountedCount());
+  assert.equal(list.getTotalHeight(),base+75);
+  list.update(rows,"chat");
+  assert.equal(list.getTotalHeight(),base);
+  assert.equal(list.scrollToKey("end"),undefined);
+  const replaced=Object.freeze(rows.with(10,{id:"new",height:93}));
+  list.update(replaced,"chat");
+  assert.equal(list.getTotalHeight(),base+43);
+  assert.equal(list.scrollToKey("row10"),undefined);
+  gap=1;
+  list.update(replaced,"chat");
+  assert.equal(list.getTotalHeight(),base+43-399*3);
+  list.clearMeasurements();
+  list.update(replaced,"chat");
+  assert.equal(list.getTotalHeight(),400*51-1+43);
+  list.update(replaced,"trajectory");
+  assert.equal(list.getTotalHeight(),400*31-1);
+  const mutable=rows.slice();
+  list.update(mutable,"chat");
+  mutable[10]={id:"different",height:75};
+  list.update(mutable,"chat");
+  assert.equal(list.getTotalHeight(),400*51-1+25);
+  assert.equal(list.scrollToKey("row10"),undefined);
+  assert.equal(list.scrollToKey("different").dataset.key,"different");
+  list.update([],"chat");
+  assert.equal(list.getTotalHeight(),0);
+  list.dispose();
+});
+
 test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items with exact flex-gap spacer math", t => {
   const measure = capturedMeasurements(t);
   const doc = makeFakeDoc();

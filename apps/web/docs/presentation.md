@@ -652,6 +652,9 @@ so only the visible viewport window plus overscan mounts at a time. When
 scrolling or measuring the rows changes that window, render only keys
 entering it. Keep mounted controls and their bindings intact. Updating
 the list refreshes the displayed items even if their keys are unchanged.
+A frozen projection of immutable rows permits reuse of its unchanged
+prefix's keys and geometry. A mode, gap or measurement reset invalidates
+the corresponding geometry. Mutable lists always refresh their inputs.
 When history changes, Chat reuses complete turns whose ordered entries are
 unchanged. Retain their displayed rows while policy and folding boundaries
 agree. Manual disclosures, per-turn usage and action availability use the

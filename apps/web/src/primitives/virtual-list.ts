@@ -87,8 +87,8 @@ export function createVirtualList<T, M extends string = string>(
   let mode: M = "" as M;
   let gap = 0;
   let uniformHeight = 0;
-  let heights: Float64Array;
-  let offsets: Float64Array;
+  const heights: number[] = [];
+  const offsets = [0];
   let totalHeight = 0;
   let virtualized = false;
   let windowStart = 0;
@@ -522,35 +522,54 @@ export function createVirtualList<T, M extends string = string>(
     update(nextItems, nextMode, opts = {}) {
       if (disposed) return;
       hostTopDirty = true;
+      const nextGap = getGap(nextMode);
+      const frozen = Object.isFrozen(nextItems);
+      const cached = frozen && frozenKeyCache.get(nextItems);
+      let shared = 0;
+      if (cached) {
+        if (nextItems === items) shared = items.length;
+        keys = cached.keys;
+        keyToIndex = cached.keyToIndex;
+      } else {
+        if (frozen && frozenKeyCache.has(items)) {
+          const common = Math.min(nextItems.length, items.length);
+          while (shared < common && items[shared] === nextItems[shared]) shared++;
+        }
+        // Transfer the old index only when retiring its suffix touches fewer
+        // keys than rebuilding the retained prefix.
+        if (shared > keys.length - shared) {
+          frozenKeyCache.delete(items);
+          for (let i = shared; i < keys.length; i++) keyToIndex.delete(keys[i]!);
+          keys.length = nextItems.length;
+        } else {
+          shared = 0;
+          keys = new Array<string>(nextItems.length);
+          keyToIndex = new Map();
+        }
+        for (let i = shared; i < nextItems.length; i++) {
+          const k = getKey(nextItems[i]!);
+          keys[i] = k;
+          keyToIndex.set(k, i);
+        }
+        if (frozen) frozenKeyCache.set(nextItems, {keys,keyToIndex});
+      }
+      // The previous last row can gain or lose a trailing gap.
+      const start = mode === nextMode && gap === nextGap && heightsByMode.has(mode)
+        ? Math.max(0, shared - 1) : 0;
       items = nextItems;
       mode = nextMode;
-      gap = getGap(nextMode);
-      const frozen = Object.isFrozen(nextItems);
-      let cached = frozen ? frozenKeyCache.get(nextItems) : undefined;
-      if (!cached) {
-        const nextKeys = new Array<string>(items.length);
-        const nextMap = new Map<string, number>();
-        for (let i = 0; i < items.length; i++) {
-          const k = getKey(items[i]!);
-          nextKeys[i] = k;
-          nextMap.set(k, i);
-        }
-        cached = { keys: nextKeys, keyToIndex: nextMap };
-        if (frozen) frozenKeyCache.set(nextItems, cached);
-      }
-      keys = cached.keys;
-      keyToIndex = cached.keyToIndex;
+      gap = nextGap;
 
       virtualized = items.length > threshold;
       if (fixedHeight) {
         uniformHeight = fixedHeight(mode);
         totalHeight = items.length ? rowBottom(items.length - 1) : 0;
       } else {
-        if (heights?.length !== items.length) {
-          heights = new Float64Array(items.length);
-          offsets = new Float64Array(items.length + 1);
+        if (heights.length > items.length) {
+          heights.length = items.length;
+          offsets.length = items.length + 1;
         }
-        recomputeLayout(0, ensureModeHeights(mode));
+        recomputeLayout(start, ensureModeHeights(mode));
       }
 
       if (!virtualized) {
