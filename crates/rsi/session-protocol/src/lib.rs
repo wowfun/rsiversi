@@ -111,6 +111,28 @@ impl rsi_meta_contract::LocalContract for AgentSettingsContract {
     type Service = dyn AgentSettingsSource;
 }
 
+/// Live approval and hold state as seen by all connected clients.
+pub type PendingApproval = rsi_user_questions_protocol::Waiting<ApprovalRequest>;
+pub use rsi_user_questions_protocol::PendingQuestion;
+
+/// The same live route used for a one-off answer.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HoldInteraction {
+    /// Hold one question in the attached Session.
+    Question {
+        /// Host-generation request ID.
+        id: String,
+    },
+    /// Hold a live approval in the attached subtree.
+    Approval {
+        /// Exact owning Session.
+        owner: SessionId,
+        /// Host-generation approval ID.
+        id: String,
+    },
+}
+
 /// Live approval control injected into one Session adapter.
 #[async_trait]
 pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
@@ -120,7 +142,9 @@ pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
         sessions: &[&str],
     ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>>;
     /// Collects selected Sessions in one bounded registry pass.
-    async fn pending_for_sessions(&self, sessions: &[SessionId]) -> Result<Vec<ApprovalRequest>>;
+    async fn pending_for_sessions(&self, sessions: &[SessionId]) -> Result<Vec<PendingApproval>>;
+    /// Stops the foreground deadline for one exact pending approval.
+    async fn hold(&self, owner: &SessionId, id: &str) -> Result<bool>;
     /// Subscribes before collecting the selected Sessions.
     fn watch_pending(
         &self,
@@ -149,7 +173,10 @@ pub struct NoApprovalControl;
 
 #[async_trait]
 impl SessionApprovalControl for NoApprovalControl {
-    async fn pending_for_sessions(&self, _sessions: &[SessionId]) -> Result<Vec<ApprovalRequest>> {
+    async fn hold(&self, _: &SessionId, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn pending_for_sessions(&self, _sessions: &[SessionId]) -> Result<Vec<PendingApproval>> {
         Ok(Vec::new())
     }
     fn watch_pending(
@@ -1251,8 +1278,10 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot>;
     /// Captures one atomic durable inspection of this Session and subtree.
     async fn inspect(&self) -> Result<rsi_agent_store_protocol::StoreSessionInspection>;
+    /// Holds a live interaction without submitting an answer.
+    async fn hold_interaction(&self, request: HoldInteraction) -> Result<bool>;
     /// Lists this root Session's live pending human questions.
-    async fn pending_questions(&self) -> Result<Vec<rsi_user_questions_protocol::QuestionRequest>>;
+    async fn pending_questions(&self) -> Result<Vec<PendingQuestion>>;
     /// Accepts or retries a live answer without promising durable Tool settlement.
     async fn answer_question(
         &self,
@@ -1261,7 +1290,7 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     ) -> Result<bool>;
 
     /// Lists live pending approvals for this complete Agent tree.
-    async fn pending_approvals(&self) -> Result<Vec<ApprovalRequest>>;
+    async fn pending_approvals(&self) -> Result<Vec<PendingApproval>>;
     /// Settles the exact approval tuple after validating its owner in this Agent tree.
     async fn answer_approval(
         &self,

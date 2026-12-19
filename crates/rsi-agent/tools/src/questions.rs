@@ -125,7 +125,7 @@ fn question_error(error: QuestionError) -> ToolError {
     match error {
         QuestionError::Cancelled => ToolError::Cancelled,
         error @ QuestionError::Invalid(_) => ToolError::InvalidInput(error.to_string()),
-        error @ (QuestionError::Capacity | QuestionError::Conflict) => {
+        error @ (QuestionError::Capacity | QuestionError::Conflict | QuestionError::TimedOut) => {
             ToolError::Execution(error.to_string())
         }
     }
@@ -144,7 +144,11 @@ mod tests {
 
     #[test]
     fn broker_capacity_and_identity_faults_are_execution_failures() {
-        for error in [QuestionError::Capacity, QuestionError::Conflict] {
+        for error in [
+            QuestionError::Capacity,
+            QuestionError::Conflict,
+            QuestionError::TimedOut,
+        ] {
             assert!(matches!(question_error(error), ToolError::Execution(_)));
         }
         assert!(matches!(

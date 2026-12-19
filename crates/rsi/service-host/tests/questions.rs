@@ -49,7 +49,10 @@ async fn dropping_an_old_settled_waiter_cannot_remove_a_reused_identity() {
     let mut replacement = Box::pin(broker.ask(shared, CancellationToken::new()));
     assert!(futures_util::poll!(&mut replacement).is_pending());
     drop(original);
-    assert_eq!(broker.pending("root").await.unwrap(), [request("reused")]);
+    assert_eq!(
+        broker.pending("root").await.unwrap()[0].request,
+        request("reused")
+    );
     assert!(
         broker
             .answer("root", "reused", answer("new"))
@@ -80,11 +83,21 @@ async fn same_host_reconnect_replays_exact_request_and_receipts_are_idempotent()
         }
     });
     pending(&broker, 1).await;
+    assert!(
+        broker.pending("root").await.unwrap()[0]
+            .deadline_ms
+            .is_some()
+    );
+    tokio::time::advance(std::time::Duration::from_millis(29_999)).await;
+    assert!(broker.hold("root", "question").await.unwrap());
     tokio::time::advance(std::time::Duration::from_hours(24)).await;
     assert!(!waiting.is_finished());
     assert_eq!(
         broker.clone().pending("root").await.unwrap(),
-        [request("question")]
+        [rsi_user_questions_protocol::PendingQuestion {
+            request: request("question"),
+            deadline_ms: None
+        }]
     );
     assert!(broker.pending("other").await.unwrap().is_empty());
     assert!(
@@ -254,4 +267,27 @@ async fn live_requests_and_settled_receipts_have_separate_hard_bounds() {
     last.await.unwrap().unwrap();
     assert!(!broker.answer("root", "q-0", answer("yes")).await.unwrap());
     assert!(broker.answer("root", "q-1", answer("yes")).await.unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiry_wins_over_late_holds_and_answers_without_an_answer_receipt() {
+    let broker = QuestionBroker::default();
+    let mut waiting = broker.ask(request("expires"), CancellationToken::new());
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    assert!(!broker.hold("root", "expires").await.unwrap());
+    assert!(
+        !broker
+            .answer("root", "expires", answer("late"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(waiting.await, Err(QuestionError::TimedOut));
+    assert!(broker.pending("root").await.unwrap().is_empty());
+    assert!(
+        !broker
+            .answer("root", "expires", answer("late"))
+            .await
+            .unwrap()
+    );
 }

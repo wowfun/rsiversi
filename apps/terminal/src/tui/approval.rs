@@ -12,9 +12,12 @@ impl Client {
         let handle = self.handle.clone();
         self.spawn_detail(async move {
             let requests = handle.pending_approvals().await.map_err(error)?;
-            Ok(Update::Approval(requests.into_iter().find(|current| {
-                current.id == request.id && current.subject == request.subject
-            })))
+            Ok(Update::Approval(
+                requests
+                    .into_iter()
+                    .map(|item| item.request)
+                    .find(|current| current.id == request.id && current.subject == request.subject),
+            ))
         });
     }
     pub(super) fn show_approval(&mut self, request: Option<ApprovalRequest>) {

@@ -11,8 +11,11 @@ correspondence but assigns no product meaning to choices or bindings.
 Request and answer documents are each bounded to 64 KiB and revalidated at their
 owning external boundary. Answers correspond to questions in request order.
 
-The synchronous `UserQuestions` contract waits until a valid answer or
-cancellation. Its read/answer control surface exposes only live pending state
+The synchronous `UserQuestions` contract waits until a valid answer,
+cancellation or [Host expiry](../../rsi/service-host/README.md).
+The live envelope pairs a request with its optional Unix millisecond
+deadline. Holding a live question suspends expiry. A timeout never
+manufactures an answer or receipt. Its read/answer control surface exposes only live pending state
 and bounded settled receipts. The first valid answer wins; an identical retry
 returns the same receipt and conflicting content fails. Dropping a waiter,
 cancellation, or provider shutdown removes its pending request. A reconnect

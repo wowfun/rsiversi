@@ -165,6 +165,16 @@ pending counts at listener replacement and shutdown. Each nonempty report
 includes the connections accepted since the previous report or the start
 of that listener. Omitted anomaly counters are zero.
 
+An admitted request has a 30 second foreground deadline. Both brokers use
+a monotonic clock for arbitration and publish the corresponding Unix
+`deadline_ms` for display. A hold before expiry clears that deadline for
+all clients until answer or cancellation. Repeated holds of a live request
+succeed. Answers and holds check the same clock under the pending registry
+lock. At or after expiry the approval resolves to Deny and the question
+ends unanswered. No draft, hold or deadline is restored after restart.
+The original waiting future drives expiry without a polling task or a
+timer per subscriber.
+
 The approval and question brokers expose the same identity-only projection to
 [Session activity](../session-protocol/README.md). It joins the visible Session
 selection to live registry keys in order. Neither payloads nor settled receipts

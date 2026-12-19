@@ -848,11 +848,11 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
         return {
           body: [
             {
-              id: "q-multi",
+              deadline_ms:null,request:{id: "q-multi",
               questions: [
                 { id: "c1", prompt: "Color?", options: ["Teal", "Blue"] },
                 { id: "c2", prompt: "Why?", options: [] },
-              ],
+              ]},
             },
           ],
         };
@@ -1897,11 +1897,12 @@ test("one interaction subscription updates pending cards independently of tool f
     facts.handlers.onItem({body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
   }
   assert.equal(calls.filter(c => /\/session\/(approvals|questions)\//.test(c.path)).length, 0);
-  const interactionStreams = streams.filter(s => s.path.includes("/interactions/2/stream"));
+  const interactionStreams = streams.filter(s => s.path.includes("/interactions/3/stream"));
   assert.equal(interactionStreams.length, 1);
   const source = interactionStreams[0];
   const publish = (stream, approvals, questions) =>
-    stream.handlers.onItem({target:stream.req.target, body:{approvals, questions}});
+    stream.handlers.onItem({target:stream.req.target, body:{approvals:approvals.map(waiting), questions:questions.map(waiting)}});
+  const waiting = request => ({request, deadline_ms:Date.now()+30000});
   publish(source, [approval("a"), approval("b")], [question]);
   const state = controller.store.getSnapshot();
   assert.equal(state.questions[0].questions[0].prompt, "Color?");
@@ -1943,9 +1944,9 @@ test("pending list reads preserve cards on a transient failure and clear revoked
       if (path.includes("/approvals/")) {
         if (mode === "revoked") throw new MuxCallError("api", "Permission withdrawn", {code:"unauthorized"});
         if (mode === "offline") throw new MuxCallError("disconnected", "Offline");
-        return {body:[pending]};
+        return {body:[{request:pending,deadline_ms:null}]};
       }
-      if (path.includes("/questions/")) return {body:mode === "initial" ? [question] : []};
+      if (path.includes("/questions/")) return {body:mode === "initial" ? [{request:question,deadline_ms:null}] : []};
       return {body:[]};
     },
   });

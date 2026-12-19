@@ -1705,6 +1705,7 @@ export function mountWorkbenchApp(
           headers: {"x-rsi-csrf":"1", "x-rsi-expected-device":deviceId},
         });
         if (response.ok) {
+          controller.questionDrafts.signOut();
           controller.attention.disconnect();
           location.replace("/");
           return;

@@ -2650,6 +2650,25 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   gap: 6px;
 }
 
+.rsi-interaction-card:has(> .rsi-interaction-deadline) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.rsi-interaction-card:has(> .rsi-interaction-deadline) > :first-child { grid-area: 1 / 1; }
+.rsi-interaction-card > :not(:first-child, .rsi-interaction-deadline) { grid-column: 1 / -1; }
+.rsi-interaction-deadline {
+  grid-area: 1 / 2;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--rsi-text-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: .875rem;
+}
+.rsi-interaction-deadline .rsi-btn-ghost { color: var(--rsi-text); text-decoration: underline; text-underline-offset: 3px; }
+.rsi-interaction-card[aria-busy] .rsi-interaction-deadline { display: none; }
+.rsi-question-navigation { justify-content: end; }
 .rsi-review-controls textarea { resize: vertical; min-width: 0; }
 
 @media (pointer: coarse) {

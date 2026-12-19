@@ -95,6 +95,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::Questions
             | Operation::AnswerQuestion
             | Operation::Approvals
+            | Operation::HoldInteraction
             | Operation::AnswerApproval => true,
         })
         .map(Operation::spec)

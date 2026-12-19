@@ -6,6 +6,7 @@
 
 mod approval;
 mod changes;
+mod deadline;
 mod diagnostics;
 mod identity;
 #[cfg(any(unix, windows))]

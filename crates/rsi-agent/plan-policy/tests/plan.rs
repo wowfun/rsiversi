@@ -39,10 +39,13 @@ impl rsi_user_questions_protocol::UserQuestions for NoQuestions {
     ) -> rsi_user_questions_protocol::Result<rsi_user_questions_protocol::QuestionAnswer> {
         Err(rsi_user_questions_protocol::QuestionError::Cancelled)
     }
+    async fn hold(&self, _: &str, _: &str) -> rsi_user_questions_protocol::Result<bool> {
+        Ok(false)
+    }
     async fn pending(
         &self,
         _: &str,
-    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>>
+    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::PendingQuestion>>
     {
         Ok(vec![])
     }

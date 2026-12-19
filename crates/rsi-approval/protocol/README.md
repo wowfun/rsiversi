@@ -25,6 +25,11 @@ arguments, absolute working directory, one of the requested modes `read-only`,
 prepared call after permission. The review is evidence of requested policy;
 actual enforcement remains part of the Tool result.
 
+`AllowOnce` and `Deny` settle exactly this request. Its live
+[Host deadline and hold](../../rsi/service-host/README.md) are outside the
+prepared effect. A decision cannot create a permission rule or change a
+Session's approval policy.
+
 The Tool registry owns the [request digest encoding](../../rsi-tools/core/README.md).
 The digest binds Tool name and arguments. The executor separately freezes cwd
 and sandbox from its immutable Session Header and resolved Turn policy; they

@@ -353,8 +353,8 @@ fn advance(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Interactions {
-    approvals: Vec<rsi_approval_protocol::ApprovalRequest>,
-    questions: Vec<rsi_user_questions_protocol::QuestionRequest>,
+    approvals: Vec<rsi_session_protocol::PendingApproval>,
+    questions: Vec<rsi_session_protocol::PendingQuestion>,
 }
 impl Interactions {
     pub(super) async fn retain(
@@ -365,7 +365,7 @@ impl Interactions {
         if self
             .questions
             .iter()
-            .any(|q| q.session_id() != handle.target.as_str())
+            .any(|q| q.request.session_id() != handle.target.as_str())
         {
             return Err(client::malformed(Operation::Interactions));
         }

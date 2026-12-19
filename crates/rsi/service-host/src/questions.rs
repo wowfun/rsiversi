@@ -29,6 +29,7 @@ struct State {
 
 #[derive(Debug)]
 struct Pending {
+    deadline: crate::deadline::Deadline,
     request: QuestionRequest,
     sender: oneshot::Sender<QuestionAnswer>,
 }
@@ -78,7 +79,7 @@ impl UserQuestions for QuestionBroker {
         cancellation: CancellationToken,
     ) -> Result<QuestionAnswer> {
         let key = (request.session_id().to_owned(), request.id().to_owned());
-        let receiver = {
+        let (receiver, deadline) = {
             rsi_counters::observe!(Locking);
             let mut state = self
                 .inner
@@ -95,11 +96,17 @@ impl UserQuestions for QuestionBroker {
                 return Err(QuestionError::Capacity);
             }
             let (sender, receiver) = oneshot::channel();
-            state
-                .pending
-                .insert(key.clone(), Pending { request, sender });
+            let deadline = crate::deadline::Deadline::new();
+            state.pending.insert(
+                key.clone(),
+                Pending {
+                    request,
+                    sender,
+                    deadline,
+                },
+            );
             self.changes.notify(&key.0);
-            receiver
+            (receiver, deadline)
         };
         let mut registration = Registration {
             broker: self,
@@ -110,7 +117,11 @@ impl UserQuestions for QuestionBroker {
             biased;
             () = cancellation.cancelled() => Err(QuestionError::Cancelled),
             () = self.stopped.cancelled() => Err(QuestionError::Cancelled),
-            answer = &mut registration.receiver => answer.map_err(|_| QuestionError::Cancelled),
+            answer = deadline.wait(&mut registration.receiver, || {
+                rsi_counters::observe!(Locking, self.inner.lock())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pending.get(&registration.key).is_some_and(|p| p.deadline.expired())
+            }) => answer.map_err(|_| QuestionError::Cancelled)?.ok_or(QuestionError::TimedOut),
         }
     }
 
@@ -125,7 +136,10 @@ impl UserQuestions for QuestionBroker {
             .subscribe(sessions)
             .ok_or(QuestionError::Capacity)
     }
-    async fn pending(&self, session_id: &str) -> Result<Vec<QuestionRequest>> {
+    async fn pending(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<rsi_user_questions_protocol::PendingQuestion>> {
         validate_identity(session_id)?;
         rsi_counters::observe!(Locking);
         let state = self
@@ -139,7 +153,7 @@ impl UserQuestions for QuestionBroker {
             .pending
             .iter()
             .filter(|((owner, _), _)| owner == session_id)
-            .map(|(_, pending)| pending.request.clone())
+            .map(|(_, pending)| pending.deadline.snapshot(pending.request.clone()))
             .collect())
     }
     async fn pending_identities(
@@ -160,6 +174,21 @@ impl UserQuestions for QuestionBroker {
                 (session.as_str(), pending.request.turn_id(), id.as_str())
             }),
         ))
+    }
+
+    async fn hold(&self, session_id: &str, request_id: &str) -> Result<bool> {
+        validate_identity(session_id)?;
+        validate_identity(request_id)?;
+        let key = (session_id.to_owned(), request_id.to_owned());
+        let mut state = rsi_counters::observe!(Locking, self.inner.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stopped.is_cancelled() {
+            return Err(QuestionError::Cancelled);
+        }
+        Ok(state
+            .pending
+            .get_mut(&key)
+            .is_some_and(|p| p.deadline.hold(|| self.changes.notify(&key.0))))
     }
 
     async fn answer(
@@ -189,6 +218,9 @@ impl UserQuestions for QuestionBroker {
         let std::collections::btree_map::Entry::Occupied(pending) = state.pending.entry(key) else {
             return Ok(false);
         };
+        if pending.get().deadline.expired() {
+            return Ok(false);
+        }
         answer.validate_for(&pending.get().request)?;
         let (key, pending) = pending.remove_entry();
         self.changes.notify(&key.0);

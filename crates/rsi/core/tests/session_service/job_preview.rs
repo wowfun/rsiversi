@@ -181,7 +181,7 @@ async fn approve_job(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) {
         loop {
             let snapshot = interactions.next().await.unwrap().unwrap();
             if let Some(approval) = snapshot.approvals().first() {
-                break approval.clone();
+                break approval.request.clone();
             }
         }
     })

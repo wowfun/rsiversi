@@ -2012,8 +2012,17 @@ async fn real_question_tool_and_inspection_have_local_and_uds_parity() {
         let request = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let pending = handle.pending_questions().await.unwrap();
-                if let Some(request) = pending.into_iter().next() {
-                    break request;
+                if let Some(item) = pending.into_iter().next() {
+                    assert!(item.deadline_ms.is_some());
+                    assert!(
+                        handle
+                            .hold_interaction(rsi_session_protocol::HoldInteraction::Question {
+                                id: item.request.id().to_owned()
+                            })
+                            .await
+                            .unwrap()
+                    );
+                    break item.request;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
@@ -2037,8 +2046,11 @@ async fn real_question_tool_and_inspection_have_local_and_uds_parity() {
             .await
             .unwrap();
         assert_eq!(
-            attached.pending_questions().await.unwrap().as_slice(),
-            std::slice::from_ref(&request)
+            attached.pending_questions().await.unwrap(),
+            [rsi_session_protocol::PendingQuestion {
+                request: request.clone(),
+                deadline_ms: None
+            }]
         );
         let answer =
             rsi_user_questions_protocol::QuestionAnswer::text(vec!["my free answer".into()])

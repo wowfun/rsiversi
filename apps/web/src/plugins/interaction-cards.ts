@@ -75,14 +75,24 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
   return card;
 }
 
-function questionCard(doc: Document, controller: WorkbenchController, question: PendingQuestionItem) {
+function questionCard(doc: Document, controller: WorkbenchController, session:string, question: PendingQuestionItem) {
   const form = doc.createElement("form");
   form.className = "rsi-interaction-card";
   form.dataset.questionId = question.id;
+  const title = doc.createElement("strong");
   const controls = doc.createElement("fieldset");
   controls.className = "rsi-review-controls";
-  form.append(doc.createElement("strong"), controls);
-  const inputs = question.questions.map(item => {
+  form.append(title, controls);
+  const draft = controller.questionDrafts.restore(session, question);
+  let page = draft?.page ?? 0;
+  let dirty = false;
+  const values = () => inputs.map(input => input.value);
+  function save() {
+    if (!dirty) return;
+    dirty = false;
+    controller.questionDrafts.save(session,question,page,values());
+  }
+  const inputs = question.questions.map((item,i) => {
     const field = doc.createElement("div");
     field.className = "rsi-field";
     const prompt = doc.createElement("p");
@@ -92,6 +102,7 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
     input.type = "text";
     input.className = "rsi-input";
     input.setAttribute("aria-label", item.prompt);
+    input.value = draft?.answers[i] ?? "";
     if (item.options.length) {
       const options = doc.createElement("div");
       options.className = "rsi-composer-group";
@@ -107,30 +118,74 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
         button.type = "button";
         button.className = "rsi-btn";
         button.textContent = text;
-        button.ariaPressed = "false";
         button.addEventListener("click", () => {
           input.value = text;
           showChoice();
+          dirty = true;
+          save();
         });
         options.append(button);
       }
+      showChoice();
       field.append(options);
     }
     field.append(input);
     controls.append(field);
     return input;
   });
+  const footer = doc.createElement("div");
+  footer.className = "rsi-composer-group rsi-question-navigation";
+  const back = doc.createElement("button");
+  back.type = "button";
+  back.className = "rsi-btn";
   const submit = doc.createElement("button");
   submit.type = "submit";
   submit.className = "rsi-btn rsi-btn-primary";
-  controls.append(submit);
+  footer.append(back, submit);
+  controls.append(footer);
+
+  function label() {
+    title.textContent = inputs.length > 1 ? t("question.page", {page:page+1, count:inputs.length}) : t("question.title");
+    submit.textContent = t(page === inputs.length-1 ? "question.submit" : "question.next");
+    back.textContent = t("question.back");
+    for (const input of inputs) input.placeholder = t("question.placeholder");
+  }
+  function show(index:number) {
+    page = index;
+    label();
+    back.hidden = page === 0;
+    inputs.forEach((input,i) => { input.parentElement!.hidden = i !== page; });
+    if (form.isConnected) {
+      dirty = true;
+      save();
+      inputs[page]!.focus();
+    }
+  }
+  show(page);
+  back.addEventListener("click", () => show(page-1));
+  form.addEventListener("input", () => { dirty = true; });
+  form.addEventListener("change", save);
+  doc.defaultView?.addEventListener("pagehide",save);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void sendDecision(form, controls, () => controller.answerQuestion(question.id, {
-      answers: inputs.map(input => input.value),
-    }));
+    if (controls.disabled) return;
+    const missing = inputs.findIndex((input,i) => i <= page && !input.value.trim());
+    if (missing >= 0) {
+      show(missing);
+      inputs[missing]!.setCustomValidity(t("question.incomplete"));
+      inputs[missing]!.reportValidity();
+      inputs[missing]!.setCustomValidity("");
+    } else if (page < inputs.length - 1) {
+      show(page + 1);
+    } else {
+      save();
+      void sendDecision(form, controls, () => controller.answerQuestion(question.id, {answers:values()}));
+    }
   });
-  return form;
+  return {element:form, label, release() {
+    doc.defaultView?.removeEventListener("pagehide",save);
+    if (controller.store.getSnapshot().activeSessionId !== session) save();
+  }};
 }
 
 function reviewCard(doc: Document, controller: WorkbenchController, question: PendingQuestionItem,
@@ -175,6 +230,8 @@ interface Card {
   outlet?: SlotOutletController | undefined;
   frame?: HTMLElement;
   release?(): void;
+  label?(): void;
+  wait?: {deadline:number; bar:HTMLElement; remaining:HTMLElement; hold:HTMLButtonElement} | undefined;
 }
 
 export function createInteractionCards(
@@ -184,6 +241,52 @@ export function createInteractionCards(
   const doc = zone.ownerDocument;
   let previous = new Map<string, Card>();
   let serial = 0;
+  let timer:number | undefined;
+
+  function countdown(card:Card, deadline:number | null, hold:()=>Promise<void>) {
+    if (deadline == null) {
+      card.wait?.bar.remove();
+      card.wait = undefined;
+      return;
+    }
+    if (!card.wait) {
+      const bar = doc.createElement("div");
+      bar.className = "rsi-interaction-deadline";
+      const remaining = doc.createElement("span");
+      remaining.setAttribute("role","timer");
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn-ghost";
+      button.dataset.action = "hold";
+      button.addEventListener("click", async () => {
+        if (!bar.isConnected) return;
+        button.disabled = true;
+        await hold();
+        button.disabled = false;
+      });
+      bar.append(remaining,button);
+      card.element.insertBefore(bar,card.element.lastElementChild);
+      card.wait = {deadline,bar,remaining,hold:button};
+    }
+    card.wait.deadline = deadline;
+    card.wait.hold.textContent = t("interaction.hold");
+  }
+
+  function tick() {
+    const now = Date.now();
+    let running = false;
+    for (const {wait} of previous.values()) {
+      if (!wait) continue;
+      const seconds = Math.ceil((wait.deadline-now)/1000);
+      const text = seconds > 0 ? t("interaction.remaining",{seconds}) : t("interaction.expiring");
+      if (wait.remaining.textContent !== text) wait.remaining.textContent = text;
+      running ||= seconds > 0;
+    }
+    if (running && timer === undefined) timer = doc.defaultView?.setTimeout(() => {
+      timer = undefined;
+      tick();
+    },1000);
+  }
 
   function supplement(card: Card, owner: SlotAuthorityHandle, props: Record<string, unknown>) {
     const el = card.element;
@@ -203,13 +306,15 @@ export function createInteractionCards(
   }
 
   function clear() {
+    doc.defaultView?.clearTimeout(timer);
+    timer = undefined;
     for (const card of previous.values()) retire(card);
     previous.clear();
     zone.hidden = true;
   }
 
   function render(localeChanged = false) {
-    const { approvals, questions } = controller.store.getSnapshot();
+    const { approvals, questions, activeSessionId } = controller.store.getSnapshot();
     if (!approvals.length && !questions.length) {
       if (previous.size) clear();
       return;
@@ -239,6 +344,9 @@ export function createInteractionCards(
           focusOnRemoval:() => element.focus({preventScroll:true}),
         });
       }
+      countdown(card, approval.deadline_ms, () => controller.holdInteraction({
+        kind:"approval",owner:approval.subject.session_id,id:approval.id,
+      }));
       const el = card.element;
       const title = tool ? t("approval.runTool", {tool}) : approval.action;
       if (el.firstChild!.textContent !== title) {
@@ -256,28 +364,29 @@ export function createInteractionCards(
       next.set(key, card);
     }
     for (const question of questions) {
-      const key = `q/${question.turn_id}/${question.id}`;
+      const key = `q/${activeSessionId}/${question.turn_id}/${question.id}`;
       const revision = question.review?.binding;
       const existing = previous.get(key);
       let card = existing;
       if (!card || card.revision !== revision) {
-        const element = question.review
-          ? reviewCard(doc, controller, question, question.review) : questionCard(doc, controller, question);
-        card = {element, revision, requestKey:String(++serial)};
+        const content = question.review
+          ? {element:reviewCard(doc,controller,question,question.review)}
+          : questionCard(doc,controller,activeSessionId!,question);
+        card = {...content, revision, requestKey:String(++serial)};
         if (actions && question.review) supplement(card, actions, {
           requestKey:card.requestKey, review:{id:question.id, plan:question.questions[0]!.prompt},
         });
       }
+      countdown(card, question.deadline_ms, () => controller.holdInteraction({kind:"question", id:question.id}));
       if (card !== existing || localeChanged) {
-        card.element.firstChild!.textContent = t(question.review ? "question.review" : "question.title");
         const controls = card.element.lastElementChild!;
         if (question.review) {
+          card.element.firstChild!.textContent = t("question.review");
           controls.querySelector("label span")!.textContent = t("question.feedback");
           const buttons = controls.querySelectorAll("button");
           question.review.choices.forEach((choice, index) => { buttons[index]!.textContent = reviewChoiceLabel(choice); });
         } else {
-          controls.querySelector('button[type="submit"]')!.textContent = t("question.submit");
-          for (const input of controls.querySelectorAll("input")) input.placeholder = t("question.placeholder");
+          card.label?.();
         }
       }
       next.set(key, card);
@@ -293,6 +402,7 @@ export function createInteractionCards(
       }
     }
     previous = next;
+    tick();
     return next.values().next().value?.requestKey;
   }
   return {render, dispose:clear};

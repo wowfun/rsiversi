@@ -319,6 +319,10 @@ Fresh handle Header/history reads also reconcile against the Store. A matching
 publication releases the draft pin and exposes durable history; a different
 Header expires the old handle. A new attach then returns the durable Header.
 
+Answering and holding route the same [live interaction](../session-protocol/README.md).
+The Host owner check on Session commands applies independently to remembering,
+revoking and enabling automatic review, even for a client allowed to answer.
+
 Live interaction collection reserves its bounded snapshot budget before broker
 payloads are copied. The resulting immutable snapshot and all its clones retain
 the same byte lease. Its observer holds live services and identities, never a

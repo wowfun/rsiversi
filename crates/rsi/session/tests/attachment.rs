@@ -1017,10 +1017,18 @@ struct TreeApprovals {
 
 #[async_trait]
 impl SessionApprovalControl for TreeApprovals {
+    async fn hold(&self, owner: &SessionId, id: &str) -> rsi_session_protocol::Result<bool> {
+        Ok(self
+            .pending
+            .lock()
+            .await
+            .get(owner)
+            .is_some_and(|items| items.iter().any(|r| r.id == id)))
+    }
     async fn pending_for_sessions(
         &self,
         sessions: &[SessionId],
-    ) -> rsi_session_protocol::Result<Vec<ApprovalRequest>> {
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingApproval>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .pending
@@ -1028,7 +1036,11 @@ impl SessionApprovalControl for TreeApprovals {
             .await
             .iter()
             .filter(|(id, _)| sessions.contains(id))
-            .flat_map(|(_, requests)| requests.clone())
+            .flat_map(|(_, requests)| requests.iter().cloned())
+            .map(|request| rsi_session_protocol::PendingApproval {
+                request,
+                deadline_ms: None,
+            })
             .collect())
     }
     fn watch_pending(
@@ -2155,7 +2167,7 @@ async fn concurrent_interaction_observers_both_receive_the_pending_approval() {
     drop(pending);
     let first = first.await.unwrap().next().await.unwrap().unwrap();
     let second = second.await.unwrap().next().await.unwrap().unwrap();
-    assert_eq!(first.approvals(), &[request]);
+    assert_eq!(first.approvals()[0].request, request);
     assert_eq!(first, second);
 }
 
@@ -2174,9 +2186,20 @@ async fn root_session_lists_and_answers_a_descendant_approval_by_exact_subject()
     let handle = application.attach(&root).await.unwrap();
 
     assert_eq!(
-        handle.pending_approvals().await.unwrap().as_slice(),
-        std::slice::from_ref(&request)
+        handle.pending_approvals().await.unwrap()[0].request,
+        request
     );
+    let hold = |owner| rsi_session_protocol::HoldInteraction::Approval {
+        owner,
+        id: request.id.clone(),
+    };
+    assert!(handle.hold_interaction(hold(child.clone())).await.unwrap());
+    assert!(matches!(
+        handle
+            .hold_interaction(hold(SessionId::new("foreign").unwrap()))
+            .await,
+        Err(SessionError::Invalid(_))
+    ));
     let mut same_id_at_root = request;
     same_id_at_root.subject =
         ApprovalSubject::new(root.as_str(), "turn-root", "effect-root").unwrap();
@@ -2288,10 +2311,13 @@ impl rsi_user_questions_protocol::UserQuestions for FailedQuestions {
     ) -> rsi_user_questions_protocol::Result<rsi_user_questions_protocol::QuestionAnswer> {
         Err(self.0.clone())
     }
+    async fn hold(&self, _: &str, _: &str) -> rsi_user_questions_protocol::Result<bool> {
+        Ok(false)
+    }
     async fn pending(
         &self,
         _: &str,
-    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>>
+    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::PendingQuestion>>
     {
         Err(self.0.clone())
     }
@@ -2482,8 +2508,8 @@ async fn fresh_interactions_release_composition_pin_and_follow_tree_publication_
         .insert(child.clone(), vec![request.clone()]);
     tree.publish(vec![root, child]);
     assert_eq!(
-        stream.next().await.unwrap().unwrap().approvals(),
-        &[request]
+        stream.next().await.unwrap().unwrap().approvals()[0].request,
+        request
     );
     let tree_reads = tree.reads.load(Ordering::SeqCst);
     approvals.pending.lock().await.clear();

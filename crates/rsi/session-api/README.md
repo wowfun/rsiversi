@@ -108,7 +108,7 @@ selected identities and uniqueness, without mirroring a per-target server count.
 `session/model-observe` v6 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v6 uses the same pure-JSON model update payload.
+`session/surface-observe` v7 uses the same pure-JSON model update payload.
 Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
 so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
@@ -217,9 +217,15 @@ Submit v8, message-status v4 and cancel v5 address the Session by ID.
 They use the caller's scoped Session service and echo that ID. Read-message is v7;
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
-application attribution under the Session protocol contract. Interactions, questions
-and answer-question are v2 for typed closed reviews; older closed decoders are not
-compatible. For interactions the client checks requested Session ownership,
+application attribution under the Session protocol contract. Interactions v3, questions v3, approvals v2
+and surface-observe v7 return each live item as `{request, deadline_ms}`.
+The timestamp is null while held. Answer-question v2 still carries the exact
+closed-review binding. `session/hold-interaction/1/mutation` accepts a
+question ID or an approval ID and owning Session. Its boolean reply says
+whether the live hold took effect. Holds have the same Session reach as answers.
+The separate owner-only `rsi.permission.remember` command follows
+[Session permission](../../rsi-agent/permission/README.md) and never implies
+answer authority. For interactions the client checks requested Session ownership,
 then the [snapshot](../session-protocol/README.md) admits counts, unique
 identities and retention. Invalid remote shapes are API errors. Exhausted
 local retention remains a capacity error.

@@ -720,15 +720,25 @@ impl SessionHandle for UnknownThenAcceptedHandle {
             .clone()
             .ok_or_else(|| SessionError::NotFound("fixture inspection".into()))
     }
+    async fn hold_interaction(
+        &self,
+        _: rsi_session_protocol::HoldInteraction,
+    ) -> rsi_session_protocol::Result<bool> {
+        Ok(false)
+    }
     async fn pending_questions(
         &self,
-    ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingQuestion>> {
         Ok(self
             .pending_question
             .lock()
             .unwrap()
             .iter()
             .cloned()
+            .map(|request| rsi_session_protocol::PendingQuestion {
+                request,
+                deadline_ms: None,
+            })
             .collect())
     }
     async fn answer_question(
@@ -972,7 +982,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
 
     async fn pending_approvals(
         &self,
-    ) -> rsi_session_protocol::Result<Vec<rsi_approval_protocol::ApprovalRequest>> {
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingApproval>> {
         use std::sync::atomic::Ordering;
         self.interaction_polls.fetch_add(1, Ordering::SeqCst);
         if self
@@ -999,7 +1009,17 @@ impl SessionHandle for UnknownThenAcceptedHandle {
         if let Some(gate) = &self.observation_gate {
             let _permit = gate.acquire().await.unwrap();
         }
-        Ok(self.approvals.lock().unwrap().clone())
+        Ok(self
+            .approvals
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(|request| rsi_session_protocol::PendingApproval {
+                request,
+                deadline_ms: None,
+            })
+            .collect())
     }
 
     async fn answer_approval(

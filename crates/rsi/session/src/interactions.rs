@@ -6,6 +6,22 @@ use futures_util::StreamExt as _;
 use rsi_session_protocol::{InteractionRetention, InteractionSnapshot, InteractionStream};
 use rsi_user_questions_protocol::{PendingChanges, UserQuestions};
 
+impl super::LocalSessionHandle {
+    pub(super) async fn require_approval_owner(&self, owner: &SessionId) -> Result<()> {
+        let sessions = self
+            .turns
+            .tree_sessions(self.session_id())
+            .await
+            .map_err(map_turn_error)?;
+        if sessions.contains(owner) {
+            return Ok(());
+        }
+        Err(super::SessionError::Invalid(
+            "approval owner is outside the Agent tree".into(),
+        ))
+    }
+}
+
 async fn tree_members(turns: &Arc<dyn TurnService>, root: &SessionId) -> Result<Vec<SessionId>> {
     match turns.tree_sessions(root).await {
         Ok(members) => Ok(members),

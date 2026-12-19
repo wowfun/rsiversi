@@ -18,7 +18,7 @@ use rsi_agent_turn_protocol::{
     SubmitMessage as SubmitAgentMessage, SubmitSession, TurnError, TurnService,
 };
 use rsi_ai_protocol::{ImageCall, LanguageCall};
-use rsi_approval_protocol::{ApprovalDecision, ApprovalRequest};
+use rsi_approval_protocol::ApprovalDecision;
 use rsi_media_protocol::{Media, MediaError};
 use rsi_workspace_protocol::WorkspaceRegistry;
 use std::fmt;
@@ -3014,7 +3014,30 @@ impl SessionHandle for LocalSessionHandle {
             .map_err(map_store_error)
     }
 
-    async fn pending_questions(&self) -> Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
+    async fn hold_interaction(
+        &self,
+        request: rsi_session_protocol::HoldInteraction,
+    ) -> Result<bool> {
+        let _admission = self.admit_mutation()?;
+        let _activity = self.begin_activity()?;
+        match request {
+            rsi_session_protocol::HoldInteraction::Question { id } => self
+                .questions
+                .as_ref()
+                .ok_or_else(|| {
+                    SessionError::Invalid("human questions are unavailable in this Host".into())
+                })?
+                .hold(self.session_id().as_str(), &id)
+                .await
+                .map_err(map_question_error),
+            rsi_session_protocol::HoldInteraction::Approval { owner, id } => {
+                self.require_approval_owner(&owner).await?;
+                self.approvals.hold(&owner, &id).await
+            }
+        }
+    }
+
+    async fn pending_questions(&self) -> Result<Vec<rsi_session_protocol::PendingQuestion>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let Some(questions) = &self.questions else {
@@ -3042,7 +3065,7 @@ impl SessionHandle for LocalSessionHandle {
             .map_err(map_question_error)
     }
 
-    async fn pending_approvals(&self) -> Result<Vec<ApprovalRequest>> {
+    async fn pending_approvals(&self) -> Result<Vec<rsi_session_protocol::PendingApproval>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let sessions = self
@@ -3061,16 +3084,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<bool> {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        let sessions = self
-            .turns
-            .tree_sessions(self.session_id())
-            .await
-            .map_err(map_turn_error)?;
-        if !sessions.contains(owner) {
-            return Err(SessionError::Invalid(
-                "approval owner is outside the Agent tree".into(),
-            ));
-        }
+        self.require_approval_owner(owner).await?;
         self.approvals.answer(owner, approval_id, decision).await
     }
 
@@ -3283,7 +3297,7 @@ fn map_question_error(error: rsi_user_questions_protocol::QuestionError) -> Sess
     match error {
         QuestionError::Cancelled => SessionError::ShuttingDown,
         QuestionError::Capacity => SessionError::Capacity,
-        error @ (QuestionError::Invalid(_) | QuestionError::Conflict) => {
+        error @ (QuestionError::Invalid(_) | QuestionError::Conflict | QuestionError::TimedOut) => {
             SessionError::Invalid(error.to_string())
         }
     }

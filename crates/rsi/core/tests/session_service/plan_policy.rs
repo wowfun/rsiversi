@@ -273,7 +273,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
             loop {
                 if let Some(request) = handle.pending_questions().await.unwrap().into_iter().next()
                 {
-                    break request;
+                    break request.request;
                 }
                 tokio::task::yield_now().await;
             }

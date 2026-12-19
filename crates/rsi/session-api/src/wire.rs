@@ -128,10 +128,11 @@ pub enum Operation {
     AnswerQuestion,
     Approvals,
     AnswerApproval,
+    HoldInteraction,
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 85] = [
+    pub const ALL: [Self; 86] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -217,6 +218,7 @@ impl Operation {
         Self::AnswerQuestion,
         Self::Approvals,
         Self::AnswerApproval,
+        Self::HoldInteraction,
     ];
     /// Returns the local call semantics and default policy.
     ///
@@ -372,6 +374,7 @@ impl Operation {
             Self::Questions => ("questions", Data, Read, 8192, INTERACTION_REPLY),
             Self::AnswerQuestion => ("answer-question", Control, Mutation, 128 * 1024, 8192),
             Self::Approvals => ("approvals", Data, Read, 8192, INTERACTION_REPLY),
+            Self::HoldInteraction => ("hold-interaction", Control, Mutation, 128 * 1024, 8192),
             Self::AnswerApproval => ("answer-approval", Control, Mutation, 128 * 1024, 8192),
         };
         OperationSpec {
@@ -414,7 +417,9 @@ impl Operation {
         match self {
             Self::History | Self::Recent => 11,
             Self::InheritedHistory => 2,
-            Self::ModelObserve | Self::SurfaceObserve => 6,
+            Self::ModelObserve => 6,
+            Self::SurfaceObserve => 7,
+            Self::Interactions | Self::Questions => 3,
             Self::Cancel | Self::TerminalOutput => 5,
             Self::Terminal | Self::MessageStatus => 4,
             Self::Create => 12,
@@ -432,8 +437,7 @@ impl Operation {
             | Self::CancelWorkflow
             | Self::GoalControl
             | Self::ReadWorkflow
-            | Self::Interactions
-            | Self::Questions
+            | Self::Approvals
             | Self::AnswerQuestion
             | Self::DiscardDraftInputs
             | Self::Compact
@@ -795,12 +799,14 @@ mod setup_tests {
     fn closed_review_operations_advertise_the_new_wire_version() {
         assert_eq!(Operation::ConversationHistory.spec().id.version(), 14);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
-        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 6);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 7);
+        assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
+        assert_eq!(Operation::Interactions.spec().id.version(), 3);
+        assert_eq!(Operation::Questions.spec().id.version(), 3);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);
         for operation in [
             Operation::ReadWorkflow,
-            Operation::Interactions,
-            Operation::Questions,
+            Operation::Approvals,
             Operation::AnswerQuestion,
         ] {
             assert_eq!(operation.spec().id.version(), 2);

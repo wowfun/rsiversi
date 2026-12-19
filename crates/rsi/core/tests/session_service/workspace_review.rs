@@ -94,7 +94,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
         loop {
             let snapshot = interactions.next().await.unwrap().unwrap();
             if let Some(approval) = snapshot.approvals().first() {
-                break approval.clone();
+                break approval.request.clone();
             }
         }
     })

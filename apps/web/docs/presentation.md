@@ -873,6 +873,12 @@ and placement when the Session panel is open or the reading width changes.
 Long documents scroll within the card. Answers and decision buttons wrap
 within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
+A live countdown uses the Host deadline. Take time requests a hold across
+clients. Only the Host settles expiry. Multi-question cards show one prompt
+at a time, with progress, Back and Next. Answers survive paging, refresh
+and reconnection for that request. Only edited drafts enter local storage,
+scoped to the Host, Session and request. Clearing, retirement or submission
+removes them. Closed reviews keep their binding and feedback in memory.
 Ordinary questions preserve the operator's nonblank answers verbatim.
 Choosing an option fills the editable answer. An option indicates selection
 visually and to assistive technology while the answer exactly matches it.

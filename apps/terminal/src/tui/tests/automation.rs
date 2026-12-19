@@ -248,7 +248,13 @@ async fn protected_question_draft_remains_local_without_dispatch() {
     .unwrap();
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
-            .retain(vec![], vec![request.clone()])
+            .retain(
+                vec![],
+                vec![rsi_session_protocol::PendingQuestion {
+                    request: request.clone(),
+                    deadline_ms: None,
+                }],
+            )
             .unwrap(),
     );
     let mut editor = editor::Editor::default();

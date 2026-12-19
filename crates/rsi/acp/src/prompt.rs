@@ -40,7 +40,8 @@ async fn permissions(session: &Attached, peer: &PeerHandle) -> Result<(), Failur
         if !snapshot.questions().is_empty() {
             return Err(Failure::Backend);
         }
-        for approval in snapshot.approvals() {
+        for pending in snapshot.approvals() {
+            let approval = &pending.request;
             // A coalesced snapshot may predate an answer to an earlier request.
             if !session
                 .handle
@@ -48,7 +49,9 @@ async fn permissions(session: &Attached, peer: &PeerHandle) -> Result<(), Failur
                 .await
                 .map_err(|_| Failure::Backend)?
                 .iter()
-                .any(|current| current.id == approval.id && current.subject == approval.subject)
+                .any(|current| {
+                    current.request.id == approval.id && current.request.subject == approval.subject
+                })
             {
                 continue;
             }

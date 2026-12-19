@@ -6,13 +6,14 @@ use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, ObservationRetention,
 };
 use rsi_api_protocol::{ApiClient, ApiError, OperationEffect, call_json};
-use rsi_approval_protocol::{ApprovalDecision, ApprovalRequest};
+use rsi_approval_protocol::ApprovalDecision;
 use rsi_session_protocol::SessionObservationStream;
 use rsi_session_protocol::{
     ConversationHistoryPage, CreateSession, InteractionRetention, InteractionStream,
     RecentSessionCursor, RecentSessionPage, SessionError, SessionHandle, SessionHistoryPage,
     SessionService, SubmitDirectImage, SubmitInput, TurnReceipt,
 };
+use rsi_session_protocol::{PendingApproval, PendingQuestion};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -599,13 +600,13 @@ impl BoundSession {
     }
     pub async fn verify_owners(
         &self,
-        requests: &[ApprovalRequest],
+        requests: &[PendingApproval],
         verified: &mut BTreeSet<String>,
     ) -> rsi_session_protocol::Result<()> {
         rsi_counters::observe!(Verification);
         if requests
             .iter()
-            .any(|request| !verified.contains(request.subject.session_id()))
+            .any(|request| !verified.contains(request.request.subject.session_id()))
         {
             let tree = self.agent_subtree().await?;
             verified.insert(tree.session.session_id.to_string());
@@ -619,7 +620,7 @@ impl BoundSession {
                 verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
             ) || requests
                 .iter()
-                .any(|request| !verified.contains(request.subject.session_id()))
+                .any(|request| !verified.contains(request.request.subject.session_id()))
             {
                 return Err(malformed(Operation::Approvals));
             }
@@ -1421,15 +1422,19 @@ impl SessionHandle for Handle {
     async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
         self.session.inspect().await
     }
-    async fn pending_questions(
+    async fn hold_interaction(
         &self,
-    ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
-        let requests: Vec<rsi_user_questions_protocol::QuestionRequest> =
-            self.call(Operation::Questions, &()).await?;
+        request: rsi_session_protocol::HoldInteraction,
+    ) -> rsi_session_protocol::Result<bool> {
+        self.call(Operation::HoldInteraction, &request).await
+    }
+    async fn pending_questions(&self) -> rsi_session_protocol::Result<Vec<PendingQuestion>> {
+        let requests: Vec<PendingQuestion> = self.call(Operation::Questions, &()).await?;
         let mut ids = BTreeSet::new();
         if rsi_counters::observe!(Budgets, requests.len() > 256)
             || requests.iter().any(|request| {
-                request.session_id() != self.session.target.as_str() || !ids.insert(request.id())
+                request.request.session_id() != self.session.target.as_str()
+                    || !ids.insert(request.request.id())
             })
         {
             return Err(malformed(Operation::Questions));
@@ -1452,9 +1457,9 @@ impl SessionHandle for Handle {
         )
         .await
     }
-    async fn pending_approvals(&self) -> rsi_session_protocol::Result<Vec<ApprovalRequest>> {
+    async fn pending_approvals(&self) -> rsi_session_protocol::Result<Vec<PendingApproval>> {
         let session = &self.session;
-        let requests: Vec<ApprovalRequest> = session.call(Operation::Approvals, &()).await?;
+        let requests: Vec<PendingApproval> = session.call(Operation::Approvals, &()).await?;
         validate_approvals(&requests)?;
         session
             .verify_owners(
@@ -1504,7 +1509,7 @@ impl Handle {
         Ok(receipt)
     }
 }
-pub(super) fn validate_approvals(requests: &[ApprovalRequest]) -> rsi_session_protocol::Result<()> {
+pub(super) fn validate_approvals(requests: &[PendingApproval]) -> rsi_session_protocol::Result<()> {
     rsi_counters::observe!(Verification);
     rsi_counters::observe!(Budgets);
     if requests.len() > 1024 {
@@ -1512,7 +1517,8 @@ pub(super) fn validate_approvals(requests: &[ApprovalRequest]) -> rsi_session_pr
     }
     let mut ids = BTreeSet::new();
     let mut bytes = 0usize;
-    for request in requests {
+    for item in requests {
+        let request = &item.request;
         request
             .validate()
             .map_err(|_| malformed(Operation::Approvals))?;

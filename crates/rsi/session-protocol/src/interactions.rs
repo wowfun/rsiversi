@@ -1,11 +1,10 @@
-use super::{ApprovalRequest, Arc, Result, SessionError, fmt};
-use rsi_user_questions_protocol::QuestionRequest;
+use super::{Arc, PendingApproval, PendingQuestion, Result, SessionError, fmt};
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Mutex, MutexGuard};
 
 const MAXIMUM_BYTES: usize = 64 * 1024 * 1024;
-const COLLECTION_BYTES: usize = 32 * 1024 * 1024 + 4096;
+const COLLECTION_BYTES: usize = 32 * 1024 * 1024 + 64 * 1024;
 const MAXIMUM_APPROVALS: usize = 1024;
 const MAXIMUM_QUESTIONS: usize = 256;
 
@@ -45,8 +44,8 @@ impl Reservation {
 
 #[derive(Debug, PartialEq, Serialize)]
 struct SnapshotData {
-    approvals: Vec<ApprovalRequest>,
-    questions: Vec<QuestionRequest>,
+    approvals: Vec<PendingApproval>,
+    questions: Vec<PendingQuestion>,
 }
 struct RetainedSnapshot {
     data: SnapshotData,
@@ -89,11 +88,11 @@ impl InteractionSnapshot {
     }
 
     /// Current pending approvals throughout the attached root's tree.
-    pub fn approvals(&self) -> &[ApprovalRequest] {
+    pub fn approvals(&self) -> &[PendingApproval] {
         &self.data().approvals
     }
     /// Current pending human questions for the attached root.
-    pub fn questions(&self) -> &[QuestionRequest] {
+    pub fn questions(&self) -> &[PendingQuestion] {
         &self.data().questions
     }
 }
@@ -122,8 +121,8 @@ impl InteractionRetention {
     /// Validates and retains a decoded snapshot before releasing transport admission.
     pub fn retain(
         &self,
-        approvals: Vec<ApprovalRequest>,
-        questions: Vec<QuestionRequest>,
+        approvals: Vec<PendingApproval>,
+        questions: Vec<PendingQuestion>,
     ) -> Result<InteractionSnapshot> {
         SnapshotData {
             approvals,
@@ -157,7 +156,10 @@ fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
     }
     let mut approval_bytes = 0_usize;
     let mut identities = std::collections::BTreeSet::new();
-    for request in &data.approvals {
+    let mut framing = 0;
+    for item in &data.approvals {
+        let request = &item.request;
+        framing += item.framing_bytes();
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
@@ -176,10 +178,13 @@ fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
     identities.clear();
     // At most 16 MiB of each request type, plus object and array framing.
     let mut bytes = approval_bytes
+        + framing
         + br#"{"approvals":[],"questions":[]}"#.len()
         + data.approvals.len().saturating_sub(1)
         + data.questions.len().saturating_sub(1);
-    for request in &data.questions {
+    for item in &data.questions {
+        let request = &item.request;
+        bytes += item.framing_bytes();
         if !identities.insert((request.session_id(), request.id())) {
             return Err(SessionError::Invalid("duplicate question tuple".into()));
         }
@@ -204,8 +209,8 @@ impl InteractionCollection<'_> {
     /// Validates the complete collected payload and transfers its exact lease.
     pub fn retain(
         mut self,
-        approvals: Vec<ApprovalRequest>,
-        questions: Vec<QuestionRequest>,
+        approvals: Vec<PendingApproval>,
+        questions: Vec<PendingQuestion>,
     ) -> Result<InteractionSnapshot> {
         SnapshotData {
             approvals,
@@ -231,32 +236,39 @@ impl InteractionRetention {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovalRequest, InteractionRetention, MAXIMUM_BYTES, QuestionRequest, SessionError,
+        InteractionRetention, MAXIMUM_BYTES, PendingApproval, PendingQuestion, SessionError,
     };
-    use rsi_approval_protocol::ApprovalSubject;
+    use rsi_approval_protocol::{ApprovalRequest, ApprovalSubject};
+    use rsi_user_questions_protocol::QuestionRequest;
 
-    fn approval(index: usize) -> ApprovalRequest {
-        ApprovalRequest {
-            review: None,
-            subject: ApprovalSubject::new("session", "turn", "effect").unwrap(),
-            id: format!("approval-{index}"),
-            action: "write".into(),
-            reason: "test".into(),
+    fn approval(index: usize) -> PendingApproval {
+        PendingApproval {
+            deadline_ms: Some(u64::MAX),
+            request: ApprovalRequest {
+                review: None,
+                subject: ApprovalSubject::new("session", "turn", "effect").unwrap(),
+                id: format!("approval-{index}"),
+                action: "write".into(),
+                reason: "test".into(),
+            },
         }
     }
-    fn question(index: usize, bytes: usize) -> QuestionRequest {
-        QuestionRequest::new(
-            format!("question-{index}"),
-            "session".into(),
-            "turn".into(),
-            vec![rsi_user_questions_protocol::Question {
-                id: "choice".into(),
-                prompt: "x".repeat(bytes),
-                options: Vec::new(),
-            }],
-            None,
-        )
-        .unwrap()
+    fn question(index: usize, bytes: usize) -> PendingQuestion {
+        PendingQuestion {
+            deadline_ms: None,
+            request: QuestionRequest::new(
+                format!("question-{index}"),
+                "session".into(),
+                "turn".into(),
+                vec![rsi_user_questions_protocol::Question {
+                    id: "choice".into(),
+                    prompt: "x".repeat(bytes),
+                    options: Vec::new(),
+                }],
+                None,
+            )
+            .unwrap(),
+        }
     }
 
     #[test]
@@ -297,7 +309,7 @@ mod tests {
                     approvals: (0..a)
                         .map(|i| {
                             let mut item = approval(i);
-                            item.reason.push_str("确认？\n\"");
+                            item.request.reason.push_str("确认？\n\"");
                             item
                         })
                         .collect(),
@@ -316,20 +328,20 @@ mod tests {
         let approvals = (0..1024)
             .map(|index| {
                 let mut value = approval(index);
-                let padding = 16 * 1024 - value.encoded_len().unwrap();
-                value.reason.push_str(&"\0".repeat(padding / 6));
-                value.reason.push_str(&"x".repeat(padding % 6));
-                value.validate().unwrap();
-                assert_eq!(value.encoded_len().unwrap(), 16 * 1024);
+                let padding = 16 * 1024 - value.request.encoded_len().unwrap();
+                value.request.reason.push_str(&"\0".repeat(padding / 6));
+                value.request.reason.push_str(&"x".repeat(padding % 6));
+                value.request.validate().unwrap();
+                assert_eq!(value.request.encoded_len().unwrap(), 16 * 1024);
                 value
             })
             .collect();
         let questions = (0..256)
             .map(|index| {
                 let padding = rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES
-                    - question(index, 1).encoded_len();
+                    - question(index, 1).request.encoded_len();
                 let value = question(index, 1 + padding);
-                assert_eq!(serde_json::to_vec(&value).unwrap().len(), 64 * 1024);
+                assert_eq!(serde_json::to_vec(&value.request).unwrap().len(), 64 * 1024);
                 value
             })
             .collect();
@@ -338,7 +350,8 @@ mod tests {
             questions,
         };
         let size = super::validate_snapshot(&data).unwrap();
-        assert_eq!(size, 32 * 1024 * 1024 + 1309);
+        assert_eq!(size, serde_json::to_vec(&data).unwrap().len());
+        assert!(size <= super::COLLECTION_BYTES);
         let pool = InteractionRetention::default();
         let mut reservation = pool.reserve(super::COLLECTION_BYTES).unwrap();
         reservation.shrink(size);

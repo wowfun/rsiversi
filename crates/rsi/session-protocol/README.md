@@ -530,6 +530,10 @@ Read-only inspection captures Header, durable Fact
 and control cursors, bounded mailbox state, and the Agent tree in one Store
 snapshot. An attaching client inspects, reads history at the captured Fact
 boundary, then observes with both captured cursors across subsequent Turns.
+Live approvals and questions use the [waiting envelope](../../rsi-user-questions/protocol/README.md).
+The envelope contributes to the retained byte count. A hold follows the same
+routing and mutation admission as an answer, including current subtree
+membership for an approval and exact root ownership for a question.
 `observe_interactions` produces one complete initial snapshot of tree approvals
 and this root's questions, followed by coalesced scoped changes. Each reconnect
 gets a fresh baseline. An empty baseline is a shared value with no retained

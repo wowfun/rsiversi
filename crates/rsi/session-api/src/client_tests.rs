@@ -712,6 +712,10 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
         None,
     )
     .unwrap();
+    let question = rsi_session_protocol::PendingQuestion {
+        request: question,
+        deadline_ms: Some(1700000000000),
+    };
     remote.stream(&[envelope(json!({"approvals":[],"questions":[question]}))]);
     let mut stream = handle.observe_interactions().await.unwrap();
     let snapshot = stream.next().await.unwrap().unwrap();
@@ -724,7 +728,7 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
     drop(clone);
     assert_eq!(client.state.interactions.retained_bytes(), 0);
     let mut foreign = serde_json::to_value(&question).unwrap();
-    foreign["session_id"] = "foreign".into();
+    foreign["request"]["session_id"] = "foreign".into();
     for questions in [json!([foreign]), json!([question, question])] {
         remote.stream(&[envelope(json!({"approvals":[],"questions":questions}))]);
         let mut stream = handle.observe_interactions().await.unwrap();
@@ -741,7 +745,10 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
 
 fn descendant_approvals_fixture(
     foreign: bool,
-) -> (Vec<ApprovalRequest>, StoreAgentSubtreeSnapshot) {
+) -> (
+    Vec<rsi_session_protocol::PendingApproval>,
+    StoreAgentSubtreeSnapshot,
+) {
     use rsi_agent_store_protocol::{StoreAgentDescendantStatus, StoreAgentSessionStatus};
     let status = |session_id| StoreAgentSessionStatus {
         inbox_paused: false,
@@ -770,17 +777,20 @@ fn descendant_approvals_fixture(
         .collect::<Vec<_>>();
     let approvals = descendants
         .iter()
-        .map(|child| ApprovalRequest {
-            review: None,
-            id: "approval".into(),
-            subject: rsi_approval_protocol::ApprovalSubject::new(
-                child.status.session_id.as_str(),
-                "turn",
-                "effect",
-            )
-            .unwrap(),
-            action: "write".into(),
-            reason: "verify membership".into(),
+        .map(|child| rsi_session_protocol::PendingApproval {
+            deadline_ms: None,
+            request: rsi_approval_protocol::ApprovalRequest {
+                review: None,
+                id: "approval".into(),
+                subject: rsi_approval_protocol::ApprovalSubject::new(
+                    child.status.session_id.as_str(),
+                    "turn",
+                    "effect",
+                )
+                .unwrap(),
+                action: "write".into(),
+                reason: "verify membership".into(),
+            },
         })
         .collect::<Vec<_>>();
     let tree = StoreAgentSubtreeSnapshot {

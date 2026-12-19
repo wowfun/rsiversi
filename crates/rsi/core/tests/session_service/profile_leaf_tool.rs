@@ -234,7 +234,7 @@ async fn run_approved(
         loop {
             let snapshot = interactions.next().await.unwrap().unwrap();
             if let Some(approval) = snapshot.approvals().first() {
-                break approval.clone();
+                break approval.request.clone();
             }
         }
     })

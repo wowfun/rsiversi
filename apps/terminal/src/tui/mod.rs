@@ -1622,7 +1622,8 @@ impl Client {
                             snapshot
                                 .questions()
                                 .iter()
-                                .map(|request| {
+                                .map(|item| {
+                                    let request = &item.request;
                                     (
                                         format!(
                                             "{} · {}",
@@ -1647,7 +1648,8 @@ impl Client {
                             snapshot
                                 .approvals()
                                 .iter()
-                                .map(|request| {
+                                .map(|item| {
+                                    let request = &item.request;
                                     (
                                         format!(
                                             "{} · {}",
@@ -1662,11 +1664,12 @@ impl Client {
                 });
             }
             Action::Question(request) => {
-                if self
-                    .interactions
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.questions().contains(&request))
-                {
+                if self.interactions.as_ref().is_some_and(|snapshot| {
+                    snapshot
+                        .questions()
+                        .iter()
+                        .any(|item| item.request == request)
+                }) {
                     let draft = rsi_user_questions_protocol::AnswerDraft::new(request);
                     self.state.answer = Some(state::Answer {
                         scroll: 0,
@@ -1808,11 +1811,12 @@ impl Client {
         let Some(answer) = &mut self.state.answer else {
             return;
         };
-        if !self
-            .interactions
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.questions().contains(answer.draft.request()))
-        {
+        if !self.interactions.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .questions()
+                .iter()
+                .any(|item| &item.request == answer.draft.request())
+        }) {
             self.state.answer = None;
             self.state
                 .notice("Question was settled or withdrawn; answer was not sent");
@@ -2005,8 +2009,8 @@ async fn run_inner(
                 let (position,target)=external.focus.take().expect("selected attention");
                 if let Some(target)=target {
                     let action=client.interactions.as_ref().and_then(|snapshot|match target {
-                        rsi_session_protocol::ActivityRequest::Approval {turn,request} => snapshot.approvals().iter().find(|p|p.id==request && p.subject.turn_id()==turn.as_str() && p.subject.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Approval),
-                        rsi_session_protocol::ActivityRequest::Question {turn,request} => snapshot.questions().iter().find(|p|p.id()==request && p.turn_id()==turn.as_str() && p.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Question),
+                        rsi_session_protocol::ActivityRequest::Approval {turn,request} => snapshot.approvals().iter().map(|item| &item.request).find(|p|p.id==request && p.subject.turn_id()==turn.as_str() && p.subject.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Approval),
+                        rsi_session_protocol::ActivityRequest::Question {turn,request} => snapshot.questions().iter().map(|item| &item.request).find(|p|p.id()==request && p.turn_id()==turn.as_str() && p.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Question),
                     });
                     if let Some(action)=action {client.action(action);}else {client.state.notice("Request is no longer pending");}
                 }
@@ -2374,7 +2378,7 @@ async fn run_inner(
                         },
                         CliRenderMessage::Event(CliEvent::Interactions { snapshot }) => {
                             client.state.questions = snapshot.questions().len(); client.state.approvals = snapshot.approvals().len();
-                            if client.state.answer.as_ref().is_some_and(|answer| !snapshot.questions().contains(answer.draft.request())) { client.state.answer = None; client.state.notice("Question settled or withdrawn; answer draft closed"); }
+                            if client.state.answer.as_ref().is_some_and(|answer| !snapshot.questions().iter().any(|item| &item.request == answer.draft.request())) { client.state.answer = None; client.state.notice("Question settled or withdrawn; answer draft closed"); }
                             client.interactions = Some(snapshot);
                         },
                         CliRenderMessage::Event(CliEvent::Control { record, .. }) => { client.state.slash.invalidate(); match record.body() {

@@ -74,7 +74,10 @@ async fn pending_reviews_share_a_byte_budget_released_by_answer_and_drop() {
     assert!(after_drop.await.is_err());
 }
 
-async fn wait_pending(broker: &ApprovalBroker, count: usize) -> Vec<ApprovalRequest> {
+async fn wait_pending(
+    broker: &ApprovalBroker,
+    count: usize,
+) -> Vec<rsi_session_protocol::PendingApproval> {
     let session = SessionId::new("session-1").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
@@ -101,7 +104,10 @@ async fn pending_is_session_scoped_and_first_valid_client_answer_wins() {
             ApprovalAnswerer::answer(&broker, request("approval-1"), CancellationToken::new()).await
         }
     });
-    assert_eq!(wait_pending(&broker, 1).await, vec![request("approval-1")]);
+    assert_eq!(
+        wait_pending(&broker, 1).await[0].request,
+        request("approval-1")
+    );
     assert!(
         broker
             .pending_for_sessions(&[SessionId::new("session-2").unwrap()])
@@ -257,4 +263,56 @@ async fn dropping_the_waiter_removes_its_pending_request() {
     replacement_cancellation.cancel();
     assert!(replacement.await.unwrap().is_err());
     assert!(wait_pending(&broker, 0).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn take_time_and_first_answer_share_the_deadline_even_before_timer_poll() {
+    use futures_util::{FutureExt as _, StreamExt as _};
+    use std::time::Duration;
+    let broker = ApprovalBroker::new();
+    let owner = SessionId::new("session-1").unwrap();
+    let mut changes = broker.watch_pending(std::slice::from_ref(&owner)).unwrap();
+    let mut expiring =
+        ApprovalAnswerer::answer(&broker, request("expires"), CancellationToken::new());
+    assert!(futures_util::poll!(&mut expiring).is_pending());
+    assert_eq!(changes.next().await, Some(()));
+    assert!(wait_pending(&broker, 1).await[0].deadline_ms.is_some());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert!(!broker.hold(&owner, "expires").await.unwrap());
+    assert!(
+        !SessionApprovalControl::answer(&broker, &owner, "expires", ApprovalDecision::AllowOnce)
+            .await
+            .unwrap()
+    );
+    let outcome = expiring.await.unwrap().unwrap();
+    assert_eq!(outcome.decision, ApprovalDecision::Deny);
+    assert!(outcome.reason.unwrap().contains("timed out"));
+    assert_eq!(changes.next().await, Some(()));
+    assert!(
+        !SessionApprovalControl::answer(&broker, &owner, "expires", ApprovalDecision::Deny)
+            .await
+            .unwrap()
+    );
+
+    let mut held = ApprovalAnswerer::answer(&broker, request("held"), CancellationToken::new());
+    assert!(futures_util::poll!(&mut held).is_pending());
+    assert_eq!(changes.next().await, Some(()));
+    tokio::time::advance(Duration::from_millis(29_999)).await;
+    assert!(broker.hold(&owner, "held").await.unwrap());
+    assert_eq!(changes.next().await, Some(()));
+    assert!(broker.hold(&owner, "held").await.unwrap());
+    assert!(changes.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_hours(24)).await;
+    assert!(futures_util::poll!(&mut held).is_pending());
+    assert_eq!(wait_pending(&broker, 1).await[0].deadline_ms, None);
+    assert!(
+        SessionApprovalControl::answer(&broker, &owner, "held", ApprovalDecision::AllowOnce)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        held.await.unwrap().unwrap().decision,
+        ApprovalDecision::AllowOnce
+    );
+    assert!(!broker.hold(&owner, "held").await.unwrap());
 }

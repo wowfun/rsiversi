@@ -2171,7 +2171,13 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
     .unwrap();
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
-            .retain(vec![], vec![request.clone()])
+            .retain(
+                vec![],
+                vec![rsi_session_protocol::PendingQuestion {
+                    request: request.clone(),
+                    deadline_ms: None,
+                }],
+            )
             .unwrap(),
     );
     client.state.answer = Some(state::Answer {

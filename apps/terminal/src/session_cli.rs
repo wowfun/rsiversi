@@ -693,7 +693,7 @@ async fn run(
                         }
                         "questions" => notice(renderer, "questions", json!(handle.pending_questions().await.map_err(session_error)?)).await?,
                         "answer" => {
-                            let request = handle.pending_questions().await.map_err(session_error)?.into_iter().find(|request| request.id() == arguments)
+                            let request = handle.pending_questions().await.map_err(session_error)?.into_iter().map(|item|item.request).find(|request| request.id() == arguments)
                                 .ok_or_else(|| session_error("question is unavailable"))?;
                             let next = AnswerDraft::new(request); prompt_answer(&next,renderer).await?; draft = Some(next);
                         }

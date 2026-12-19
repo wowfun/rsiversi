@@ -356,6 +356,29 @@ fn invalid(message: &str) -> QuestionError {
     QuestionError::Invalid(message.to_owned())
 }
 
+/// A broker-owned deadline paired with an immutable live request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiting<T> {
+    /// Admitted request document.
+    pub request: T,
+    /// Display deadline in Unix milliseconds, absent when held.
+    pub deadline_ms: Option<u64>,
+}
+
+impl<T> Waiting<T> {
+    /// Compact JSON envelope bytes, excluding the request itself.
+    pub fn framing_bytes(&self) -> usize {
+        br#"{"request":,"deadline_ms":}"#.len()
+            + self
+                .deadline_ms
+                .map_or(4, |ms| ms.checked_ilog10().unwrap_or(0) as usize + 1)
+    }
+}
+
+/// Live question and hold state as seen by all connected clients.
+pub type PendingQuestion = Waiting<QuestionRequest>;
+
 /// A live interaction's routing fields. Request content remains with its broker.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingIdentity {
@@ -373,14 +396,16 @@ pub type PendingChanges = std::pin::Pin<Box<dyn futures_util::Stream<Item = ()> 
 /// Live provider and client controls. Brokers match answers to the exact pending request.
 #[async_trait]
 pub trait UserQuestions: std::fmt::Debug + Send + Sync + 'static {
-    /// Waits for the first valid answer until cancellation.
+    /// Waits for the first valid answer, expiry or cancellation.
     async fn ask(
         &self,
         request: QuestionRequest,
         cancellation: CancellationToken,
     ) -> Result<QuestionAnswer>;
     /// Lists live pending requests for one exact Session.
-    async fn pending(&self, session_id: &str) -> Result<Vec<QuestionRequest>>;
+    async fn pending(&self, session_id: &str) -> Result<Vec<PendingQuestion>>;
+    /// Stops the foreground deadline for one live question.
+    async fn hold(&self, session_id: &str, request_id: &str) -> Result<bool>;
     /// Lists current routes for a sorted selection, in Session and request order.
     async fn pending_identities(&self, sessions: &[&str]) -> Result<Vec<PendingIdentity>>;
     /// Registers before snapshot collection; changes coalesce without a payload queue.
@@ -414,6 +439,9 @@ pub enum QuestionError {
     /// Live broker capacity exhausted.
     #[error("human question capacity exhausted")]
     Capacity,
+    /// The foreground deadline passed without an answer or hold.
+    #[error("human question timed out")]
+    TimedOut,
     /// Waiter or provider cancelled.
     #[error("human question cancelled")]
     Cancelled,

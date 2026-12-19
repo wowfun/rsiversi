@@ -112,6 +112,7 @@ struct Inner {
 
 #[derive(Debug)]
 struct Pending {
+    deadline: crate::deadline::Deadline,
     encoded_len: usize,
     request: ApprovalRequest,
     answer: oneshot::Sender<ApprovalOutcome>,
@@ -192,7 +193,7 @@ impl ApprovalAnswerer for ApprovalBroker {
             return Err(ApprovalError::Cancelled);
         }
         let key = (request.subject.session_id().to_owned(), request.id.clone());
-        let receiver = {
+        let (receiver, deadline) = {
             rsi_counters::observe!(Locking);
             let mut inner = self
                 .inner
@@ -217,17 +218,19 @@ impl ApprovalAnswerer for ApprovalBroker {
                 ));
             }
             let (sender, receiver) = oneshot::channel();
+            let deadline = crate::deadline::Deadline::new();
             inner.pending_bytes += encoded_len;
             inner.pending.insert(
                 key.clone(),
                 Pending {
+                    deadline,
                     encoded_len,
                     request,
                     answer: sender,
                 },
             );
             self.changes.notify(&key.0);
-            receiver
+            (receiver, deadline)
         };
         let mut registration = PendingRegistration {
             broker: self,
@@ -238,9 +241,31 @@ impl ApprovalAnswerer for ApprovalBroker {
             biased;
             () = cancellation.cancelled() => Err(ApprovalError::Cancelled),
             () = self.stopped.cancelled() => Err(ApprovalError::Cancelled),
-            result = &mut registration.receiver => result.map(Some).map_err(|_| ApprovalError::Cancelled),
+            result = deadline.wait(&mut registration.receiver, || {
+                rsi_counters::observe!(Locking, self.inner.lock())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pending.get(&registration.key).is_some_and(|p| p.deadline.expired())
+            }) => result.map(|answer| Some(answer.unwrap_or_else(|| ApprovalOutcome {
+                decision: ApprovalDecision::Deny,
+                answerer: "rsi.service-host".into(),
+                reason: Some("Approval timed out".into()),
+            }))).map_err(|_| ApprovalError::Cancelled),
         }
     }
+}
+
+fn approval_key(session_id: &SessionId, approval_id: &str) -> SessionResult<(String, String)> {
+    if approval_id.is_empty()
+        || rsi_counters::observe!(
+            Budgets,
+            approval_id.len() > rsi_approval_protocol::MAXIMUM_APPROVAL_FIELD_BYTES
+        )
+    {
+        return Err(SessionError::Invalid(
+            "approval id is empty or exceeds its byte limit".into(),
+        ));
+    }
+    Ok((session_id.as_str().to_owned(), approval_id.to_owned()))
 }
 
 #[async_trait]
@@ -279,7 +304,7 @@ impl SessionApprovalControl for ApprovalBroker {
     async fn pending_for_sessions(
         &self,
         sessions: &[SessionId],
-    ) -> SessionResult<Vec<ApprovalRequest>> {
+    ) -> SessionResult<Vec<rsi_session_protocol::PendingApproval>> {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
@@ -296,8 +321,21 @@ impl SessionApprovalControl for ApprovalBroker {
             .pending
             .iter()
             .filter(|((session, _), _)| selected.contains(session.as_str()))
-            .map(|(_, pending)| pending.request.clone())
+            .map(|(_, pending)| pending.deadline.snapshot(pending.request.clone()))
             .collect())
+    }
+
+    async fn hold(&self, owner: &SessionId, id: &str) -> SessionResult<bool> {
+        let key = approval_key(owner, id)?;
+        let mut inner = rsi_counters::observe!(Locking, self.inner.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
+        }
+        Ok(inner
+            .pending
+            .get_mut(&key)
+            .is_some_and(|p| p.deadline.hold(|| self.changes.notify(&key.0))))
     }
 
     async fn answer(
@@ -309,17 +347,7 @@ impl SessionApprovalControl for ApprovalBroker {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
-        if approval_id.is_empty()
-            || rsi_counters::observe!(
-                Budgets,
-                approval_id.len() > rsi_approval_protocol::MAXIMUM_APPROVAL_FIELD_BYTES
-            )
-        {
-            return Err(SessionError::Invalid(
-                "approval id is empty or exceeds its byte limit".into(),
-            ));
-        }
-        let key = (session_id.as_str().to_owned(), approval_id.to_owned());
+        let key = approval_key(session_id, approval_id)?;
         rsi_counters::observe!(Locking);
         let mut inner = self
             .inner
@@ -334,9 +362,13 @@ impl SessionApprovalControl for ApprovalBroker {
                 ))
             };
         }
-        let Some(pending) = inner.pending.remove(&key) else {
+        let std::collections::btree_map::Entry::Occupied(entry) = inner.pending.entry(key) else {
             return Ok(false);
         };
+        if entry.get().deadline.expired() {
+            return Ok(false);
+        }
+        let (key, pending) = entry.remove_entry();
         inner.pending_bytes -= pending.encoded_len;
         self.changes.notify(&key.0);
         let outcome = ApprovalOutcome {
@@ -427,8 +459,8 @@ mod tests {
             expected.encoded_len().unwrap()
         );
         assert_eq!(
-            broker.pending_for_sessions(&[owner]).await.unwrap(),
-            [expected]
+            broker.pending_for_sessions(&[owner]).await.unwrap()[0].request,
+            expected
         );
         drop(new);
         assert_eq!(broker.inner.lock().unwrap().pending_bytes, 0);
@@ -489,7 +521,7 @@ mod tests {
         );
         let listed = broker.pending_for_sessions(&members_257).await.unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "appr-257");
+        assert_eq!(listed[0].request.id, "appr-257");
         assert!(
             SessionApprovalControl::answer(
                 &broker,

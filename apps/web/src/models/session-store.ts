@@ -1,4 +1,5 @@
 import { appendEntry, flatEntries, prependEntries, transcript, type EntryList } from "./conversation-entries.ts";
+import { questionDrafts } from "./question-drafts.ts";
 import { AttentionStore } from "./attention-store.ts";
 import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
 import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
@@ -354,7 +355,15 @@ export interface ConversationEntry extends LiveCursors {
   rating?: FeedbackRating;
 }
 
+type Waiting<T> = {request: Omit<T, "deadline_ms">; deadline_ms:number | null};
+type HoldInteraction = {kind:"approval"; owner:string; id:string} | {kind:"question"; id:string};
+
+function pending<T extends {deadline_ms:number|null}>(items: Waiting<T>[]):T[] {
+  return items.map(({request, deadline_ms}) => Object.assign(request, {deadline_ms}) as T);
+}
+
 export interface PendingApprovalItem {
+  deadline_ms: number | null;
   id: string;
   subject: {session_id: string};
   action: string;
@@ -375,6 +384,7 @@ export interface PendingQuestionPrompt {
 }
 
 export interface PendingQuestionItem {
+  deadline_ms: number | null;
   id: string;
   turn_id: string;
   questions: PendingQuestionPrompt[];
@@ -538,7 +548,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/76";
+export const SESSION_API = "rsi-session-api/77";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -954,6 +964,7 @@ interface HistoryPageSnapshot {
 
 export class WorkbenchController {
   readonly mux: MuxClient;
+  readonly questionDrafts: ReturnType<typeof questionDrafts>;
   readonly setup: SetupController;
   readonly attention: AttentionStore;
   readonly preferences: ReturnType<typeof clientPreferences>;
@@ -1058,6 +1069,7 @@ export class WorkbenchController {
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
+    this.questionDrafts = questionDrafts(mux);
     this.setup = new SetupController(mux);
     const report = (lastError: string) => this.store.setState(s => ({...s, lastError}));
     this.preferences = clientPreferences(mux, report, bootPreferences);
@@ -1952,13 +1964,15 @@ export class WorkbenchController {
           void this.refreshInteractions(sessionId, seq);
         };
         this.#stopInteractions = this.mux.subscribe<{
-          body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
+          body: {approvals: Waiting<PendingApprovalItem>[]; questions: Waiting<PendingQuestionItem>[]};
         }>(
-          `/api/v2/${SESSION_API}/session/interactions/2/stream`, { target, input: null },
+          `/api/v2/${SESSION_API}/session/interactions/3/stream`, { target, input: null },
           {
             onItem: ({body}) => {
               if (seq !== this.#selectionSeq) return;
-              const {approvals, questions} = body;
+              const approvals = pending<PendingApprovalItem>(body.approvals);
+              const questions = pending<PendingQuestionItem>(body.questions);
+              this.questionDrafts.reconcile(target, questions);
               this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
                 ? s : {...s, approvals, questions});
             },
@@ -2354,10 +2368,10 @@ export class WorkbenchController {
   ): Promise<void> {
     const target = sessionId;
     const read = ++this.#interactionRead;
-    const load = async <T>(route: string): Promise<T[] | undefined> => {
+    const load = async <T extends {deadline_ms:number|null}>(route: string): Promise<T[] | undefined> => {
       try {
-        const reply = await this.mux.call<{body: T[]}>(`/api/v2/${SESSION_API}/session/${route}/read`, {target, input:null});
-        return reply.body;
+        const reply = await this.mux.call<{body: Waiting<T>[]}>(`/api/v2/${SESSION_API}/session/${route}/read`, {target, input:null});
+        return pending<T>(reply.body);
       } catch (err) {
         const code = err instanceof MuxCallError ? (err.detail as {code?: string} | null)?.code : undefined;
         if (code === "unauthorized" || code === "not_found") return [];
@@ -2365,10 +2379,32 @@ export class WorkbenchController {
       }
     };
     const [approvals, questions] = await Promise.all([
-      load<PendingApprovalItem>("approvals/1"), load<PendingQuestionItem>("questions/2"),
+      load<PendingApprovalItem>("approvals/2"), load<PendingQuestionItem>("questions/3"),
     ]);
     if (expectedSeq !== this.#selectionSeq || read !== this.#interactionRead || (!approvals && !questions)) return;
+    if (questions) this.questionDrafts.reconcile(sessionId,questions);
     this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: questions ?? s.questions}));
+  }
+
+  async holdInteraction(input: HoldInteraction): Promise<void> {
+    const target = this.store.getSnapshot().activeSessionId;
+    if (!target) return;
+    const selection = this.#selectionSeq;
+    try {
+      const {body} = await this.mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/hold-interaction/1/mutation`, {target,input});
+      if (selection !== this.#selectionSeq) return;
+      if (!body) {
+        this.store.setState(s => ({...s,lastError:t("interaction.unavailable")}));
+        await this.refreshInteractions(target,selection);
+        return;
+      }
+      // HTTP-only clients receive no stream notification.
+      this.store.setState(s => input.kind === "approval"
+        ? {...s,approvals:s.approvals.map(a => a.id === input.id && a.subject.session_id === input.owner ? {...a,deadline_ms:null} : a)}
+        : {...s,questions:s.questions.map(q => q.id === input.id ? {...q,deadline_ms:null} : q)});
+    } catch (error) {
+      if (selection === this.#selectionSeq) this.store.setState(s => ({...s,lastError:error instanceof Error ? error.message : String(error)}));
+    }
   }
 
   async answerApproval(item: PendingApprovalItem, approved: boolean): Promise<boolean> {
@@ -2416,6 +2452,7 @@ export class WorkbenchController {
           target, input: {id: questionId, answer},
         },
       );
+      this.questionDrafts.settled(target, questionId);
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
         questions: s.questions.filter(q => q.id !== questionId || q.review?.binding !== answer.review?.binding),

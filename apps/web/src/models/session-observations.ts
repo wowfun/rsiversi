@@ -133,7 +133,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
     }
     try {
       unsubscribe = mux.subscribe<Frame>(
-        `/api/v2/${SESSION_API}/session/surface-observe/6/stream`,
+        `/api/v2/${SESSION_API}/session/surface-observe/7/stream`,
         {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {

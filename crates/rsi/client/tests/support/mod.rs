@@ -303,9 +303,15 @@ impl SessionHandle for Handle {
         self.inspections.fetch_add(1, Ordering::SeqCst);
         missing()
     }
+    async fn hold_interaction(
+        &self,
+        _: rsi_session_protocol::HoldInteraction,
+    ) -> rsi_session_protocol::Result<bool> {
+        Ok(false)
+    }
     async fn pending_questions(
         &self,
-    ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingQuestion>> {
         missing()
     }
     async fn answer_question(
@@ -317,7 +323,7 @@ impl SessionHandle for Handle {
     }
     async fn pending_approvals(
         &self,
-    ) -> rsi_session_protocol::Result<Vec<rsi_approval_protocol::ApprovalRequest>> {
+    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::PendingApproval>> {
         missing()
     }
     async fn answer_approval(

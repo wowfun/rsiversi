@@ -472,6 +472,12 @@ fn handle_operations(
             Inspect,
             |owner, (): ()| async move { owner.inspect().await }
         ),
+        add!(
+            HoldInteraction,
+            |owner, request: rsi_session_protocol::HoldInteraction| async move {
+                owner.hold_interaction(request).await
+            }
+        ),
         add!(Questions, |owner, (): ()| async move {
             owner.pending_questions().await
         }),
