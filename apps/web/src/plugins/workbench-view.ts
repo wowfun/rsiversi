@@ -2298,7 +2298,6 @@ export function mountWorkbenchApp(
   };
 
   type TranscriptRow = MessageRow & {
-    displayText?: string;
     outcome?: HTMLElement;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2390,6 +2389,7 @@ export function mountWorkbenchApp(
     body.className = "rsi-entry-body";
     body.dataset.textInteractionSource = "true";
     row.bodyEl = body;
+    row.needsMarkdown = false;
     row.el.append(body);
     return body;
   }
@@ -2418,6 +2418,16 @@ export function mountWorkbenchApp(
     if (focused) focusCopy(row);
   }
 
+  function renderAssistant(row: MessageRow) {
+    const source = row.displayText ?? row.entry.text;
+    const body = row.bodyEl!;
+    row.needsMarkdown = false;
+    if (row.entry.streaming && row.renderedMode === "chat") {
+      row.stream = streamMarkdown(body, copyText);
+      row.stream(source);
+    } else renderSafeMarkdown(body, source, copyText);
+  }
+
   const buildOrUpdateArticle = (
     row: TranscriptRow,
     entry: ConversationEntry,
@@ -2443,8 +2453,8 @@ export function mountWorkbenchApp(
     const chatReply = viewMode === "chat" && entry.role === "assistant" && !entry.previewOnly;
     const streaming = chatReply && entry.streaming;
     let streamedBody: HTMLElement | undefined;
-    if (row.stream && chatReply && !localeChanged && previous.turnId === entry.turnId) {
-      row.stream(displayText ?? entry.text);
+    if (previous.streaming && row.bodyEl && chatReply && !localeChanged && previous.turnId === entry.turnId) {
+      row.stream?.(displayText ?? entry.text);
       if (streaming) {
         if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
         return;
@@ -2463,8 +2473,8 @@ export function mountWorkbenchApp(
     if (streaming) {
       row.hydrated = true;
       article.replaceChildren();
-      row.stream = streamMarkdown(createMessageBody(row), copyText);
-      row.stream(entry.text);
+      createMessageBody(row);
+      row.needsMarkdown = true;
       syncReasoning(row, showReasoning);
       return;
     }
@@ -2518,7 +2528,8 @@ export function mountWorkbenchApp(
     } else if (entry.imported && entry.isError) {
       body.textContent = t(`history.${entry.imported}`);
     } else if (!streamedBody) {
-      renderSafeMarkdown(body, displayText ?? entry.text, copyText);
+      if (entry.role === "assistant" && viewMode === "chat") row.needsMarkdown = true;
+      else renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
     if (entry.previewOnly) {
@@ -2657,6 +2668,8 @@ export function mountWorkbenchApp(
     const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
       transcript,
       renderUser,
+      renderAssistant,
+      conceal:userTextRenderer.conceal,
       openImage: imageLightbox.open,
       renderImages(row, owner) {
         const images: {name:string; src:string}[] = [];
@@ -2918,6 +2931,7 @@ export function mountWorkbenchApp(
           row.restoreMasks = undefined;
         }
         if (messages) messages.render(row);
+        else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
         else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item?.nested === true);

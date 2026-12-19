@@ -309,6 +309,17 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- In the current native Chat, `conversation.chat.node` may present the
+  primary body at key `user` or `assistant-step`. A trusted renderer reads
+  `kind`, the current `entry` and display `text`, with
+  `subscribe(listener)` for streamed changes. The same masking and safe
+  Markdown rules apply as for the whole flow. The workbench retains
+  reasoning, images attached by the user, outcome and row actions. While
+  the renderer owns a body, native text rendering and inline extensions
+  are suspended. Removal or a failed update resumes the latest source.
+  Standard action buttons retain the 44 px minimum touch size.
+  Leaving Chat or unmounting the row revokes reads and subscriptions.
+  Imported, inherited and abbreviated records retain native presentation.
 - `conversation.chat.text-interaction` handles a current native Chat
   selection (key `selection`) or an explicitly claimed context menu
   (key `contextmenu`) over message content. The renderer reads

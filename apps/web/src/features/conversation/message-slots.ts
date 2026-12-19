@@ -1,4 +1,5 @@
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
+import { createSignal, type Signal } from "../../kernel/store.ts";
 import type { SlotName } from "../../kernel/slot-catalog.ts";
 import { mountFences } from "./markdown-fences.ts";
 import type { MarkdownStream } from "../../plugins/markdown.ts";
@@ -16,7 +17,10 @@ export interface MessageRow {
     release(): void;
     setChat(active: boolean): void;
   };
+  displayText?: string;
   stream?: MarkdownStream;
+  needsMarkdown?: boolean;
+  node?: ReturnType<typeof mountNode>;
   fences?: ReturnType<typeof mountFences>;
   tool?: ReturnType<typeof createToolDisclosure>;
   actions?: HTMLElement;
@@ -67,10 +71,20 @@ function releaseFences(row: MessageRow) {
   row.fences = undefined;
 }
 
-export function releaseMessage(row: MessageRow) {
+function releaseMarkdown(row: MessageRow) {
   releaseFences(row);
   row.inlineImages?.dispose();
   row.inlineImages = undefined;
+}
+
+function releaseNode(row: MessageRow) {
+  row.node?.dispose();
+  row.node = undefined;
+}
+
+export function releaseMessage(row: MessageRow) {
+  releaseNode(row);
+  releaseMarkdown(row);
   row.tool?.setMounted(false);
   releaseGallery(row);
   releaseUser(row);
@@ -81,6 +95,67 @@ export function releaseMessage(row: MessageRow) {
 function clearActions(row: MessageRow) {
   remove(row, "extra");
   remove(row, "before");
+}
+
+function mountNode(
+  row: MessageRow,
+  owner: SlotAuthorityHandle,
+  conceal: (body: HTMLElement) => void,
+  restore: (row: MessageRow) => void,
+) {
+  const body = row.bodyEl!;
+  const kind = row.entry.role === "user" ? "user" : "assistant-step";
+  const host = body.ownerDocument.createElement("div");
+  let changes: Signal<ConversationEntry> | undefined;
+  const outlet = owner.mountOutlet(host, {
+    entryKey:kind, instanceId:owner.name + ":" + row.entry.id,
+    props(valid) {
+      changes = undefined;
+      return {
+        kind,
+        get entry() { return valid() ? row.entry : null; },
+        get text() { return valid() ? row.displayText ?? row.entry.text : ""; },
+        subscribe(listener: () => void) {
+          if (!valid()) return () => {};
+          return (changes ??= createSignal(row.entry)).subscribe(listener);
+        },
+      };
+    },
+    onSelection(selected, focused) {
+      if (selected && !host.parentNode) {
+        focused ||= body.contains(body.ownerDocument.activeElement);
+        if (kind === "user") {
+          conceal(body);
+          releaseUser(row);
+          row.userContent = undefined;
+          row.restoreMasks = undefined;
+        } else {
+          releaseMarkdown(row);
+          row.stream = undefined;
+          row.needsMarkdown = true;
+        }
+        body.replaceChildren(host);
+      } else if (!selected && host.parentNode) {
+        changes = undefined;
+        host.remove();
+        restore(row);
+      }
+      if (focused) focusCopy(row);
+    },
+  });
+  return {
+    body, active:() => !!host.parentNode,
+    update() {
+      try { changes?.set(row.entry); }
+      catch { outlet.rejectCurrent(); }
+    },
+    dispose() {
+      const focused = host.contains(body.ownerDocument.activeElement);
+      outlet.dispose();
+      host.remove();
+      if (focused) focusCopy(row);
+    },
+  };
 }
 
 function mountInlineImages(body: HTMLElement, owner: SlotAuthorityHandle, open: (src: string, alt: string) => void) {
@@ -154,6 +229,8 @@ export function createMessageSlots(
     openImage(src: string, alt: string): void;
     transcript: HTMLElement;
     renderUser(row: MessageRow, factory: boolean): void;
+    renderAssistant(row: MessageRow): void;
+    conceal(body: HTMLElement): void;
     renderImages(row: MessageRow, handle: SlotAuthorityHandle): void;
   },
 ) {
@@ -221,6 +298,45 @@ export function createMessageSlots(
       row.fences = mountFences(row.bodyEl, owner, row.stream?.open);
       if (row.stream) row.stream.fences = row.fences;
     } else if (!row.stream) row.fences.update(false);
+  }
+
+  const nodeName = "conversation.chat.node";
+  const nodeHandle = handles[nodeName];
+  let userNode = false;
+  let assistantNode = false;
+  function nodeChanged() {
+    const entries = registry.contributionsFor(nodeName);
+    const u = entries.some(item => item.key === "user");
+    const a = entries.some(item => item.key === "assistant-step");
+    if (u === userNode && a === assistantNode) return;
+    userNode = u;
+    assistantNode = a;
+    refreshMarkdown();
+  }
+  nodeChanged();
+  stops.push(registry.subscribe(nodeName, nodeChanged));
+
+  function nativeBody(row: MessageRow) {
+    if (row.entry.role === "user") updateUser(row);
+    else {
+      if (row.needsMarkdown) options.renderAssistant(row);
+      updateMarkdown(row);
+    }
+  }
+
+  function renderBody(row: MessageRow) {
+    const {role, imported, previewOnly} = row.entry;
+    if (!row.bodyEl || (role !== "user" && role !== "assistant")) return;
+    const custom = (role === "user" ? userNode : assistantNode) && !imported && !previewOnly
+      && row.renderedMode === "chat" && nodeHandle;
+    if (row.node && (!custom || row.node.body !== row.bodyEl)) releaseNode(row);
+    if (custom) {
+      if (mode !== "chat") return;
+      if (row.node) row.node.update();
+      else row.node = mountNode(row, custom, options.conceal, nativeBody);
+      if (row.node.active()) return;
+    }
+    nativeBody(row);
   }
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
@@ -317,12 +433,13 @@ export function createMessageSlots(
       if (!row.el.parentNode) continue;
       row.tool?.setMounted(!!mode);
       row.reasoning?.setChat(visible);
-      if (row.entry.role === "assistant") updateMarkdown(row);
-      if (row.entry.role === "user") {
-        if (visible) updateUser(row);
-        else releaseUser(row);
-        updateImages(row);
+      if (visible) renderBody(row);
+      else {
+        releaseNode(row);
+        releaseUser(row);
+        releaseMarkdown(row);
       }
+      if (row.entry.files) updateImages(row);
       if (visible && enabled) update(row);
       else clearActions(row);
     }
@@ -345,11 +462,8 @@ export function createMessageSlots(
     render(row: MessageRow) {
       const visible = mode === "chat";
       row.reasoning?.setChat(visible);
-      if (row.entry.role === "assistant") updateMarkdown(row);
-      if (row.entry.role === "user") {
-        updateUser(row);
-        updateImages(row);
-      }
+      renderBody(row);
+      if (row.entry.files) updateImages(row);
       if (enabled && visible) update(row);
     },
     dispose() {

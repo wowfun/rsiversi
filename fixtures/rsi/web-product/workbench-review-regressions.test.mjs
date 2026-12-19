@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
     await checkReplyImages(context, serverOrigin, locale);
     await checkFenceLayers(context, serverOrigin, locale);
@@ -6227,6 +6228,116 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkChatNodes(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    let requests=0;
+    await page.route("**/chart-node.svg",route=>{
+      requests++;
+      return route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="55"><rect width="120" height="55" fill="#375477"/></svg>'});
+    });
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.nodes=[];
+      const zh=locale!=="en";
+      env.layer=kind=>{
+        const gen=env.slots.forGeneration(kind+"@1",kind);
+        gen.register({
+          slot:"conversation.chat.node",key:kind,order:1,id:"card",
+          render(host,ctx) {
+            const node={ctx,count:0};
+            env.nodes.push(node);
+            const user=ctx.props.kind==="user";
+            const b=document.createElement("button");
+            b.className="rsi-btn-ghost";
+            b.dataset.node=kind;
+            const draw=()=>{
+              if (env.broken) throw Error("failed");
+              node.count++;
+              b.textContent=user?ctx.props.text:(zh?"查看图表":"Show chart")+(ctx.props.entry.streaming?"…":"");
+            };
+            b.onclick=()=>env.slots.discardGeneration(kind+"@1");
+            host.append(b);
+            draw();
+            return ctx.props.subscribe(draw);
+          },
+        });
+      };
+      const question={id:"u",turnId:"t",role:"user",text:zh?"对比两个地区":"Compare the regions",factSeq:1};
+      env.answer=(i,streaming=true)=>{
+        const reply={id:"n",turnId:"t",role:"assistant",factSeq:2,streaming,
+          text:"![Chart](/chart-node.svg)\n\n```ts\nvalue = "+i+"\n```"};
+        env.controller.store.setState(s=>({...s,activeSessionRunning:streaming,
+          entries:streaming?[question]:[question,reply],liveEntries:streaming?[reply]:[],
+        }));
+      };
+      env.layer("assistant-step");
+      env.answer(0);
+    },locale);
+    const q=page.locator('[data-entry-id="u"]');
+    const a=page.locator('[data-entry-id="n"]');
+    const show=a.locator("[data-node]");
+    const seen=()=>page.evaluate(()=>window.__E2E__.nodes.map(({ctx,count})=>
+      [count,ctx.isActionValid(),!!ctx.props.entry,!!ctx.props.text]));
+    await a.waitFor();
+    assert.equal(await show.count(),1,"assistant rows route by node kind");
+    await show.focus();
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert((await show.boundingBox()).height>=44);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.layer("user");
+      for(let i=1;i<=32;i++) env.answer(i);
+      env.answer(33,false);
+    });
+    assert(await show.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await seen(),[[34,true,true,true],[1,true,true,true]]);
+    assert.equal(requests,0);
+    assert.equal(await a.locator("img,pre").count(),0);
+    assert.equal(await q.locator("[data-node=user]").count(),1);
+    assert.equal(await a.locator(".rsi-copy-message").count(),1);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"nodes-"+locale+".png")});
+    await show.press("Enter");
+    await a.locator("img").evaluate(el=>el.decode());
+    assert.equal(requests,1);
+    assert.equal(await a.locator("pre").innerText(),"value = 33");
+    assert(await a.locator(".rsi-copy-message").evaluate(el=>el===document.activeElement));
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.deepEqual(await seen(),[[34,false,false,false],[1,false,false,false]]);
+    await page.locator("#rsi-tab-chat").click();
+    await q.locator("[data-node=user]").waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.answer(34);
+      env.layer("assistant-step");
+      env.broken=true;
+      env.answer(35);
+    });
+    assert.equal(await a.locator("pre").innerText(),"value = 35");
+    assert(!await show.count());
+    assert.equal(await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.broken=false;
+      env.slots.discardGeneration("assistant-step@1");
+      env.layer("assistant-step");
+      const old=env.nodes.at(-1).ctx;
+      env.slots.forGeneration("new@1","new").register({
+        slot:"conversation.chat.node",key:"assistant-step",id:"card",order:0,
+        render(host){host.textContent="Next";},
+      });
+      let stale=0;
+      old.props.subscribe(()=>stale++);
+      env.answer(36);
+      return stale;
+    }),0);
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const records=await seen();
+    assert(records.every(r=>!r[1]&&!r[2]&&!r[3]));
+    console.info("chat nodes",JSON.stringify(records));
   } finally { await page.close(); }
 }
 
