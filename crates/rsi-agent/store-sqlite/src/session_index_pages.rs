@@ -895,7 +895,7 @@ fn visit_segments_fact_slice_rev(
 }
 
 /// Streams all `SessionIndexPage`s of `session_id` in ascending or descending `page_seq` order.
-pub(super) fn stream_index_pages(
+fn stream_index_pages(
     connection: &Connection,
     session_id: &SessionId,
     page_count: u64,
@@ -934,6 +934,24 @@ pub(super) fn stream_index_pages(
     Ok(())
 }
 
+fn find_spilled<T>(
+    connection: &Connection,
+    session_id: &SessionId,
+    page_count: u64,
+    select: impl Fn(SessionIndexPage) -> Option<T>,
+) -> Result<Option<T>> {
+    let mut found = None;
+    stream_index_pages(connection, session_id, page_count, true, |_, _, page| {
+        found = select(page);
+        Ok(if found.is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    Ok(found)
+}
+
 pub(super) fn find_turn_anywhere<'a>(
     connection: &Connection,
     session_id: &SessionId,
@@ -943,29 +961,16 @@ pub(super) fn find_turn_anywhere<'a>(
     if let Some((ord, turn)) = index.find_turn(turn_id) {
         return Ok(Some((ord, Cow::Borrowed(turn))));
     }
-    if index.page_count == 0 {
+    if index.first_turn_ord == 0 {
         return Ok(None);
     }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some((local_idx, turn)) = page
-                .turns
-                .into_iter()
-                .enumerate()
-                .find(|(_, t)| t.turn_id == turn_id)
-            {
-                found = Some((page.first_turn_ord as usize + local_idx, Cow::Owned(turn)));
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
+    find_spilled(connection, session_id, index.page_count, |page| {
+        page.turns
+            .into_iter()
+            .enumerate()
+            .find(|(_, turn)| turn.turn_id == turn_id)
+            .map(|(offset, turn)| (page.first_turn_ord as usize + offset, Cow::Owned(turn)))
+    })
 }
 
 pub(super) fn turn_contains_model_effect(
@@ -1013,11 +1018,7 @@ pub(super) fn previous_intent_seq(
     if pos > 0 {
         return Ok(Some(hot_slice[pos - 1]));
     }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let page_bounds = &index.page_bounds;
-    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+    for (pseq, &bounds) in index.page_bounds.iter().enumerate().rev() {
         let (ff, _, _, _) = bounds;
         if ff == 0 || ff > upper {
             continue;
@@ -1042,78 +1043,22 @@ pub(super) fn latest_command_fact_seq(
     session_id: &SessionId,
     index: &SessionIndex,
     command_id: &str,
+    stage: Option<&str>,
 ) -> Result<Option<u64>> {
-    if let Some(seq) = index
-        .command_facts
-        .iter()
-        .filter(|entry| entry.command_id == command_id)
-        .map(|entry| entry.seq)
-        .max()
-    {
+    let latest = |entries: &[IndexedCommandFact]| {
+        entries
+            .iter()
+            .rfind(|entry| {
+                entry.command_id == command_id && stage.is_none_or(|target| entry.stage == target)
+            })
+            .map(|entry| entry.seq)
+    };
+    if let Some(seq) = latest(&index.command_facts) {
         return Ok(Some(seq));
     }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(seq) = page
-                .command_facts
-                .iter()
-                .filter(|entry| entry.command_id == command_id)
-                .map(|entry| entry.seq)
-                .max()
-            {
-                found = Some(seq);
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
-}
-
-pub(super) fn command_stage_exists(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    command_id: &str,
-    stage: &str,
-) -> Result<bool> {
-    if index
-        .command_facts
-        .iter()
-        .any(|entry| entry.command_id == command_id && entry.stage == stage)
-    {
-        return Ok(true);
-    }
-    if index.page_count == 0 {
-        return Ok(false);
-    }
-    let mut exists = false;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if page
-                .command_facts
-                .iter()
-                .any(|entry| entry.command_id == command_id && entry.stage == stage)
-            {
-                exists = true;
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(exists)
+    find_spilled(connection, session_id, index.page_count, |page| {
+        latest(&page.command_facts)
+    })
 }
 
 pub(super) fn find_settled_message<'a>(
@@ -1129,25 +1074,12 @@ pub(super) fn find_settled_message<'a>(
     {
         return Ok(Some(Cow::Borrowed(entry)));
     }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(entry) = page
-                .settled_messages
-                .into_iter()
-                .find(|entry| matches(&entry.message_id))
-            {
-                found = Some(Cow::Owned(entry));
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
+    find_spilled(connection, session_id, index.page_count, |page| {
+        page.settled_messages
+            .into_iter()
+            .find(|entry| matches(&entry.message_id))
+            .map(Cow::Owned)
+    })
 }
 
 pub(super) fn latest_settled_for_slot<'a>(
@@ -1206,24 +1138,12 @@ pub(super) fn find_queue_mutation_seq(
     if let Some(&seq) = index.queue_mutations.get(operation_id) {
         return Ok(Some(seq));
     }
-    if index.page_count == 0 {
+    if index.spilled_queue_mutations == 0 {
         return Ok(None);
     }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(&seq) = page.queue_mutations.get(operation_id) {
-                found = Some(seq);
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
+    find_spilled(connection, session_id, index.page_count, |page| {
+        page.queue_mutations.get(operation_id).copied()
+    })
 }
 
 pub(super) fn find_feedback_control_seq(
@@ -1238,11 +1158,7 @@ pub(super) fn find_feedback_control_seq(
     {
         return Ok(Some(seq));
     }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let page_bounds = &index.page_bounds;
-    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+    for (pseq, &bounds) in index.page_bounds.iter().enumerate().rev() {
         let (_, _, fc, _) = bounds;
         if fc == 0 || fc > through {
             continue;
@@ -1258,33 +1174,20 @@ pub(super) fn find_feedback_control_seq(
     Ok(None)
 }
 
-pub(super) fn find_domain_request(
+pub(super) fn find_domain_request_seq(
     connection: &Connection,
     session_id: &SessionId,
     index: &SessionIndex,
     request_id: &str,
-) -> Result<Option<IndexedDomainRequest>> {
+) -> Result<Option<u64>> {
     if let Some(req) = index.domain_requests.get(request_id) {
-        return Ok(Some(req.clone()));
+        return Ok(Some(req.control_seq));
     }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(req) = page.domain_requests.get(request_id) {
-                found = Some(req.clone());
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
+    find_spilled(connection, session_id, index.page_count, |page| {
+        page.domain_requests
+            .get(request_id)
+            .map(|req| req.control_seq)
+    })
 }
 
 pub(super) fn turn_domain_usage(
@@ -1514,6 +1417,23 @@ fn catalog_decode_rejects_short_and_long_page_directories() {
 }
 
 #[test]
+fn empty_turn_and_queue_prefixes_do_not_query_pages() {
+    // No page table. A lookup that needs storage will fail here.
+    let db = Connection::open_in_memory().unwrap();
+    let id = SessionId::new("controls-only").unwrap();
+    let index = SessionIndex {
+        page_count: 1,
+        base_control_seq: 1,
+        page_bounds: vec![(0, 0, 1, 1)],
+        ..Default::default()
+    };
+    let turn = find_turn_anywhere(&db, &id, &index, "new-turn");
+    let receipt = find_queue_mutation_seq(&db, &id, &index, "new-operation");
+    assert!(turn.unwrap().is_none());
+    assert!(receipt.unwrap().is_none());
+}
+
+#[test]
 fn sparse_page_seeks_match_the_containing_interval() {
     for shape in 0..256 {
         let mut end = 0;
@@ -1564,10 +1484,73 @@ fn an_empty_domain_baseline_and_last_removal_have_distinct_watermarks() {
     assert!(empty.heads.is_empty());
 }
 
-#[test]
-fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
+#[cfg(test)]
+fn page_database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute("CREATE TABLE session_index_pages (session_id TEXT, page_seq INTEGER, page_blob BLOB, PRIMARY KEY(session_id,page_seq)) WITHOUT ROWID", []).unwrap();
+    db
+}
+
+#[cfg(test)]
+fn spill_test_segment(db: &Connection, id: &SessionId, index: &mut SessionIndex, count: usize) {
+    index.segments.push(LogSegmentMeta {
+        byte_offset: 0,
+        byte_len: 1,
+        raw_len: 1,
+        first_fact_seq: index.base_fact_seq + 1,
+        facts: vec![FactEntryMeta(1, FactEntryMeta::NO_TURN, 0)],
+        first_control_seq: index.base_control_seq + 1,
+        controls: vec![ControlEntryMeta(0, 1); count],
+    });
+    spill_one_page(db, id, index).unwrap();
+}
+
+#[test]
+fn spilled_identities_match_the_merged_index() {
+    let db = page_database();
+    let id = SessionId::new("indexed-identities").unwrap();
+    let mut hot = SessionIndex::default();
+    hot.queue_mutations.insert("queued".into(), 1);
+    hot.domain_requests.insert(
+        "request".into(),
+        IndexedDomainRequest {
+            control_seq: 2,
+            control_bytes: 1,
+            source_turn_id: None,
+        },
+    );
+    for (seq, stage) in [(1, "prepared"), (2, "started")] {
+        hot.command_facts.push(IndexedCommandFact {
+            command_id: "compact".into(),
+            stage: stage.into(),
+            effect_id: "model".into(),
+            seq,
+        });
+        spill_test_segment(&db, &id, &mut hot, if seq == 1 { 2 } else { 0 });
+    }
+    assert_eq!(hot.command_facts.len(), 1);
+    assert_eq!(hot.spilled_queue_mutations, 1);
+    assert!(hot.domain_requests.is_empty());
+    let full = load_merged_session_index(&db, &id, hot.clone()).unwrap();
+    for index in [&hot, &full] {
+        assert_eq!(
+            find_queue_mutation_seq(&db, &id, index, "queued").unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            find_domain_request_seq(&db, &id, index, "request").unwrap(),
+            Some(2)
+        );
+        let latest = |stage| latest_command_fact_seq(&db, &id, index, "compact", stage).unwrap();
+        assert_eq!(latest(None), Some(2));
+        assert_eq!(latest(Some("prepared")), Some(1));
+        assert_eq!(latest(Some("settled")), None);
+    }
+}
+
+#[test]
+fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
+    let db = page_database();
     let id = SessionId::new("retained-heads").unwrap();
     let mut hot = SessionIndex::default();
     let version = |control_seq| IndexedDomainVersion {
@@ -1577,36 +1560,24 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
         revision: control_seq,
         snapshot_bytes: 10,
     };
-    let spill = |index: &mut SessionIndex, count| {
-        index.segments.push(LogSegmentMeta {
-            byte_offset: 0,
-            byte_len: 1,
-            raw_len: 1,
-            first_fact_seq: index.base_fact_seq + 1,
-            facts: vec![FactEntryMeta(1, FactEntryMeta::NO_TURN, 0)],
-            first_control_seq: index.base_control_seq + 1,
-            controls: vec![ControlEntryMeta(0, 1); count],
-        });
-        spill_one_page(&db, &id, index).unwrap();
-    };
     hot.domain_versions.insert("a".into(), vec![version(1)]);
     hot.domain_memberships.push((1, vec!["a".into()]));
     hot.generation_selections.push(2);
-    spill(&mut hot, 2);
+    spill_test_segment(&db, &id, &mut hot, 2);
     hot.domain_versions.insert("b".into(), vec![version(3)]);
     hot.domain_memberships
         .push((3, vec!["a".into(), "b".into()]));
     hot.generation_selections.push(4);
-    spill(&mut hot, 2);
+    spill_test_segment(&db, &id, &mut hot, 2);
     hot.domain_versions.get_mut("b").unwrap().push(version(5));
     hot.generation_selections.push(6);
-    spill(&mut hot, 2);
+    spill_test_segment(&db, &id, &mut hot, 2);
     hot.domain_versions.get_mut("a").unwrap().push(version(7));
     hot.generation_selections.push(8);
-    spill(&mut hot, 2);
+    spill_test_segment(&db, &id, &mut hot, 2);
     hot.domain_removals.insert("a".into(), vec![(9, 1)]);
     hot.domain_memberships.push((9, vec!["b".into()]));
-    spill(&mut hot, 1);
+    spill_test_segment(&db, &id, &mut hot, 1);
     hot.domain_versions
         .entry("a".into())
         .or_default()
@@ -1614,8 +1585,8 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     hot.domain_memberships
         .push((10, vec!["a".into(), "b".into()]));
     // A Fact-only page can receive older metadata when later controls are hot.
-    spill(&mut hot, 0);
-    spill(&mut hot, 1);
+    spill_test_segment(&db, &id, &mut hot, 0);
+    spill_test_segment(&db, &id, &mut hot, 1);
     let full = load_merged_session_index(&db, &id, hot.clone()).unwrap();
     for horizon in 0..=10 {
         let expected_a = match horizon {
@@ -1714,24 +1685,11 @@ pub(super) fn find_activation_controls<'a>(
     if let Some(seqs) = index.activation_controls.get(activation_id) {
         return Ok(Some(Cow::Borrowed(seqs)));
     }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, mut page| {
-            if let Some(seqs) = page.activation_controls.remove(activation_id) {
-                found = Some(Cow::Owned(seqs));
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
+    find_spilled(connection, session_id, index.page_count, |mut page| {
+        page.activation_controls
+            .remove(activation_id)
+            .map(Cow::Owned)
+    })
 }
 
 /// Validates and merges all `0..hot.page_count` pages with `hot` into one contiguous `SessionIndex`

@@ -521,7 +521,8 @@ impl SessionStore for SqliteStore {
                 Err(StoreError::NotFound(_)) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            let Some(seq) = latest_command_fact_seq(&tx, &id, &state.index, command.as_str())?
+            let Some(seq) =
+                latest_command_fact_seq(&tx, &id, &state.index, command.as_str(), None)?
             else {
                 return Ok(None);
             };

@@ -177,17 +177,19 @@ fn validate_and_record_compaction_fact(
         return Ok(());
     };
     let stage = event.stage();
-    if super::session_index_pages::command_stage_exists(
+    if super::session_index_pages::latest_command_fact_seq(
         transaction,
         session_id,
         index,
         command_id.as_str(),
-        stage,
-    )? {
+        Some(stage),
+    )?
+    .is_some()
+    {
         return Err(StoreError::Invalid("duplicate command effect stage".into()));
     }
     let valid = if let Some(pred_stage) = event.predecessor() {
-        index.command_facts.iter().any(|entry| {
+        index.command_facts.last().is_some_and(|entry| {
             entry.seq + 1 == fact.seq()
                 && entry.command_id == command_id.as_str()
                 && entry.effect_id == effect_id.as_str()

@@ -285,6 +285,14 @@ and settled history in a single read transaction, including when settlement
 commits concurrently. Queue receipts use the same live-Session condition.
 Agent control construction validates receipt content. The index checks operation
 identity and uniqueness.
+
+A validated tail records the number of archived queue operations and the
+ordinal of the first Turn still in the tail. A zero in either field rules out
+older entries of that kind. An identity lookup checks the tail first and
+reads older pages newest first only when they can hold a match. Command
+positions follow Fact order. Domain request and queue operation lookups
+select the control sequence and check the canonical record on read.
+
 A latest conversation read shares the inspection query over the pending-message
 index in the same read transaction as the tail. Only completed Turns can
 spill to earlier index pages. The loaded tail index therefore also answers

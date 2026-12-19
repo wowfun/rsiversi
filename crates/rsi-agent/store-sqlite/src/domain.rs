@@ -5,7 +5,7 @@ use super::catalog_records::{
     split_session_suffix,
 };
 use super::session_index_pages::{
-    DomainCut, PagedIndexCache, current_domain_cut, domain_cut, find_domain_request,
+    DomainCut, PagedIndexCache, current_domain_cut, domain_cut, find_domain_request_seq,
     hot_max_domain_seq, turn_domain_usage,
 };
 use super::session_log::{
@@ -189,13 +189,13 @@ pub(super) fn read_request(
     request: &DomainRequestId,
 ) -> Result<Option<AgentControlRecord>> {
     let state = session_log::load_live_session_log_state(connection, session)?;
-    let Some(entry) = find_domain_request(connection, session, &state.index, request.as_str())?
+    let Some(seq) = find_domain_request_seq(connection, session, &state.index, request.as_str())?
     else {
         return Ok(None);
     };
     let record = session_log::ControlReader::new(root, connection, session).read(
         &state,
-        entry.control_seq,
+        seq,
         MAXIMUM_DOMAIN_CONTROL_BYTES,
     )?;
     if !matches!(record.body(), AgentControlRecordBody::DomainStateCommitted { commit } if commit.request_id() == Some(request))
@@ -327,7 +327,7 @@ pub(super) fn insert(
     commit: &DomainStateCommit,
 ) -> Result<()> {
     if let Some(request) = commit.request_id()
-        && find_domain_request(connection, session, index, request.as_str())?.is_some()
+        && find_domain_request_seq(connection, session, index, request.as_str())?.is_some()
     {
         return Err(StoreError::DomainRequestConflict {
             request_id: request.to_string(),
