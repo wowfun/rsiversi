@@ -1012,8 +1012,12 @@ Add workspace dialog. It supplies `open`, the live `busy` flag,
 `onPicked(path)` for a local directory, `onError(message)` and `onCancel()`.
 The dialog disables the picker while the Host is registering the directory.
 Dismissal and replacement invalidate the previous request's actions.
-Without a renderer the built-in form supports manual entry, browsing
-and the native desktop chooser.
+An unoccupied flow mounts the root factory `directory.browser`. It shares
+the same callbacks and can call `placeContent(host)` to show manual entry,
+browsing and the native desktop chooser. A caller-specific renderer takes
+precedence over this shared factory. The dialog releases the previous
+form and cancels any pending listing before handing over. Only the manual
+form uses the dialog's Add workspace submit button.
 
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button

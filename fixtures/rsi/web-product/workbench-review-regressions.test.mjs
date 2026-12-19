@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkDirectoryRouter(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkActivityDetails(context, serverOrigin, locale);
@@ -6353,6 +6354,72 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkDirectoryRouter(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    const size=page.viewportSize();
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.routes=[];
+      env.folderPlugin=env.slots.forGeneration("route@1","route");
+      env.dropRoute=env.folderPlugin.registerFactory("directory.browser",{
+        render(host,ctx) {
+          env.routes.push(ctx);
+          if (env.routes.length===1) ctx.props.placeContent(host);
+          else {
+            const pick=document.createElement("button");
+            pick.type="button";
+            pick.textContent="Local";
+            pick.onclick=()=>ctx.props.onPicked("/chosen");
+            host.append(pick);
+          }
+        },
+      });
+    });
+    await page.locator('[data-action="add-workspace"]:visible').first().click();
+    const dialog=page.locator("dialog.rsi-workspace-picker[open]");
+    await dialog.waitFor();
+    await page.setViewportSize(size);
+    const path=dialog.locator('input[name=directory]');
+    const opens=await page.evaluate(()=>window.__E2E__.routes.length);
+    console.log("folder route",opens);
+    assert.equal(opens,1);
+    await dialog.locator("select").selectOption("ssh");
+    await dialog.locator('[name=sshTarget]').fill("site");
+    await path.fill("/pending");
+    await dialog.getByRole("button",{name:locale==="en"?"Browse directories":"浏览目录"}).click();
+    await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
+    const covered=await page.evaluate(async ()=>{
+      const env=window.__E2E__;
+      const drop=env.folderPlugin.register({slot:"sidebar.workspaces.directoryFlow",id:"route",order:0,
+        render(host) {host.textContent="Project";}});
+      env.finishBrowse();
+      const [old]=env.routes;
+      await old.props.onPicked("/late");
+      old.props.onCancel();
+      const snapshot=[env.browseSignal.aborted,old.isActionValid(),env.routes.length];
+      drop();
+      return snapshot;
+    });
+    assert.deepEqual(covered,[true,false,1]);
+    assert.equal(await path.count(),0);
+    assert(await dialog.locator("button[type=submit]").isHidden());
+    await dialog.getByRole("button",{name:"Local"}).click();
+    await dialog.waitFor({state:"detached"});
+    const after=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.routes.map(ctx=>ctx.isActionValid()),env.rpcLog.filter(r=>r.path.includes("/workspace/register/")).map(r=>r.req.path)];
+    });
+    console.log("folder release",JSON.stringify(after));
+    assert.deepEqual(after,[[false,false],["/chosen"]]);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkWorkspacePicker(context,origin,locale) {

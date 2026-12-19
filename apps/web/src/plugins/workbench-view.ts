@@ -1178,7 +1178,7 @@ export function mountWorkbenchApp(
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey));
   function chooseDraftDirectory() {
-    openWorkspacePicker(shell, controller, "blank", bridge, composition.handles["conversation.hero.workspace.directoryFlow"]);
+    openWorkspacePicker(shell, controller, "blank", bridge, slots, composition.handles["conversation.hero.workspace.directoryFlow"]);
   }
   const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
     workspaceBrowser.labels, chooseDraftDirectory);
@@ -1292,7 +1292,7 @@ export function mountWorkbenchApp(
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();
-      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, composition.handles["workspace.picker.directoryFlow"]));
+      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"]));
     activePanel = {opener, ...mounted};
   }
   function startDraftWith(prompt: string) {
@@ -1316,7 +1316,7 @@ export function mountWorkbenchApp(
     if (workspace) {
       void controller.startNewSession(workspace);
       promptInput.focus();
-    } else openWorkspacePicker(shell, controller, "create", bridge, sidebarDirectory);
+    } else openWorkspacePicker(shell, controller, "create", bridge, slots, sidebarDirectory);
   }
   function openSettings(section?: string, opener?: HTMLElement) {
     settingsOpener = opener ?? "open-settings";
@@ -1324,7 +1324,7 @@ export function mountWorkbenchApp(
   }
   const sidebarDirectory = composition.handles["sidebar.workspaces.directoryFlow"];
   const workspaceAdd = workspaceHeaderActions(shell, controller, slots, startSessionIn,
-    () => openWorkspacePicker(shell, controller, "recent", bridge, sidebarDirectory));
+    () => openWorkspacePicker(shell, controller, "recent", bridge, slots, sidebarDirectory));
   const searchBtn = doc.createElement("button");
   searchBtn.type = "button";
   searchBtn.className = "rsi-btn-ghost";

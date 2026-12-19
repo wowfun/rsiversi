@@ -63,13 +63,13 @@ function withCleanup(disposers: (() => void)[]): () => void {
   };
 }
 
-function createDirectoryBrowserRenderer(mode: "auto" | "native" | "web" | "dialog"): FactoryRenderer {
+function createDirectoryBrowserRenderer(mode: "native" | "web" | "dialog"): FactoryRenderer {
   return (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
     const form = doc.createElement("form");
     form.className = `rsi-factory-directory rsi-factory-directory-${mode}`;
-    form.dataset.factory = mode === "auto" ? "directory.browser" : `directory.browser.${mode}`;
+    form.dataset.factory = `directory.browser.${mode}`;
 
     const input = doc.createElement("input");
     input.type = "text";
@@ -178,7 +178,7 @@ const sharedFactories = {
     button.append(icon(button.ownerDocument, "chevron-down"), label);
   },
 
-  "directory.browser": createDirectoryBrowserRenderer("auto"),
+  "directory.browser": placeContent,
   "directory.browser.dialog": createDirectoryBrowserRenderer("dialog"),
   "directory.browser.native": createDirectoryBrowserRenderer("native"),
   "directory.browser.web": createDirectoryBrowserRenderer("web"),

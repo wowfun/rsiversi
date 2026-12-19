@@ -82,6 +82,7 @@ export function openWorkspacePicker(
   controller: WorkbenchController,
   conversation: "recent" | "blank" | "create" | ((id: string) => void),
   bridge: DesktopBridgeClient,
+  slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined,
 ) {
   const doc = root.ownerDocument;
@@ -268,28 +269,30 @@ export function openWorkspacePicker(
     return content;
   }
 
-  const outlet = owner?.mountOutlet(fields, {
-    fallback:directoryForm,
-    focusOnRemoval:() => cancel.focus(),
-    props(valid) {
+  function flow(valid: () => boolean, placeContent?: (host: HTMLElement) => void) {
+    add.hidden = true;
+    status.textContent = "";
+    const live = () => dialog.open && valid();
+    return {
+      open:true, placeContent,
+      get busy() { return fields.disabled; },
+      onPicked(path: string) { return register({kind:"local"}, path, live); },
+      onCancel() { if (live()) dialog.close(); },
+      onError(message: string) { if (live() && !fields.disabled) status.textContent = message; },
+    };
+  }
+  const focusOnRemoval = () => cancel.focus();
+  function mountFallback(host: HTMLElement) {
+    return slots.mountFactory("directory.browser", host, valid => flow(valid, parent => {
+      if (valid() && !submit) parent.append(directoryForm());
+    }), {focusOnRemoval, releaseContent() {
       pending?.abort();
       submit = undefined;
-      add.hidden = true;
-      status.textContent = "";
-      const live = () => dialog.open && valid();
-      return {
-        open:true,
-        get busy() { return fields.disabled; },
-        onPicked(path: string) { return register({kind:"local"}, path, live); },
-        onCancel() { if (live()) dialog.close(); },
-        onError(message: string) { if (live() && !fields.disabled) status.textContent = message; },
-      };
-    },
-  });
-  if (!outlet) fields.append(directoryForm());
+    }});
+  }
+  const release = owner?.mountOutlet(fields, {mountFallback, focusOnRemoval, props:flow}).dispose ?? mountFallback(fields);
   dialog.addEventListener("close", () => {
-    pending?.abort();
-    outlet?.dispose();
+    release();
     dialog.remove();
     if (doc.activeElement !== doc.body) return;
     if (opener instanceof HTMLElement && root.contains(opener) && opener.checkVisibility()) {
