@@ -16,6 +16,7 @@ export interface MessageRow {
   actions?: HTMLElement;
   bodyEl?: HTMLElement;
   renderedMode?: "chat" | "trajectory";
+  gallery?: SlotOutletController;
   userContent?: "native" | (() => void);
   restoreMasks?: () => void;
   extra?: SlotOutletController;
@@ -44,7 +45,16 @@ export function releaseUser(row: MessageRow) {
   release();
 }
 
+export function releaseGallery(row: MessageRow) {
+  const mounted = row.gallery;
+  if (!mounted) return;
+  row.gallery = undefined;
+  mounted.dispose();
+  mounted.element.remove();
+}
+
 export function releaseMessage(row: MessageRow) {
+  releaseGallery(row);
   releaseUser(row);
   row.reasoning?.setChat(false);
   clearActions(row);
@@ -65,9 +75,10 @@ export function createMessageSlots(
     openFile(path: string): void;
     transcript: HTMLElement;
     renderUser(row: MessageRow, factory: boolean): void;
+    renderImages(row: MessageRow, handle: SlotAuthorityHandle): void;
   },
 ) {
-  let visible = false;
+  let mode: MessageRow["renderedMode"];
   const stops: (() => void)[] = [];
   const watch = (name: SlotName, change?: () => void) => {
     const handle = handles[name];
@@ -78,7 +89,7 @@ export function createMessageSlots(
       present = next;
       if (change) return change();
       enabled = hasRenderers();
-      if (visible) refresh();
+      if (mode === "chat") refresh();
     }));
     return () => present ? handle : undefined;
   };
@@ -97,13 +108,13 @@ export function createMessageSlots(
     const next = custom();
     if (next === useFactory) return;
     useFactory = next;
-    if (visible) refresh();
+    if (mode === "chat") refresh();
   }
   stops.push(registry.subscribeFactory(content, changed), registry.subscribeFactory(text, changed));
 
   function updateUser(row: MessageRow) {
     const factory = useFactory && !row.entry.imported && row.renderedMode === "chat";
-    if (factory && !visible) return;
+    if (factory && mode !== "chat") return;
     if (!row.bodyEl || (factory ? typeof row.userContent === "function" : row.userContent === "native")) return;
     options.renderUser(row, factory);
   }
@@ -140,7 +151,7 @@ export function createMessageSlots(
     host.dataset.slot = handle.name;
     actions.prepend(host);
     const outlet = handle.mountOutlet(host, {
-      visible, instanceId:handle.name + ":" + tail.turnId,
+      visible:mode === "chat", instanceId:handle.name + ":" + tail.turnId,
       props:valid => ({
         turn:{id:tail.turnId,number:tail.turnNumber}, seq:tail.seq,
         openFile(path: string) { if (valid()) options.openFile(path); },
@@ -185,13 +196,26 @@ export function createMessageSlots(
       }
     }
   }
+  function updateImages(row: MessageRow) {
+    if (!row.entry.files || !row.bodyEl) return;
+    const site = mode === "chat" ? "conversation.chat.user.images" : "conversation.trajectory.images";
+    if (!mode || mode !== row.renderedMode ||
+        (mode === "trajectory" && row.el.firstElementChild?.getAttribute("aria-expanded") !== "true")) {
+      return releaseGallery(row);
+    }
+    const owner = handles[site];
+    if (owner && !row.gallery) options.renderImages(row, owner);
+  }
+
   function refresh() {
+    const visible = mode === "chat";
     for (const row of rows.values()) {
       if (!row.el.parentNode) continue;
       row.reasoning?.setChat(visible);
       if (row.entry.role === "user") {
         if (visible) updateUser(row);
         else releaseUser(row);
+        updateImages(row);
       }
       if (visible && enabled) update(row);
       else clearActions(row);
@@ -204,15 +228,21 @@ export function createMessageSlots(
     clearTurns() {
       for (const row of mounted.keys()) releaseTurn(row);
     },
-    show(next: boolean) {
-      if (visible === next) return;
-      visible = next;
-      for (const {outlet} of mounted.values()) outlet.show(next);
+    updateImages,
+    show(next?: MessageRow["renderedMode"]) {
+      if (mode === next) return;
+      mode = next;
+      const visible = mode === "chat";
+      for (const {outlet} of mounted.values()) outlet.show(visible);
       refresh();
     },
     render(row: MessageRow) {
+      const visible = mode === "chat";
       row.reasoning?.setChat(visible);
-      if (row.entry.role === "user") updateUser(row);
+      if (row.entry.role === "user") {
+        updateUser(row);
+        updateImages(row);
+      }
       if (enabled && visible) update(row);
     },
     dispose() {

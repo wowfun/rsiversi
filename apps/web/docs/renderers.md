@@ -309,6 +309,17 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- Sent image previews in native Chat use `conversation.chat.user.images`
+  above the bubble. An expanded Trajectory record uses
+  `conversation.trajectory.images`. Each gallery receives the available
+  browser-local `images` in submission order with their `name` and `src`,
+  `align` and a scoped `openImage(index)` action. Equal files keep
+  separate positions. Both sites use the root factory
+  `conversation.images.content` by default. The parent owns its lifetime
+  and passes the same presentation props. Publication IDs without a local preview remain
+  text. The gallery is independent of text presentation and does not read
+  files or publish bytes. Collapse, unmount, replacement or a Session
+  change releases the current renderer and revokes its action.
 - Native Chat appends `conversation.chat.user-actions` and
   `conversation.chat.assistant-actions` to the respective action rows,
   alongside copy. Their `messageId` is the stable entry ID in the current

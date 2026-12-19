@@ -1301,7 +1301,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "conversation.chat.reasoning.content": { text: "**Step 1**" },
     "conversation.chat.user.content": { text: "Hello user" },
     "conversation.content": { emptyText: "Ready" },
-    "conversation.images.content": { images: [{ src: "blob:1", alt: "img1" }], onOpen: i => factoryEvents.push(`img:${i}`) },
+    "conversation.images.content": { images: [{ src: "blob:1", name: "img1" }], openImage: i => factoryEvents.push(`img:${i}`) },
     "conversation.session.panel.details": { rows: [{ label: "Env", value: "Local" }] },
     "conversation.session.panel.fold": { title: "Tools", description: "3 active" },
     "conversation.user.text": { text: "Token ghp_" + "a".repeat(36), interactive: true },

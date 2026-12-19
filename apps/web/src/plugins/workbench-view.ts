@@ -11,7 +11,7 @@ import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
-import { createMessageSlots, focusCopy, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
+import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
@@ -28,7 +28,7 @@ import {
   type FoldingPolicy,
 } from "../features/conversation/process-folding.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
-import { createImageLightbox } from "../features/conversation/image-lightbox.ts";
+import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import { createRichComposer, formatMention, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
@@ -547,15 +547,8 @@ export function mountWorkbenchApp(
   function attachmentThumbnail(file: PublishedFileRef, className: string) {
     const url = controller.getAttachmentPreviewUrl(file.id);
     if (!url) return;
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = className;
+    const button = imageThumbnail(doc, url, file.name, className);
     button.dataset.action = "open-lightbox";
-    button.setAttribute("aria-label", t("lightbox.open") + ": " + file.name);
-    const image = doc.createElement("img");
-    image.src = url;
-    image.alt = file.name;
-    button.append(image);
     return button;
   }
 
@@ -2326,6 +2319,7 @@ export function mountWorkbenchApp(
         const expand = this.getAttribute("aria-expanded") !== "true";
         this.setAttribute("aria-expanded", String(expand));
         if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
+        if (row.entry.files) durableRows.messages?.updateImages(row);
       });
       toggle.append(doc.createElement("span"), doc.createElement("span"));
     }
@@ -2418,19 +2412,6 @@ export function mountWorkbenchApp(
       renderUserContent(body, entry.text, userTextRenderer.render);
     }
     if (focused) focusCopy(row);
-    if (entry.files) {
-      let gallery: HTMLDivElement | undefined;
-      for (const file of entry.files) {
-        const thumb = attachmentThumbnail(file, "rsi-sent-image-thumb");
-        if (!thumb) continue;
-        if (!gallery) {
-          gallery = doc.createElement("div");
-          gallery.className = "rsi-message-images";
-          body.append(gallery);
-        }
-        gallery.append(thumb);
-      }
-    }
   }
 
   const buildOrUpdateArticle = (
@@ -2443,6 +2424,7 @@ export function mountWorkbenchApp(
   ) => {
     const previous = row.entry;
     if (previous.role === "user") {
+      releaseGallery(row);
       releaseUser(row);
       row.userContent = undefined;
       row.restoreMasks = undefined;
@@ -2673,6 +2655,31 @@ export function mountWorkbenchApp(
     const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
       transcript,
       renderUser,
+      renderImages(row, owner) {
+        const images: {name:string; src:string}[] = [];
+        for (const file of row.entry.files!) {
+          const src = controller.getAttachmentPreviewUrl(file.id);
+          if (src) images.push({name:file.name, src});
+        }
+        if (!images.length) return;
+        const gallery = doc.createElement("div");
+        gallery.className = "rsi-message-images";
+        gallery.dataset.slot = owner.name;
+        row.bodyEl!.before(gallery);
+        const props = (valid: () => boolean) => ({
+          images, align:"end",
+          openImage(index:number) {
+            const image = images[index];
+            if (image && valid()) imageLightbox.open(image.src, image.name);
+          },
+        });
+        row.gallery = owner.mountOutlet(gallery, {
+          props,
+          mountFallback:host => slots.mountFactory("conversation.images.content", host, props,
+            {focusOnRemoval:() => focusCopy(row)}),
+          onSelection:(_, focused) => { if (focused) focusCopy(row); },
+        });
+      },
       finalReply(entry, turnNumber) {
         const turn = lastTurns[turnNumber - 1]!;
         return entry === turn.finalAssistantEntry && !turn.isStreaming
@@ -3065,7 +3072,7 @@ export function mountWorkbenchApp(
         }
         if (replaced) {
           userTextRenderer.conceal();
-          durableRows.messages?.show(false);
+          durableRows.messages?.show();
           lastDurableTurns = [];
           turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
         } else if (!transcript.hidden && displayedChat && displayedChat === controller.store.getSnapshot().activeSessionId) {
@@ -3128,7 +3135,7 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
-      if (!chat) durableRows.messages?.show(false);
+      if (!chat) durableRows.messages?.show();
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
       syncStatistics();
@@ -3162,7 +3169,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
-    if (chat) durableRows.messages?.show(true);
+    durableRows.messages?.show(empty ? undefined : state.viewMode);
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
@@ -3195,9 +3202,9 @@ export function mountWorkbenchApp(
     if (!transcript.hidden) return renderTranscript(false, true);
     userTextRenderer.conceal();
     trajectoryTools.hidden = true;
+    durableRows.messages?.show();
     if (displayedChat !== null) {
       displayedChat = null;
-      durableRows.messages?.show(false);
       chatFlow?.show(false);
       readingWidth.setActive(false);
       syncStatistics();
@@ -3974,7 +3981,7 @@ export function mountWorkbenchApp(
       showHeaderActions(undefined);
       sessionPanel.releaseSession();
       chatFlow?.show(false);
-      durableRows.messages?.show(false);
+      durableRows.messages?.show();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {

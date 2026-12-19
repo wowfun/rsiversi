@@ -9,6 +9,18 @@ export function failedImageLabel(alt: string): string {
   return alt ? t("lightbox.failed") + " · " + alt : t("lightbox.failed");
 }
 
+export function imageThumbnail(doc: Document, url: string, name: string, className: string) {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.setAttribute("aria-label", t("lightbox.open") + ": " + name);
+  const image = doc.createElement("img");
+  image.src = url;
+  image.alt = name;
+  button.append(image);
+  return button;
+}
+
 export interface ImageLightboxController {
   readonly dialog: HTMLDialogElement;
   open(src: string, alt?: string): void;

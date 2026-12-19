@@ -5516,7 +5516,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 8px;
+  margin-bottom: 8px;
 }
 .rsi-attachment-thumb,
 .rsi-sent-image-thumb {

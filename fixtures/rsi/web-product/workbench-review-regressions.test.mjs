@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkSentImages(context, serverOrigin, locale);
     await checkUserExtensions(context, serverOrigin, locale);
     await checkMaskLifetime(context, serverOrigin, locale);
     await checkReasoningBody(context, serverOrigin, locale);
@@ -6222,6 +6223,102 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkSentImages(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const canvas=document.createElement("canvas");
+      canvas.width=96; canvas.height=64;
+      const art=canvas.getContext("2d");
+      art.fillStyle="#31496c"; art.fillRect(0,0,96,64);
+      art.fillStyle="#ffdcab"; art.beginPath(); art.arc(63,23,12,0,2*Math.PI); art.fill();
+      const data=canvas.toDataURL();
+      env.controller.getAttachmentPreviewUrl=id=>id==="pic"?data:null;
+      env.controller.store.setState(s=>({...s,entries:[
+        {id:"q",role:"user",turnId:"x",factSeq:1,text:"Sky",files:[
+          {name:"dusk.png",id:"pic"},{name:"note.md",id:"text"},{name:"copy.png",id:"pic"},
+        ]},
+      ]}));
+    });
+    const row=page.locator('[data-entry-id="q"]');
+    const previews=row.locator(".rsi-sent-image-thumb img");
+    const first=await previews.first().elementHandle();
+    await page.evaluate(()=>window.__E2E__.slots.forGeneration("part@1","part")
+      .registerFactory("conversation.user.text",{render(host){host.textContent="Sky";}}));
+    const retained=await first.evaluate(img=>img.isConnected);
+    console.info("retained thumbnail",retained);
+    assert(retained,"changing the text presenter keeps decoded thumbnails");
+    assert.deepEqual(await previews.evaluateAll(images=>images.map(img=>img.alt)),["dusk.png","copy.png"]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"sent-"+locale+".png")});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.forGeneration("galleryRoot@1","galleryRoot").registerFactory("conversation.images.content",{
+        render(host,ctx) {
+          env.imageProps=ctx.props;
+          host.textContent=ctx.props.images.length+" images";
+        },
+      });
+    });
+    assert.equal(await row.locator(".rsi-message-images").textContent(),"2 images");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("galleryRoot@1");
+      env.imageProps.openImage(1);
+    });
+    assert.equal(await page.locator("dialog.rsi-image-lightbox").isVisible(),false);
+    assert.equal(await previews.count(),2);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.galleries=[];
+      const owner=env.slots.forGeneration("gallery@1","gallery");
+      for (const slot of ["conversation.chat.user.images","conversation.trajectory.images"]) {
+        owner.register({id:slot,slot,order:1,render(host,ctx) {
+          const b=document.createElement("button");
+          b.dataset.images=slot;
+          b.textContent=ctx.props.images.map(item=>item.name).join(" / ");
+          b.onclick=()=>ctx.props.openImage(1);
+          host.append(b);
+          env.galleries.push(ctx);
+        }});
+      }
+    });
+    const control=row.locator("button[data-images]");
+    const live=()=>page.evaluate(()=>window.__E2E__.galleries.map(ctx=>ctx.isActionValid()));
+    assert.equal(await control.textContent(),"dusk.png / copy.png");
+    assert.equal(await previews.count(),0);
+    assert.equal(await control.getAttribute("data-images"),"conversation.chat.user.images");
+    await control.press("Enter");
+    const modal=page.locator("dialog.rsi-image-lightbox");
+    await modal.waitFor();
+    assert.equal(await modal.locator("img").getAttribute("alt"),"copy.png");
+    await page.keyboard.press("Escape");
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.deepEqual(await live(),[false]);
+    const toggle=row.locator(".rsi-record-toggle");
+    await toggle.press("Space");
+    assert.equal(await control.getAttribute("data-images"),"conversation.trajectory.images");
+    await toggle.press("Space");
+    assert.deepEqual(await live(),[false,false]);
+    await page.evaluate(()=>window.__E2E__.galleries[1].props.openImage(0));
+    assert.equal(await modal.isVisible(),false);
+    await page.locator("#rsi-tab-chat").click();
+    await control.focus();
+    assert.deepEqual(await live(),[false,false,true]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("gallery@1"));
+    assert.equal(await previews.count(),2);
+    assert.deepEqual(await live(),[false,false,false]);
+    assert(await row.locator(".rsi-copy-message").evaluate(el=>document.activeElement===el));
+    await page.locator("#rsi-tab-trajectory").click();
+    await toggle.press("Enter");
+    assert.equal(await previews.count(),2);
+    await toggle.press("Enter");
+    assert.equal(await previews.count(),0);
   } finally { await page.close(); }
 }
 

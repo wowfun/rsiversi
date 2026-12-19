@@ -1,3 +1,4 @@
+import { imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import { streamMarkdown } from "./markdown.ts";
 import type { CopyText } from "../features/conversation/copy-button.ts";
 import { workspaceToast } from "./archive-session.ts";
@@ -228,32 +229,15 @@ const sharedFactories = {
   },
 
   "conversation.images.content": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const gallery = doc.createElement("div");
-    gallery.className = "rsi-image-gallery";
-    gallery.dataset.factory = "conversation.images.content";
-    const items = Array.isArray(ctx.props?.images) ? ctx.props.images : [];
-    const onOpen = asCallback<[number]>(ctx.props?.onOpen);
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i] as { src?: unknown; alt?: unknown } | undefined;
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "rsi-image-thumb";
-      const img = doc.createElement("img");
-      img.src = asString(item?.src);
-      img.alt = asString(item?.alt, `Attachment ${i + 1}`);
-      btn.append(img);
-      const index = i;
-      const onClick = () => {
-        if (ctx.isActionValid()) onOpen?.(index);
-      };
-      btn.addEventListener("click", onClick);
-      disposers.push(() => btn.removeEventListener("click", onClick));
-      gallery.append(btn);
-    }
-    container.replaceChildren(gallery);
-    return withCleanup(disposers);
+    const {images, openImage} = ctx.props as {
+      images: readonly {name:string; src:string}[];
+      openImage(index:number): void;
+    };
+    images.forEach(({src, name}, index) => {
+      const button = imageThumbnail(container.ownerDocument, src, name, "rsi-sent-image-thumb");
+      button.addEventListener("click", () => { if (ctx.isActionValid()) openImage(index); });
+      container.append(button);
+    });
   },
 
   "conversation.session.panel.details": (container, ctx) => {
