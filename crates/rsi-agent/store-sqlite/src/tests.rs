@@ -1115,7 +1115,7 @@ async fn control_projection_replay_enforces_the_individual_control_bound() {
         .await
         .unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
-    let writer = slot.as_mut().unwrap();
+    let writer = slot.connection.as_mut().unwrap();
     let record = AgentControlRecord::new(
         1,
         1,
@@ -1136,10 +1136,15 @@ async fn control_projection_replay_enforces_the_individual_control_bound() {
         &oversized_json,
     );
     let result = crate::validation::validate_session(root.path(), writer, header.session_id());
-    assert!(
-        matches!(result, Err(StoreError::Corrupt(message)) if message.contains("encoded bytes")),
-        "activation projection admitted an individually oversized control"
-    );
+    let Err(StoreError::Corrupt(message)) = result else {
+        panic!("expected oversized control corruption, got {result:?}");
+    };
+    let expected = rsi_agent_session_protocol::SessionError::TooLarge {
+        kind: "Agent control record",
+        maximum: MAXIMUM_SESSION_FACT_BYTES,
+        actual: oversized_json.len(),
+    };
+    assert_eq!(message, expected.to_string());
 }
 
 #[tokio::test]
@@ -1704,7 +1709,7 @@ async fn missing_subtree_session_is_corruption() {
         })
         .await
         .unwrap();
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute_batch(
+    store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().execute_batch(
         r#"INSERT INTO store_records (record_key, payload) VALUES ('an:missing-session', '{"r":"orphan-root","p":"orphan-root","path":"[1]","t":"child","o":"{}"}');"#
     ).unwrap();
     assert!(matches!(
@@ -1937,7 +1942,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
     ] {
         let original: String = {
             let mut slot = store.test_catalog().writer.lock().unwrap();
-            let writer = slot.as_mut().unwrap();
+            let writer = slot.connection.as_mut().unwrap();
             let original = writer
                 .query_row(
                     "SELECT payload FROM store_records WHERE record_key='an:subtree-child'",
@@ -1962,6 +1967,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
             .writer
             .lock()
             .unwrap()
+            .connection
             .as_ref()
             .unwrap()
             .execute(
@@ -1970,7 +1976,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
             )
             .unwrap();
     }
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute(
+    store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().execute(
         r#"INSERT INTO store_records (record_key, payload) VALUES ('an:subtree-root', '{"r":"subtree-root","p":"subtree-child","path":"[2]","t":"root","o":"{}"}');"#,
         [],
     ).unwrap();
@@ -2169,7 +2175,7 @@ async fn control_pages_admit_stored_lengths_before_materializing_the_next_body()
         .unwrap();
     {
         let mut slot = store.test_catalog().writer.lock().unwrap();
-        let writer = slot.as_mut().unwrap();
+        let writer = slot.connection.as_mut().unwrap();
         // Valid JSON whitespace exercises the stored-byte bound independently of
         // the much smaller canonical record. No mailbox projection is consulted.
         for seq in 1..=2 {
@@ -3903,6 +3909,7 @@ async fn live_index_reads_and_checkpoint_writes_use_the_session_row_for_retireme
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record))

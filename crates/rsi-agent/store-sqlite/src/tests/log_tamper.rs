@@ -75,7 +75,7 @@ pub(super) fn load_raw_records(
             &mut controls,
         );
     }
-    if let Some(tail) = &state.tail_frame {
+    if let Some(session_log::TailFrame::Stored(tail)) = &state.tail_frame {
         let raw = decompress_frame(tail, state.index.tail.raw_len as usize).unwrap();
         read_rows(
             &raw,
@@ -219,7 +219,7 @@ pub(super) fn append_raw_control(
         file.write_all(&frame0).unwrap();
         state.meta.lb = frame0.len() as u64;
     }
-    if let Some(tail) = state.tail_frame.take() {
+    if let Some(session_log::TailFrame::Stored(tail)) = state.tail_frame.take() {
         file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
         file.write_all(&tail).unwrap();
         let byte_len = tail.len() as u32;

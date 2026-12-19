@@ -88,7 +88,7 @@ async fn corrupted_retirement_location_binding_refuses_recovery() {
         .test_catalog()
         .writer
         .lock()
-        .unwrap()
+        .unwrap().connection
         .as_ref()
         .unwrap()
         .execute(
@@ -117,6 +117,7 @@ async fn reference_proof_survives_a_known_refusal_without_writes() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .total_changes();
@@ -132,6 +133,7 @@ async fn reference_proof_survives_a_known_refusal_without_writes() {
             .writer
             .lock()
             .unwrap()
+            .connection
             .as_ref()
             .unwrap()
             .total_changes(),
@@ -279,7 +281,7 @@ async fn record_pages_isolate_families_and_parent_reservations() {
     let parent = SessionId::new("parent").unwrap();
     {
         let mut slot = store.test_catalog().writer.lock().unwrap();
-        let connection = slot.as_mut().unwrap();
+        let connection = slot.connection.as_mut().unwrap();
         connection
             .execute_batch(
                 r#"INSERT INTO store_records VALUES
@@ -338,7 +340,7 @@ fn pending_recovery_seeks_each_family_in_one_sparse_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
-    let connection = slot.as_mut().unwrap();
+    let connection = slot.connection.as_mut().unwrap();
     let sql = catalog_records::PENDING_KEYS_SQL;
     let mut plan = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -406,7 +408,7 @@ async fn empty_reference_sets_allocate_no_rows_and_ignore_equivalent_header_enco
     let request = seed(&store, "edge-free", 3).await;
     {
         let slot = store.test_catalog().writer.lock().unwrap();
-        let connection = slot.as_ref().unwrap();
+        let connection = slot.connection.as_ref().unwrap();
         let count: u32 = connection
             .query_row("SELECT COUNT(*) FROM reference_edges", [], |row| row.get(0))
             .unwrap();
@@ -465,7 +467,7 @@ async fn proof_stamp_cannot_skip_an_external_commit_between_entry_observations()
     store.validate_references().await.unwrap();
     {
         let mut slot = store.test_catalog().writer.lock().unwrap();
-        let connection = slot.as_mut().unwrap();
+        let connection = slot.connection.as_mut().unwrap();
         let audit = store.inner.reference_audit.get().unwrap();
         audit.check_cached(connection).unwrap();
         let external = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
@@ -546,6 +548,7 @@ async fn reference_audit_is_shared_across_gc_and_strict_appends_but_not_untracke
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["typed-append", "header", 0])
@@ -561,7 +564,7 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
-    let connection = slot.as_mut().unwrap();
+    let connection = slot.connection.as_mut().unwrap();
     for (kind, multi, alias, expected) in [
         ("dh:", true, "r", "USING PRIMARY KEY"),
         ("pm:", true, "r", "USING PRIMARY KEY"),
@@ -851,7 +854,7 @@ async fn purge_refuses_changed_versions_and_extra_reference_edges_before_retirem
             .blockers
             .is_empty()
     );
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO reference_edges(source_key,target_key,target_bytes) VALUES('changed-purge' || char(1) || 'h0000000000000000','0:invented',0)",[]).unwrap();
+    store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().execute("INSERT INTO reference_edges(source_key,target_key,target_bytes) VALUES('changed-purge' || char(1) || 'h0000000000000000','0:invented',0)",[]).unwrap();
     assert!(matches!(
         store.begin_purge(request.clone()).await,
         Err(StoreError::Corrupt(_))
@@ -1035,13 +1038,14 @@ async fn interrupted_cas_deletion_rejects_readers_and_publishers_and_resumes_aft
     let prepared = store.put_cas(bytes.clone()).await.unwrap();
     drop(prepared);
     let target = store.preview_cas_gc(8).await.unwrap().remove(0);
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:interrupted',?1)",[serde_json::json!({"sha": target.object.sha256, "len": target.object.byte_len, "gen": target.generation, "st": "deleting"}).to_string()]).unwrap();
+    store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:interrupted',?1)",[serde_json::json!({"sha": target.object.sha256, "len": target.object.byte_len, "gen": target.generation, "st": "deleting"}).to_string()]).unwrap();
     seed(&store, "unrelated-gc", 1).await;
     store
         .test_catalog()
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["unrelated-gc", "header", 0])
@@ -1084,6 +1088,7 @@ async fn interrupted_purge_revalidates_surviving_reference_edges() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["retiring-corruption", "header", 0])
@@ -1116,6 +1121,7 @@ async fn reference_rebuild_and_compact_are_explicit_and_exclusive() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["rebuild", "header", 0])
@@ -1265,7 +1271,7 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
     ))
     .await;
     let header = store.header(&id).await.unwrap();
-    let self_edges: u32 = store.test_catalog().writer.lock().unwrap().as_ref().unwrap().query_row(
+    let self_edges: u32 = store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().query_row(
         "SELECT COUNT(*) FROM reference_edges WHERE substr(target_key, 1, 2) = '0:' AND substr(target_key, 3) = substr(source_key, 1, instr(source_key, char(1)) - 1)",
         [], |row| row.get(0),
     ).unwrap();
@@ -1289,7 +1295,10 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
         let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         assert!(
             connection
-                .execute("DELETE FROM reference_edges WHERE substr(target_key, 1, 2) = '1:'", [])
+                .execute(
+                    "DELETE FROM reference_edges WHERE substr(target_key, 1, 2) = '1:'",
+                    []
+                )
                 .unwrap()
                 > 0
         );
@@ -1363,6 +1372,7 @@ async fn purge_batches_do_not_replay_unrelated_history_and_reject_extra_retiring
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["selected", "fact", 999])
@@ -1391,6 +1401,7 @@ async fn batches_defer_unselected_corruption_and_failed_barriers_preserve_sessio
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["bounded-verification", "header", 0])
@@ -1402,7 +1413,7 @@ async fn batches_defer_unselected_corruption_and_failed_barriers_preserve_sessio
     store
         .test_catalog().writer
         .lock()
-        .unwrap()
+        .unwrap().connection
         .as_ref()
         .unwrap()
         .execute(
@@ -1416,6 +1427,7 @@ async fn batches_defer_unselected_corruption_and_failed_barriers_preserve_sessio
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(EXTRA_EDGE, params!["bounded-verification", "fact", 1200])
@@ -1472,7 +1484,7 @@ fn tombstone_not_in_uses_the_existing_primary_key_without_materialization() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
-    let connection = slot.as_mut().unwrap();
+    let connection = slot.connection.as_mut().unwrap();
     let mut statement = connection.prepare("EXPLAIN QUERY PLAN SELECT meta_json FROM sessions WHERE session_id=?1 AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)").unwrap();
     let plan = statement
         .query_map(["selected"], |row| row.get::<_, String>(3))
@@ -1502,7 +1514,7 @@ async fn pending_operations_can_be_discovered_paged_and_resumed_after_restart() 
         .unwrap()
         .reference()
         .clone();
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:lost-gc',?1)", [serde_json::json!({"sha": object.sha256, "len": object.byte_len, "gen": 1, "st": "deleting"}).to_string()]).unwrap();
+    store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:lost-gc',?1)", [serde_json::json!({"sha": object.sha256, "len": object.byte_len, "gen": 1, "st": "deleting"}).to_string()]).unwrap();
     drop(store);
     let store = SqliteStore::open(root.path()).unwrap();
     for limit in [0, 257] {
@@ -1561,7 +1573,7 @@ async fn batch_rejects_tombstone_receipt_disagreement_before_mutation() {
         .test_catalog()
         .writer
         .lock()
-        .unwrap()
+        .unwrap().connection
         .as_ref()
         .unwrap()
         .execute(
@@ -1605,6 +1617,7 @@ async fn cold_audit_queues_a_concurrent_writer_and_publishes_before_releasing_it
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .progress_handler(
@@ -1649,6 +1662,7 @@ async fn cold_audit_queues_a_concurrent_writer_and_publishes_before_releasing_it
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .progress_handler(0, None::<fn() -> bool>)
@@ -1670,6 +1684,7 @@ async fn first_purge_admission_does_not_release_the_writer_after_cold_audit() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .progress_handler(
@@ -1714,6 +1729,7 @@ async fn first_purge_admission_does_not_release_the_writer_after_cold_audit() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .progress_handler(0, None::<fn() -> bool>)

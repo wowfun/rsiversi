@@ -55,7 +55,7 @@ async fn history_correlates_one_active_id_per_session_snapshot() {
     assert_eq!(READS.load(Ordering::Relaxed), 1);
     {
         let slot = store.test_catalog().writer.lock().unwrap();
-        mutate_index(slot.as_ref().unwrap(), &session, |index| {
+        mutate_index(slot.connection.as_ref().unwrap(), &session, |index| {
             index.program_runs.last_mut().unwrap().head.encoded_bytes += 1;
         });
     }
@@ -65,10 +65,11 @@ async fn history_correlates_one_active_id_per_session_snapshot() {
     ));
     {
         let mut slot = store.test_catalog().writer.lock().unwrap();
-        mutate_index(slot.as_ref().unwrap(), &session, |index| {
+        mutate_index(slot.connection.as_ref().unwrap(), &session, |index| {
             index.program_runs.last_mut().unwrap().head.encoded_bytes -= 1;
         });
-        slot.as_mut()
+        slot.connection
+            .as_mut()
             .unwrap()
             .execute(
                 "INSERT INTO store_records VALUES ('ap:program-history-pages', 'history-new')",
@@ -163,7 +164,7 @@ async fn activation_counterpart_lookup_work_is_independent_of_control_history() 
             .await
             .unwrap();
         let slot = store.test_catalog().writer.lock().unwrap();
-        let connection = slot.as_ref().unwrap();
+        let connection = slot.connection.as_ref().unwrap();
         let (facts, _) = load_raw_records(root.path(), connection, &id);
         let mut controls = Vec::with_capacity(history as usize);
         let mut activation_map = BTreeMap::new();

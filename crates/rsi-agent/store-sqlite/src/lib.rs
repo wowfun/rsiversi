@@ -462,7 +462,10 @@ impl StoreInner {
         Ok(DatabaseConnections {
             readers: Mutex::new(vec![(0, reader_connection)]),
             validation_reader: Mutex::new(None),
-            writer: Mutex::new(Some(writer_connection)),
+            writer: Mutex::new(WriterSlot {
+                connection: Some(writer_connection),
+                active: None,
+            }),
             #[cfg(windows)]
             _database: database,
         })
@@ -557,7 +560,8 @@ impl Drop for StoreInner {
             drop(reader.take());
         }
         if !std::thread::panicking()
-            && let Ok(Some(writer)) = database.writer.get_mut()
+            && let Ok(slot) = database.writer.get_mut()
+            && let Some(writer) = &mut slot.connection
             && writer.is_autocommit()
         {
             let _ = session_log::drain_null_operation_reclamations(writer, &self.root);
@@ -573,11 +577,16 @@ impl Drop for StoreInner {
     }
 }
 
+struct WriterSlot {
+    connection: Option<Connection>,
+    active: Option<session_log::ActiveTail>,
+}
+
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
     readers: Mutex<Vec<(usize, Connection)>>,
     validation_reader: Mutex<Option<Connection>>,
-    writer: Mutex<Option<Connection>>,
+    writer: Mutex<WriterSlot>,
     #[cfg(windows)]
     _database: File,
 }
@@ -784,7 +793,7 @@ impl SqliteStore {
                     .writer
                     .lock()
                     .map_err(|_| StoreError::Io("SQLite writer mutex was poisoned".into()))?;
-                if let Some(connection) = guard.as_ref() {
+                if let Some(connection) = guard.connection.as_ref() {
                     needs_prune = store.inner.blanks.reconcile_with_sqlite(connection)?;
                 }
             }
@@ -859,6 +868,20 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
+        self.with_writer_state(move |connection, active| {
+            *active = None;
+            operation(connection)
+        })
+        .await
+    }
+
+    async fn with_writer_state<T, F>(&self, operation: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection, &mut Option<session_log::ActiveTail>) -> Result<T>
+            + Send
+            + 'static,
+    {
         let owner = Arc::clone(&self.inner);
         Self::with_database(
             Arc::clone(&self.inner.writer_admission),
@@ -868,11 +891,12 @@ impl SqliteStore {
             Some(self.inner.writer_measurements.clone()),
             move || {
                 rsi_counters::observe!(Locking);
-                let mut connection = owner.database()?.writer.lock().map_err(|_| {
+                let mut slot = owner.database()?.writer.lock().map_err(|_| {
                     owner.writer_admission.close();
                     StoreError::Io("SQLite writer connection mutex was poisoned".into())
                 })?;
-                run_connection(&mut connection, &owner.writer_admission, |connection| {
+                let WriterSlot { connection, active } = &mut *slot;
+                run_connection(connection, &owner.writer_admission, |connection| {
                     #[cfg(test)]
                     let _admitted = session_log::AdmittedControlObserver::enter(
                         owner.admitted_control_decodes.clone(),
@@ -881,7 +905,7 @@ impl SqliteStore {
                         audit.check_cached(connection)?;
                     }
                     let changes = connection.total_changes();
-                    let result = operation(connection);
+                    let result = operation(connection, active);
                     if connection.total_changes() != changes {
                         owner.history_write_epoch.fetch_add(1, Ordering::Release);
                     }

@@ -789,8 +789,9 @@ impl SessionStore for SqliteStore {
         }
         let owner = Arc::clone(&self.inner);
         let (commit, promoted_any) = self
-            .with_writer(move |connection| {
+            .with_writer_state(move |connection, active| {
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                journal.active = active.take();
                 rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -804,6 +805,7 @@ impl SessionStore for SqliteStore {
                     .commit(transaction, &promoted)
                     .map_err(sql_error)?;
                 journal.commit();
+                *active = journal.active.take();
                 Ok((AppendCommit { durable_seq }, promoted_any))
             })
             .await?;
@@ -838,8 +840,9 @@ impl SessionStore for SqliteStore {
         loop {
             let owner = Arc::clone(&self.inner);
             let attempt = self
-                .with_writer(move |connection| {
+                .with_writer_state(move |connection, active| {
                     let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                    journal.active = active.take();
                     rsi_counters::observe!(Locking);
                     let transaction = connection
                         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -888,6 +891,7 @@ impl SessionStore for SqliteStore {
                         .commit(transaction, &promoted)
                         .map_err(sql_error)?;
                     journal.commit();
+                    *active = journal.active.take();
                     rsi_counters::observe!(Locking);
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
                         for id in proofs {

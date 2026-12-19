@@ -850,6 +850,7 @@ async fn acceptance_runs_share_capacity_and_root_without_per_message_reads() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
@@ -947,6 +948,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                     .writer
                     .lock()
                     .unwrap()
+                    .connection
                     .as_ref()
                     .unwrap()
                     .execute_batch("ANALYZE")

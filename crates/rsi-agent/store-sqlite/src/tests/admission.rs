@@ -1,5 +1,123 @@
 use super::*;
 
+fn active_batch(id: &str, seq: u64) -> AppendBatch {
+    let header = test_header(id);
+    let fact = if seq == 1 {
+        test_fact(1)
+    } else {
+        SessionFact::new(
+            seq,
+            seq,
+            SessionFactBody::CancelRequested {
+                turn_id: TurnId::new("turn-1").unwrap(),
+                reason: None,
+            },
+        )
+        .unwrap()
+    };
+    AppendBatch {
+        session_id: header.session_id().clone(),
+        expected_seq: seq - 1,
+        header: (seq == 1).then_some(header),
+        facts: vec![fact.into()],
+    }
+}
+
+#[tokio::test]
+async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_session() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let first = active_batch("active", 1);
+    let id = first.session_id.clone();
+    store.append(first).await.unwrap();
+    {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        let active = writer.active.take();
+        let state = session_log::query_session_log_state(
+            writer.connection.as_ref().unwrap(),
+            &id,
+            true,
+            active,
+            |_, _| Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+        let Some(session_log::TailFrame::Active(hit)) = state.tail_frame else {
+            panic!("committed tail was not reused")
+        };
+        writer.active = Some(hit);
+        // The row update succeeds. Only COMMIT sees this missing parent.
+        writer.connection.as_ref().unwrap().execute_batch(
+            "CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE child (p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER fail_commit AFTER UPDATE OF log_blob ON sessions
+             BEGIN INSERT INTO child VALUES(1); END;"
+        ).unwrap();
+    }
+    let failure = store.append(active_batch("active", 2)).await.unwrap_err();
+    assert!(
+        matches!(&failure, StoreError::Io(message) if message.contains("FOREIGN KEY")),
+        "{failure}"
+    );
+    {
+        let writer = store.test_catalog().writer.lock().unwrap();
+        assert!(writer.active.is_none());
+        let connection = writer.connection.as_ref().unwrap();
+        connection
+            .execute_batch("DROP TRIGGER fail_commit;")
+            .unwrap();
+        assert_eq!(
+            session_log::load_live_session_log_state(connection, &id)
+                .unwrap()
+                .durable_seq,
+            1
+        );
+    }
+    store.append(active_batch("active", 2)).await.unwrap();
+    store.append(active_batch("other", 1)).await.unwrap();
+    {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        let active = writer.active.take().unwrap();
+        let state = session_log::query_session_log_state(
+            writer.connection.as_ref().unwrap(),
+            &id,
+            true,
+            Some(active),
+            |_, _| Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            state.tail_frame,
+            Some(session_log::TailFrame::Stored(_))
+        ));
+    }
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
+#[tokio::test]
+async fn active_tail_does_not_mask_changed_bytes_at_the_same_head() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    store.append(active_batch("active", 1)).await.unwrap();
+    {
+        let writer = store.test_catalog().writer.lock().unwrap();
+        let db = writer.connection.as_ref().unwrap();
+        let mut log: Vec<u8> = db
+            .query_row("SELECT log_blob FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        log[4] ^= 1;
+        db.execute("UPDATE sessions SET log_blob = ?1", [&log])
+            .unwrap();
+    }
+    assert!(matches!(
+        store.append(active_batch("active", 2)).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(store.test_catalog().writer.lock().unwrap().active.is_none());
+}
+
 #[tokio::test]
 async fn writer_batches_one_mib_of_pages_and_retires_the_wal_on_close() {
     let root = private_tempdir();

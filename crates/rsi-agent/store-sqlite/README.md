@@ -176,8 +176,17 @@ indexed Fact length without encoding the entire Fact again. A referenced claim s
 counts reconstructed protocol bytes. The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
-For an append that fits the open tail, decode into space for the committed
-bytes and the incoming batch together. The committed length chooses the
+The writer owns one active Session tail. At most 2 MiB, including buffer
+capacities, the identifier and the slot itself, may survive a commit.
+It moves the decoded tail and the exact catalog blob into the next append
+only if Session identity and the borrowed SQLite blob match. The head and
+index still come from the writer transaction. A mismatch, eviction, rollback
+or seal drops the old buffers. A staged replacement becomes available only
+after SQLite commits. Readers, recovery and offline verification always use
+durable bytes. No cache state is persisted.
+
+On a miss, an append that fits the open tail decodes into space for the
+committed bytes and the incoming batch together. The committed length chooses the
 dictionary and must match the decoded bytes exactly before appending. The
 additional capacity does not admit extra bytes from storage. A tail is already
 one unfinished chunk. Sealing checks its record framing, Fact and control
@@ -194,7 +203,7 @@ checksummed Zstandard frames
 (`~512 KiB` uncompressed, using plain level `1` Zstandard below `4 KiB` raw,
 level `3` with the crate's static UTF-8 protocol/tool-schema dictionary
 `session_log_dict.txt` for hot live `tail_frame`/`session_index` blobs `>= 4 KiB`
-raw, and level `12` with `session_log_dict.txt` for cold sealed `.log.zst` frames
+raw, and level `6` with `session_log_dict.txt` for cold sealed `.log.zst` frames
 `>= 4 KiB` raw) into `.log.zst`, sharing an LZ77 window across repeated
 protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
@@ -831,7 +840,9 @@ instead of requiring one later reader job per row. Header, Fact, control,
 mailbox-message, and mailbox-state reads project SQLite byte length and return
 no TEXT body to Rust when that row exceeds its protocol bound. Fact and
 control-page aggregate admission also uses the stored byte length before
-copying or decoding the next body. Unexpected SQLite column types, including
+copying or decoding the next body. During replay, frame admission checks
+control extents against the Store page bound. Reconstruction of the typed
+control then applies the specific protocol limit for that record kind. Unexpected SQLite column types, including
 NULL in a required column, are corruption rather than retryable I/O failures.
 Mailbox payload and summary reads also pass through the same lazy per-Session validation gate
 as other public reads. CAS publication never deletes caller or unrelated files.

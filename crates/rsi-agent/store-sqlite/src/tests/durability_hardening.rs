@@ -739,7 +739,7 @@ fn check_spilled_terminal(store: &SqliteStore, id: &SessionId) {
         decode_index_page, encode_index_page, load_merged_session_index,
     };
     let mut writer = store.test_catalog().writer.lock().unwrap();
-    let db = writer.as_mut().unwrap().transaction().unwrap();
+    let db = writer.connection.as_mut().unwrap().transaction().unwrap();
     let mut hot = crate::session_log::load_any_session_log_state(&db, id)
         .unwrap()
         .index;
@@ -1332,7 +1332,7 @@ fn close_reclaims_small_overflow_chains_and_bounds_work_on_large_ones() {
         let store = SqliteStore::initialize(root.path()).unwrap();
         let before: u32 = {
             let writer = store.test_catalog().writer.lock().unwrap();
-            let db = writer.as_ref().unwrap();
+            let db = writer.connection.as_ref().unwrap();
             db.execute(
                 "INSERT INTO store_records VALUES('test', hex(zeroblob(?1)))",
                 [bytes],
@@ -1377,6 +1377,7 @@ async fn close_leaves_dictionary_tails_inline_without_reading_session_rows() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .authorizer(Some(move |context: AuthContext<'_>| {

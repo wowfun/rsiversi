@@ -287,18 +287,19 @@ async fn sparse_fact_selection_respects_the_physical_frame_order() {
         read(&state).unwrap(),
         [expected[0].clone(), expected[2].clone()]
     );
-    let raw = session_log::decompress_frame(
-        state.tail_frame.as_ref().unwrap(),
-        state.index.tail.raw_len as usize,
-    )
-    .unwrap();
+    let Some(session_log::TailFrame::Stored(frame)) = &state.tail_frame else {
+        panic!("missing durable tail")
+    };
+    let raw = session_log::decompress_frame(frame, state.index.tail.raw_len as usize).unwrap();
     let reordered: Vec<u8> = raw
         .split_inclusive(|b| *b == b'\n')
         .rev()
         .flatten()
         .copied()
         .collect();
-    state.tail_frame = Some(session_log::compress_frame(&reordered).unwrap());
+    state.tail_frame = Some(session_log::TailFrame::Stored(
+        session_log::compress_frame(&reordered).unwrap(),
+    ));
     assert!(matches!(read(&state), Err(StoreError::Corrupt(_))));
 }
 

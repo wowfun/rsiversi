@@ -233,11 +233,16 @@ fn admit_session_append(
     expected_fact: u64,
     expected_control: Option<u64>,
     header: Option<&SessionHeader>,
+    active: Option<session_log::ActiveTail>,
     references: &super::reference_index::Writer<'_>,
 ) -> Result<SessionLogState> {
     rsi_counters::observe!(Verification);
-    let existing =
-        session_log::query_session_log_state(transaction, session_id, false, |fact, control| {
+    let existing = session_log::query_session_log_state(
+        transaction,
+        session_id,
+        false,
+        active,
+        |fact, control| {
             if fact != expected_fact {
                 return Err(StoreError::Conflict {
                     expected: expected_fact,
@@ -254,7 +259,8 @@ fn admit_session_append(
                 });
             }
             Ok(())
-        })?;
+        },
+    )?;
     match (existing, header) {
         (None, Some(header)) => {
             insert_session(transaction, header, references)?;
@@ -310,6 +316,7 @@ pub(super) fn apply_atomic_sqlite_append(
         append.expected_fact_seq,
         Some(append.expected_control_seq),
         append.header.as_ref(),
+        journal.active.take(),
         &references,
     )?;
     let mut controls = session_log::ControlReader::new(root, transaction, &append.session_id);
@@ -500,7 +507,7 @@ pub(super) fn apply_atomic_sqlite_append(
         &append.session_id,
         state,
         all_records,
-        false,
+        Some(journal),
         activity.latest(),
     )?;
     if let Some(write) = pending_write {
@@ -1456,6 +1463,7 @@ pub(super) fn append_facts(
         batch.expected_seq,
         None,
         batch.header.as_ref(),
+        journal.active.take(),
         references,
     )?;
     let mut records = Vec::with_capacity(batch.facts.len());
@@ -1478,7 +1486,7 @@ pub(super) fn append_facts(
         &batch.session_id,
         state,
         records,
-        false,
+        Some(journal),
         activity.latest(),
     )?;
     if let Some(write) = pending_write {

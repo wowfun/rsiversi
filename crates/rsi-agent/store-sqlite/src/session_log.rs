@@ -4,6 +4,8 @@
 
 mod records;
 
+use std::borrow::Cow;
+
 #[cfg(not(windows))]
 use super::filesystem;
 use super::session_index_pages::{PageBounds, PagedIndexCache};
@@ -607,7 +609,7 @@ fn encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
 fn sealed_encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
     static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
         std::sync::OnceLock::new();
-    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 12))
+    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 6))
 }
 
 fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
@@ -755,9 +757,9 @@ pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8])
     Ok(())
 }
 
-fn encode_tail(raw: &[u8]) -> Result<Vec<u8>> {
-    let mut blob =
-        Vec::with_capacity(4 + rsi_counters::observe!(Budgets, zstd::compress_bound(raw.len())));
+fn encode_tail(raw: &[u8], mut blob: Vec<u8>) -> Result<Vec<u8>> {
+    blob.clear();
+    blob.reserve(4 + rsi_counters::observe!(Budgets, zstd::compress_bound(raw.len())));
     blob.extend_from_slice(&[0; 4]);
     compress_into(raw, false, &mut blob)?;
     let compressed_len = blob.len() - 4;
@@ -1023,6 +1025,7 @@ struct RollbackEntry {
 
 /// RAII rollback journal & crash-intent recorder for `.log.zst` extensions across writer transactions.
 pub(super) struct LogRollbackJournal {
+    pub active: Option<ActiveTail>,
     root: PathBuf,
     staging_dir: Option<Directory>,
     entries: BTreeMap<String, RollbackEntry>,
@@ -1033,6 +1036,7 @@ pub(super) struct LogRollbackJournal {
 impl LogRollbackJournal {
     pub(super) fn new(root: &Path) -> Self {
         Self {
+            active: None,
             root: root.to_path_buf(),
             staging_dir: None,
             entries: BTreeMap::new(),
@@ -1420,13 +1424,46 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+// One transaction moves both buffers in and out. A rollback drops the
+// candidate together with the journal, without touching a separate lock.
+const ACTIVE_TAIL_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) struct ActiveTail {
+    session_id: SessionId,
+    log: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+impl ActiveTail {
+    fn retain(session_id: &SessionId, log: Vec<u8>, raw: Vec<u8>) -> Option<Self> {
+        // Charge the largest SmolStr backing allocation, including Arc counters.
+        const FIXED: usize = size_of::<Option<ActiveTail>>()
+            + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES
+            + 2 * size_of::<usize>();
+        (!raw.is_empty() && log.capacity() + raw.capacity() <= ACTIVE_TAIL_BYTES - FIXED).then(
+            || Self {
+                session_id: session_id.clone(),
+                log,
+                raw,
+            },
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum TailFrame {
+    Stored(Vec<u8>),
+    Active(ActiveTail),
+}
+
+#[derive(Debug)]
 pub(super) struct SessionLogState {
     pub meta: super::catalog_records::SessionCatalogMeta,
     pub durable_seq: u64,
     pub control_seq: u64,
     pub index: SessionIndex,
-    pub tail_frame: Option<Vec<u8>>,
+    pub tail_frame: Option<TailFrame>,
 }
 
 pub(super) fn load_live_session_log_state(
@@ -1448,7 +1485,7 @@ fn load_session_log_state_inner(
     session_id: &SessionId,
     require_live: bool,
 ) -> Result<SessionLogState> {
-    query_session_log_state(connection, session_id, require_live, |_, _| Ok(()))?
+    query_session_log_state(connection, session_id, require_live, None, |_, _| Ok(()))?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
 }
 
@@ -1456,6 +1493,7 @@ pub(super) fn query_session_log_state(
     connection: &Connection,
     session_id: &SessionId,
     require_live: bool,
+    active: Option<ActiveTail>,
     check_head: impl FnOnce(u64, u64) -> Result<()>,
 ) -> Result<Option<SessionLogState>> {
     const SQL: &str = "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
@@ -1493,7 +1531,12 @@ pub(super) fn query_session_log_state(
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
     let index = decode_session_index(index_slice)?;
     validate_tail_meta(&index.tail, tail_slice)?;
-    let tail_frame = tail_slice.map(<[u8]>::to_vec);
+    let tail_frame = tail_slice.map(|frame| match active {
+        Some(tail) if tail.session_id == *session_id && tail.log == log_blob => {
+            TailFrame::Active(tail)
+        }
+        _ => TailFrame::Stored(frame.to_vec()),
+    });
     Ok(Some(SessionLogState {
         durable_seq: meta.fs,
         control_seq: meta.cs,
@@ -1855,9 +1898,10 @@ fn append_records_to_state(
     state: &mut SessionLogState,
     records: Vec<RawLogRecord>,
     force_seal: bool,
-) -> Result<(Option<PendingLogWrite>, Vec<u8>)> {
+) -> Result<(Option<PendingLogWrite>, Vec<u8>, Vec<u8>)> {
     let index = &mut state.index;
     let mut log = Vec::new();
+    let mut open = Vec::new();
     let mut next_fact = index.fact_count()? + 1;
     let mut next_control = index.control_count()? + 1;
     let mut records = records.into_iter();
@@ -1871,7 +1915,16 @@ fn append_records_to_state(
         let count = if isolated { 1 } else { count };
         let seal = force_seal || isolated || count < records.len();
         let mut raw = if let Some(frame) = state.tail_frame.take() {
-            let raw = decode_frame(&frame, existing, added)?;
+            let raw = match frame {
+                TailFrame::Stored(bytes) => decode_frame(&bytes, existing, added)?,
+                TailFrame::Active(mut tail) => {
+                    if !seal {
+                        log = tail.log;
+                    }
+                    tail.raw.reserve(added);
+                    tail.raw
+                }
+            };
             if seal {
                 check_tail_records(&raw, &meta)?;
             }
@@ -1911,7 +1964,8 @@ fn append_records_to_state(
         meta.raw_len = u32::try_from(raw.len()).expect("bounded session frame");
         if !seal {
             index.tail = meta;
-            log = encode_tail(&raw)?;
+            log = encode_tail(&raw, log)?;
+            open = raw;
             break;
         }
         sealed.push(BuiltChunk { raw, meta });
@@ -1923,7 +1977,7 @@ fn append_records_to_state(
         &mut index.segments,
         sealed,
     )?;
-    Ok((pending, log))
+    Ok((pending, log, open))
 }
 
 pub(super) fn stage_session_log(
@@ -1931,11 +1985,11 @@ pub(super) fn stage_session_log(
     session_id: &SessionId,
     mut state: SessionLogState,
     records: Vec<RawLogRecord>,
-    force_seal: bool,
+    journal: Option<&mut LogRollbackJournal>,
     activity: u64,
 ) -> Result<Option<PendingLogWrite>> {
-    let (pending, mut log) =
-        append_records_to_state(tx, session_id, &mut state, records, force_seal)?;
+    let (pending, mut log, raw) =
+        append_records_to_state(tx, session_id, &mut state, records, journal.is_none())?;
     super::session_index_pages::append_session_index(tx, session_id, &mut state.index, &mut log)?;
     let meta = state.meta.encode()?;
     // Naming last_activity_ms in SET rewrites the activity indexes even if unchanged.
@@ -1956,6 +2010,9 @@ pub(super) fn stage_session_log(
         .execute(params![session_id.as_str(), meta, log, timestamp])
         .map_err(sql_error)?;
     }
+    if let Some(journal) = journal {
+        journal.active = ActiveTail::retain(session_id, log, raw);
+    }
     Ok(pending)
 }
 
@@ -1971,7 +2028,7 @@ fn prepare_seal_one_session_in_tx(
     if state.tail_frame.is_none() {
         return Ok(None);
     }
-    stage_session_log(tx, session_id, state, Vec::new(), true, 0)
+    stage_session_log(tx, session_id, state, Vec::new(), None, 0)
 }
 
 pub(super) fn seal_open_tail_in_tx(
@@ -2065,22 +2122,27 @@ pub(super) fn seal_all_open_tails_with_limit(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_decompressed_segment(
+fn read_decompressed_segment<'a>(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
-    state: &SessionLogState,
+    state: &'a SessionLogState,
     cache: &mut PagedIndexCache,
     source: SegmentSource,
     log_file: &mut Option<(File, u64)>,
-) -> Result<Vec<u8>> {
+) -> Result<Cow<'a, [u8]>> {
     match source {
         SegmentSource::Tail => {
             let frame = state
                 .tail_frame
-                .as_deref()
+                .as_ref()
                 .ok_or_else(|| StoreError::Corrupt("missing session tail_frame blob".into()))?;
-            decompress_frame(frame, state.index.tail.raw_len as usize)
+            match frame {
+                TailFrame::Stored(bytes) => {
+                    decompress_frame(bytes, state.index.tail.raw_len as usize).map(Cow::Owned)
+                }
+                TailFrame::Active(tail) => Ok(Cow::Borrowed(&tail.raw)),
+            }
         }
         SegmentSource::Sealed(seg_idx) => {
             let seg = state
@@ -2089,6 +2151,7 @@ fn read_decompressed_segment(
                 .get(seg_idx)
                 .ok_or_else(|| StoreError::Corrupt("missing sealed segment metadata".into()))?;
             read_sealed_segment_bytes(root, session_id, state.meta.lb, seg, log_file)
+                .map(Cow::Owned)
         }
         SegmentSource::Paged { page_seq, seg_idx } => {
             let seg = cache
@@ -2102,6 +2165,7 @@ fn read_decompressed_segment(
                 .get(seg_idx)
                 .ok_or_else(|| StoreError::Corrupt("missing paged segment metadata".into()))?;
             read_sealed_segment_bytes(root, session_id, state.meta.lb, seg, log_file)
+                .map(Cow::Owned)
         }
     }
 }
@@ -2434,7 +2498,7 @@ impl FactFrames {
             source,
             &mut self.file,
         )?;
-        Ok((raw, FrameControls::default()))
+        Ok((raw.into_owned(), FrameControls::default()))
     }
 }
 
@@ -2643,7 +2707,11 @@ pub(super) struct ControlReader<'a> {
     pub(super) session_id: &'a SessionId,
     pub(super) pages: PagedIndexCache,
     file: Option<(File, u64)>,
-    frame: Option<(SegmentSource, Vec<u8>, FrameControls<ControlLocation>)>,
+    frame: Option<(
+        SegmentSource,
+        Option<Vec<u8>>,
+        FrameControls<ControlLocation>,
+    )>,
     #[cfg(test)]
     pub(super) loads: usize,
 }
@@ -2693,7 +2761,11 @@ impl<'a> ControlReader<'a> {
         Ok(ControlPosition { seq, meta, source })
     }
 
-    fn load_frame(&mut self, state: &SessionLogState, source: SegmentSource) -> Result<Vec<u8>> {
+    fn load_frame<'s>(
+        &mut self,
+        state: &'s SessionLogState,
+        source: SegmentSource,
+    ) -> Result<Cow<'s, [u8]>> {
         let raw = read_decompressed_segment(
             self.root,
             self.connection,
@@ -2752,9 +2824,18 @@ impl<'a> ControlReader<'a> {
             self.frame = None;
             let raw = self.load_frame(state, source)?;
             let controls = FrameControls::index(&raw, std::convert::identity)?;
-            self.frame = Some((source, raw, controls));
+            let owned = match raw {
+                Cow::Owned(bytes) => Some(bytes),
+                Cow::Borrowed(_) => None,
+            };
+            self.frame = Some((source, owned, controls));
         }
-        let (_, raw, controls) = self.frame.as_ref().expect("frame loaded");
+        let (_, owned, controls) = self.frame.as_ref().expect("frame loaded");
+        let raw = match (owned, &state.tail_frame) {
+            (Some(bytes), _) => bytes,
+            (None, Some(TailFrame::Active(tail))) => &tail.raw,
+            _ => unreachable!("only the active tail can supply borrowed controls"),
+        };
         let line = controls.get(seq)?;
         decode_admitted_control(
             FrameRecord {
@@ -2775,7 +2856,7 @@ pub(super) fn stream_merged_controls(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    mut visit: impl FnMut(AgentControlRecord, u64, usize) -> Result<()>,
+    mut visit: impl FnMut(AgentControlRecord, u64) -> Result<()>,
 ) -> Result<()> {
     let mut log_file: Option<(File, u64)> = None;
     let mut cache = PagedIndexCache::default();
@@ -2820,7 +2901,7 @@ fn decode_streamed_control_frame(
     raw: &[u8],
     first_seq: u64,
     metas: &[ControlEntryMeta],
-    visit: &mut impl FnMut(AgentControlRecord, u64, usize) -> Result<()>,
+    visit: &mut impl FnMut(AgentControlRecord, u64) -> Result<()>,
 ) -> Result<()> {
     let mut cursor = 0_usize;
     iter_frame_records(raw, |_, _, record| {
@@ -2835,7 +2916,7 @@ fn decode_streamed_control_frame(
             }
             cursor += 1;
             let parsed = decode_control(record, meta)?;
-            visit(parsed, fact_seq, meta.encoded_bytes())?;
+            visit(parsed, fact_seq)?;
         }
         Ok(())
     })?;
@@ -2886,7 +2967,7 @@ impl ControlSegmentLru {
                 }
             }
             self.total_bytes += len;
-            self.entries.push_back((source, raw, controls));
+            self.entries.push_back((source, raw.into_owned(), controls));
         }
         let (_, raw, controls) = self.entries.back_mut().expect("frame loaded");
         controls.acceptance(raw, seq)
@@ -3328,6 +3409,15 @@ pub(super) fn drain_null_operation_reclamations(
 mod frame_tests {
     use super::*;
 
+    #[test]
+    fn active_tail_cache_charges_capacity_across_both_buffers() {
+        let id = SessionId::new("budget").unwrap();
+        let mut raw = Vec::with_capacity(ACTIVE_TAIL_BYTES / 2);
+        raw.push(1);
+        assert!(ActiveTail::retain(&id, Vec::with_capacity(ACTIVE_TAIL_BYTES / 2), raw).is_none());
+        assert!(ActiveTail::retain(&id, vec![1], Vec::new()).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn existing_log_update_cannot_switch_to_a_replacement_shard() {
@@ -3380,7 +3470,7 @@ mod frame_tests {
             let mut log = if tail == 0 {
                 Vec::new()
             } else {
-                encode_tail(&raw).unwrap()
+                encode_tail(&raw, Vec::new()).unwrap()
             };
             append_log_index(&mut log, &json).unwrap();
             let (frame, hot) = crate::catalog_records::decode_log_blob(&log).unwrap();
@@ -3406,10 +3496,10 @@ mod frame_tests {
             chunk.copy_from_slice(&x.to_le_bytes());
         }
         assert!(matches!(
-            encode_tail(&bytes[..MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1]),
+            encode_tail(&bytes[..MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1], Vec::new()),
             Err(StoreError::Invalid(_))
         ));
-        let mut log = encode_tail(b"prefix").unwrap();
+        let mut log = encode_tail(b"prefix", Vec::new()).unwrap();
         assert!(matches!(
             append_log_index(&mut log, &bytes),
             Err(StoreError::Invalid(_))

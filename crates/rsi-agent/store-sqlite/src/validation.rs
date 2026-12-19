@@ -1406,150 +1406,106 @@ fn validate_agent_indexes_observed(
     let mut working_directory = None;
     let mut expected_activation_controls: BTreeMap<String, Vec<u64>> = BTreeMap::new();
 
-    for seg in &state.index.segments {
-        for meta in &seg.controls {
-            if meta.encoded_bytes() == 0
-                || rsi_counters::observe!(
-                    Budgets,
-                    meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
-                )
-            {
-                return Err(StoreError::Corrupt(
-                    "Agent control exceeds encoded bytes bound".into(),
-                ));
-            }
-        }
-    }
-    for meta in &state.index.tail.controls {
-        if meta.encoded_bytes() == 0
-            || rsi_counters::observe!(
-                Budgets,
-                meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
-            )
-        {
-            return Err(StoreError::Corrupt(
-                "Agent control exceeds encoded bytes bound".into(),
-            ));
-        }
-    }
-
-    session_log::stream_merged_controls(
-        root,
-        connection,
-        selected,
-        state,
-        |record, anchor, bytes| {
-            if !matches!(
-                record.body(),
-                AgentControlRecordBody::DomainStateCommitted { .. }
-            ) && rsi_counters::observe!(Budgets, bytes > MAXIMUM_SESSION_FACT_BYTES)
-            {
-                return Err(StoreError::Corrupt(format!(
-                    "Agent control record exceeds {MAXIMUM_SESSION_FACT_BYTES} encoded bytes"
-                )));
-            }
-            observer.checkpoint()?;
-            decoded += 1;
-            activity.observe_control(&record);
-            match record.body() {
-                AgentControlRecordBody::InboxPaused => inbox_paused = true,
-                AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
-                    if header.coordinates().location()
-                        != &rsi_agent_session_protocol::ExecutionLocation::Local
-                    {
-                        return Err(StoreError::Corrupt(
-                            "working-directory change in a remote Session".into(),
-                        ));
-                    }
-                    directory_control_seq = std::num::NonZeroU64::new(record.seq());
-                    working_directory = Some(cwd.clone());
-                }
-                AgentControlRecordBody::InboxResumed => inbox_paused = false,
-                _ => {}
-            }
-            #[cfg(test)]
-            CONTROL_DECODES.set(CONTROL_DECODES.get() + 1);
-            #[cfg(any(test, feature = "test-support"))]
-            CONTROL_OBSERVER.with(|scope| {
-                if let Some(counter) = &*scope.borrow() {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                }
-            });
-            if decoded > session.durable_control_seq || record.seq() != decoded {
-                return Err(StoreError::Corrupt(
-                    "control sequence differs from its canonical row or durable watermark".into(),
-                ));
-            }
-            if anchor < previous_anchor || anchor > session.durable_fact_seq {
-                return Err(StoreError::Corrupt(
-                    "control Fact anchors are inconsistent".into(),
-                ));
-            }
-            previous_anchor = anchor;
-            if let AgentControlRecordBody::MessageFeedbackChanged { change } = record.body() {
-                feedback.apply(change, decoded, || {
-                    super::feedback::valid_target(
-                        root,
-                        connection,
-                        selected,
-                        state,
-                        &[],
-                        change.message_seq.get(),
-                        anchor,
-                    )
-                })?;
-            }
-            if validate_terminal_control(&state.index, &record)? {
-                terminals += 1;
-            }
-            if rsi_agent_store_protocol::needs_program_graph(record.body()) {
-                rsi_agent_store_protocol::validate_program_graph(
-                    &super::program_graph::Graph { root, connection },
-                    selected,
-                    &record,
-                )
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            }
-            if let AgentControlRecordBody::QueueMutationRecorded { receipt } = record.body() {
-                queue_receipts += 1;
-                rsi_counters::observe!(Verification);
-                if super::queue::receipt_position(&state.index, &receipt.operation_id)
-                    != Some(record.seq())
+    session_log::stream_merged_controls(root, connection, selected, state, |record, anchor| {
+        observer.checkpoint()?;
+        decoded += 1;
+        activity.observe_control(&record);
+        match record.body() {
+            AgentControlRecordBody::InboxPaused => inbox_paused = true,
+            AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
+                if header.coordinates().location()
+                    != &rsi_agent_session_protocol::ExecutionLocation::Local
                 {
                     return Err(StoreError::Corrupt(
-                        "queue receipt index differs from canonical controls".into(),
+                        "working-directory change in a remote Session".into(),
                     ));
                 }
+                directory_control_seq = std::num::NonZeroU64::new(record.seq());
+                working_directory = Some(cwd.clone());
             }
-            match record.body() {
-                AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. } => {
-                    expected_activation_controls
-                        .entry(activation_id.as_str().to_owned())
-                        .or_default()
-                        .push(record.seq());
-                }
-                AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                    last_settled_control_seq = record.seq();
-                    expected_activation_controls
-                        .entry(activation_id.as_str().to_owned())
-                        .or_default()
-                        .push(record.seq());
-                }
-                _ => {}
+            AgentControlRecordBody::InboxResumed => inbox_paused = false,
+            _ => {}
+        }
+        #[cfg(test)]
+        CONTROL_DECODES.set(CONTROL_DECODES.get() + 1);
+        #[cfg(any(test, feature = "test-support"))]
+        CONTROL_OBSERVER.with(|scope| {
+            if let Some(counter) = &*scope.borrow() {
+                counter.fetch_add(1, Ordering::Relaxed);
             }
-            rsi_agent_store_protocol::apply_activation_control(&mut activation, &record, || {
-                Ok(header)
-            })
+        });
+        if decoded > session.durable_control_seq || record.seq() != decoded {
+            return Err(StoreError::Corrupt(
+                "control sequence differs from its canonical row or durable watermark".into(),
+            ));
+        }
+        if anchor < previous_anchor || anchor > session.durable_fact_seq {
+            return Err(StoreError::Corrupt(
+                "control Fact anchors are inconsistent".into(),
+            ));
+        }
+        previous_anchor = anchor;
+        if let AgentControlRecordBody::MessageFeedbackChanged { change } = record.body() {
+            feedback.apply(change, decoded, || {
+                super::feedback::valid_target(
+                    root,
+                    connection,
+                    selected,
+                    state,
+                    &[],
+                    change.message_seq.get(),
+                    anchor,
+                )
+            })?;
+        }
+        if validate_terminal_control(&state.index, &record)? {
+            terminals += 1;
+        }
+        if rsi_agent_store_protocol::needs_program_graph(record.body()) {
+            rsi_agent_store_protocol::validate_program_graph(
+                &super::program_graph::Graph { root, connection },
+                selected,
+                &record,
+            )
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        }
+        if let AgentControlRecordBody::QueueMutationRecorded { receipt } = record.body() {
+            queue_receipts += 1;
+            rsi_counters::observe!(Verification);
+            if super::queue::receipt_position(&state.index, &receipt.operation_id)
+                != Some(record.seq())
+            {
+                return Err(StoreError::Corrupt(
+                    "queue receipt index differs from canonical controls".into(),
+                ));
+            }
+        }
+        match record.body() {
+            AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. } => {
+                expected_activation_controls
+                    .entry(activation_id.as_str().to_owned())
+                    .or_default()
+                    .push(record.seq());
+            }
+            AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
+                last_settled_control_seq = record.seq();
+                expected_activation_controls
+                    .entry(activation_id.as_str().to_owned())
+                    .or_default()
+                    .push(record.seq());
+            }
+            _ => {}
+        }
+        rsi_agent_store_protocol::apply_activation_control(&mut activation, &record, || Ok(header))
             .map_err(|error| match error {
                 StoreError::Invalid(message) => StoreError::Corrupt(message),
                 other => other,
             })?;
-            domains.apply(root, connection, selected, state, &record)?;
-            programs.apply(selected, &record)?;
-            observer.control(selected, &record)?;
-            mailbox.apply(header, record)
-        },
-    )?;
+        domains.apply(root, connection, selected, state, &record)?;
+        programs.apply(selected, &record)?;
+        observer.control(selected, &record)?;
+        mailbox.apply(header, record)
+    })?;
 
     if decoded != session.durable_control_seq {
         return Err(StoreError::Corrupt(

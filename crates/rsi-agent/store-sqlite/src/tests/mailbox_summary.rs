@@ -67,7 +67,7 @@ async fn validation_mailbox() -> (tempfile::TempDir, SqliteStore, SessionId) {
 async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
     let (root, store, id) = validation_mailbox().await;
     let mut writer = store.test_catalog().writer.lock().unwrap();
-    let writer = writer.as_mut().unwrap();
+    let writer = writer.connection.as_mut().unwrap();
     crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
     validation::validate_session(root.path(), writer, &id).unwrap();
     assert_eq!(
@@ -81,7 +81,7 @@ async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
 async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     let (root, store, id) = validation_mailbox().await;
     let mut writer = store.test_catalog().writer.lock().unwrap();
-    let writer = writer.as_mut().unwrap();
+    let writer = writer.connection.as_mut().unwrap();
     let expected = validation::read_indexed_agent_message(
         root.path(),
         writer,
@@ -371,7 +371,7 @@ async fn slot_lookup_crosses_fact_only_pages_and_skips_older_settlements() {
 
     let (_root, store, id) = validation_mailbox().await;
     let mut writer = store.test_catalog().writer.lock().unwrap();
-    let db = writer.as_mut().unwrap();
+    let db = writer.connection.as_mut().unwrap();
     let mut index = session_log::load_live_session_log_state(db, &id)
         .unwrap()
         .index;
@@ -572,6 +572,7 @@ async fn edit_and_withdraw(
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .trace_v2(
@@ -750,6 +751,7 @@ async fn promotion_reads_the_projection_once_without_loading_the_acceptance() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .trace_v2(

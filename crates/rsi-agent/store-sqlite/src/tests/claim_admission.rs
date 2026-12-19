@@ -272,6 +272,7 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_mut()
         .unwrap()
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))

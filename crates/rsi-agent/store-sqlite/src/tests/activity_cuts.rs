@@ -83,6 +83,7 @@ async fn access_batch_preserves_blank_and_started_slots_after_a_corrupt_header()
         .writer
         .lock()
         .unwrap()
+        .connection
         .as_ref()
         .unwrap()
         .execute(
@@ -118,7 +119,8 @@ async fn cuts_keep_per_item_corruption_separate_from_valid_sessions() {
     let bad = seed_session(&store, "cut-corrupt").await;
     {
         let mut slot = store.test_catalog().writer.lock().unwrap();
-        slot.as_mut()
+        slot.connection
+            .as_mut()
             .unwrap()
             .execute(
                 "DELETE FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
