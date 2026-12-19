@@ -239,7 +239,12 @@ Pipe tables use column headers and delimiter alignment. Rows accept the same
 inline content as paragraphs. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.
 
-The primary sidebar opens at 280 CSS pixels. It starts collapsed below
+The primary sidebar opens at 280 CSS pixels. Its divider resizes the
+expanded column from 264 to 420 pixels by drag, arrow keys, Home and End.
+Keep the 240-pixel minimum for the adjacent workspace. With an inline
+inspector, leave at least 400 pixels for the center and 300 for the inspector.
+The narrower window only limits the current width. The drawer and rail
+have no divider. Navigation starts collapsed below
 1024 pixels. Opening the inspector or crossing a navigation breakpoint clears
 a temporary expansion and preserves the wide-window preference.
 

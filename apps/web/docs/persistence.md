@@ -94,6 +94,9 @@ Presentation-only layout and transcript view preferences live in browser-local
   tabs cause no checkpoint writes. Disabling the feature releases all its
   pages and keeps the saved addresses available for re-enabling.
 
+Column widths last for the current window. Neither resizing a column nor
+adapting to viewport changes writes a preference.
+
 Session-specific inspector state lasts only for the workbench mount. Keep
 the selection and document coordinates (path or Fact sequence) in memory.
 Plan and summary tabs re-read their source from the Session. Do not write

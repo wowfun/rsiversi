@@ -408,7 +408,7 @@ pre,
 [data-slot="shell.overlay"] > span > * { pointer-events: auto; }
 
 .rsi-pane-left {
-  width: 280px;
+  width: var(--rsi-sidebar-width, 280px);
   min-width: 0;
   flex-shrink: 0;
   display: flex;
@@ -858,7 +858,7 @@ pre,
   z-index: 66;
   touch-action: none;
 }
-.rsi-inspector-divider, .rsi-plugin-divider {
+.rsi-sidebar-divider, .rsi-inspector-divider, .rsi-plugin-divider {
   position: absolute;
   z-index: 22;
   inset-block: 0;
@@ -866,8 +866,9 @@ pre,
   cursor: col-resize;
   touch-action: none;
 }
+.rsi-sidebar-divider { left: calc(var(--rsi-sidebar-width) - 4px); }
 .rsi-inspector-divider { right: calc(var(--rsi-inspector-width) - 4px); }
-.rsi-inspector-divider:is(:hover, :focus-visible, :active)::after,
+:is(.rsi-sidebar-divider, .rsi-inspector-divider):is(:hover, :focus-visible, :active)::after,
 .rsi-plugin-divider:is(:focus-visible, :active)::after {
   content: "";
   display: block;
@@ -1255,6 +1256,7 @@ pre,
   .rsi-pane-left:not([hidden]) ~ .rsi-pane-main [data-slot="shell.leading"] { visibility: hidden; }
   .rsi-pane-left.is-drawer {
     left: 0;
+    width: 280px;
     max-width: max(0px, 100vw - 48px);
     border-right: 0;
   }

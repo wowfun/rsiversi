@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   clampFloatRect,
   clampSplitRatio,
+  maxInspectorWidth,
+  maxSidebarWidth,
   createDockStore,
   DOCK_FLOAT_TOP_CLEARANCE,
   DOCK_SPLIT_MAX_FRACTION,
@@ -12,6 +14,16 @@ import {
 import { fileBlob, saveFile } from "../src/features/files/file-actions.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
 import { createPanelDrag } from "../src/primitives/inspector-divider.ts";
+
+test("navigation resizing leaves room for content and for a visible inline inspector", () => {
+  assert.equal(maxSidebarWidth(520,false),280);
+  assert.equal(maxSidebarWidth(640,false),400);
+  assert.equal(maxSidebarWidth(900,true),420);
+  assert.equal(maxSidebarWidth(1100,true),400);
+  assert.equal(maxInspectorWidth(1100,400),300);
+  assert.equal(maxSidebarWidth(1100,false),420);
+  assert.equal(maxSidebarWidth(1600,true),420);
+});
 
 test("file saves write just the requested view and abort after a failed write or close", async () => {
   const frame = Uint8Array.of(11,12,13,14);

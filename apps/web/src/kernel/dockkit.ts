@@ -4,6 +4,9 @@ import { createStore } from "./store.ts";
 const CENTER_MIN = 400;
 /** Expanded navigation width. */
 export const SIDEBAR_DEFAULT = 280;
+export const SIDEBAR_MIN = 264;
+const SIDEBAR_MAX = 420;
+const SIDEBAR_CENTER_MIN = 240;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;
 /** The inspector and Web sidebar become drawers below this width. */
@@ -17,6 +20,11 @@ export const RIGHTBAR_DEFAULT_RATIO = 0.45;
 
 export function clampWidth(px: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(px)));
+}
+
+export function maxSidebarWidth(viewport:number, inspector:boolean):number {
+  const reserve = inspector && viewport >= 1100 ? CENTER_MIN + RIGHTBAR_MIN : SIDEBAR_CENTER_MIN;
+  return clampWidth(viewport - reserve, SIDEBAR_MIN, SIDEBAR_MAX);
 }
 
 export function maxInspectorWidth(viewport: number, sidebar: number): number {
@@ -163,7 +171,7 @@ function dismissInspector(state: DockLayoutState, leftOpen: boolean): DockLayout
 }
 
 export function createDockStore(initialViewportWidth = 1440, windowMenu = false) {
-  const drawerWidth = windowMenu ? SIDEBAR_DEFAULT + 240 : SIDEBAR_DRAWER_BREAKPOINT;
+  const drawerWidth = windowMenu ? SIDEBAR_DEFAULT + SIDEBAR_CENTER_MIN : SIDEBAR_DRAWER_BREAKPOINT;
   const modeFor = (width: number) =>
     width < drawerWidth ? "drawer" : width < SIDEBAR_AUTO_COLLAPSE ? "narrow" : "wide";
   const initialMode = modeFor(initialViewportWidth);

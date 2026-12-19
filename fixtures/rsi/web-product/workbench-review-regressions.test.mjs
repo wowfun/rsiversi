@@ -1412,6 +1412,7 @@ window.__E2E__ = {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkImageViewer(context, serverOrigin, locale);
+    await checkSidebarWidth(context,serverOrigin);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);
@@ -17147,5 +17148,51 @@ async function checkConversationKeys(browser, origin, locale, userAgent) {
     assert.deepEqual(await sizes(),[15,12,14]);
     await input.press("Control+0");
     assert.deepEqual(await sizes(),[14,11,13]);
+  } finally { await page.close(); }
+}
+
+async function checkSidebarWidth(context,origin) {
+  const page = await context.newPage();
+  try {
+    await page.addInitScript(()=>{
+      window.storageChanges = [];
+      for (const action of ["setItem","removeItem","clear"]) {
+        const perform = Storage.prototype[action];
+        Storage.prototype[action] = function(...args) {
+          if (this === localStorage) window.storageChanges.push([action,args[0]]);
+          return perform.apply(this,args);
+        };
+      }
+    });
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin+"/workbench");
+    const divider = page.locator(".rsi-sidebar-divider");
+    const width = () => page.locator("#rsi-navigation").evaluate(el=>el.offsetWidth);
+    await divider.waitFor({timeout:3000});
+    assert.equal(await width(),280);
+    assert.equal(await divider.getAttribute("aria-valuenow"),"280");
+    await divider.press("Home");
+    assert.equal(await width(),264);
+    await divider.press("ArrowRight");
+    assert.equal(await width(),280);
+    const box = await divider.boundingBox();
+    await page.mouse.move(box.x+4,box.y+100);
+    await page.mouse.down();
+    await page.mouse.move(box.x+172,box.y+100);
+    await page.mouse.up();
+    assert.equal(await width(),420);
+    await page.setViewportSize({width:1100,height:844});
+    await page.locator("[data-action=open-inspector]").click();
+    assert.equal(await width(),400);
+    assert.equal(await divider.getAttribute("aria-valuemax"),"400");
+    assert.equal(await page.locator(".rsi-pane-main:visible").evaluate(el=>el.offsetWidth),400);
+    await page.locator("[data-action=close-inspector]").click();
+    assert.equal(await width(),420);
+    await page.setViewportSize({width:390,height:844});
+    await divider.waitFor({state:"hidden",timeout:3000});
+    await page.setViewportSize({width:1440,height:844});
+    await divider.waitFor({timeout:3000});
+    assert.equal(await width(),420);
+    assert.deepEqual(await page.evaluate(()=>window.storageChanges),[]);
   } finally { await page.close(); }
 }

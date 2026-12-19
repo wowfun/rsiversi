@@ -94,6 +94,8 @@ import {
   RIGHTBAR_MIN,
   SIDEBAR_COLLAPSED,
   SIDEBAR_DEFAULT,
+  SIDEBAR_MIN,
+  maxSidebarWidth,
   createDockStore,
   maxInspectorWidth,
   pluginDockKey,
@@ -217,21 +219,38 @@ export function mountWorkbenchApp(
     className: "rsi-inspector-divider", edge: "left", minimum: RIGHTBAR_MIN,
     resize: width => shell.style.setProperty("--rsi-inspector-width", width + "px"),
   });
-  const syncInspectorWidth = () => {
+  let sidebarWidth = SIDEBAR_DEFAULT;
+  const sidebarSize = createWidthDivider(leftAside, inspectorDrag.bind, {
+    className:"rsi-sidebar-divider", edge:"right", minimum:SIDEBAR_MIN,
+    resize(width) {
+      sidebarWidth = width;
+      shell.style.setProperty("--rsi-sidebar-width",width + "px");
+      syncInspectorWidth();
+    },
+  });
+  function syncColumns() {
+    const state = dock.store.getSnapshot();
+    sidebarSize.divider.hidden = !state.leftOpen || state.sidebarMode === "drawer";
+    if (!sidebarSize.divider.hidden) {
+      sidebarSize.sync(maxSidebarWidth(window.innerWidth, state.rightOpen && !state.floatMode), SIDEBAR_DEFAULT);
+    }
+    syncInspectorWidth();
+  }
+  function syncInspectorWidth() {
     const state = dock.store.getSnapshot();
     if (state.rightOpen && !state.isCompactViewport && !state.floatMode) {
-      const sidebar = state.leftOpen ? SIDEBAR_DEFAULT : windowMenu ? 0 : SIDEBAR_COLLAPSED;
+      const sidebar = state.leftOpen ? sidebarWidth : windowMenu ? 0 : SIDEBAR_COLLAPSED;
       const viewport = window.innerWidth;
       inspectorSize.sync(maxInspectorWidth(viewport, sidebar), Math.round(viewport * RIGHTBAR_DEFAULT_RATIO));
     }
-  };
+  }
   const overlayOutlet = doc.createElement("div");
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
     (item, host) => slots.mountContribution(item, host, `overlay:${item.pluginId}:${item.id}`, undefined, "root"));
   const bottom = singleRootSlot(composition.handles, "shell.bottom", doc.createElement("div"));
   const panes = doc.createElement("div");
   panes.className = "rsi-workbench-panes";
-  panes.append(leftAside, mainArea, panelArea, inspectorSize.divider, rightAside);
+  panes.append(leftAside, sidebarSize.divider, mainArea, panelArea, inspectorSize.divider, rightAside);
   shell.append(panes, bottom.element, drawerScrim, overlayOutlet);
   root.replaceChildren(shell);
   bottom.show(true);
@@ -1660,6 +1679,7 @@ export function mountWorkbenchApp(
       // Capture the current rows while the directory still has a viewport.
       showDirectory(rail, false);
     }
+    sidebarSize.divider.setAttribute("aria-label", t("dock.resizeNavigation"));
     leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
     leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
@@ -4441,7 +4461,7 @@ export function mountWorkbenchApp(
     const compactChanged = next.isCompactViewport !== prevDock.isCompactViewport;
     const sidebarChanged = next.leftOpen !== prevDock.leftOpen || next.sidebarMode !== prevDock.sidebarMode;
     if (sidebarChanged || compactChanged || next.rightOpen !== prevDock.rightOpen ||
-        next.floatMode !== prevDock.floatMode) syncInspectorWidth();
+        next.floatMode !== prevDock.floatMode) syncColumns();
     if (sidebarChanged) renderLeftSidebar();
     else if (compactChanged) renderDrawerScrim();
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
@@ -4812,7 +4832,7 @@ export function mountWorkbenchApp(
     const onResize = () => {
       const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth, window.innerHeight);
-      if (dock.store.getSnapshot() === previous) syncInspectorWidth();
+      if (dock.store.getSnapshot() === previous) syncColumns();
       const focused = doc.activeElement;
       if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
@@ -4909,6 +4929,7 @@ export function mountWorkbenchApp(
     return () => listeners.abort();
   })();
 
+  syncColumns();
   renderLeftSidebar();
   setDraft(controller.store.getSnapshot().draft.text);
   syncReadingVisibility();
