@@ -1,3 +1,4 @@
+import { mockUpload } from "./upload-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { publishFileAttachment } from "../src/kernel/streaming-upload.ts";
@@ -7,7 +8,7 @@ const identity = {hostEpoch:"a".repeat(32), deviceId:"b".repeat(32)};
 
 test("the composer streams empty files and uses portable UTF-8 leaf names", async t => {
   let posted;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  mockUpload(t, async (_url, init) => {
     assert.equal(init.headers["x-rsi-expected-device"], identity.deviceId);
     assert.equal(init.headers["x-rsi-host-epoch"], identity.hostEpoch);
     const name = decodeURIComponent(init.headers["x-rsi-upload-name"]);
@@ -30,7 +31,7 @@ test("the composer streams empty files and uses portable UTF-8 leaf names", asyn
 
 test("a publication receipt must identify the file the composer sent", async t => {
   let receipt;
-  t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
+  mockUpload(t, async () => Response.json(receipt));
   const file = new File(["x"], "x.txt");
   for (receipt of [null, {}, {id, name:"x.txt"}, {id, name:"x.txt", bytes:0},
     {id:"wrong", name:"x.txt", bytes:1}, {id, name:"other.txt", bytes:1}]) {

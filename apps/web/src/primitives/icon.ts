@@ -28,6 +28,7 @@ export type WorkbenchIcon =
   | "plugins"
   | "back"
   | "folder"
+  | "file"
   | "file-plus"
   | "file-diff"
   | "tokens"
@@ -224,6 +225,10 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     nodes: [
       ["path", "M4 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0v12a8 3.5 0 0 0 16 0V6M4 12a8 3.5 0 0 0 16 0"],
     ],
+  },
+  file: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6v6h6M8 12h8m-8 4h5"]],
   },
   "file-plus": {
     viewBox: "0 0 24 24",

@@ -1,3 +1,4 @@
+import { t } from "./i18n.ts";
 import { utf8Prefix } from "./utf8.ts";
 
 /**
@@ -24,16 +25,17 @@ function sanitizeLeafUploadName(rawName = ""): string {
   return name || "attachment.bin";
 }
 
+export class AttachmentRefused extends Error {}
+
 export async function publishFileAttachment(
   file: Blob & { name?: string },
   {hostEpoch, deviceId}: {hostEpoch: string; deviceId: string},
   sessionId?: string | null,
   signal?: AbortSignal,
+  progress?: (loaded: number) => void,
 ): Promise<PublishedFileRef> {
   if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
-    throw new Error(
-      `Attachment exceeds 32 MiB limit (${file.size} bytes > ${MAXIMUM_STREAMING_FILE_BYTES} bytes)`,
-    );
+    throw new AttachmentRefused(t("composer.uploadLimit"));
   }
   const uploadName = sanitizeLeafUploadName(file.name);
   const headers: Record<string, string> = {
@@ -48,19 +50,26 @@ export async function publishFileAttachment(
     headers["x-rsi-session-id"] = sessionId;
   }
 
-  const response = await fetch("/api/v2/media/publish-file", {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: file,
-    signal,
+  signal?.throwIfAborted();
+  const ref = await new Promise<Partial<PublishedFileRef> | null>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/v2/media/publish-file");
+    request.responseType = "json";
+    for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
+    const cancel = () => request.abort();
+    signal?.addEventListener("abort", cancel, {once:true});
+    request.onloadend = () => signal?.removeEventListener("abort", cancel);
+    request.onabort = () => reject(signal?.reason);
+    request.onerror = () => reject(new Error(t("composer.uploadFailed")));
+    request.onload = () => {
+      const code = request.status;
+      if (code >= 200 && code < 300) resolve(request.response);
+      else if ([400, 413, 415, 422].includes(code)) reject(new AttachmentRefused(t("composer.uploadRefused", {code})));
+      else reject(new Error(t("composer.uploadFailed") + " (HTTP " + code + ")"));
+    };
+    if (progress) request.upload.onprogress = event => progress(event.loaded);
+    request.send(file);
   });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Upload failed (${response.status}): ${text.slice(0, 256)}`);
-  }
-  const ref: Partial<PublishedFileRef> | null = await response.json();
   if (typeof ref?.id !== "string" || !/^[0-9a-f]{64}$/.test(ref.id) ||
       ref.name !== uploadName || ref.bytes !== file.size) {
     throw new Error("Invalid FileRef returned by /api/v2/media/publish-file");

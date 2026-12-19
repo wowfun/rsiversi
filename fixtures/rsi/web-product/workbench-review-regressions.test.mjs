@@ -1463,6 +1463,7 @@ window.__E2E__ = {
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
     await checkAttachmentOutlet(context, serverOrigin, locale);
+    await checkFileIntake(context, serverOrigin, locale);
     await checkDraftPreviews(context, serverOrigin);
     await checkSessionDrop(context,serverOrigin,locale);
     await checkComposerSubmission(context, serverOrigin, locale);
@@ -12915,7 +12916,7 @@ async function checkComposerSubmission(context, origin, locale) {
       await route.fulfill({json:{id:(name === 'second.txt' ? 'b' : 'a').repeat(64),name,bytes:3}});
     });
     await (await openComposerFileChooser(page)).setFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
-    const chip = page.locator('.rsi-chip-remove').first();
+    const chip = page.locator('.rsi-chip .rsi-chip-remove').first();
     await chip.focus();
     const retained = await chip.elementHandle();
     await drop('second.txt', 'two');
@@ -12940,7 +12941,7 @@ async function checkComposerSubmission(context, origin, locale) {
     assert(await page.locator('.rsi-upload-status').isHidden());
     const second = await page.locator('.rsi-chip-remove').nth(1).elementHandle();
     await drop('alias.txt', 'one');
-    const alias = page.locator('.rsi-chip-remove').nth(2);
+    const alias = page.locator('.rsi-chip .rsi-chip-remove').nth(2);
     await alias.waitFor();
     // Activate removal independently of focus, as an assistive control can.
     await alias.evaluate(el => el.click());
@@ -17373,4 +17374,89 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       assert.equal(await prompt.inputValue(), "Keep the parent draft");
     }
   } finally { await page.close(); }
+}
+
+async function checkFileIntake(context, origin, locale) {
+  const page = await context.newPage();
+  const release = Promise.withResolvers();
+  const requests = [];
+  try {
+    await page.route('**/api/v2/media/publish-file', async route => {
+      const name = decodeURIComponent(route.request().headers()['x-rsi-upload-name']);
+      requests.push(name);
+      if (name === 'wait.txt') await release.promise;
+      if (name === 'retry.txt' && requests.filter(x => x === name).length === 1) return route.fulfill({status:503});
+      if (name === 'refused.txt') return route.fulfill({status:413});
+      await route.fulfill({json:{id:'a'.repeat(64),name,bytes:3}});
+    });
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    const drop = (type,...names) => page.evaluate(([type,names]) => {
+      const dataTransfer = new DataTransfer();
+      for (const name of names) dataTransfer.items.add(new File(['abc'],name));
+      return document.body.dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
+    }, [type,names]);
+    const overlay = page.locator('.rsi-drop-overlay');
+    const report = process.env.RSI_WEB_REPORT;
+    assert.equal(await drop('dragenter','wait.txt'),false);
+    await overlay.waitFor();
+    assert(await overlay.evaluate(el => el.offsetWidth >= innerWidth-24 && el.offsetHeight >= innerHeight-24));
+    if (report) await page.screenshot({path:join(report,'file-overlay-'+locale+'.png')});
+    await drop('dragleave','wait.txt');
+    await overlay.waitFor({state:'hidden'});
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'intake-modal';
+      document.querySelector('.rsi-workbench').append(dialog);
+      dialog.showModal();
+    });
+    assert.equal(await drop('drop','ignore.txt'),false);
+    await page.locator('#intake-modal').evaluate(el => el.remove());
+    await drop('dragover','wait.txt');
+    assert.equal(await drop('drop','wait.txt','retry.txt','refused.txt'),false);
+    await overlay.waitFor({state:'hidden'});
+    const send = page.locator('[data-action=send-prompt]');
+    const cards = page.locator('.rsi-file-card');
+    const retry = page.locator('.rsi-upload-retry');
+    await retry.waitFor();
+    await cards.last().getByRole('alert').waitFor();
+    assert.deepEqual(await cards.locator('bdi').allTextContents(),['wait.txt','retry.txt','refused.txt']);
+    assert.equal(await cards.first().getByRole('progressbar').getAttribute('max'),'3');
+    assert.equal(await retry.count(),1);
+    assert.match(await cards.last().getAttribute('title'),/413/);
+    assert.equal(await send.isEnabled(),false);
+    if (report) await page.screenshot({path:join(report,'file-cards-'+locale+'.png')});
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.slots.forGeneration("intake@1","intake").register({
+        slot:"conversation.input.attachments",id:"intake",order:1,render(host,ctx) {
+          env.intake = ctx.props;
+          host.textContent = "Attachments " + ctx.props.attachments.length;
+        },
+      });
+    });
+    assert.deepEqual(await page.evaluate(() => {
+      const {attachments,uploading} = window.__E2E__.intake;
+      return [attachments,uploading];
+    }), [[],1]);
+    assert.equal(await cards.count(),2);
+    await retry.waitFor();
+    release.resolve();
+    await page.waitForFunction(() => window.__E2E__.intake.attachments.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.intake.attachments),
+      [{id:'a'.repeat(64),name:'wait.txt',bytes:3}]);
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration("intake@1"));
+    await page.locator('.rsi-chip').first().waitFor();
+    await cards.last().getByRole('button').click();
+    assert.equal(await send.isEnabled(),false);
+    await retry.press('Enter');
+    await page.locator('.rsi-chip').nth(1).waitFor();
+    assert.equal(await send.isEnabled(),true);
+    assert.deepEqual(requests.sort(),['refused.txt','retry.txt','retry.txt','wait.txt']);
+    assert.deepEqual(await cards.locator('bdi').allTextContents(),['wait.txt','retry.txt']);
+    assert(await cards.last().locator('.rsi-chip-remove').evaluate(el => document.activeElement === el));
+  } finally {
+    release.resolve();
+    await page.close();
+  }
 }

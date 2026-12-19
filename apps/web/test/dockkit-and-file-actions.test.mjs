@@ -250,7 +250,7 @@ test("file drag accepts only the current gesture in its session", async t => {
   assert.equal(transfers.acceptDrop("a", next), "src/main.rs");
   assert.equal(transfers.acceptDrop("a", next), undefined);
   assert.equal(transfers.canDrop(next), false);
-  assert.equal(transfers.canDrop({types: ["Files"]}), true);
+  assert.equal(transfers.canDrop({types: ["Files"]}), false);
   const session = {sourceSessionId:"other",label:"Review"};
   const fromRow = start();
   transfers.beginDrag(new EventTarget(),fromRow,session);

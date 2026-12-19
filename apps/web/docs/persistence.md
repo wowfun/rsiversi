@@ -46,7 +46,10 @@ empty files and displays sub-kibibyte sizes in bytes. A long attachment name
 keeps the longest complete Unicode prefix of its sanitized leaf that fits
 255 UTF-8 bytes, subject to the [portable name rules](../../../crates/rsi-media/protocol/README.md).
 The composer uses the Host's receipt for the exact uploaded byte count and
-content identity.
+content identity. Browser byte progress is provisional. The draft holds a
+retryable file only in memory. A receipt or removal releases that occurrence's
+upload source. A rejected file keeps its name, size and reason without file
+contents.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
 Image previews use document-local object URLs keyed by the published content ID.

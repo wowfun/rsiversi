@@ -1178,6 +1178,13 @@ a dot or slash. Selecting a file with neither character quotes its name. Removin
 including any quotes and one adjacent separator. Other mentions, punctuation,
 indentation and line breaks stay in place. Focus returns to the editor.
 Repeated mentions keep their label until the last occurrence is removed.
+Dragging external files over a conversation shows a full-window drop target
+and the per-file limit. File drops outside an active composer or into an
+open dialog cannot navigate the document or change the background draft.
+A local drop handler can claim the event first. Folder drops explain that
+only files can be attached. Internal Session and workspace drags remain
+composer targets and keep their reference and path semantics.
+
 Path suggestions and dropped paths use the same quoting rules. An absolute
 path within the active working directory becomes workspace-relative. Paths
 already relative to that directory keep their spelling. A path with
@@ -1201,7 +1208,12 @@ They preserve keyboard focus and the options in an open model or permission
 selector. Adding or removing an attachment preserves the controls for the
 other files, including keyboard focus. Removing the focused file moves focus to
 the next file, the previous file at the end, or the prompt when none remain.
-Pending files share a single horizontally scrollable row so they cannot push
+Pending files share a single horizontally scrollable row in pick order,
+including when uploads finish out of order. Selecting a file creates its
+card immediately. During upload a progress bar shows bytes transferred when
+available. Send waits for every receipt. A failed upload stays in place
+with Retry and Remove. A refused file explains the reason and can be removed.
+Removing a pending occurrence cancels that transfer. The row cannot push
 the prompt and Send out of view. A vertical mouse wheel also moves through
 overflowing files. Appending a file reveals it unless a file control has focus.
 Pending images use 64 by 64 pixel previews with a separate, always visible

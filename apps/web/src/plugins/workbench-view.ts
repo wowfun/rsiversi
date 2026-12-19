@@ -78,7 +78,7 @@ import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-works
 import { createHistorySearch } from "./history-search.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
 import { openRenameSession } from "./rename-session.ts";
-import { createAttachmentRow } from "./attachment-row.ts";
+import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -115,7 +115,7 @@ import { createSignal, type Signal } from "../kernel/store.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
-  referencesReady,
+  isPublished, referencesReady,
   type ConversationEntry,
   type WorkbenchModelState,
   canReference,
@@ -836,13 +836,14 @@ export function mountWorkbenchApp(
     // Firefox can deliver compositionend before input copies the committed text to the draft.
     syncHint(state, Boolean(state.draft.media.getSnapshot().files.length || suggestions.getCommandClaim()), promptInput.value);
   }
+  let attachmentsReady = controller.store.getSnapshot().draft.media.getSnapshot().files.every(isPublished);
   function updateComposer(state = controller.store.getSnapshot()) {
-    const {files, uploading} = state.draft.media.getSnapshot();
+    const {files} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = state.draft.quotes.length > 0;
     const claim = suggestions.getCommandClaim();
     syncHint(state, Boolean(files.length || claim));
-    const disabled = state.draft.selectingPermission || uploading > 0
+    const disabled = state.draft.selectingPermission || !attachmentsReady
       || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
@@ -986,14 +987,17 @@ export function mountWorkbenchApp(
   const composerAddressable = () =>
     !takeover && !customBar && composerCard.isConnected &&
     panelArea.hidden &&
-    !root.querySelector("dialog[open]");
+    drawerScrim.hidden && !root.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
 
+  const fileDrop = installFileDrop(shell, composerAddressable, attachFiles,
+    () => controller.store.setState(s => ({...s, lastError:t("composer.dropFolder")})));
   let composerDragDepth = 0;
   const setComposerDropActive = (active: boolean) => {
     if (active) composerCard.dataset.dropActive = "true";
     else delete composerCard.dataset.dropActive;
   };
   const resetComposerDrop = () => {
+    fileDrop.reset();
     composerDragDepth = 0;
     setComposerDropActive(false);
   };
@@ -1026,12 +1030,7 @@ export function mountWorkbenchApp(
         void controller.captureSessionReference(item.sourceSessionId,item.label);
         promptInput.focus();
       }
-      return;
     }
-    const files = transfer.files;
-    if (!files.length) return;
-    event.preventDefault();
-    attachFiles(files);
   });
   const unsubNativeFileDrop = typeof bridge.onNativeFileDrop === "function"
     ? bridge.onNativeFileDrop(detail => {
@@ -1121,6 +1120,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     if (claim) {
       const { files } = state.draft.media.getSnapshot();
+      if (!files.every(isPublished)) return;
       if (!claim.acceptsAttachments && files.length > 0) {
         controller.store.setState(s => ({
           ...s,
@@ -1338,6 +1338,7 @@ export function mountWorkbenchApp(
     syncReadingVisibility();
     panelArea.className = "rsi-pane-main rsi-" + kind;
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
+    resetComposerDrop();
     panelArea.hidden = false;
     opener.setAttribute("aria-current", "page");
     panels.syncMarks();
@@ -4148,7 +4149,7 @@ export function mountWorkbenchApp(
     if (selected) {
       closeComposerMenus();
       if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
-      if (composerDragDepth) resetComposerDrop();
+      resetComposerDrop();
     }
     if (!restore) return;
     const active = takeover ?? customBar;
@@ -4214,7 +4215,9 @@ export function mountWorkbenchApp(
   let prevDock = dock.store.getSnapshot();
 
   function syncUploadControls() {
-    const busy = String(controller.store.getSnapshot().draft.media.getSnapshot().uploading > 0);
+    const {files, uploading} = controller.store.getSnapshot().draft.media.getSnapshot();
+    attachmentsReady = files.every(isPublished);
+    const busy = String(uploading > 0);
     if (addButton.ariaBusy !== busy) addButton.ariaBusy = busy;
     updateComposer();
   }
@@ -4256,6 +4259,7 @@ export function mountWorkbenchApp(
       modelMenu.hidePopover();
     }
     if (next.draft !== prevModel.draft) {
+      resetComposerDrop();
       unsubMedia();
       unsubReferences();
       unsubMedia = next.draft.media.subscribe(renderAttachments);
@@ -5072,6 +5076,7 @@ export function mountWorkbenchApp(
       unsubKey();
       unsubTitlebarDrag?.();
       unsubNativeFileDrop();
+      fileDrop.dispose();
       unsubBridge();
       unsubTheme();
       unsubLocale();

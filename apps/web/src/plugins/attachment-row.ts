@@ -1,6 +1,6 @@
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
-import type { WorkbenchController } from "../models/session-store.ts";
+import { isPublished, type DraftFile, type WorkbenchController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 
@@ -10,116 +10,204 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   const doc = promptInput.ownerDocument;
   const element = doc.createElement("div");
   element.className = "rsi-input-attachments";
-  const attachmentStrip = doc.createElement("div");
-  attachmentStrip.className = "rsi-attachments";
-  const uploadStatus = doc.createElement("small");
-  uploadStatus.className = "rsi-upload-status";
-  uploadStatus.setAttribute("role", "status");
-  let listedFiles: PublishedFileRef[] = [];
+  const extension = doc.createElement("div");
+  const strip = doc.createElement("div");
+  strip.className = "rsi-attachments";
+  const status = doc.createElement("small");
+  status.className = "rsi-upload-status";
+  status.setAttribute("role", "status");
+  element.append(extension, strip, status);
+  let listed: DraftFile[] = [];
+  let custom = false;
+
+  function fileCard(file: DraftFile) {
+    const card = doc.createElement("div");
+    card.className = "rsi-file-card";
+    if (isPublished(file)) {
+      card.classList.add("rsi-chip");
+      card.dataset.fileId = file.id;
+    }
+    const thumb = isPublished(file) && attachmentThumbnail(file, "rsi-attachment-thumb");
+    const size = file.bytes < 1024 ? `${file.bytes} B` : `${Math.ceil(file.bytes / 1024)} KiB`;
+    if (thumb) {
+      thumb.title = `${file.name} (${size})`;
+      card.append(thumb);
+    } else {
+      const text = doc.createElement("span");
+      const name = doc.createElement("bdi");
+      name.textContent = name.title = file.name;
+      const info = doc.createElement("small");
+      info.textContent = `(${size})`;
+      text.append(name, " ", info);
+      card.append(icon(doc, "file"), text);
+      if (!isPublished(file)) {
+        if (file.abort) {
+          const progress = doc.createElement("progress");
+          progress.max = file.bytes || 1;
+          if (file.loaded !== undefined) progress.value = file.loaded;
+          file.report = bytes => { progress.value = bytes; };
+          progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
+          text.append(progress);
+        } else {
+          card.dataset.failed = "";
+          info.setAttribute("role", "alert");
+          info.textContent = card.title = file.error!;
+          const source = file.source;
+          if (source) {
+            const retry = doc.createElement("button");
+            retry.type = "button";
+            retry.className = "rsi-upload-retry";
+            retry.title = t("composer.uploadRetry", {name:file.name});
+            retry.setAttribute("aria-label", retry.title);
+            retry.append(icon(doc, "refresh-sm"));
+            retry.addEventListener("click", () => void controller.attachFile(source, file));
+            card.append(retry);
+          }
+        }
+      }
+    }
+    const remove = doc.createElement("button");
+    remove.type = "button";
+    remove.className = "rsi-chip-remove";
+    remove.append(icon(doc, "close"));
+    remove.setAttribute("aria-label", t("composer.removeAttachment", { name: file.name }));
+    remove.addEventListener("click", () => {
+      if (!card.parentNode) return;
+      if (doc.activeElement === remove) {
+        const neighbor = card.nextElementSibling ?? card.previousElementSibling;
+        (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
+      }
+      controller.removePendingAttachment(file);
+    });
+    card.append(remove);
+    return card;
+  }
 
   function renderNative() {
-    const {files, uploading} = controller.store.getSnapshot().draft.media.getSnapshot();
-    const status = uploading ? t("composer.uploading") : "";
-    if (uploadStatus.textContent !== status) uploadStatus.textContent = status;
-    if (files === listedFiles) return;
+    const media = controller.store.getSnapshot().draft.media.getSnapshot();
+    const label = media.uploading && !custom ? t("composer.uploading") : "";
+    if (status.textContent !== label) status.textContent = label;
+    const files = custom ? media.files.filter(file => !isPublished(file) && file.error) : media.files;
+    if (files === listed) return;
     let start = 0;
-    while (start < files.length && files[start] === listedFiles[start]) start++;
-    let oldEnd = listedFiles.length;
+    while (start < files.length && files[start] === listed[start]) start++;
+    let oldEnd = listed.length;
     let newEnd = files.length;
-    while (oldEnd > start && newEnd > start && listedFiles[oldEnd - 1] === files[newEnd - 1]) {
+    while (oldEnd > start && newEnd > start && listed[oldEnd - 1] === files[newEnd - 1]) {
       oldEnd--;
       newEnd--;
     }
-    for (let i = oldEnd; i > start; i--) attachmentStrip.children[i - 1]!.remove();
-    const next = attachmentStrip.children.item(start);
-    for (let i = start; i < newEnd; i++) {
-      const att = files[i]!;
-      const chip = doc.createElement("span");
-      chip.className = "rsi-chip";
-      chip.dataset.fileId = att.id;
-      const thumb = attachmentThumbnail(att, "rsi-attachment-thumb");
-      const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
-      const label = `${att.name} (${size})`;
-      if (thumb) {
-        thumb.title = label;
-        chip.append(thumb);
-      } else {
-        const text = doc.createElement("span");
-        text.title = att.name;
-        text.textContent = label;
-        chip.append(text);
-      }
-      const rmBtn = doc.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "rsi-chip-remove";
-      rmBtn.append(icon(doc, "close"));
-      rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
-      rmBtn.addEventListener("click", () => {
-        if (!chip.parentNode) return;
-        if (doc.activeElement === rmBtn) {
-          const neighbor = chip.nextElementSibling ?? chip.previousElementSibling;
-          (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
-        }
-        controller.removePendingAttachment(att);
-      });
-      chip.append(rmBtn);
-      attachmentStrip.insertBefore(chip, next);
+    let focusIndex = -1;
+    for (let i = oldEnd - 1; i >= start; i--) {
+      const file = listed[i]!;
+      if (!isPublished(file)) file.report = undefined;
+      const card = strip.children[i]!;
+      if (card.contains(doc.activeElement)) focusIndex = i;
+      card.remove();
     }
-    if (files.length > listedFiles.length && !attachmentStrip.contains(doc.activeElement)) {
-      attachmentStrip.scrollLeft = attachmentStrip.scrollWidth;
+    const next = strip.children.item(start);
+    for (let i = start; i < newEnd; i++) strip.insertBefore(fileCard(files[i]!), next);
+    if (focusIndex !== -1) {
+      (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
+    } else if (files.length > listed.length && !strip.contains(doc.activeElement)) {
+      strip.scrollLeft = strip.scrollWidth;
     }
-    listedFiles = files;
+    listed = files;
   }
 
   function localize() {
-    if (!attachmentStrip.parentNode) return;
-    for (const [index, file] of listedFiles.entries()) {
-      const chipEl = attachmentStrip.children[index];
-      chipEl?.querySelector("button.rsi-chip-remove")?.setAttribute(
-        "aria-label",
-        t("composer.removeAttachment", { name: file.name }),
-      );
-      chipEl?.querySelector("button.rsi-attachment-thumb")?.setAttribute(
-        "aria-label",
-        `${t("lightbox.open")}: ${file.name}`,
-      );
+    for (const [index, file] of listed.entries()) {
+      const card = strip.children[index]!;
+      const name = file.name;
+      card.querySelector(".rsi-chip-remove")!.setAttribute("aria-label", t("composer.removeAttachment", {name}));
+      card.querySelector(".rsi-attachment-thumb")?.setAttribute("aria-label", `${t("lightbox.open")}: ${name}`);
+      card.querySelector("progress")?.setAttribute("aria-label", t("composer.progress", {name}));
+      const retry = card.querySelector<HTMLButtonElement>(".rsi-upload-retry");
+      if (retry) retry.setAttribute("aria-label", retry.title = t("composer.uploadRetry", {name}));
     }
-    if (uploadStatus.textContent) uploadStatus.textContent = t("composer.uploading");
+    if (status.textContent) status.textContent = t("composer.uploading");
   }
 
-  function mountFallback(host: HTMLElement) {
-    host.replaceChildren(attachmentStrip, uploadStatus);
-    renderNative();
-    return () => {
-      if (!listedFiles.length) return;
-      listedFiles = [];
-      attachmentStrip.replaceChildren();
-    };
-  }
-
-  const outlet = owner?.mountOutlet(element, {
-    mountFallback, focusOnRemoval:() => promptInput.focus(),
+  const outlet = owner?.mountOutlet(extension, {
+    focusOnRemoval:() => promptInput.focus(),
+    onSelection(layer) {
+      custom = !!layer;
+      renderNative();
+    },
     props(valid) {
       const {files, uploading} = controller.store.getSnapshot().draft.media.getSnapshot();
+      const attachments = files.filter(isPublished);
       return {
-        attachments:files, uploading,
+        attachments, uploading,
         onAddFiles(files: File[]) { if (valid()) attachFiles(files); },
         onRemoveAttachment(index: number) {
-          if (valid() && files[index]) controller.removePendingAttachment(files[index]);
+          if (valid() && attachments[index]) controller.removePendingAttachment(attachments[index]);
         },
       };
     },
   });
-  if (!outlet) mountFallback(element);
+  renderNative();
 
   function update(sessionChanged = false) {
-    // The registry already refreshes a mounted outlet on Session changes.
-    if (sessionChanged && outlet) return;
-    if (attachmentStrip.parentNode) renderNative();
-    else {
-      if (element.contains(doc.activeElement)) promptInput.focus();
-      outlet?.update();
+    renderNative();
+    if (!custom || sessionChanged) return;
+    if (extension.contains(doc.activeElement)) promptInput.focus();
+    outlet?.update();
+  }
+  return {element, strip, localize, update};
+}
+
+export function installFileDrop(shell: HTMLElement, available: () => boolean,
+    attachFiles: (files: File[]) => void, refuseFolder: () => void) {
+  const doc = shell.ownerDocument;
+  const listeners = new AbortController();
+  const {signal} = listeners;
+  let overlay: HTMLElement | undefined;
+
+  function reset() {
+    overlay?.remove();
+    overlay = undefined;
+  }
+  function accept(event: DragEvent) {
+    const transfer = event.dataTransfer;
+    if (!transfer?.types.includes("Files") || event.defaultPrevented) return;
+    event.preventDefault();
+    if (!available()) {
+      reset();
+      transfer.dropEffect = "none";
+      return;
+    }
+    transfer.dropEffect = "copy";
+    if (event.type === "drop") {
+      const files = [];
+      let folder = false;
+      for (const item of transfer.items) {
+        if (item.kind !== "file") continue;
+        if (item.webkitGetAsEntry?.()?.isDirectory) folder = true;
+        else {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+      if (folder) refuseFolder();
+      attachFiles(files);
+    } else if (!overlay) {
+      overlay = doc.createElement("div");
+      overlay.className = "rsi-drop-overlay";
+      overlay.setAttribute("role", "status");
+      const title = doc.createElement("strong");
+      const hint = doc.createElement("small");
+      title.textContent = t("composer.dropFiles");
+      hint.textContent = t("composer.dropLimit");
+      overlay.append(icon(doc, "file-plus"), title, hint);
+      shell.append(overlay);
     }
   }
-  return {element, strip:attachmentStrip, localize, update};
+  doc.addEventListener("dragenter", accept, {signal});
+  doc.addEventListener("dragover", accept, {signal});
+  doc.addEventListener("dragleave", event => { if (!event.relatedTarget) reset(); }, {signal});
+  doc.addEventListener("drop", event => { reset(); accept(event); }, {signal});
+  doc.addEventListener("dragend", reset, {signal});
+  doc.defaultView!.addEventListener("pagehide", reset, {signal});
+  return {reset, dispose() { reset(); listeners.abort(); }};
 }

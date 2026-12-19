@@ -2,6 +2,7 @@ import { AnsiText } from "../src/primitives/ansi.ts";
 import { decodeTerminalInput } from "./terminal-input.mjs";
 import { DESKTOP_BRIDGE_PROTOCOL } from "../src/kernel/desktop-bridge.ts";
 import { observeSession } from "../src/models/session-observations.ts";
+import { mockUpload } from "./upload-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
@@ -49,7 +50,7 @@ test("upload completion cannot recreate released image previews", async t => {
   const first = {id:"a".repeat(64), name:"same.png", bytes:3};
   const second = {...first, id:"b".repeat(64)};
   let count = 0;
-  t.mock.method(globalThis, "fetch", () => ++count === 1 ? Response.json(first) : pending.promise);
+  mockUpload(t, () => ++count === 1 ? Response.json(first) : pending.promise);
   const controller = new WorkbenchController({
     bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange() {}, close() {},
   });
@@ -72,7 +73,7 @@ test("draft images share one preview until the last removal or a successful subm
   t.mock.method(URL,"createObjectURL",() => "blob:draft/" + ++created);
   t.mock.method(URL,"revokeObjectURL",url => revoked.push(url));
   const file = {id:"a".repeat(64),name:"same.png",bytes:3};
-  t.mock.method(globalThis,"fetch",async () => Response.json(file));
+  mockUpload(t, async () => Response.json(file));
   let fail = true;
   const controller = new WorkbenchController({
     bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
@@ -116,7 +117,7 @@ test("a delayed command consumes only its submitted files and cannot retain newe
   t.mock.method(URL,"createObjectURL",() => "blob:command/" + ++created);
   t.mock.method(URL,"revokeObjectURL",url => revoked.push(url));
   const file = {id:"a".repeat(64),name:"same.png",bytes:3};
-  t.mock.method(globalThis,"fetch",async () => Response.json(file));
+  mockUpload(t, async () => Response.json(file));
   const controller = new WorkbenchController({
     bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),
     onStatusChange(fn) { status = fn; }, close() {},
@@ -149,7 +150,7 @@ test("a delayed command consumes only its submitted files and cannot retain newe
 
 test("sending during an upload retains the draft and publishes the completed file in its message", async t => {
   const response = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", () => response.promise);
+  mockUpload(t, () => response.promise);
   const sent = [];
   const controller = new WorkbenchController({
     bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange:() => () => {}, close() {},
@@ -2894,4 +2895,61 @@ test("child replies isolate drafts and use the original message after a lost ack
   await reopened.stop("turn-3");
   assert.deepEqual(calls,[["first","submit"],["first","message-status"],["first","submit"],["first","cancel"]]);
   assert.equal(controller.store.getSnapshot(), parent);
+});
+
+test("attachment progress stays off the draft store and failed items retain order until resolved", async t => {
+  const sent = [], requests = [];
+  mockUpload(t, (_, {body}, xhr) => {
+    const response = Promise.withResolvers();
+    requests.push({body, xhr, resolve:response.resolve});
+    return response.promise;
+  });
+  const controller = new WorkbenchController({
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
+    async call(path, request) {
+      if (path.includes("/session/submit/")) sent.push(request.input.content);
+      return {};
+    },
+  });
+  t.after(() => controller.dispose());
+  controller.store.setState(s => ({...s,activeSessionId:"test",historyLoaded:true}));
+  const media = controller.store.getSnapshot().draft.media;
+  const attach = name => controller.attachFile(new File(["abc"],name));
+  const first = attach("one.txt"), second = attach("two.txt"), third = attach("three.txt");
+  const start = media.getSnapshot();
+  assert.equal(start.uploading,3);
+  await Promise.resolve();
+  assert.equal(requests.length,3);
+  let progress;
+  start.files[0].report = loaded => progress = loaded;
+  requests[0].xhr.upload.onprogress({loaded:2});
+  assert.equal(progress,2);
+  assert.equal(media.getSnapshot(),start);
+  const success = index => requests[index].resolve(Response.json({
+    id:String(index).repeat(64),name:requests[index].body.name,bytes:3,
+  }));
+  success(1);
+  requests[0].resolve(new Response(null,{status:503}));
+  requests[2].resolve(new Response(null,{status:413}));
+  await Promise.all([first,second,third]);
+  const {files,uploading} = media.getSnapshot();
+  assert.equal(uploading,0);
+  assert.equal(files[1].id,"1".repeat(64));
+  assert.equal(files[0].source,requests[0].body);
+  assert.match(files[0].error,/503/);
+  assert.match(files[2].error,/413/);
+  assert.equal(files[2].source,undefined);
+  controller.removePendingAttachment(files[2]);
+  assert.equal((await controller.submitPrompt("held")).restoreText,"held");
+  assert.deepEqual(sent,[]);
+  const retry = controller.attachFile(files[0].source,files[0]);
+  const cancelled = attach("cancel.txt");
+  await Promise.resolve();
+  controller.removePendingAttachment(media.getSnapshot().files.at(-1));
+  assert.ok(requests[4].xhr.aborted);
+  success(4);
+  success(3);
+  await Promise.all([retry,cancelled]);
+  await controller.submitPrompt("send");
+  assert.deepEqual(sent[0].slice(1).map(item => item.file.name),["one.txt","two.txt"]);
 });

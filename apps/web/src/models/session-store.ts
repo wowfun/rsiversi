@@ -13,7 +13,7 @@ import {
 import { changeArchive, changePin, readConversations, readNavigationEntry, renameConversation, type ArchiveAction, type DraftKind, type RenameTarget } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
-import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
+import { AttachmentRefused, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
   assistantEntryId,
   LiveTurnReconciler,
@@ -826,6 +826,21 @@ export function serializePromptWithQuotes(quotes: readonly string[], text: strin
   return prefix + "\n\n" + breaks + body;
 }
 
+type UploadSource = Blob & {name?:string};
+export type DraftFile = PublishedFileRef | {
+  name: string;
+  bytes: number;
+  source?: UploadSource;
+  error?: string;
+  abort?: AbortController;
+  loaded?: number;
+  report?: (bytes: number) => void;
+};
+
+export function isPublished(item: DraftFile): item is PublishedFileRef {
+  return "id" in item;
+}
+
 interface AttachmentPreview {
   url: string;
   /** Omitted once a submitted message can refer to the preview. */
@@ -844,7 +859,7 @@ class ComposerDraft {
   text = "";
   quotes: string[] = [];
   preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
-  readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
+  readonly media = createStore<{files: DraftFile[]; uploading: number}>({files: [], uploading: 0});
   readonly references = createStore<DraftReference[]>([]);
   submitting = 0;
   selectingPermission = false;
@@ -2390,7 +2405,7 @@ export class WorkbenchController {
     const hasText = quotes.length > 0 || /\S/.test(text);
     const {files: attachments, uploading} = draft.media.getSnapshot();
     const references = draft.references.getSnapshot();
-    if (uploading || !referencesReady(references)) return {restoreText: text};
+    if (uploading || !attachments.every(isPublished) || !referencesReady(references)) return {restoreText: text};
     if (!hasText && attachments.length === 0 && references.length === 0) return {};
 
     draft.submitting++;
@@ -2581,12 +2596,29 @@ export class WorkbenchController {
     }
   }
 
-  async attachFile(file: Blob & { name?: string }): Promise<PublishedFileRef | null> {
-    const { draft, activeSessionId } = this.store.getSnapshot();
+  async attachFile(file: UploadSource, retry?: DraftFile): Promise<PublishedFileRef | null> {
+    const {draft, activeSessionId} = this.store.getSnapshot();
+    const media = draft.media;
+    const state = media.getSnapshot();
+    const index = retry ? state.files.indexOf(retry) : state.files.length;
+    if (index < 0) return null;
+    const abort = new AbortController();
+    const pending: Exclude<DraftFile, PublishedFileRef> = {
+      name:file.name || "attachment.bin", bytes:file.size, source:file, abort,
+    };
+    media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, pending), uploading:state.uploading + 1});
     const previews = this.#attachmentPreviews ??= new Map<string, AttachmentPreview>();
-    draft.media.setState(s => ({ ...s, uploading: s.uploading + 1 }));
+    function finish(result: DraftFile) {
+      const {files, uploading} = media.getSnapshot();
+      media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
+    }
     try {
-      const uploaded = await publishFileAttachment(file, await this.mux.bootstrapIdentity(), activeSessionId);
+      const uploaded = await publishFileAttachment(file, await this.mux.bootstrapIdentity(), activeSessionId,
+        abort.signal, bytes => {
+          pending.loaded = bytes;
+          pending.report?.(bytes);
+        });
+      if (abort.signal.aborted) return null;
       if (previews === this.#attachmentPreviews) {
         const preview = previews.get(uploaded.id);
         if (preview) preview.drafts?.add(uploaded);
@@ -2599,21 +2631,27 @@ export class WorkbenchController {
           previews.set(uploaded.id, {url:URL.createObjectURL(file), drafts:new Set([uploaded])});
         }
       }
-      draft.media.setState(s => ({files: [...s.files, uploaded], uploading: s.uploading - 1}));
+      finish(uploaded);
       return uploaded;
     } catch (err) {
-      draft.error = err instanceof Error ? err.message : String(err);
-      draft.media.setState(s => ({...s, uploading: s.uploading - 1}));
-      if (this.store.getSnapshot().draft === draft) this.store.setState(s => ({...s, lastError: draft.error}));
+      if (!abort.signal.aborted) finish({
+        name:pending.name, bytes:file.size, error:err instanceof Error ? err.message : String(err),
+        source:err instanceof AttachmentRefused ? undefined : file,
+      });
       return null;
     }
   }
 
-  removePendingAttachment(file: PublishedFileRef): void {
+  removePendingAttachment(file: DraftFile): void {
     const {media} = this.store.getSnapshot().draft;
     const state = media.getSnapshot();
     const index = state.files.indexOf(file);
     if (index < 0) return;
+    if (!isPublished(file)) {
+      file.abort?.abort();
+      media.setState({files:state.files.toSpliced(index, 1), uploading:state.uploading - Number(!!file.abort)});
+      return;
+    }
     const preview = this.#attachmentPreviews?.get(file.id);
     if (preview?.drafts?.delete(file) && !preview.drafts.size) {
       this.#attachmentPreviews!.delete(file.id);
@@ -2868,7 +2906,7 @@ export class WorkbenchController {
       draft.media.setState(state => {
         if (state.files === files) return {...state, files:[]};
         const submitted = new Set(files);
-        const remaining = state.files.filter(file => !submitted.has(file));
+        const remaining = state.files.filter(file => !isPublished(file) || !submitted.has(file));
         return remaining.length === state.files.length ? state : {...state, files:remaining};
       });
     }

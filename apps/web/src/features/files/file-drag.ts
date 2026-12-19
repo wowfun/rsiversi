@@ -58,7 +58,7 @@ export function createFileTransferManager(win: Window) {
   return {
     beginDrag,
     canDrop(transfer: DataTransfer) {
-      return transfer.types.includes("Files") || (active !== undefined && transfer.types.includes(active.type));
+      return active !== undefined && transfer.types.includes(active.type);
     },
     acceptDrop(sessionId: string | null, transfer: DataTransfer) {
       if (!active || transfer.getData(active.type) !== active.token) return;

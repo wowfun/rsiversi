@@ -352,8 +352,10 @@ and enforce the complete client composition contract:
   share an ID and a name. `onAddFiles(files)` takes browser files through
   the existing upload flow. The `uploading` count is the number of uploads
   still in flight. Draft and media changes replace the action set. The
-  owner keeps Send disabled during uploads and releases built-in image
-  controls during a takeover. The draft retains its files.
+  owner keeps Send disabled until all uploads succeed or are removed and
+  releases built-in image controls during a takeover. The draft retains its
+  files. Failed upload controls remain native, including during a takeover,
+  so an extension never needs the source File to retry.
 - `conversation.input.left` and `conversation.input.right` add compact
   Session controls after permissions and before model selection respectively.
   `conversation.input.overlay` anchors Session content to the top of the
