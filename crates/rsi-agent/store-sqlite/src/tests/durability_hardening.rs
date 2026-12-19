@@ -602,6 +602,36 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     assert_eq!(RANGE_SCANS.load(Ordering::Relaxed), 0);
     assert_eq!([forward, window, backward], [2, 2, 1]);
 
+    POINT_LOOKUPS.store(0, Ordering::Relaxed);
+    {
+        use crate::session_index_pages::{
+            PagedIndexCache, visit_fact_metas_backward, visit_fact_metas_forward,
+        };
+        use std::ops::ControlFlow;
+        let readers = store.test_catalog().readers.lock().unwrap();
+        let db = &readers.last().unwrap().1;
+        let state = crate::session_log::load_any_session_log_state(db, &id).unwrap();
+        let mut pages = PagedIndexCache::default();
+        let (last, _) = pages.locate_fact(db, &id, &state.index, end).unwrap();
+        let mut seen = Vec::new();
+        visit_fact_metas_forward(db, &id, &state.index, &mut pages, end, end, |seq, meta| {
+            seen.push((seq, meta));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        visit_fact_metas_backward(db, &id, &state.index, &mut pages, end, |seq, meta| {
+            seen.push((seq, meta));
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert_eq!(seen, [(end, last); 2]);
+    }
+    assert_eq!(
+        POINT_LOOKUPS.load(Ordering::Relaxed),
+        1,
+        "reuse the decoded page for both cursors"
+    );
+
     check_paged_forks(&store, &id).await;
     check_spilled_terminal(&store, &id);
 }

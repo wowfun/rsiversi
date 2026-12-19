@@ -6,7 +6,7 @@ mod records;
 
 #[cfg(not(windows))]
 use super::filesystem;
-use super::session_index_pages::PagedIndexCache;
+use super::session_index_pages::{PageBounds, PagedIndexCache};
 use super::{
     AgentControlRecord, AgentMessage, Connection, MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
     MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result,
@@ -235,7 +235,7 @@ pub(super) struct SessionIndex {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub page_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_bounds: Vec<(u64, u64, u64, u64)>,
+    pub page_bounds: Vec<PageBounds>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub first_turn_ord: u32,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -280,7 +280,7 @@ pub(super) struct SessionIndex {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum SegmentSource {
-    Paged { page_seq: u64, seg_idx: usize },
+    Paged { page_seq: usize, seg_idx: usize },
     Sealed(usize),
     Tail,
 }
@@ -770,8 +770,14 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
         ));
     }
     let decoded = decompress_frame(&blob[4..], raw_len)?;
-    serde_json::from_slice(&decoded)
-        .map_err(|error| StoreError::Corrupt(format!("invalid session_index JSON: {error}")))
+    let index: SessionIndex = serde_json::from_slice(&decoded)
+        .map_err(|error| StoreError::Corrupt(format!("invalid session_index JSON: {error}")))?;
+    if index.page_bounds.len() as u64 != index.page_count {
+        return Err(StoreError::Corrupt(
+            "session_index page_bounds length disagrees with page_count".into(),
+        ));
+    }
+    Ok(index)
 }
 
 pub(super) fn session_digest_hex(session_id: &SessionId) -> String {
@@ -2054,7 +2060,12 @@ fn read_decompressed_segment(
         }
         SegmentSource::Paged { page_seq, seg_idx } => {
             let seg = cache
-                .get_or_load_page_by_seq(connection, session_id, state.index.page_count, page_seq)?
+                .get_or_load_page_by_seq(
+                    connection,
+                    session_id,
+                    &state.index.page_bounds,
+                    page_seq,
+                )?
                 .segments
                 .get(seg_idx)
                 .ok_or_else(|| StoreError::Corrupt("missing paged segment metadata".into()))?;
