@@ -1,4 +1,4 @@
-import type { SlotAuthorityHandle } from "../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
 import { changeSettings, credentialEditor, mountAccount, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
@@ -14,7 +14,7 @@ const settings = {
   search: { namespace: "rsi.retrieval", fields: [["web_fetch"], ["web_search"]] },
 } satisfies Record<string, { namespace:string; fields: [string, number?, number?][] }>;
 
-export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: MuxClient,
+export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: MuxClient, slots: SlotRegistry,
     back?: () => void, control?: SlotAuthorityHandle) {
   const { element, button } = pluginControls(panel.ownerDocument);
   const title = element("h2", t("pluginSettings." + page));
@@ -32,7 +32,7 @@ export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: M
     title.focus();
   }
   const content = page === "diagnostics" ? diagnostics(body, mux)
-    : page === "mcp" ? mountMcpSettings(body, mux) : options(body, mux, settings[page]);
+    : page === "mcp" ? mountMcpSettings(body, mux, slots) : options(body, mux, slots, settings[page]);
   return {
     dismiss: content.dismiss,
     dispose() {
@@ -44,7 +44,7 @@ export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: M
 
 type Fields = Record<string, number | boolean>;
 
-function options(panel: HTMLElement, mux: MuxClient,
+function options(panel: HTMLElement, mux: MuxClient, slots: SlotRegistry,
     {namespace, fields}: {namespace: string; fields: [string, number?, number?][]}) {
   const {element, button, field} = pluginControls(panel.ownerDocument);
   const lifetime = new AbortController();
@@ -75,7 +75,7 @@ function options(panel: HTMLElement, mux: MuxClient,
   form.append(controls, actions, notice);
   panel.append(form);
   const dismiss = namespace === "rsi.retrieval"
-    ? mountAccount(panel, t("pluginSettings.exa"), (section, signal) => credentialEditor(section, mux, signal))
+    ? mountAccount(panel, slots, "exa", t("pluginSettings.exa"), (section, signal) => credentialEditor(section, mux, signal))
     : undefined;
   let accepted: Configuration<Fields> | undefined;
 

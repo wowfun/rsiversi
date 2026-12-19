@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
     await checkBundleSettings(context, serverOrigin, locale);
     await checkMarketPages(context, serverOrigin, locale);
@@ -6349,6 +6350,63 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkAccountSection(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,mux=env.controller.mux,call=mux.call.bind(mux);
+      env.credentialReads=0;
+      mux.call=(path,...args)=>{
+        if(!path.includes("/exa-credential/status/")) return call(path,...args);
+        ++env.credentialReads;
+        return Promise.resolve({availability:{kind:"missing"},editable:true});
+      };
+      env.accountContexts=[];
+      env.cover=()=>env.slots.forGeneration("account@1","account").registerFactory("connector.account",{
+        render(host,ctx) {
+          env.accountContexts.push(ctx);
+          host.textContent=ctx.props.account;
+        },
+      });
+      env.uncover=env.cover();
+    });
+    await page.locator('[data-settings-page="search"]').click();
+    const account=page.locator("details.rsi-connector");
+    const summary=account.locator("summary");
+    const reads=()=>page.evaluate(()=>window.__E2E__.credentialReads);
+    assert.equal(await reads(),0);
+    await summary.click();
+    await page.waitForFunction(()=>window.__E2E__.credentialReads||window.__E2E__.accountContexts.length);
+    console.info("covered status reads",await reads());
+    assert.equal(await reads(),0);
+    const props=await page.evaluate(()=>{
+      const ctx=window.__E2E__.accountContexts[0];
+      return [Object.keys(ctx.props).sort(),ctx.props.account,ctx.props.presentation];
+    });
+    assert.deepEqual(props,[["account","placeContent","presentation"],"exa","section"]);
+    await page.evaluate(()=>window.__E2E__.uncover());
+    const input=account.locator('input[type="password"]');
+    await input.fill("transient");
+    const removed=await input.evaluate(node=>{
+      const env=window.__E2E__;
+      env.uncover=env.cover();
+      env.accountContexts[0].props.placeContent(document.createElement("div"));
+      return [node.isConnected,!!node.value,env.credentialReads];
+    });
+    console.info("account removed",JSON.stringify(removed));
+    assert.deepEqual(removed,[false,false,1]);
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    await page.locator('[data-plugin-tab="connectors"]').click();
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.accountContexts.map(ctx=>ctx.isActionValid())),[false,false]);
+  } finally { await page.close(); }
 }
 
 async function checkSelectionGuide(context,origin,locale) {

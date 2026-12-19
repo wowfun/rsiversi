@@ -524,6 +524,15 @@ and enforce the complete client composition contract:
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.
   The button keeps its label, focus and popover when the glyph changes.
+- The root `connector.account` factory is mounted only inside an expanded
+  account. It receives the account key (`exa` or `mcp:<server>`),
+  `presentation: "section"` and `placeContent(host)`. Calling the latter
+  mounts the owner controls once and starts the status request. A
+  replacement can show its own presentation without any default request.
+  The owner keeps credential entry, disconnect confirmation and OAuth
+  operations. Replacement retires pending work, clears the old password
+  input and restores focus to the summary when needed. Closing the
+  disclosure or leaving its page also releases the renderer.
 - `plugins.add.actions` adds ordered actions inside the open source
   disclosure of Discover. Its `onDismiss()` closes the disclosure and
   restores focus. It receives no source data or Host mutation authority.

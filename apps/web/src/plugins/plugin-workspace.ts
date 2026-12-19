@@ -220,7 +220,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       else (entry.hidden ? filter : entry).focus();
     }
     if (typeof page === "string") {
-      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, backToList, handles["plugins.item.control"])};
+      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, slots, backToList, handles["plugins.item.control"])};
       return;
     }
 
@@ -488,7 +488,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       const servers = doc.createElement("div");
       servers.className = "rsi-plugin-detail";
       panel.append(servers);
-      connectors = mountPluginSettings(servers, "mcp", controller.mux);
+      connectors = mountPluginSettings(servers, "mcp", controller.mux, slots);
     }
     if (tab === "workspace") {
       showWorkspace(panel);

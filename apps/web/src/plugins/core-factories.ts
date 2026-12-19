@@ -120,30 +120,7 @@ const placeContent: FactoryRenderer = (host, ctx) => {
 };
 
 const sharedFactories = {
-  "connector.account": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const card = doc.createElement("section");
-    card.className = "rsi-factory-connector-account";
-    card.dataset.factory = "connector.account";
-    const status = doc.createElement("span");
-    status.className = "rsi-connector-status";
-    status.textContent = asString(ctx.props?.label, asString(ctx.props?.status, "Disconnected"));
-    const action = doc.createElement("button");
-    action.type = "button";
-    const connected = asBoolean(ctx.props?.connected);
-    action.textContent = asString(ctx.props?.actionLabel, connected ? "Disconnect" : "Connect");
-    const onToggle = asCallback<[boolean]>(ctx.props?.onToggle);
-    const onClick = () => {
-      if (!ctx.isActionValid()) return;
-      onToggle?.(!connected);
-    };
-    action.addEventListener("click", onClick);
-    disposers.push(() => action.removeEventListener("click", onClick));
-    card.append(status, action);
-    container.replaceChildren(card);
-    return withCleanup(disposers);
-  },
+  "connector.account": placeContent,
 
   "contextMenu.button": (host, ctx) => {
     const doc = host.ownerDocument;

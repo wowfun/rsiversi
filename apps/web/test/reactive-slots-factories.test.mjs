@@ -1299,7 +1299,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
 
   const factoryEvents = [];
   const samplePropsByFactory = {
-    "connector.account": { label: "GitHub", connected: false, onToggle: v => factoryEvents.push(`conn:${v}`) },
+    "connector.account": { account: "mcp:docs", presentation:"section", placeContent: host => host.append(doc.createElement("fieldset")) },
     "contextMenu.button": { label: "Actions", toggle: button => {
       assert.equal(button.getAttribute("aria-haspopup"), "menu");
       assert.equal(button.getAttribute("aria-expanded"), "false");
@@ -1345,6 +1345,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "sidebar.files.navigator") assert.equal(host.hidden,true);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
+    if (name === "connector.account") assert.equal(host.firstChild.tagName,"FIELDSET");
     if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
@@ -1378,7 +1379,6 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   }
   removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
-  assert.ok(factoryEvents.includes("conn:true"));
   assert.ok(factoryEvents.includes("ctx:menu"));
   assert.ok(factoryEvents.includes("appr:approve"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));

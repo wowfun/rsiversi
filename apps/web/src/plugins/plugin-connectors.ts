@@ -5,7 +5,7 @@ import { pluginControls, mcp, type CredentialStatus, type HttpServer } from "./p
 interface Attempt { server: string; request_nonce: string }
 type Outcome = "connected" | "denied" | "changed" | "revoked" | "expired" | "cancelled" | "unavailable";
 
-export function oauthEditor(section: HTMLDetailsElement, mux: MuxClient, signal: AbortSignal, server: HttpServer,
+export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal, server: HttpServer,
     refreshTools: () => Promise<boolean>) {
   const doc = section.ownerDocument;
   const {button: action} = pluginControls(doc);

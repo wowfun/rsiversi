@@ -1,3 +1,4 @@
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { oauthEditor } from "./plugin-connectors.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
@@ -14,7 +15,7 @@ interface Status {
   servers: { id: string; ready: boolean; tools: { name: string }[] }[];
 }
 
-export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
+export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, slots: SlotRegistry) {
   const lifetime = new AbortController();
   const {signal} = lifetime;
   const doc = panel.ownerDocument;
@@ -181,10 +182,10 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       buttons.append(change, remove);
       row.append(header, element("p", server.transport.url, "rsi-muted-note"), buttons);
       if (server.transport.oauth) {
-        accounts.push(mountAccount(row, t("mcp.oauth"), (section, signal) =>
+        accounts.push(mountAccount(row, slots, "mcp:" + server.id, t("mcp.oauth"), (section, signal) =>
           oauthEditor(section, mux, signal, server, () => refreshTools(server.id))));
       } else if (server.transport.credential) {
-        accounts.push(mountAccount(row, t("mcp.bearer"), (section, signal) =>
+        accounts.push(mountAccount(row, slots, "mcp:" + server.id, t("mcp.bearer"), (section, signal) =>
           credentialEditor(section, mux, signal, server)));
       }
       controls.append(row);

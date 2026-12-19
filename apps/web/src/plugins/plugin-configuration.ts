@@ -1,3 +1,4 @@
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
@@ -93,32 +94,48 @@ function clearCredential(actions: HTMLFieldSetElement) {
   actions.replaceChildren();
 }
 
-export function mountAccount(parent: HTMLElement, label: string,
-    open: (section: HTMLDetailsElement, signal: AbortSignal) => void) {
+export function mountAccount(
+  parent: HTMLElement, slots: SlotRegistry, account: string, label: string,
+  open: (host: HTMLElement, signal: AbortSignal) => void,
+) {
   const {element} = pluginControls(parent.ownerDocument);
   const section = element("details", "", "rsi-connector");
   const summary = element("summary", label);
   section.append(summary);
   parent.append(section);
-  let active: AbortController | undefined;
+  let release: (() => void) | undefined;
   function dismiss() {
     section.open = false;
-    if (!active) return;
-    active.abort();
-    active = undefined;
+    if (!release) return;
+    release();
+    release = undefined;
     section.replaceChildren(summary);
   }
   section.addEventListener("toggle", () => {
-    if (!section.open) dismiss();
-    else if (!active && section.isConnected) {
-      active = new AbortController();
-      open(section, active.signal);
-    }
+    if (!section.open) return dismiss();
+    if (release || !section.isConnected) return;
+    const body = element("div");
+    section.append(body);
+    let active: AbortController | undefined;
+    release = slots.mountFactory("connector.account", body, valid => ({
+      account, presentation:"section",
+      placeContent(host: HTMLElement) {
+        if (active || !valid()) return;
+        active = new AbortController();
+        open(host, active.signal);
+      },
+    }), {
+      focusOnRemoval:() => summary.focus(),
+      releaseContent() {
+        active?.abort();
+        active = undefined;
+      },
+    });
   });
   return dismiss;
 }
 
-export function credentialEditor(section: HTMLDetailsElement, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
+export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
   const {element, field, button} = pluginControls(section.ownerDocument);
   const target = server ? {server: server.id, reference: server.transport.credential} : undefined;
   const state = element("p");
