@@ -5085,6 +5085,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   #rsi-plugins-installed:has(.rsi-plugin-detail:not([hidden])) .rsi-plugin-directory,
   .rsi-plugin-overview > p { display: none; }
 }
+.rsi-inline-row > :is([data-slot="plugins.detail.actions"], [data-slot="plugins.detail.badge"]):not([hidden]) {
+  display: contents;
+}
+.rsi-inline-row > [data-slot^="plugins.detail."] > div:empty { display: none; }
 .rsi-plugin-detail { max-width: 40rem; overflow-wrap: anywhere; }
 .rsi-plugin-heading {
   display: flex;

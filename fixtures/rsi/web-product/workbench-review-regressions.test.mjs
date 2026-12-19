@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkPluginSubjects(context, serverOrigin, locale);
     await checkPluginDetail(context, serverOrigin, locale);
     await checkPluginTabs(context, serverOrigin, locale);
     await checkProviderSlots(context, serverOrigin, locale);
@@ -6343,6 +6344,77 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkPluginSubjects(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,slots=env.slots;
+      env.subjectViews=[];
+      const scope=slots.forGeneration("library@1","library");
+      for(const id of ["Tasks","Notes"]) scope.register({
+        slot:"plugins.item",id,title:id,
+        render(host,ctx) {
+          if (ctx.props.view==="summary") { host.textContent="Planner"; return; }
+          return slots.mountFactory("plugins.detail.shell",host,{title:id,description:"Planner"});
+        },
+      });
+      const changes=slots.forGeneration("info@1","info");
+      for (const [part,tag,label] of [["actions","button","Open notes"],["badge","span","Local"],["section","p","Saved on this device"]]) {
+        changes.register({
+          slot:"plugins.detail."+part,id:part,
+          render(host,ctx) {
+            env.subjectViews.push(ctx);
+            const subject=ctx.props.subject;
+            if (subject.kind!=="item"||subject.pluginId!=="library"||subject.id!=="Tasks") return;
+            const node=document.createElement(tag);
+            node.textContent=label;
+            node.dataset.part=part;
+            node.className=part==="badge"?"rsi-pill":part==="actions"?"rsi-btn":"rsi-muted-note";
+            host.append(node);
+          },
+        });
+      }
+    });
+    const total=()=>page.locator(".rsi-plugin-detail [data-part]").count();
+    assert.equal(await page.evaluate(()=>window.__E2E__.subjectViews.length),0);
+    const task=page.locator('[data-plugin-entry="Tasks"]');
+    const back=page.getByRole("button",{name:locale==="en"?"Back to Installed":"返回已安装",exact:true});
+    await task.click();
+    const count=await total();
+    console.info("detail parts",count);
+    assert.equal(count,3);
+    const action=page.locator('[data-part="actions"]');
+    const first=await action.elementHandle();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"parts-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.slots.forGeneration("body@1","body").register({
+      slot:"plugins.section.detail",id:"body",key:"library",render(host) { host.textContent="Tasks"; },
+    }));
+    assert.ok(await first.evaluate(el=>el.isConnected));
+    await back.click();
+    await page.locator('[data-plugin-entry="Notes"]').click();
+    assert.equal(await total(),0);
+    await back.click();
+    await task.click();
+    await action.focus();
+    const counts=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("info@1");
+      return [env.subjectViews.length,env.subjectViews.filter(ctx=>ctx.isActionValid()).length];
+    });
+    console.info("detail retired",JSON.stringify(counts));
+    assert.deepEqual(counts,[9,0]);
+    assert.ok(await back.evaluate(el=>el===document.activeElement));
+    await back.click();
+    assert.ok(await task.evaluate(el=>el===document.activeElement));
+  } finally { await page.close(); }
 }
 
 async function checkPluginDetail(context,origin,locale) {

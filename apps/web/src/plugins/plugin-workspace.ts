@@ -93,6 +93,37 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, si
   }
 }
 
+type PluginSubject = {kind: "item"; pluginId: string; id: string};
+
+function mountPluginDetail(
+  panel: HTMLElement,
+  handles: InstalledWorkbenchComposition["handles"],
+  subject: PluginSubject,
+  back: HTMLButtonElement,
+) {
+  const doc = panel.ownerDocument;
+  const head = doc.createElement("div");
+  head.className = "rsi-inline-row";
+  const body = doc.createElement("div");
+  const actions = doc.createElement("div");
+  const badges = doc.createElement("div");
+  const sections = doc.createElement("div");
+  head.append(back, actions, badges);
+  panel.replaceChildren(head, body, sections);
+  const options = {props:{subject}, focusOnRemoval:() => back.focus()};
+  const controls = handles["plugins.detail.actions"]?.mountOutlet(actions, options);
+  const tags = handles["plugins.detail.badge"]?.mountOutlet(badges, options);
+  const tail = handles["plugins.detail.section"]?.mountOutlet(sections, options);
+  return {
+    body,
+    dispose() {
+      controls?.dispose();
+      tags?.dispose();
+      tail?.dispose();
+    },
+  };
+}
+
 const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
 type PluginTab = typeof tabs[number] | RegisteredSlotContribution;
 const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
@@ -218,9 +249,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       return;
     }
 
-    const body = element("div");
-    detail.replaceChildren(button(t("pluginSettings.back"), backToList, "rsi-btn-ghost"), body);
     const {pluginId, id} = page;
+    const parts = mountPluginDetail(detail, handles, {kind:"item", pluginId, id},
+      button(t("pluginSettings.back"), backToList, "rsi-btn-ghost"));
     const props = (active: () => boolean) => ({
       view: "page", entryId: id,
       clearSelection() { if (active()) backToList(); },
@@ -236,11 +267,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     });
     const ownPage = (host: HTMLElement) =>
       slots.mountContribution(page, host, "page:" + pluginId + ":" + id, props, "root");
-    const section = handles["plugins.section.detail"]?.mountOutlet(body, {
+    const section = handles["plugins.section.detail"]?.mountOutlet(parts.body, {
       entryKey: pluginId, props, mountFallback: ownPage,
       onSelection(_, hadFocus) { if (hadFocus) focusDetail(); },
     });
-    settings = {entry, dispose: section?.dispose ?? ownPage(body)};
+    const release = section?.dispose ?? ownPage(parts.body);
+    settings = {entry, dispose() {
+      release();
+      parts.dispose();
+    }};
     focusDetail();
   }
 

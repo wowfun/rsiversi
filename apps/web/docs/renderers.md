@@ -540,6 +540,11 @@ and enforce the complete client composition contract:
   was in the replaced view, it follows the new heading or detail region.
   `selectEntry` targets a sibling of the same plugin and
   `clearSelection` returns to the list. Both expire with the rendering.
+  The selected item also owns `plugins.detail.actions` and
+  `plugins.detail.badge` beside Back and `plugins.detail.section` after the
+  page. Each ordered list receives `subject: {kind: "item", pluginId, id}`.
+  A contribution can decline by rendering nothing. A focused removal
+  returns to Back. Replacing only the page keeps these lists in place.
   The root factory `plugins.detail.shell` renders a title, optional status,
   description, notice, action, local artwork, preview and labelled facts.
   Artwork uses same-origin resources or object URLs owned by the caller.
