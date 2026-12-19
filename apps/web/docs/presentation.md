@@ -1542,15 +1542,18 @@ running Turn, keeping queued inputs intact. Program and plugin records and
 children with unknown ownership have no side composer. The parent keeps its
 selection and composer. Closing the pane or switching parent Sessions
 releases outstanding reads. The pane retains no messages in browser storage.
-For an attached Session the inspector also subscribes to its background-job
-roster. Live jobs appear first. Finished jobs share a disclosure that starts
-folded while work is running. An empty roster occupies no space. Closing the
-inspector releases the subscription. Each group initially shows five jobs
+The open Session panel shows background jobs from the attached Session.
+Opening Tasks moves this section into the inspector for more space. Closing
+Tasks returns it to a visible panel. Live jobs appear first. Finished jobs share a disclosure that starts
+folded while work is running. An empty roster occupies no space. A visible
+job shows elapsed time up to now or settlement. Hover or focus reveals its
+bounded command label. The preview preserves ANSI color and emphasis. Each group initially shows five jobs
 when at least two additional rows would be hidden. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded preview. One row can be open at a time.
 The preview shows the latest standard output and error, marks omitted
-prefixes and releases its stream when the row or its group closes.
+prefixes and releases its stream when the row or its group closes or the
+last presentation leaves the screen.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row and row numbers stay visible during scrolling. Data columns

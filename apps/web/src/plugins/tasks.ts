@@ -2,7 +2,6 @@ import type { OpenChildChat } from "../features/conversation/child-chat.ts";
 import { t } from "../kernel/i18n.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
-import { mountBackgroundJobs } from "./background-jobs.ts";
 import { mountWorkflowRun, workflowStatus, type WorkflowRun } from "./workflow-run.ts";
 
 export function mountTasks(root: HTMLElement, controller: WorkbenchController, roster: SessionObservations | undefined,
@@ -97,6 +96,5 @@ export function mountTasks(root: HTMLElement, controller: WorkbenchController, r
   refresh.onclick = () => void load(null);
   more.onclick = () => void load(next);
   void load(null);
-  const stopJobs = mountBackgroundJobs(root, mux, roster);
-  return () => { read.abort(); closeRun(); stopJobs(); };
+  return () => { read.abort(); closeRun(); };
 }

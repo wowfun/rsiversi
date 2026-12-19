@@ -53,6 +53,7 @@ import { createTeamCommandRow, createTeamMode } from "../features/composer/team-
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
+import { createBackgroundJobs } from "./background-jobs.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
@@ -624,6 +625,7 @@ export function mountWorkbenchApp(
       }
     },
     onVisibilityChange(open) {
+      syncJobList();
       if (open) void refreshPanelDetails();
       else panelAbort?.abort();
     },
@@ -1906,7 +1908,29 @@ export function mountWorkbenchApp(
     }
   };
   function updateTodos() { todoDock.update(observations?.todos.getSnapshot() ?? null); }
+  let jobList: ReturnType<typeof createBackgroundJobs> | undefined;
+  let tasksHost: HTMLElement | undefined;
+  function syncJobList(refresh = false) {
+    const snapshot = observations?.jobs.getSnapshot();
+    const inPanel = sessionPanel.hasNativeBody() &&
+      (snapshot?.active.length || snapshot?.finished.length || snapshot?.error);
+    const host = tasksHost ?? (inPanel ? sessionPanel.panel : null);
+    if (jobList && (!host || observations?.target !== jobList.target)) {
+      jobList.dispose();
+      jobList = undefined;
+    }
+    if (!observations || !host) return;
+    if (!jobList) {
+      jobList = createBackgroundJobs(doc, controller.mux, observations);
+      refresh = true;
+    }
+    if (refresh) jobList.refresh();
+    if (jobList.region.parentNode === host) return;
+    if (tasksHost) host.prepend(jobList.region);
+    else host.append(jobList.region);
+  }
   function updateJobCount() {
+    syncJobList(true);
     const count = observations?.jobs.getSnapshot()?.active.length ?? 0;
     if (!count && doc.activeElement === jobsButton) {
       tools.focus();
@@ -1930,6 +1954,7 @@ export function mountWorkbenchApp(
         const stopPermission = observations.permission.subscribe(updatePermission);
         unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopTodos(); stopPermission(); };
       } else unsubscribeObservations = undefined;
+      updateJobCount();
       updateTodos();
       updatePlanMode();
       updateTeam();
@@ -2069,7 +2094,6 @@ export function mountWorkbenchApp(
     const dockState = dock.store.getSnapshot();
 
     syncObservations(state);
-    updateJobCount();
     topbar.replaceChildren();
     clearChoices();
 
@@ -4092,9 +4116,16 @@ export function mountWorkbenchApp(
       };
     } else {
       const { activeSessionId: sessionId } = state;
+      const dispose = mountTasks(content, controller, observationsFor(sessionId), childChat.open);
+      tasksHost = content;
+      syncJobList();
       readPane = {
         tab: "tasks",
-        dispose: mountTasks(content, controller, observationsFor(sessionId), childChat.open),
+        dispose() {
+          tasksHost = undefined;
+          syncJobList();
+          dispose();
+        },
       };
     }
 
@@ -4576,6 +4607,7 @@ export function mountWorkbenchApp(
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
     attachments.localize();
+    updateJobCount();
     readingWidth.refreshLabels();
     turnOutline.refreshLabels();
     suggestions.refreshLabels();
@@ -5048,6 +5080,9 @@ export function mountWorkbenchApp(
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       unsubscribeObservations?.();
       observations?.dispose();
+      observations = undefined;
+      jobList?.dispose();
+      jobList = undefined;
       planSlot?.dispose();
       inputQueue.dispose();
       goalBar.dispose();

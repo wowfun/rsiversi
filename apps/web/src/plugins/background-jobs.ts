@@ -2,12 +2,13 @@ import { isActiveJob, type Job, type SessionObservations } from "../models/sessi
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../kernel/base64.ts";
+import { durationLabel } from "../primitives/duration.ts";
 import { appendAnsi } from "../primitives/ansi.ts";
 import { SESSION_API } from "../models/session-store.ts";
 
 type Tail = {base64: string; truncated: boolean};
 type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
-type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; job: Job; stop?: HTMLButtonElement};
+type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; elapsed: HTMLElement; job: Job; stop?: HTMLButtonElement};
 
 function openOutput(row: Row, mux: MuxClient, target: string) {
   const doc = row.node.ownerDocument;
@@ -55,9 +56,8 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   };
 }
 
-export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: SessionObservations) {
+export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations) {
   const {target} = roster;
-  const doc = root.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
   region.dataset.section = "background-jobs";
@@ -67,6 +67,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
   region.setAttribute("aria-label", title.textContent);
   const active = doc.createElement("div");
   const finished = doc.createElement("details");
+  finished.hidden = true;
   const summary = doc.createElement("summary");
   finished.append(summary);
   const mounted = new Map<string, Row>();
@@ -91,9 +92,12 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
       heading.className = "rsi-job-heading";
       const name = doc.createElement("span");
       const state = doc.createElement("small");
-      heading.append(name, state);
+      const elapsed = doc.createElement("time");
+      const meta = doc.createElement("div");
+      meta.append(state, elapsed);
+      heading.append(name, meta);
       node.append(heading);
-      const created = {node, heading, name, state, job};
+      const created = {node, heading, name, state, elapsed, job};
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";
         heading.setAttribute("aria-expanded", "false");
@@ -110,7 +114,8 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
       row = created;
     }
     row.job = job;
-    if (row.name.textContent !== job.name) row.name.textContent = job.name;
+    if (row.name.textContent !== job.name) row.name.textContent = row.heading.title = job.name;
+    if (job.finished_ms !== null) showElapsed(row, job.finished_ms);
     const status = t(`tasks.${job.status}`);
     if (row.state.textContent !== status) row.state.textContent = status;
     if (roster.owner.getSnapshot() && job.status === "running" && job.origin) {
@@ -134,6 +139,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
         row.node.insertBefore(button, row.heading.nextSibling);
         row.stop = button;
       }
+      if (row.stop.textContent !== t("tasks.stopJob")) row.stop.textContent = t("tasks.stopJob");
       row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", {name:job.name}));
     } else if (row.stop) {
       const focused = doc.activeElement === row.stop;
@@ -181,7 +187,25 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
   retry.className = "rsi-btn";
   retry.textContent = t("tasks.retry");
   region.append(title, active, finished, notice, retry);
-  root.prepend(region);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  function showElapsed({job, elapsed}: Row, now: number) {
+    const seconds = Math.max(0, Math.floor((now - job.started_ms) / 1000));
+    elapsed.textContent = durationLabel(seconds);
+  }
+  function tick() {
+    const now = Date.now();
+    for (const row of mounted.values()) if (row.job.finished_ms === null) showElapsed(row, now);
+  }
+  function syncClock() {
+    if (doc.hidden || !active.firstElementChild?.childElementCount) {
+      clearInterval(timer);
+      timer = undefined;
+    } else {
+      tick();
+      timer ??= setInterval(tick, 1000);
+    }
+  }
+  doc.addEventListener("visibilitychange", syncClock);
 
   function releaseHidden() {
     for (const [id, row] of mounted) {
@@ -189,10 +213,16 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
       if (selected === row) collapse();
       mounted.delete(id);
     }
+    syncClock();
   }
   function refresh() {
     const snapshot = roster.jobs.getSnapshot();
     const activeJobs = snapshot?.active ?? [];
+    if (title.textContent !== t("tasks.jobs")) {
+      title.textContent = t("tasks.jobs");
+      region.setAttribute("aria-label", title.textContent);
+      retry.textContent = t("tasks.retry");
+    }
     const settled = snapshot?.finished ?? [];
     const firstFinished = finished.hidden;
     finished.hidden = !settled.length;
@@ -208,8 +238,12 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
     if (activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
   }
   retry.onclick = () => { notice.textContent = ""; roster.retry(); };
-  const unsubscribe = roster.jobs.subscribe(refresh);
   const unsubscribeOwner = roster.owner.subscribe(refresh);
-  refresh();
-  return () => { unsubscribe(); unsubscribeOwner(); collapse(); };
+  return {region, target, refresh, dispose() {
+    unsubscribeOwner();
+    collapse();
+    clearInterval(timer);
+    doc.removeEventListener("visibilitychange", syncClock);
+    region.remove();
+  }};
 }

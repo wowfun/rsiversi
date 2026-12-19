@@ -1,3 +1,4 @@
+import { durationLabel } from "../../primitives/duration.ts";
 import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
 import { t, turnFailureReason } from "../../kernel/i18n.ts";
 import type {
@@ -265,10 +266,7 @@ export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined 
   const start = part.admitted_ms;
   if (!isCount(start) || !isCount(end.at_ms) || end.at_ms < start) return t("fold.completed");
   const seconds = Math.max(1, Math.floor((end.at_ms - start) / 1000));
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor(seconds / 60) % 60;
-  const duration = (hours ? hours + t("duration.h") : "") +
-    (seconds >= 60 ? minutes + t("duration.m") : "") + seconds % 60 + t("duration.s");
+  const duration = durationLabel(seconds);
   return t("fold.took", {duration});
 }
 

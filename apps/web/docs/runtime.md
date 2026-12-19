@@ -365,8 +365,11 @@ switch, a Turn boundary, a modal interaction or loss of focus.
 
 The header observes running and stopping background jobs when the active
 Session publishes and reconnects the roster when its transport returns.
-Opening that control focuses the job list in Tasks. The header and Tasks share
-one roster subscription. Opening an individual job observes its output until
+Opening that control focuses the job list in Tasks. The header, Session panel
+and Tasks share one roster subscription and at most one mounted list. Moving
+between the two hosts preserves the open job and output stream. Visible live
+rows share a one-second timer. Settlement, hiding the page or closing the
+last view stops it. Opening an individual job observes its output until
 the row closes or leaves the view. The Host owner can request a stop for a
 running job with a current execution origin. Job status comes from the roster.
 Job output tails and native clipboard images use the same canonical padded

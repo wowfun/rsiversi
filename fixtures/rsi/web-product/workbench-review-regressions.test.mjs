@@ -1545,6 +1545,7 @@ window.__E2E__ = {
     await checkActivityGlyph(context, serverOrigin, locale);
     await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
+    await checkPanelJobs(context, serverOrigin, locale);
     await checkWorkflowSettlement(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
@@ -17459,4 +17460,71 @@ async function checkFileIntake(context, origin, locale) {
     release.resolve();
     await page.close();
   }
+}
+
+async function checkPanelJobs(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:2460,height:920});
+    await page.goto(origin + '/workbench');
+    const panel = page.locator('[data-session-panel]');
+    await panel.waitFor();
+    const command = 'printf "checking package configuration" && npm run test:integration';
+    const emit = (status, finished_ms = null) => page.evaluate(({name,status,finished_ms}) => {
+      const env = window.__E2E__;
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
+      env.started ??= Date.now() - 63000;
+      const job = {id:'build',origin:'run',name,status,started_ms:env.started,
+        finished_ms:finished_ms == null ? null : env.started + finished_ms,output_retained:true};
+      stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:[job]});
+    },{name:command,status,finished_ms});
+    await emit('running');
+    const region = page.locator('[data-section="background-jobs"]');
+    await panel.locator('.rsi-job-heading').waitFor();
+    const heading = region.locator('.rsi-job-heading');
+    assert.equal(await heading.getAttribute('title'),command);
+    const clock = region.locator('time');
+    const elapsed = await clock.textContent();
+    await page.waitForFunction(value => document.querySelector('.rsi-job-heading time').textContent !== value,elapsed);
+    await heading.press('Enter');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const stream = env.jobStream = [...env.streams.values()].find(s => s.path.includes('background-job-output'));
+      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
+        stdout:{base64:btoa('\x1b[32mready\x1b[0m\n'),truncated:false},stderr:{base64:btoa('warnings: 0'),truncated:false}}});
+    });
+    assert.equal(await region.locator('pre').textContent(),'ready\nwarnings: 0');
+    assert.equal(await region.locator('pre span').first().textContent(),'ready');
+    if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'jobs-'+locale+'.png')});
+    const retained = await heading.elementHandle();
+    const same = () => page.evaluate(() => {
+      const env = window.__E2E__;
+      const streams = [...env.streams.values()];
+      const outputs = streams.filter(s => s.path.includes('background-job-output'));
+      return outputs.length === 1 && outputs[0] === env.jobStream &&
+        streams.filter(s => s.path.endsWith('/session/surface-observe/6/stream')).length === 1;
+    });
+    await page.locator('[data-action=open-session-jobs]').click();
+    await page.locator('#rsi-inspector .rsi-job-output').waitFor();
+    assert.equal(await region.count(),1);
+    assert(await retained.evaluate(el => el.isConnected));
+    assert(await same());
+    await page.locator('#rsi-inspector [data-action=close-inspector]').click();
+    await panel.locator('.rsi-job-output').waitFor();
+    assert(await retained.evaluate(el => el.isConnected));
+    assert(await same());
+    await page.locator('[data-action=open-session-jobs]').click();
+    await page.setViewportSize({width:1860,height:920});
+    await panel.waitFor({state:'hidden'});
+    assert(await same());
+    await page.locator('#rsi-inspector [data-action=close-inspector]').click();
+    await panel.locator('.rsi-job-heading').waitFor();
+    assert.equal(await region.locator('.rsi-job-output').count(),0);
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length),0);
+    await emit('completed',70000);
+    assert.equal(await clock.textContent(),locale === 'en' ? '1m10s' : '1 分 10 秒');
+    await page.locator('[data-action=toggle-session-panel]').click();
+    await region.waitFor({state:'detached'});
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length),0);
+  } finally { await page.close(); }
 }
