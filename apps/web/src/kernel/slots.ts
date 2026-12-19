@@ -786,18 +786,18 @@ export class SlotRegistry {
     let disposed = false;
     let release: (() => void) | undefined;
     const refresh = createSlotRefresh(pending => {
-      const restore = release && !disposed && focusOnRemoval && container.contains(container.ownerDocument.activeElement);
+      const active = release && !disposed && focusOnRemoval ? container.ownerDocument.activeElement : null;
+      const restore = active && container.contains(active);
       release?.();
       release = undefined;
-      if (restore) focusOnRemoval();
       if (disposed || pending()) return;
       const registration = override() ?? (this.#defaults && {pluginId:"workbench", render:this.#defaults[name]});
       const current = scope();
       if (!registration || (current === "session" && this.#activeSessionId === null)) {
         if (container.firstChild) container.replaceChildren();
+        if (restore) focusOnRemoval?.();
         return;
       }
-      if (container.hidden) container.hidden = false;
       const input = typeof props === "function" && override()
         ? (valid: () => boolean) => props(valid, () => {
           if (!valid()) return;
@@ -808,6 +808,10 @@ export class SlotRegistry {
         : props;
       release = this.#mountRenderer(registration, container, instanceId, input, current, undefined, localSlots)
         ?? showUnavailable(container, registration.pluginId);
+      if (restore && !pending() && !disposed) {
+        if (container.contains(active)) (active as HTMLElement).focus({preventScroll:true});
+        else focusOnRemoval?.();
+      }
     });
     const outlet: ObservedOutlet = {
       onEntries() {

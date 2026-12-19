@@ -3371,6 +3371,10 @@ export function mountWorkbenchApp(
   let paneOutlet: SlotOutletController | undefined;
   let customPane = false;
   function releaseDockViews() {
+    readPane?.dispose();
+    readPane = undefined;
+    clearSecondary();
+    clearReviewHighlights();
     paneOutlet?.dispose();
     paneOutlet = undefined;
     customPane = false;
@@ -3604,6 +3608,11 @@ export function mountWorkbenchApp(
     rightAside.querySelector(".rsi-dock-secondary")?.remove();
   }
 
+  function mountFiles(content: HTMLElement, close: HTMLButtonElement, sessionId: string, file?: WorkspaceFileSelection) {
+    return mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers, localLauncher,
+      slots, composition.handles["sidebar.right.tab.files.actions"], file);
+  }
+
   function showSecondary(dockState: DockLayoutState) {
     if (!dockState.secondaryTab || rightAside.hidden) return;
     splitSize.sync(dockState.splitRatio);
@@ -3616,7 +3625,7 @@ export function mountWorkbenchApp(
       secondaryDispose = clearReviewHighlights;
     } else if (state.activeSessionId) {
       const close = rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')!;
-      const files = mountWorkspaceFiles(secondary, close, controller, observationsFor(state.activeSessionId)!, fileTransfers, localLauncher);
+      const files = mountFiles(secondary, close, state.activeSessionId);
       syncSecondaryFiles = files.syncFiles;
       secondaryDispose = () => {
         syncSecondaryFiles = undefined;
@@ -3634,10 +3643,6 @@ export function mountWorkbenchApp(
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     layoutInspector(dockState);
     renderDrawerScrim();
-    readPane?.dispose();
-    readPane = undefined;
-    clearSecondary();
-    clearReviewHighlights();
     releaseDockViews();
     if (rightAside.hidden) {
       unmountRightPlugin();
@@ -3751,18 +3756,7 @@ export function mountWorkbenchApp(
     if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
-        readPane = {
-          tab: "files",
-          ...mountWorkspaceFiles(
-            content,
-            closeBtn,
-            controller,
-            observationsFor(sessionId)!,
-            fileTransfers,
-            localLauncher,
-            fileOnMount,
-          ),
-        };
+        readPane = {tab:"files", ...mountFiles(content, closeBtn, sessionId, fileOnMount)};
       } else {
         content.textContent = t("files.session");
       }
@@ -4683,14 +4677,11 @@ export function mountWorkbenchApp(
       showInputDock(undefined);
       statistics.dispose();
       localLauncher.dispose();
-      readPane?.dispose();
-      secondaryDispose?.();
-      clearReviewHighlights();
+      releaseDockViews();
       for (const entry of mountedBrowsers.values()) entry.handle.dispose();
       mountedBrowsers.clear();
       fileTransfers.cancel();
       unsubInspectorSlots();
-      releaseDockViews();
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);

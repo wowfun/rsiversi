@@ -1315,9 +1315,9 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
       facts: {title:"Package", items:[{label:"Name", value:"compiler", mono:true, packageName:true}]},
     },
     "settings.section.view": { title: "General", description: "Prefs" },
-    "sidebar.files.navigator": { entries: [{ path: "a.ts", name: "a.ts" }], onOpen: p => factoryEvents.push(`nav:${p}`) },
-    "sidebar.files.navigator.toggle": { expanded: false, onToggle: v => factoryEvents.push(`navtoggle:${v}`) },
-    "sidebar.files.tree": { nodes: [{ path: "src/main.ts", name: "main.ts" }], onSelect: p => factoryEvents.push(`tree:${p}`) },
+    "sidebar.files.navigator": { placeContent: host => host.append(doc.createElement("input")) },
+    "sidebar.files.navigator.toggle": { placeContent: host => host.append(doc.createElement("svg")) },
+    "sidebar.files.tree": { placeContent: host => host.append(doc.createElement("ul")) },
     "sidebar.panel.icon": { id:"tasks", size:16, active:false, fallback:doc.createElement("svg") },
     "sidebar.panel.trailing": { id:"tasks", wide:true, active:false },
     "workspace.picker": { workspaces: [{ id: "ws1", name: "Repo" }], selectedId: "ws1", onSelect: id => factoryEvents.push(`ws:${id}`) },
@@ -1332,9 +1332,14 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
     assert.equal(slots.hasFactory(name), true, `factory ${name} must be registered`);
     const host = doc.createElement("div");
+    if (name === "sidebar.files.navigator") host.hidden = true;
     const unmount = slots.mountFactory(name, host, samplePropsByFactory[name]);
+    if (name === "sidebar.files.navigator") assert.equal(host.hidden,true);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
+    if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
+    if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
+    if (name === "sidebar.files.tree") assert.equal(host.firstChild.tagName,"UL");
     if (name === "conversation.chat.reasoning.content") {
       assert.equal(host.find(el => el.tagName === "STRONG").textContent, "Step 1");
       assert(!host.find(el => el.tagName === "DETAILS"));
@@ -1369,9 +1374,6 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   assert.ok(factoryEvents.includes("appr:approve"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
   assert.ok(factoryEvents.includes("plugin:open"));
-  assert.ok(factoryEvents.includes("nav:a.ts"));
-  assert.ok(factoryEvents.includes("navtoggle:true"));
-  assert.ok(factoryEvents.includes("tree:src/main.ts"));
   assert.ok(factoryEvents.includes("ws:ws1"));
 
   comp.dispose();

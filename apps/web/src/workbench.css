@@ -1003,6 +1003,7 @@ pre,
   }
   .rsi-browser-toolbar .rsi-browser-address { font-size: 16px; }
 }
+[data-slot="sidebar.right.tab.files.actions"] { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }
 .rsi-file-nav-header button:not([hidden]),
@@ -1031,14 +1032,11 @@ pre,
 .rsi-file-row-menu { opacity: 0.72; flex: none; }
 .rsi-file-row-menu:hover, .rsi-file-row-menu:focus-visible { opacity: 1; }
 @media (pointer: coarse) {
-  .rsi-file-nav-header button:not([hidden]),
+  #rsi-file-navigator :is(button, input),
   .rsi-file-preview > header > button:not([hidden]),
   .rsi-file-preview .rsi-open-in-split > button,
   .rsi-file-viewer .rsi-btn,
-  .rsi-file-inline-form button,
-  .rsi-context-menu [role="menuitem"],
-  .rsi-file-row-menu { min-width: 44px; min-height: 44px; }
-  .rsi-file-row > .rsi-file-entry-btn, .rsi-file-dir-summary { min-height: 44px; }
+  .rsi-context-menu [role="menuitem"] { min-width: 44px; min-height: 44px; }
 }
 .rsi-context-menu:popover-open {
   position: fixed;

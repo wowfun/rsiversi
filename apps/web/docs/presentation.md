@@ -1206,7 +1206,12 @@ the command retains the open preview and expanded directories. Typing a name
 shows matching workspace paths from the same completion provider as composer
 file references. Clearing the query restores the directory tree. When the
 Local workspace has a file manager in the Host catalog, the navigator offers
-a labelled icon to reveal the tree's root directory.
+a labelled icon to reveal the tree's root directory. Additional workspace
+actions wrap below the search tools, leaving the query field its full share
+of the top row. Changing a presentation keeps the same search text,
+expanded directories, in-progress file prompt, focus and text selection.
+On touch screens, navigator inputs and buttons, including paging and
+retry, have a 44 pixel minimum target.
 One gesture requests one handoff. An uncertain result asks the operator to
 check the file manager. Directories expand in place. **Show more files** keeps
 keyboard focus while the page loads. If the control still has focus when the

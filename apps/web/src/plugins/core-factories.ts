@@ -114,6 +114,11 @@ type PluginDetail = {
   facts?: {title: string; items: readonly {label: string; value: string; mono?: boolean; packageName?: boolean}[]};
 };
 
+const placeContent: FactoryRenderer = (host, ctx) => {
+  const {placeContent} = ctx.props as {placeContent(element: HTMLElement): void};
+  placeContent(host);
+};
+
 const sharedFactories = {
   "connector.account": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
@@ -362,85 +367,9 @@ const sharedFactories = {
     return withCleanup(disposers);
   },
 
-  "sidebar.files.navigator": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const nav = doc.createElement("nav");
-    nav.className = "rsi-files-navigator";
-    nav.dataset.factory = "sidebar.files.navigator";
-    nav.setAttribute("aria-label", asString(ctx.props?.label, "Files navigator"));
-    const list = doc.createElement("ul");
-    const entries = Array.isArray(ctx.props?.entries) ? ctx.props.entries : [];
-    const onOpen = asCallback<[string]>(ctx.props?.onOpen);
-    for (const entry of entries as { path?: unknown; name?: unknown }[]) {
-      const li = doc.createElement("li");
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      const filePath = asString(entry?.path);
-      btn.textContent = asString(entry?.name, filePath);
-      const onClick = () => {
-        if (ctx.isActionValid()) onOpen?.(filePath);
-      };
-      btn.addEventListener("click", onClick);
-      disposers.push(() => btn.removeEventListener("click", onClick));
-      li.append(btn);
-      list.append(li);
-    }
-    nav.append(list);
-    container.replaceChildren(nav);
-    return withCleanup(disposers);
-  },
-
-  "sidebar.files.navigator.toggle": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const btn = doc.createElement("button");
-    btn.type = "button";
-    btn.className = "rsi-files-navigator-toggle";
-    btn.dataset.factory = "sidebar.files.navigator.toggle";
-    let expanded = asBoolean(ctx.props?.expanded);
-    btn.setAttribute("aria-expanded", String(expanded));
-    btn.textContent = asString(ctx.props?.label, "Files");
-    const onToggle = asCallback<[boolean]>(ctx.props?.onToggle);
-    const onClick = () => {
-      if (!ctx.isActionValid()) return;
-      expanded = !expanded;
-      btn.setAttribute("aria-expanded", String(expanded));
-      onToggle?.(expanded);
-    };
-    btn.addEventListener("click", onClick);
-    disposers.push(() => btn.removeEventListener("click", onClick));
-    container.replaceChildren(btn);
-    return withCleanup(disposers);
-  },
-
-  "sidebar.files.tree": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const tree = doc.createElement("ul");
-    tree.className = "rsi-files-tree";
-    tree.setAttribute("role", "tree");
-    tree.dataset.factory = "sidebar.files.tree";
-    const nodes = Array.isArray(ctx.props?.nodes) ? ctx.props.nodes : [];
-    const onSelect = asCallback<[string]>(ctx.props?.onSelect);
-    for (const node of nodes as { path?: unknown; name?: unknown }[]) {
-      const li = doc.createElement("li");
-      li.setAttribute("role", "treeitem");
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      const filePath = asString(node?.path);
-      btn.textContent = asString(node?.name, filePath);
-      const onClick = () => {
-        if (ctx.isActionValid()) onSelect?.(filePath);
-      };
-      btn.addEventListener("click", onClick);
-      disposers.push(() => btn.removeEventListener("click", onClick));
-      li.append(btn);
-      tree.append(li);
-    }
-    container.replaceChildren(tree);
-    return withCleanup(disposers);
-  },
+  "sidebar.files.navigator": placeContent,
+  "sidebar.files.navigator.toggle": placeContent,
+  "sidebar.files.tree": placeContent,
 
   "workspace.picker": (container, ctx) => {
     const doc = container.ownerDocument ?? document;

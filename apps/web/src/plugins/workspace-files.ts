@@ -5,6 +5,7 @@ import {
   type BoundedPreviewTask,
 } from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -73,6 +74,8 @@ export function mountWorkspaceFiles(
   {target, permission}: SessionObservations,
   transfers: FileTransferManager,
   launcher: LocalLauncher,
+  slots: SlotRegistry,
+  fileActions: SlotAuthorityHandle | undefined,
   initialFile?: WorkspaceFileSelection,
 ) {
   const doc = content.ownerDocument;
@@ -130,7 +133,16 @@ export function mountWorkspaceFiles(
   matches.className = "rsi-file-list";
   const searchStatus = doc.createElement("p");
   searchStatus.setAttribute("role", "status");
-  tree.append(navTop, browse, matches, searchStatus);
+  const fileList = doc.createElement("div");
+  const actionRow = doc.createElement("div");
+  const actions = fileActions?.mountOutlet(actionRow, {
+    visible:false,
+    props:valid => ({
+      get absolutePath() { return valid() ? controller.localSessionWorkspace ?? null : null; },
+      focusSearch() { if (valid()) search.focus(); },
+    }),
+    focusOnRemoval:() => search.focus({preventScroll:true}),
+  });
 
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
@@ -275,9 +287,27 @@ export function mountWorkspaceFiles(
   layout.append(viewer, tree);
   preview.append(toolbar, actionStatus, layout);
 
+  function place(append: (host: HTMLElement) => void) {
+    return (valid: () => boolean) => ({
+      label:toggle.title,
+      placeContent(host: HTMLElement) { if (valid()) append(host); },
+    });
+  }
+  const glyph = toggle.firstChild!;
+  const stopToggle = slots.mountFactory("sidebar.files.navigator.toggle", toggle, place(host => host.append(glyph)));
+  const stopTree = slots.mountFactory("sidebar.files.tree", fileList, place(host => {
+    host.append(browse, matches, searchStatus);
+  }), {focusOnRemoval:() => search.focus({preventScroll:true})});
+  const stopNavigator = slots.mountFactory("sidebar.files.navigator", tree, place(host => {
+    host.append(navTop);
+    if (inlinePrompt) host.append(inlinePrompt.form);
+    host.append(actionRow, fileList);
+  }), {focusOnRemoval:() => closeInspector.focus({preventScroll:true})});
+
   function showNavigator(show: boolean) {
     if (show && !directories.has(browse)) directory(browse, "");
     tree.hidden = !show;
+    actions?.show(show);
     toggle.setAttribute("aria-expanded", String(show));
     layout.classList.toggle("is-browsing", show);
   }
@@ -994,6 +1024,10 @@ export function mountWorkspaceFiles(
       pendingTransfer = undefined;
       releaseDownload();
       transfers.cancel();
+      actions?.dispose();
+      stopNavigator();
+      stopTree();
+      stopToggle();
       stopPermission();
       stopReveal();
       openInApp.dispose();

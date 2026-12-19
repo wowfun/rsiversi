@@ -40,8 +40,11 @@ For live inputs the factory props callback can reject a failing override at
 that occurrence. The default reads the latest value. Peer occurrences stay
 mounted and a new registration can take over. An expired reject is inert.
 An occurrence with a stable owner can provide `focusOnRemoval` alongside
-`localSlots` and `instanceId` in the mount options. Replacing a focused
-reasoning renderer returns focus to the disclosure summary.
+`localSlots` and `instanceId` in the mount options. When the new
+presentation retains the original focused control, focus stays there.
+If it removes that control the owner chooses the fallback. Replacing a
+focused reasoning renderer returns focus to the disclosure summary.
+The caller owns the visibility of the factory host, including across replacement.
 Installing defaults does not overwrite an active definition. On unload the
 default renders again if available. Cleanup runs before the next mount,
 including when a renderer changes its own definition. Occurrences of the
@@ -627,6 +630,16 @@ and enforce the complete client composition contract:
     only copy of the bytes until eviction. A hit sends just the display
     metadata. An empty buffer denotes a real empty file. No detached buffer
     can be used for drag, download or repeat display.
+  - `sidebar.files.navigator`, `sidebar.files.tree` and
+    `sidebar.files.navigator.toggle` each receive the localized `label`
+    and `placeContent(element)` to position the native controls, rows
+    or toggle glyph. Keep the controls within that factory's host. The
+    Files pane owns search, prompts, selection, the toggle button,
+    directory observations and mutations. A replacement can wrap the
+    same nodes without fetching or rebuilding a directory. Mount
+    `sidebar.right.tab.files.actions` only while the navigator is visible.
+    Its `absolutePath` is the current local workspace root or null.
+    `focusSearch()` moves focus into file search. Both lapse on removal.
   - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
     first preview, overlapping the read with loading `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a

@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkNavigatorParts(context, serverOrigin, locale);
     await checkInspectorBodies(context, serverOrigin, locale);
     await checkInspectorTitles(context, serverOrigin, locale);
     await checkInspectorPeers(context, serverOrigin, locale);
@@ -6252,6 +6253,101 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkNavigatorParts(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:336,height:780});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.parts=[];
+      env.hooks=[];
+      const slot="sidebar.right.tab.files.actions";
+      env.slots.forGeneration("search@1","search").register({slot,id:"find",render(host,ctx){
+        env.hooks.push(ctx);
+        const b=document.createElement("button");
+        b.className="rsi-btn-ghost";
+        b.textContent=locale==="en"?"Find in workspace":"搜索工作区";
+        b.onclick=ctx.props.focusSearch;
+        host.append(b);
+      }});
+      env.wrap=()=>{
+        const owner=env.slots.forGeneration("tree@1","tree");
+        for (const name of ["navigator","tree","navigator.toggle"]) {
+          owner.registerFactory("sidebar.files."+name,{render(host,ctx) {
+            const box=document.createElement(name==="navigator.toggle"?"span":"div");
+            box.dataset.part=name;
+            host.append(box);
+            ctx.props.placeContent(box);
+            env.parts.push(ctx);
+          }});
+        }
+      };
+      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+    },locale);
+    const nav=page.locator("#rsi-file-navigator");
+    const search=nav.getByRole("searchbox");
+    const folder=nav.locator(".rsi-file-dir-summary");
+    const action=nav.locator('[data-slot="sidebar.right.tab.files.actions"] button');
+    const note=nav.getByRole("button",{name:"notes.txt",exact:true});
+    const toggle=page.locator('[aria-controls="rsi-file-navigator"]');
+    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/tree/1/read")).length);
+    await folder.press("Enter");
+    await note.waitFor();
+    await action.click();
+    assert(await search.evaluate(el=>el===document.activeElement));
+    await search.fill("note");
+    await nav.locator('[data-file-toolbar-action="new-file"]').click();
+    const field=nav.locator(".rsi-file-inline-form input");
+    await field.fill("new-notes.md");
+    await field.evaluate(el=>el.setSelectionRange(2,5));
+    const fieldNode=await field.elementHandle();
+    const treeReads=await reads();
+    await page.evaluate(()=>window.__E2E__.wrap());
+    const state=async()=>fieldNode.evaluate(el=>[el.isConnected,document.activeElement===el,el.selectionStart,el.selectionEnd]);
+    const active=await state();
+    console.info("wrapped prompt",JSON.stringify(active));
+    assert.deepEqual(active,[true,true,2,5]);
+    assert.deepEqual(await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.parts.length,env.hooks[0].props.absolutePath===env.controller.localSessionWorkspace];
+    }),[3,true]);
+    assert.equal(await search.inputValue(),"note");
+    assert.equal(await field.inputValue(),"new-notes.md");
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("tree@1"));
+    assert.deepEqual(await state(),active);
+    await field.press("Escape");
+    await search.fill("");
+    await note.waitFor();
+    assert.equal(await folder.getAttribute("aria-expanded"),"true");
+    assert.equal(await reads(),treeReads);
+    assert(await nav.evaluate(el=>el.scrollWidth===el.clientWidth));
+    const sizes=await nav.evaluate(host=>[host.querySelector("input[type=search]"),...host.querySelectorAll("button")].filter(el=>el.offsetHeight).map(el=>el.offsetHeight));
+    console.info("visible file controls",JSON.stringify(sizes));
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(sizes.length>0&&sizes.every(h=>h>=44));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"navigator-"+locale+".png")});
+    await note.click();
+    await nav.waitFor({state:"hidden"});
+    await page.evaluate(()=>window.__E2E__.wrap());
+    await toggle.locator('[data-part="navigator.toggle"] svg').waitFor();
+    assert(await nav.isHidden());
+    assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+    await toggle.press("Enter");
+    assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    await note.waitFor();
+    assert.equal(await reads(),treeReads);
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__,host=document.createElement("div");
+      for (const ctx of env.parts.slice(0,6)) ctx.props.placeContent(host);
+      return [host.childElementCount,env.parts.slice(0,6).filter(ctx=>ctx.isActionValid()).length,
+        env.hooks.slice(0,2).filter(ctx=>ctx.isActionValid()||ctx.props.absolutePath).length];
+    });
+    assert.deepEqual(retired,[0,0,0]);
+    console.info("file parts",JSON.stringify({retired,treeReads}));
   } finally { await page.close(); }
 }
 
