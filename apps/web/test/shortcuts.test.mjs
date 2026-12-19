@@ -186,3 +186,41 @@ test("desktop chords require overlap, work in either order and reserve both sing
   assert.deepEqual(hits,["first","also","first"]);
   assert.equal(operations.filter(op=>op==="write").length,2);
 });
+
+test("defer the first shortcut read, let pageshow supersede it and skip retired workbenches", async t => {
+  const operations = shortcutStorage(t,{find:"Mod+KeyG"});
+  const callbacks = [];
+  const win = new EventTarget();
+  win.requestIdleCallback = (fn, options) => {
+    assert(options.timeout > 0);
+    callbacks.push(fn);
+  };
+  globalThis.window = win;
+  const life = new AbortController();
+  t.after(() => { life.abort(); delete globalThis.window; });
+  const attach = () => {
+    const registry = new ShortcutRegistry({runtime:"desktop", platform:"linux"});
+    registry.register({id:"find", label:()=>"Find", combo:"Mod+KeyF"});
+    registry.connect(life.signal);
+    return registry;
+  };
+  const first = attach();
+  assert.deepEqual(operations,[]);
+  const applied = Promise.withResolvers();
+  first.onBindingsChanged = applied.resolve;
+  callbacks.shift()();
+  await applied.promise;
+  assert.equal([...first.bindings()][0].binding,"Mod+KeyG");
+  assert.deepEqual(operations,["read"]);
+  const second = attach();
+  const resumed = Promise.withResolvers();
+  second.onBindingsChanged = resumed.resolve;
+  win.dispatchEvent(Object.assign(new Event("pageshow"),{persisted:true}));
+  await resumed.promise;
+  callbacks.shift()();
+  attach();
+  life.abort();
+  callbacks.shift()();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(operations,["read","read","read"]);
+});

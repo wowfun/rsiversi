@@ -405,7 +405,11 @@ export class ShortcutRegistry {
       signal.addEventListener("abort", () => { this.#channel = undefined; channel.close(); }, { once: true });
     }
     window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); }, { signal });
-    void refresh(true);
+    const open = () => {
+      if (!signal.aborted && !pending && !this.#ready) void refresh(true);
+    };
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(open, {timeout:250});
+    else window.requestAnimationFrame(open);
   }
 
   get overrides(): Readonly<Overrides> { return this.#overrides; }

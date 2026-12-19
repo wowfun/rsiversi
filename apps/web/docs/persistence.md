@@ -20,10 +20,12 @@ two distinct physical codes in ascending order after the modifiers, joined
 with `+`. Only a completed, changed binding modifies the file. Partial
 input, held keys and the Escape sequence stay in memory.
 
-Opening a workbench, resuming a cached page and receiving a peer
-notification read the committed file without taking a Web Lock. A fresh
-workbench creates no shortcut file. A newer read supersedes an unfinished
-one, and a local edit also takes precedence over a pending read.
+The first lookup runs at browser idle with a short deadline, or on the
+next frame where idle delivery is unavailable. A closed workbench or an
+earlier update skips the pending probe. A fresh workbench creates no file
+or presence flag. Resuming a cached page and receiving a peer notification
+refresh immediately. These reads take no Web Lock. A newer read supersedes
+an unfinished one, and a local edit takes precedence over a pending read.
 
 An editor takes the origin's shortcut Web Lock, reads the current file,
 checks the expected binding and any conflicts, and commits before releasing
