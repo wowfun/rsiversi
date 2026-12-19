@@ -91,7 +91,8 @@ async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_acces
     ] {
         assert!(futures_util::poll!(reader).is_pending());
     }
-    assert_eq!(store.activity_read_counts().1, 2);
+    assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(store.activity_read_counts().1, 1);
     drop(abandoned);
     revoked.cancel();
     drop(gate);
@@ -102,7 +103,8 @@ async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_acces
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
     ));
     assert!(last.is_ok());
-    assert_eq!(store.activity_read_counts().1, 3);
+    assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 3);
+    assert_eq!(store.activity_read_counts().1, 1);
     service.stop().await.unwrap();
 }
 
@@ -149,14 +151,15 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
             .unwrap();
         let roster = Roster::new(vec![id.clone()]);
         let approvals = Arc::new(TreeApprovals::default());
-        let gate = approvals.pending.lock().await;
         let policy = Arc::new(ReadingPolicy {
             lease: CancellationToken::new(),
             reads: AtomicUsize::new(0),
         });
         let device_stop = CancellationToken::new();
-        let service =
-            activity_service(store, roster, approvals.clone()).with_protection(policy.clone());
+        let service = activity_service(store.clone(), roster, approvals.clone())
+            .with_protection(policy.clone());
+        assert_eq!(service.activity().await.unwrap().entries.len(), 1);
+        let gate = approvals.pending.lock().await;
         let scoped = service.scoped(rsi_api_protocol::CallOrigin::Device(
             rsi_api_protocol::AuthenticatedDevice {
                 id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
@@ -170,6 +173,7 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
                 .unwrap(),
             vec![id.clone()]
         );
+        let before = store.activity_read_counts();
         let mut reading = Box::pin(scoped.activity());
         assert!(futures_util::poll!(&mut reading).is_pending());
         assert_eq!(
@@ -177,9 +181,10 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
                 policy.reads.load(Ordering::SeqCst),
                 approvals.route_reads.load(Ordering::SeqCst)
             ),
-            (2, 1),
-            "the exact reminder lookup and the activity collection both authorize the Session"
+            (3, 2),
+            "the local read, reminder lookup and warm Device read each authorize the Session"
         );
+        assert_eq!(store.activity_read_counts(), before);
         if revoke_scope {
             policy.lease.cancel();
         } else {
@@ -192,6 +197,8 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
             .await;
         if revoke_scope {
             assert!(cold.unwrap().is_empty());
+            assert!(scoped.activity().await.unwrap().entries.is_empty());
+            assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 2);
         } else {
             assert!(matches!(
                 cold,
@@ -290,7 +297,7 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     roster.revision_reads.store(0, Ordering::Relaxed);
     service.activity().await.unwrap();
     assert_eq!(roster.revision_reads.load(Ordering::Relaxed), 1);
-    assert_eq!(store.activity_read_counts().0, after.0);
+    assert_eq!(store.activity_read_counts(), after);
     roster.revision.fetch_add(1, Ordering::AcqRel);
     service.activity().await.unwrap();
     assert_eq!(store.activity_read_counts().0, after.0 + 2);
@@ -449,7 +456,7 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
     );
     let service = activity_service(store.clone(), roster.clone(), approvals.clone());
     let mut page = service.activity().await.unwrap();
-    let reads = store.activity_read_counts().0;
+    let reads = store.activity_read_counts();
     for _ in 0..16 {
         service.activity().await.unwrap();
     }
@@ -460,16 +467,16 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
         "activity must not fetch full approval payloads"
     );
     assert_eq!(
-        store.activity_read_counts().0,
+        store.activity_read_counts(),
         reads,
         "idle attention must not revisit Store metadata"
     );
     roster.revision.fetch_add(1, Ordering::AcqRel);
     service.activity().await.unwrap();
     assert_eq!(
-        store.activity_read_counts().0,
-        reads + 1,
-        "a changed commit revision invalidates the durable cut"
+        store.activity_read_counts(),
+        (reads.0 + 1, reads.1 + 1, reads.2),
+        "a changed commit revision invalidates the cached metadata and durable cut"
     );
 
     assert_eq!(

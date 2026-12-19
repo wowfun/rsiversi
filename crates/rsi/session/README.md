@@ -236,8 +236,10 @@ operations, including streams and Header reads. Returned handles retain that
 caller and consult Execution admission for every new operation. Reconciliation
 of an existing draft shares its state, not the original caller's authority.
 Recent enumeration applies a retained visibility grant inside the Store's
-creation-ordered page query. Activity visibility uses one bounded access batch
-for location/protection; a Store may decode Headers to produce those fields.
+creation-ordered page query. Activity visibility checks the caller's current
+locations and obtains a fresh protection lease for each protected Session on
+every read. Missing Header projections come from one ordered Store access
+batch before any new cuts or broker routes are read.
 The selected Session order carries through the durable cut read. A complete
 cache hit needs only the initial Kernel revision. Misses use batches of at most
 64 Sessions. Each batch has one durable read snapshot. Successful misses publish
@@ -458,12 +460,13 @@ without `with_terminals`, terminal requests return unavailable. This constructor
 is not an alternative plugin dependency declaration. Terminal authority is
 Session-wide for authorized single-user clients, not a per-pane shell ACL.
 
-Activity caches at most 128 durable watermark/open-Turn pairs for one Kernel
-commit revision. After a roster change the cache keeps the selected Sessions
-ahead of departed ones. Repeating that selection at a stable revision needs
-no new cut reads for successful rows, regardless of ID order. It allocates
-no Session observers or generation pins. Providers without
-a revision fall back to fresh reads. Each collection with visible identities samples current approval and question
+Activity caches at most 128 durable watermark/open-Turn pairs with the
+immutable location and protection scope from their Headers for one Kernel
+commit revision. It never caches a caller, a decision or a lease. After a
+roster change the cache keeps selected Sessions ahead of departed ones.
+Repeating that selection at a stable revision needs no new Store reads for
+successful rows, regardless of ID order. It allocates no Session observers
+or generation pins. Providers without a revision fall back to fresh reads. Each collection with visible identities samples current approval and question
 routes independently of the durable cut cache. The brokers see the ordered
 visible selection only. Empty selections need no broker or cut reads. A closed durable cut is Idle even when the earlier
 resident sample reports running work; Idle does not establish effect settlement.

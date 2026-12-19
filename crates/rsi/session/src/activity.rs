@@ -1,10 +1,13 @@
 use super::{LocalSessionService, Result, SessionError, SessionId, StoreError, map_turn_error};
-use rsi_agent_session_protocol::TurnId;
+use rsi_agent_session_protocol::{ExecutionLocation, SessionProtectionScope, TurnId};
+use rsi_agent_store_protocol::StoreSessionAccess;
+use rsi_execution::ExecutionLocations;
 use rsi_session_protocol::{ActivityRequest, ActivityStatus, SessionActivity, SessionActivityPage};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Managed {
     ids: Mutex<VecDeque<SessionId>>,
@@ -15,11 +18,18 @@ pub(super) struct Managed {
 #[derive(Default)]
 struct ActivityCache {
     revision: u64,
-    cuts: BTreeMap<SessionId, Cut>,
+    rows: Arc<BTreeMap<SessionId, (Route, Cut)>>,
+}
+
+#[derive(Clone)]
+struct Route {
+    location: ExecutionLocation,
+    protection: Option<Box<SessionProtectionScope>>,
 }
 
 #[derive(Clone, Copy)]
 enum Cut {
+    Hidden,
     Current { sequence: u64, open: bool },
     Missing,
     Unknown,
@@ -49,11 +59,8 @@ impl Managed {
             .lock()
             .expect("managed Session identities")
             .retain(|current| current != id);
-        self.cached
-            .lock()
-            .expect("Session activity cache")
-            .cuts
-            .remove(id);
+        let mut cache = self.cached.lock().expect("Session activity cache");
+        Arc::make_mut(&mut cache.rows).remove(id);
     }
     pub(super) fn opened(&self, id: &SessionId) {
         let mut ids = self.ids.lock().expect("managed Session identities");
@@ -84,22 +91,30 @@ impl LocalSessionService {
                 result.map_err(|_| SessionError::Invalid("activity read deadline elapsed".into()))?,
         }
     }
-    async fn activity_cuts(&self, selected: &BTreeMap<SessionId, bool>) -> Vec<Cut> {
+    async fn activity_cuts(
+        &self,
+        selected: &BTreeMap<SessionId, bool>,
+        locations: &ExecutionLocations,
+        leases: &mut Vec<CancellationToken>,
+    ) -> Result<Vec<Cut>> {
         if selected.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let revision = self.projection_service.activity_revision();
-        let mut cuts = vec![Cut::Unknown; selected.len()];
+        let mut cuts = vec![Cut::Hidden; selected.len()];
         let mut missing = Vec::new();
         let mut positions = Vec::new();
         {
-            let cache = revision.map(|_| self.activity.cached.lock().expect("activity cache"));
-            let current = cache
-                .as_ref()
-                .filter(|cache| Some(cache.revision) == revision);
+            // Protection policy is caller-owned. Consult it outside the cache lock.
+            let current = revision.and_then(|revision| {
+                let cache = self.activity.cached.lock().expect("activity cache");
+                (cache.revision == revision).then(|| cache.rows.clone())
+            });
             for (position, session) in selected.keys().enumerate() {
-                if let Some(cut) = current.and_then(|cache| cache.cuts.get(session)) {
-                    cuts[position] = *cut;
+                if let Some((route, cut)) = current.as_ref().and_then(|rows| rows.get(session)) {
+                    if self.visible_route(route, locations, leases)? {
+                        cuts[position] = *cut;
+                    }
                 } else {
                     missing.push(session.clone());
                     positions.push(position);
@@ -107,13 +122,26 @@ impl LocalSessionService {
             }
         }
         if missing.is_empty() {
-            return cuts;
+            return Ok(cuts);
         }
-        for (batch, slots) in missing.chunks(64).zip(positions.chunks(64)) {
+        let rows = self
+            .store
+            .session_access(&missing)
+            .await
+            .map_err(super::map_store_error)?;
+        missing.clear();
+        let mut visible = Vec::with_capacity(rows.len());
+        for (index, row) in positions.into_iter().zip(rows) {
+            if let Some((session, route)) = self.activity_route(row, locations, leases)? {
+                missing.push(session);
+                visible.push((index, route));
+            }
+        }
+        for (batch, slots) in missing.chunks(64).zip(visible.chunks(64)) {
             match self.store.session_activity_cuts(batch).await {
                 Ok(rows) => {
-                    for (&index, row) in slots.iter().zip(rows) {
-                        cuts[index] = match row {
+                    for ((index, _), row) in slots.iter().zip(rows) {
+                        cuts[*index] = match row {
                             Ok(row) => Cut::Current {
                                 sequence: row.durable_fact_seq,
                                 open: row.has_open_turn,
@@ -123,66 +151,77 @@ impl LocalSessionService {
                     }
                 }
                 Err(error) => {
-                    for &index in slots {
-                        cuts[index] = Cut::failure(&error);
+                    for (index, _) in slots {
+                        cuts[*index] = Cut::failure(&error);
                     }
                 }
             }
         }
-        if let Some(revision) =
-            revision.filter(|value| Some(*value) == self.projection_service.activity_revision())
+        if !visible.is_empty()
+            && let Some(revision) = revision
+            && self.projection_service.activity_revision() == Some(revision)
         {
             let mut cache = self.activity.cached.lock().expect("activity cache");
             if cache.revision != revision {
                 cache.revision = revision;
-                cache.cuts.clear();
-            } else if cache.cuts.len() + missing.len() > 128 {
-                cache.cuts.retain(|id, _| selected.contains_key(id));
+                cache.rows = Arc::default();
             }
-            for (session, index) in missing.into_iter().zip(positions) {
+            let rows = Arc::make_mut(&mut cache.rows);
+            if rows.len() + missing.len() > 128 {
+                rows.retain(|id, _| selected.contains_key(id));
+            }
+            for (session, (index, route)) in missing.into_iter().zip(visible) {
                 if let cut @ Cut::Current { .. } = cuts[index] {
-                    cache.cuts.insert(session, cut);
+                    rows.insert(session, (route, cut));
                 }
             }
         }
-        cuts
+        Ok(cuts)
     }
-    async fn retain_visible_activity(
+    fn visible_route(
         &self,
-        selected: &mut BTreeMap<SessionId, bool>,
-        locations: &rsi_execution::ExecutionLocations,
-    ) -> Result<Vec<tokio_util::sync::CancellationToken>> {
-        let mut leases = Vec::new();
-        let ids = selected.keys().cloned().collect::<Vec<_>>();
-        if ids.is_empty() {
-            return Ok(leases);
-        }
-        let rows = self
-            .store
-            .session_access(&ids)
-            .await
-            .map_err(super::map_store_error)?;
-        for (id, row) in ids.iter().zip(rows) {
-            let allowed = match row {
-                Ok(row) => match self.protect_scope(row.protection.as_ref()) {
-                    Ok(lease) => {
-                        leases.extend(lease);
-                        locations.contains(&row.location)
-                    }
-                    Err(rsi_session_protocol::SessionError::Api(
-                        rsi_api_protocol::ApiError::Unauthorized,
-                    )) => false,
-                    Err(error) => return Err(error),
-                },
-                Err(rsi_agent_store_protocol::StoreError::NotFound(_)) => false,
-                Err(error) => return Err(super::map_store_error(error)),
-            };
-            if !allowed {
-                selected.remove(id);
+        route: &Route,
+        locations: &ExecutionLocations,
+        leases: &mut Vec<CancellationToken>,
+    ) -> Result<bool> {
+        match self.protect_scope(route.protection.as_deref()) {
+            Ok(lease) => {
+                leases.extend(lease);
+                Ok(locations.contains(&route.location))
             }
+            Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)) => Ok(false),
+            Err(error) => Err(error),
         }
-        Ok(leases)
     }
+
+    fn activity_route(
+        &self,
+        row: rsi_agent_store_protocol::Result<StoreSessionAccess>,
+        locations: &ExecutionLocations,
+        leases: &mut Vec<CancellationToken>,
+    ) -> Result<Option<(SessionId, Route)>> {
+        let row = match row {
+            Ok(row) => row,
+            Err(StoreError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(super::map_store_error(error)),
+        };
+        let route = Route {
+            location: row.location,
+            protection: row.protection.map(Box::new),
+        };
+        Ok(self
+            .visible_route(&route, locations, leases)?
+            .then_some((row.session_id, route)))
+    }
+
+    fn finish_activity(&self, leases: &[CancellationToken]) -> Result<()> {
+        self.check_origin()?;
+        if leases.iter().any(CancellationToken::is_cancelled) {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        Ok(())
+    }
+
     pub(super) async fn filter_activity_sessions(
         &self,
         sessions: &[SessionId],
@@ -194,18 +233,27 @@ impl LocalSessionService {
             ));
         }
         let visibility = self.visibility()?;
-        let mut selected = sessions.iter().cloned().map(|id| (id, false)).collect();
-        let leases = self
-            .retain_visible_activity(&mut selected, visibility.locations())
-            .await?;
-        self.check_origin()?;
-        if leases
-            .iter()
-            .any(tokio_util::sync::CancellationToken::is_cancelled)
-        {
-            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        let mut ids = sessions.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut leases = Vec::new();
+        if !ids.is_empty() {
+            let rows = self
+                .store
+                .session_access(&ids)
+                .await
+                .map_err(super::map_store_error)?;
+            ids.clear();
+            for row in rows {
+                if let Some((id, _)) =
+                    self.activity_route(row, visibility.locations(), &mut leases)?
+                {
+                    ids.push(id);
+                }
+            }
         }
-        Ok(selected.into_keys().collect())
+        self.finish_activity(&leases)?;
+        Ok(ids)
     }
 
     async fn activity_requests(&self, entries: &mut [SessionActivity]) -> Result<()> {
@@ -267,13 +315,14 @@ impl LocalSessionService {
             selected.insert(row.session, row.running);
         }
         let visibility = self.visibility()?;
-        let leases = self
-            .retain_visible_activity(&mut selected, visibility.locations())
+        let mut leases = Vec::new();
+        let cuts = self
+            .activity_cuts(&selected, visibility.locations(), &mut leases)
             .await?;
-        let cuts = self.activity_cuts(&selected).await;
         let mut entries = Vec::with_capacity(selected.len());
         for ((session, running), cut) in selected.into_iter().zip(cuts) {
             let (fact_seq, status) = match cut {
+                Cut::Hidden => continue,
                 Cut::Current {
                     sequence,
                     open: false,
@@ -295,13 +344,7 @@ impl LocalSessionService {
             });
         }
         self.activity_requests(&mut entries).await?;
-        self.check_origin()?;
-        if leases
-            .iter()
-            .any(tokio_util::sync::CancellationToken::is_cancelled)
-        {
-            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
-        }
+        self.finish_activity(&leases)?;
         Ok(SessionActivityPage {
             truncated: residents.has_more || entries.iter().any(|row| row.truncated),
             entries,
