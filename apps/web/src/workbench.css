@@ -4143,8 +4143,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 
 @media (pointer: coarse) {
   .rsi-font-toggle { width: 44px; height: 44px; }
-  .rsi-preferences .rsi-select, #rsi-edit-shortcuts { min-height: 44px; }
-  .rsi-font-row input, .rsi-font-family-row input {
+  #rsi-edit-shortcuts { min-height: 44px; }
+  .rsi-preferences .rsi-select, .rsi-font-row input, .rsi-font-family-row input {
     min-height: 44px;
     font-size: max(16px, 1em);
   }
@@ -4185,7 +4185,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-settings-navigation [data-slot="settings.section.icon"] { display: none; }
   .rsi-settings-navigation .rsi-settings-short { display: inline; }
   .rsi-settings-panel { padding: 0 16px 24px; }
-  .rsi-preferences .rsi-select { font-size: 14px; }
   .rsi-preferences .rsi-field-text { padding-inline-end: 0; }
 }
 
@@ -4226,7 +4225,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 @media (max-width: 767px) {
   .rsi-font-row > div { padding-inline-end: 28px; }
-  .rsi-font-row input { font-size: 14px; border-radius: var(--rsi-radius-md); }
+  .rsi-font-row input { border-radius: var(--rsi-radius-md); }
   .rsi-font-row { gap: 4px; }
   .rsi-font-toggle { margin-inline-end: -10px; }
   .rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { padding-right: 37px; }

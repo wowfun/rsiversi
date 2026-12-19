@@ -1664,6 +1664,7 @@ window.__E2E__ = {
         for (const [ink, fill, minimum] of colors) assert(colorContrast(ink, fill) >= minimum, ink + ' on ' + fill);
       }
       const size = touchPage.locator('#rsi-setting-fontSize');
+      assert(await size.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
       const draftSize = () => touchPage.locator('.rsi-composer-input').evaluate(input => getComputedStyle(input).fontSize);
       for (const [selected, expected] of [[22, '22px'], [10, '16px'], [14, '16px']]) {
         await size.fill(String(selected));
