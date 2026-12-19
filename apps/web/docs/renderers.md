@@ -274,6 +274,14 @@ and enforce the complete client composition contract:
   retiring a generation release the affected renderers. When a focused
   surface retires, move focus into its replacement. Use 44 pixel touch
   targets for its buttons.
+- `conversation.chat.turnTail` adds controls to the end of a finished
+  Session turn. Its `turn` gives the stable `id` and visible `number`.
+  `seq` identifies the final recorded answer or, when no answer was
+  produced, the last displayed fact. `openFile(path)` accepts workspace
+  relative text paths and opens the Files reader while the turn is mounted.
+  Actions share the closing reply or use one standalone row after the turn.
+  Both layouts keep the 44 px minimum touch target for standard buttons.
+  Inherited history, imports and a running turn do not expose this site.
 - Native Chat appends `conversation.chat.user-actions` and
   `conversation.chat.assistant-actions` to the respective action rows,
   alongside copy. Their `messageId` is the stable entry ID in the current

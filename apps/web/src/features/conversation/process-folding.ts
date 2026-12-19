@@ -37,6 +37,7 @@ export interface FoldingPolicy {
 }
 
 export interface TurnTail {
+  seq?: number;
   turnId: string;
   turnNumber: number;
   tokens?: TokenCounts;
@@ -250,11 +251,12 @@ export function projectFoldedChatItems(
   lastTurnRunning = false,
   turnUsage?: (turnId: string) => TokenCounts | undefined,
   canOfferAction?: (turnId: string) => boolean,
+  turnControls = false,
 ): readonly FoldedChatItem[] {
   // Mutable observation state lives outside the memoized transcript.
   let canCache = manualDisclosures.size === 0 && !turnUsage;
   const policyKey = canCache
-    ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
+    ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}${turnControls ? "+" : ""}`
     : "";
   if (canCache) {
     const hit = projectedCache.get(turns)?.get(policyKey);
@@ -352,11 +354,16 @@ export function projectFoldedChatItems(
     }
     if (running || !turn.turnId) continue;
     const tokens = turnUsage?.(turn.turnId);
-    if (!tokens && !turn.hasTool) continue;
+    const closing = turnControls
+      ? turn.finalAssistantEntry ?? turn.body.at(-1) ?? turn.userEntries.at(-1)
+      : undefined;
+    const seq = closing?.imported ? undefined : closing?.factSeq;
+    if (!tokens && !turn.hasTool && !seq) continue;
     const tail: TurnTail = {
       turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.hasTool,
       files:turn.presentedFiles, tokens,
     };
+    if (seq) tail.seq = seq;
     const last = items.at(-1);
     if (last?.kind === "entry" && last.entry === turn.finalAssistantEntry) last.tail = tail;
     else items.push({kind:"turn-tail", key:`tail:${turn.turnId}`, tail});

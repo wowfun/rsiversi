@@ -1,5 +1,6 @@
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
+import { workspacePathHex } from "../features/files/file-path.ts";
 import { renderPresentedFiles } from "../features/conversation/presented-files.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -2614,6 +2615,7 @@ export function mountWorkbenchApp(
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
+      messages?.clearTurns();
       for (const row of reconciledEntries.values()) {
         row.tool?.setMounted(false);
         releaseMessage(row);
@@ -2686,10 +2688,20 @@ export function mountWorkbenchApp(
     }
 
     let lastTurns: readonly AssembledTurn[] = [];
-    const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, (entry, turnNumber) => {
-      const turn = lastTurns[turnNumber - 1]!;
-      return entry === turn.finalAssistantEntry && !turn.isStreaming
-        && !(lastRunning && turnNumber === lastTurns.length);
+    const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
+      transcript,
+      finalReply(entry, turnNumber) {
+        const turn = lastTurns[turnNumber - 1]!;
+        return entry === turn.finalAssistantEntry && !turn.isStreaming
+          && !(lastRunning && turnNumber === lastTurns.length);
+      },
+      refreshTurns() {
+        previousFoldRev = -1;
+        if (displayedChat && !flowSource) renderTranscript(false, false, true);
+      },
+      openFile(path) {
+        openPresentedFile({path:workspacePathHex(path), name:path.slice(path.lastIndexOf("/") + 1)});
+      },
     }) : undefined;
 
     const projectItems = (
@@ -2712,7 +2724,7 @@ export function mountWorkbenchApp(
       }
       return projectFoldedChatItems(lastTurns, policy, manualDisclosures, lastRunning,
         detailed ? turn => controller.turnUsage(turn) : undefined,
-        ownHistory ? turn => controller.canOfferAction(turn) : undefined);
+        ownHistory ? turn => controller.canOfferAction(turn) : undefined, messages?.hasTurnControls());
     };
 
     const renderTurnFoldEl = (
@@ -2793,6 +2805,7 @@ export function mountWorkbenchApp(
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
         statistics.release(el, transcript);
+        messages?.releaseTurn(el);
         if (el.dataset.actionCard) actionCards.unmount(el);
         if (el.dataset.entryId) {
           const row = reconciledEntries.get(el.dataset.entryId);
@@ -2823,7 +2836,9 @@ export function mountWorkbenchApp(
               actions.className = "rsi-entry-actions";
               row.append(actions);
             }
-            renderTurnTail(row.lastElementChild as HTMLElement, source.tail);
+            const actions = row.lastElementChild as HTMLElement;
+            renderTurnTail(actions, source.tail);
+            messages?.renderTurn(row, actions, source.tail);
             return row;
           }
           if (source.kind === "turn-fold" || source.kind === "tool-fold") {
@@ -2897,7 +2912,10 @@ export function mountWorkbenchApp(
           if (turnNumber) el.dataset.turnNumber = String(turnNumber);
           else delete el.dataset.turnNumber;
         }
-        if (row.actions && entry.role === "assistant") renderTurnTail(row.actions, item?.tail);
+        if (entry.role === "assistant") {
+          if (row.actions) renderTurnTail(row.actions, item?.tail);
+          messages?.renderTurn(el, row.actions, item?.tail);
+        }
         messages?.render(row);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item?.nested === true);

@@ -1,5 +1,6 @@
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 import type { SlotName } from "../../kernel/slot-catalog.ts";
+import type { TurnTail } from "./process-folding.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
 export interface MessageRow {
@@ -35,17 +36,23 @@ export function createMessageSlots(
   registry: SlotRegistry,
   handles: Readonly<Partial<Record<SlotName, SlotAuthorityHandle>>>,
   rows: ReadonlyMap<string, MessageRow>,
-  finalReply: (entry: ConversationEntry, turnNumber: number) => boolean,
+  options: {
+    finalReply(entry: ConversationEntry, turnNumber: number): boolean;
+    refreshTurns(): void;
+    openFile(path: string): void;
+    transcript: HTMLElement;
+  },
 ) {
   let visible = false;
   const stops: (() => void)[] = [];
-  const watch = (name: SlotName) => {
+  const watch = (name: SlotName, change?: () => void) => {
     const handle = handles[name];
     let present = !!registry.contributionsFor(name).length;
     stops.push(registry.subscribe(name, () => {
       const next = !!registry.contributionsFor(name).length;
       if (present === next) return;
       present = next;
+      if (change) return change();
       enabled = hasRenderers();
       if (visible) refresh();
     }));
@@ -57,6 +64,48 @@ export function createMessageSlots(
   const hasRenderers = () => !!(user() || assistant() || decoration());
   let enabled = hasRenderers();
 
+  const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
+  const mounted = new Map<HTMLElement, {tail: TurnTail; outlet: SlotOutletController}>();
+
+  function releaseTurn(row: HTMLElement) {
+    const old = mounted.get(row);
+    if (!old) return;
+    mounted.delete(row);
+    const host = old.outlet.element;
+    const focused = host.contains(host.ownerDocument.activeElement);
+    old.outlet.dispose();
+    host.remove();
+    if (focused) focusTurn(row);
+  }
+
+  function focusTurn(row: HTMLElement) {
+    const copy = row.querySelector<HTMLElement>(".rsi-copy-message, .rsi-turn-changes");
+    (copy ?? options.transcript).focus({preventScroll:true});
+  }
+
+  function renderTurn(row: HTMLElement, actions: HTMLElement | undefined, tail?: TurnTail) {
+    if (!tail?.seq && !mounted.size) return;
+    const previous = mounted.get(row);
+    if (previous && tail && previous.tail.turnId === tail.turnId && previous.tail.turnNumber === tail.turnNumber
+        && previous.tail.seq === tail.seq && previous.outlet.element.parentNode === actions) return;
+    if (previous) releaseTurn(row);
+    if (!actions || !tail?.seq) return;
+    const handle = turnControls();
+    if (!handle) return;
+    const host = row.ownerDocument.createElement("div");
+    host.dataset.slot = handle.name;
+    actions.prepend(host);
+    const outlet = handle.mountOutlet(host, {
+      visible, instanceId:handle.name + ":" + tail.turnId,
+      props:valid => ({
+        turn:{id:tail.turnId,number:tail.turnNumber}, seq:tail.seq,
+        openFile(path: string) { if (valid()) options.openFile(path); },
+      }),
+      focusOnRemoval:() => focusTurn(row),
+    });
+    mounted.set(row,{tail,outlet});
+  }
+
   function update(row: MessageRow) {
     const {entry, actions, el} = row;
     if (!actions || !entry.factSeq || entry.imported || entry.streaming || !row.turnNumber) {
@@ -65,7 +114,7 @@ export function createMessageSlots(
     }
     const author = entry.role === "user";
     let extra = author ? user() : assistant();
-    if (extra && !author && !finalReply(entry, row.turnNumber)) extra = undefined;
+    if (extra && !author && !options.finalReply(entry, row.turnNumber)) extra = undefined;
     const before = author && decoration();
     if (!extra || row.extra?.element.parentNode !== actions) {
       remove(row, "extra");
@@ -100,9 +149,16 @@ export function createMessageSlots(
     }
   }
   return {
+    hasTurnControls: () => !!turnControls(),
+    renderTurn,
+    releaseTurn,
+    clearTurns() {
+      for (const row of mounted.keys()) releaseTurn(row);
+    },
     show(next: boolean) {
       if (visible === next) return;
       visible = next;
+      for (const {outlet} of mounted.values()) outlet.show(next);
       if (enabled) refresh();
     },
     render(row: MessageRow) {

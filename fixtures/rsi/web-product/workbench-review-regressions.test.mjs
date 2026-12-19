@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkTurnActions(context, serverOrigin, locale);
     await checkMessageActions(context, serverOrigin, locale);
     await checkChatFlow(context, serverOrigin, locale);
     await checkActivityGlyph(context, serverOrigin, locale);
@@ -6166,6 +6167,94 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkTurnActions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    const chat=page.locator("#rsi-conversation-transcript");
+    const controls=chat.locator("[data-finish]");
+    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/files/document/")).length);
+    const observed=()=>page.evaluate(()=>window.__E2E__.endings.map(ctx=>[ctx.props.turn.id,
+      ctx.props.turn.number,ctx.props.seq,ctx.isActionValid()]));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.endings=[];
+      env.controller.store.setState(s=>({...s,
+        inheritedEntries:[{id:"old",role:"assistant",text:"Parent"}],
+        entries:[
+          {id:"import",role:"assistant",text:"Imported",turnId:"archive",factSeq:1,imported:"answer"},
+          {id:"one",role:"assistant",text:"First report",turnId:"reply",factSeq:2},
+          {id:"two",role:"tool",toolName:"present",turnId:"tool",factSeq:3,text:"",
+            toolResult:{value:{presented:{version:1,files:[{path_hex:"61",description:"Report"}]}}}},
+          {id:"three",role:"user",text:"What next?",turnId:"next",factSeq:4},
+        ],
+        activeSessionRunning:true,
+      }));
+    });
+    const article=chat.locator('[data-entry-id="one"]');
+    await article.waitFor();
+    const before=await reads();
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.slots.forGeneration("finish@1","finish").register({
+        id:"reader",slot:"conversation.chat.turnTail",order:1,
+        render(host,ctx) {
+          const button=document.createElement("button");
+          button.className="rsi-btn-ghost";
+          const {turn,openFile}=ctx.props;
+          button.dataset.finish=turn.id;
+          button.textContent=(locale==="zh-CN"?"打开笔记 ":"Notes ")+turn.number;
+          button.onclick=()=>openFile("Notes/笔记 1.txt");
+          host.append(button);
+          env.endings.push(ctx);
+        },
+      });
+    },locale);
+    assert.equal(await controls.count(),2,"turn actions also reach a plain answer and a tool-only turn");
+    const notes=article.locator("[data-finish]");
+    assert.equal(await notes.count(),1);
+    const sizes=await controls.evaluateAll(buttons=>buttons.map(el=>[el.offsetWidth,el.offsetHeight]));
+    console.info("turn sizes",JSON.stringify(sizes));
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert(sizes.every(([w,h])=>w>=44 && h>=44));
+    assert.equal(await chat.locator(".rsi-delivery-card").count(),1);
+    await notes.focus();
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s,entries:s.entries.slice()}));
+    });
+    assert.deepEqual(await observed(),[["reply",2,2,true],["tool",3,3,true]]);
+    assert(await notes.evaluate(el=>document.activeElement===el));
+    assert.equal(await reads(),before);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"turn-actions-"+locale+".png")});
+    await notes.press("Enter");
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(call=>call.path.includes("/files/document/") &&
+      call.req.input===new TextEncoder().encode("Notes/笔记 1.txt").toHex()));
+    await page.locator('#rsi-inspector [data-action="close-inspector"]').first().click();
+    await page.locator("#rsi-tab-trajectory").click();
+    assert((await observed()).every(row=>!row[3]));
+    await page.locator("#rsi-tab-chat").click();
+    await notes.waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,activeSessionRunning:false})));
+    assert.equal(await controls.count(),3);
+    await notes.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("finish@1"));
+    assert.equal(await controls.count(),0);
+    assert(await article.locator(".rsi-copy-message").evaluate(el=>el===document.activeElement));
+    assert.equal(await chat.locator(".rsi-delivery-card").count(),1);
+    const expired=await observed();
+    assert(expired.every(row=>!row[3]));
+    assert.equal(await chat.locator('[data-slot="conversation.chat.turnTail"]').count(),0);
+    const loaded=await reads();
+    await page.evaluate(()=>{
+      for (const ctx of window.__E2E__.endings) ctx.props.openFile("Other.txt");
+    });
+    assert.equal(await reads(),loaded);
+    assert(await page.locator("#rsi-inspector").isHidden());
+    console.info("turn actions",JSON.stringify({expired,loaded:loaded-before}));
+  } finally { await page.close(); }
 }
 
 async function checkMessageActions(context, origin, locale) {

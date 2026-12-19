@@ -1358,6 +1358,25 @@ test("settled turns project each successfully presented file once with its lates
   assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
 });
 
+test("turn controls reuse a finished answer and do not change the plain projection", () => {
+  const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
+  const turns = assembleConversationTurns([
+    {id:"q",role:"user",turnId:"a",factSeq:1,text:"Read"},
+    {id:"a",role:"assistant",turnId:"a",factSeq:2,text:"Yes"},
+    {id:"next",role:"user",turnId:"b",factSeq:3,text:"Next"},
+  ]);
+  const project = (running, controls) => projectFoldedChatItems(turns, policy, new Map(), running,
+    undefined, undefined, controls);
+  const plain = project(false, false);
+  assert.equal(plain.some(row=>row.tail),false);
+  const withActions = project(false, true);
+  assert.deepEqual(withActions.map(row=>[row.kind,row.tail?.seq]),[
+    ["entry",undefined],["entry",2],["entry",undefined],["turn-tail",3],
+  ]);
+  assert.equal(project(true,true).length,3);
+  assert.equal(project(false,false),plain);
+});
+
 test("a closed turn keeps its files and actions with the last reply or in one standalone row", () => {
   const policy = {viewMode:"standard", collapseTiming:"completion", foldedReplies:"all"};
   const tokens = {input_tokens:4, output_tokens:3};
