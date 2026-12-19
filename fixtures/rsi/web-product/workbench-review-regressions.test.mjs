@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkPluginDetail(context, serverOrigin, locale);
     await checkPluginTabs(context, serverOrigin, locale);
     await checkProviderSlots(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
@@ -6342,6 +6343,78 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkPluginDetail(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,slots=env.slots;
+      env.detailVisits=[];
+      const render=(host,ctx,name)=>{
+        env.detailVisits.push(ctx);
+        const title=document.createElement("h2"),field=document.createElement("input");
+        title.textContent=name;
+        title.id="current-detail";
+        field.id="current-field";
+        field.setAttribute("aria-label",name);
+        host.append(title,field);
+      };
+      slots.forGeneration("book@1","book").register({
+        slot:"plugins.item",id:"chapter",title:"Chapter",
+        render(host,ctx) {
+          if (ctx.props.view==="summary") host.textContent="Read";
+          else render(host,ctx,"Book");
+        },
+      });
+      env.installDetail=()=>slots.forGeneration("extra@1","extra").register({
+        slot:"plugins.section.detail",key:"book",id:"chapters",
+        render(host,ctx) { render(host,ctx,"Report"); },
+      });
+    });
+    const row=page.locator('[data-plugin-entry="chapter"]');
+    const before=await row.elementHandle();
+    await row.click();
+    const field=page.locator("#current-field"),title=page.locator("#current-detail");
+    await field.focus();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.releaseDetail=env.installDetail();
+    });
+    const late=await title.textContent();
+    console.info("late detail",late);
+    assert.equal(late,"Report");
+    assert.ok(await title.evaluate(el=>el===document.activeElement));
+    await field.focus();
+    await page.evaluate(()=>window.__E2E__.releaseDetail());
+    assert.equal(await title.textContent(),"Book");
+    assert.ok(await title.evaluate(el=>el===document.activeElement));
+    assert.ok(await before.evaluate(el=>el.isConnected));
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.detailVisits[1].props.clearSelection();
+      return env.detailVisits.map(ctx=>ctx.isActionValid());
+    });
+    console.info("live details",JSON.stringify(retired));
+    assert.deepEqual(retired,[false,false,true]);
+    await page.evaluate(()=>window.__E2E__.detailVisits.at(-1).props.clearSelection());
+    assert.ok(await row.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.__E2E__.installDetail());
+    await row.click();
+    assert.equal(await title.textContent(),"Report");
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("extra@1"));
+    assert.equal(await title.textContent(),"Book");
+    await field.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("book@1"));
+    assert.equal(await title.count(),0);
+    assert.ok(await page.locator(".rsi-plugin-directory input:focus").count());
+  } finally { await page.close(); }
 }
 
 async function checkPluginTabs(context,origin,locale) {

@@ -534,7 +534,11 @@ and enforce the complete client composition contract:
 - Installed uses `plugins.item` for named entries. An entry renders a short
   `summary` and its own `page` unless the plugin supplies a shared
   `plugins.section.detail` renderer keyed by plugin ID. Its `entryId` identifies
-  the selected item. `selectEntry` targets a sibling of the same plugin and
+  the selected item. The shared renderer can arrive or leave while
+  the page is open. It replaces only the current item's page. Its removal
+  or failure restores that page without remounting the directory. If focus
+  was in the replaced view, it follows the new heading or detail region.
+  `selectEntry` targets a sibling of the same plugin and
   `clearSelection` returns to the list. Both expire with the rendering.
   The root factory `plugins.detail.shell` renders a title, optional status,
   description, notice, action, local artwork, preview and labelled facts.

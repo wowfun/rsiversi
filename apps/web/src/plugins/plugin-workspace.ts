@@ -234,13 +234,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         }
       },
     });
-    const section = handles["plugins.section.detail"];
-    if (section && slots.contributionsFor(section.name).some(item => item.key === pluginId)) {
-      const outlet = section.mountOutlet(body, {entryKey: pluginId, props, focusOnRemoval: backToList});
-      settings = {entry, dispose: () => outlet.dispose()};
-    } else {
-      settings = {entry, dispose: slots.mountContribution(page, body, "page:" + pluginId + ":" + id, props, "root")};
-    }
+    const ownPage = (host: HTMLElement) =>
+      slots.mountContribution(page, host, "page:" + pluginId + ":" + id, props, "root");
+    const section = handles["plugins.section.detail"]?.mountOutlet(body, {
+      entryKey: pluginId, props, mountFallback: ownPage,
+      onSelection(_, hadFocus) { if (hadFocus) focusDetail(); },
+    });
+    settings = {entry, dispose: section?.dispose ?? ownPage(body)};
     focusDetail();
   }
 
