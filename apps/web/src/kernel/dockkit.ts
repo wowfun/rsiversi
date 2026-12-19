@@ -32,7 +32,7 @@ export function maxInspectorWidth(viewport: number, sidebar: number): number {
   return viewport < 1100 ? limit : Math.min(limit, viewport - sidebar - CENTER_MIN);
 }
 
-export type BuiltinRightDockTab = "files" | "review" | "terminal" | "tasks";
+export type BuiltinRightDockTab = "guide" | "files" | "review" | "terminal" | "tasks";
 
 export interface BrowserTarget {
   readonly kind: "http" | "https";
@@ -57,13 +57,14 @@ export type RightDockTab =
   | { kind: "plugin"; key: string };
 
 export const BUILTIN_RIGHT_DOCK_TABS: readonly BuiltinRightDockTab[] = [
+  "guide",
   "files",
   "review",
   "terminal",
   "tasks",
 ];
 
-export const DEFAULT_RIGHT_DOCK_TAB: RightDockTab = { kind: "builtin", tab: "files" };
+export const DEFAULT_RIGHT_DOCK_TAB: RightDockTab = { kind: "builtin", tab: "guide" };
 export const DOCK_SPLIT_MIN_FRACTION = 0.2;
 export const DOCK_SPLIT_MAX_FRACTION = 0.8;
 export const DOCK_FLOAT_TOP_CLEARANCE = 20;

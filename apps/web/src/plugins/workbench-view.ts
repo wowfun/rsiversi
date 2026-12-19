@@ -7,7 +7,7 @@ import { mountPresentations } from "./presentations.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
 import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
-import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
+import { createInspectorTabs, inspectorKey, mountInspectorGuide, mountInspectorStart } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -3516,7 +3516,7 @@ export function mountWorkbenchApp(
   }
 
   let readPane: {
-    tab: "files" | "tasks" | "terminal" | "document";
+    tab: "guide" | "files" | "tasks" | "terminal" | "document";
     closePreview?: () => void;
     layout?: (compact: boolean) => void;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
@@ -3563,6 +3563,17 @@ export function mountWorkbenchApp(
     return button;
   }
 
+  function selectInspectorTab(tab:RightDockTab, keyboard = true) {
+    dock.selectRightTab(tab);
+    if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
+    activateInspectorTab(tab, true);
+  }
+
+  function addBrowserTab() {
+    const id = dock.openBrowserTab();
+    mountedBrowsers.get(id)?.handle.focusAddress();
+  }
+
   function buildDockHeader(dockState: DockLayoutState) {
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
@@ -3570,17 +3581,10 @@ export function mountWorkbenchApp(
     grip.className = "rsi-dock-grip";
     const tabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
       hide:() => toggleInspector(),
-      select(tab, keyboard) {
-        dock.selectRightTab(tab);
-        if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
-        activateInspectorTab(tab, true);
-      },
+      select:selectInspectorTab,
       icon:iconButton,
       close:tab => tab.kind === "browser" ? closeAndForgetBrowserTab(tab.id) : dock.closeDocument(tab.id),
-      add() {
-        const id = dock.openBrowserTab();
-        mountedBrowsers.get(id)?.handle.focusAddress();
-      },
+      add:addBrowserTab,
     });
     tabs.update(dockState, browserFeatureEnabled);
     header.append(grip, tabs.strip);
@@ -4007,7 +4011,10 @@ export function mountWorkbenchApp(
       return content;
     }
     const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";
-    if (activeBuiltinTab === "files") {
+    if (activeBuiltinTab === "guide") {
+      readPane = {tab:"guide", dispose:mountInspectorStart(content,pluginTabs,selectInspectorTab,
+        () => browserFeatureEnabled,addBrowserTab)};
+    } else if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
         readPane = {tab:"files", ...mountFiles(content, closeBtn, sessionId, item)};

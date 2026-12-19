@@ -217,6 +217,8 @@ Terminal Turns retain no pending intents in the live attachment. No tool argumen
 buffer is needed to join these events. The resumable streams cover events
 that arrive between taking the snapshot and subscribing.
 
+The inspector Start page uses the registered tabs without reading files,
+opening terminals or observing jobs. Only the chosen tool starts its work.
 The inspector restores a document from its owning Session. Switching
 documents retires the preceding viewer and cancels its current read.
 Window-level browser checkpoints convey no workspace or Session authority.

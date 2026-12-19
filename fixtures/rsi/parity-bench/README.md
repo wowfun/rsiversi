@@ -82,6 +82,8 @@ enters plan mode with `/plan` and expands the saved checklist. Every view
 must restore the same three tasks and an active plan mode control without
 an extra provider turn. `trajectory` switches the restored session from
 Chat to Trajectory and requires the original prompt inside its record table.
+`sidebar-guide` opens the right pane of that conversation and requires
+the workspace file and terminal actions on Start without launching either.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each

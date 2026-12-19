@@ -235,7 +235,7 @@ class SuiteTest(unittest.TestCase):
 
     def test_saved_workbench_surfaces_run_independently(self):
         report = run_all(complete_case, Path("captures"))
-        for surface in ("conversation", "session-panel", "terminal", "file-preview", "agent-team", "deliverables", "todo-and-plan", "trajectory"):
+        for surface in ("conversation", "session-panel", "terminal", "file-preview", "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide"):
             self.assertIn("visual-" + surface, report["results"])
             self.assertNotIn(surface, report["missing_surfaces"])
 

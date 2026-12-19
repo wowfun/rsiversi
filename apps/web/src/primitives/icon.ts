@@ -1,5 +1,6 @@
 export type WorkbenchIcon =
   | "sidebar"
+  | "compass"
   | "list"
   | "split"
   | "float"
@@ -78,6 +79,10 @@ const NS = "http://www.w3.org/2000/svg";
 const shieldOutline: SvgNodeSpec = ["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"];
 
 const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
+  compass: {
+    viewBox:"0 0 24 24",
+    nodes:[["circle",12,12,9],["path","M 16 8 13.5 13.5 8 16 10.5 10.5 Z",{fill:"currentColor",stroke:"none"}]],
+  },
   split: {
     viewBox: "0 0 24 24",
     nodes: [["rect", 2.5, 4, 19, 16, 2], ["path", "M12 4v16"]],

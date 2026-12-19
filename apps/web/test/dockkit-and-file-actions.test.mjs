@@ -137,7 +137,7 @@ test("selecting the secondary inspector tab never shows the same tab twice", () 
   }
 });
 
-test("returning to Files cannot duplicate it after a browser or plugin disappears", () => {
+test("Start preserves the secondary file pane when a browser or plugin disappears", () => {
   for (const leave of ["reset", "close", "uninstall"]) {
     const dock = createDockStore(1440);
     dock.selectRightTab({kind:"builtin", tab:"review"});
@@ -152,8 +152,10 @@ test("returning to Files cannot duplicate it after a browser or plugin disappear
       else dock.resetBrowserTabs([]);
     }
     const state = dock.store.getSnapshot();
-    assert.deepEqual(state.rightTab, {kind:"builtin", tab:"files"});
-    assert.equal(state.secondaryTab, null);
+    assert.deepEqual(state.rightTab, {kind:"builtin", tab:"guide"});
+    assert.equal(state.secondaryTab, "files");
+    dock.selectRightTab({kind:"builtin",tab:"files"});
+    assert.equal(dock.store.getSnapshot().secondaryTab, null);
   }
 });
 
@@ -205,11 +207,11 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.equal(dock.store.getSnapshot().fullscreen, true);
   assert.equal(dock.store.getSnapshot().floatMode, false);
 
-  // Closing active browser tab falls back to remaining browser tab, then files.
+  // Closing the last browser tab returns to Start.
   dock.closeBrowserTab(id2);
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "browser", id: id1 });
   dock.closeBrowserTab(id1);
-  assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "builtin", tab: "files" });
+  assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "builtin", tab: "guide" });
 });
 
 test("file drag accepts only the current gesture in its session", async t => {
@@ -287,7 +289,7 @@ test("document tabs retain selection only within their Session and reuse each fi
   dock.closeDocument(file.id);
   assert.equal(state().rightTab.id, plan.id);
   dock.closeDocument(plan.id);
-  assert.equal(state().rightTab.tab, "files");
+  assert.equal(state().rightTab.tab, "guide");
   dock.selectSession("B");
   assert.equal(state().rightTab.id, plan.id);
   assert.equal(state().documents.length, 1);

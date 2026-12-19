@@ -16953,7 +16953,7 @@ async function checkHistoryDocuments(context, origin, locale) {
     await session("sess_a");
     assert.equal(await page.locator('[data-close-document-tab="plan-4"]').count(), 1);
     await page.locator('[data-close-document-tab="plan-4"]').click();
-    await page.locator('[data-dock-strip-tab="files"][aria-selected=true]').waitFor();
+    await page.locator('[data-dock-strip-tab="guide"][aria-selected=true]').waitFor();
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
   } finally { await page.close(); }
 }
@@ -17183,6 +17183,15 @@ async function checkSidebarWidth(context,origin) {
     assert.equal(await width(),420);
     await page.setViewportSize({width:1100,height:844});
     await page.locator("[data-action=open-inspector]").click();
+    const start = page.locator(".rsi-inspector-start");
+    await start.waitFor({timeout:3000});
+    const reads = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(({path})=>
+      ["/files/tree/1/read","/session/terminal/4/mutation","/session/terminal-shells/1/read"].some(route=>path.endsWith(route))).length);
+    assert.equal(await reads(),0);
+    await start.locator('[data-guide=more]').press("Enter");
+    await page.locator('[data-menu-action=tasks]').waitFor({timeout:2000});
+    await page.keyboard.press("Escape");
+    assert(await start.locator('[data-guide=more]').evaluate(el=>el===document.activeElement));
     assert.equal(await width(),400);
     assert.equal(await divider.getAttribute("aria-valuemax"),"400");
     assert.equal(await page.locator(".rsi-pane-main:visible").evaluate(el=>el.offsetWidth),400);
@@ -17194,5 +17203,13 @@ async function checkSidebarWidth(context,origin) {
     await divider.waitFor({timeout:3000});
     assert.equal(await width(),420);
     assert.deepEqual(await page.evaluate(()=>window.storageChanges),[]);
+    await page.locator("[data-action=open-inspector]").click();
+    await start.locator("[data-guide=files]").press("Enter");
+    await page.locator('[data-dock-strip-tab=files][aria-selected=true]').waitFor({timeout:2000});
+    assert.equal(await reads(),1);
+    await page.locator("[data-dock-strip-tab=guide]").click();
+    await start.locator("[data-guide=terminal]").click();
+    await page.locator('[data-dock-strip-tab=terminal][aria-selected=true]').waitFor({timeout:2000});
+    assert(await reads()>1);
   } finally { await page.close(); }
 }

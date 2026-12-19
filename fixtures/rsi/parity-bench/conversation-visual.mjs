@@ -218,6 +218,14 @@ export async function startConversation(options) {
           return;
         }
         if (!native) await page.getByRole('button', {name:/^(Open right sidebar|打开右侧边栏)$/}).click();
+        if (surface === 'sidebar-guide') {
+          if (native) await page.locator('[data-action="open-inspector"]').click();
+          for (const key of ['files','terminal']) {
+            const selector = native ? '[data-guide="' + key + '"]' : '[data-sidebar-right-guide-entry="' + key + '"]';
+            await page.locator(selector).first().waitFor();
+          }
+          return;
+        }
         if (surface === 'file-preview') return showFile(page, native);
         return openTerminal(page, native);
       },

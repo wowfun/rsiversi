@@ -63,13 +63,12 @@ navigation, `main` conversation/trajectory surface, and `rightAside` workspace
 inspector dock) across `1440x900` desktop, `1024px` narrow-rail, and `390x844`
 narrow viewports with accessible contrast tokens in both light and dark themes,
 keyed transcript DOM reconciliation during streaming model updates, and sanitized
-GFM Markdown / code-block rendering. Right-dock tabs treat built-in views
-(`files`, `review`, `terminal`, `tasks`), repeatable right-dock `browser` tab
-occurrences (`{ kind: "browser", id }`), and `sidebar.right.tab` plugin
-contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "browser", id } | { kind: "plugin", key }`)
-sorted after built-in tabs by `(order, pluginId, id)`, truncating labels at 24
-characters with full `title` tooltips, and falling back to `files` (or closing
-when auto-opened) on unmount. The right dock has one header. A replacement for the whole
+GFM Markdown / code-block rendering. The right dock presents Start, Files,
+Diff Review, Terminal and Tasks alongside open documents, browser tabs and
+`sidebar.right.tab` plugin contributions. Plugin tabs follow built-ins in
+`(order, pluginId, id)` order. Truncate labels at 24 characters and keep
+the full title in the tooltip. Unmounting the selected plugin returns
+to Start or closes a panel opened by that plugin. The right dock has one header. A replacement for the whole
 inspector keeps Close available. Returning from that presentation
 restores the selected view. The built-in inspector's scrollable
 WAI-ARIA `tablist` names the active view beside the available layout controls
@@ -2297,6 +2296,12 @@ with focus inside, focus returns to the available toggle. Dismissing an overlay
 leaves the dock preference intact.
 
 ### Inspector documents
+
+Opening a fresh inspector shows Start. Its Workspace files and Terminal
+cards describe the workspace they act on. More tools opens the remaining
+available commands. A choice selects the same tab and performs the same
+action as its ordinary control. The Start tab stays available when the
+workspace is open. A Session with no selection starts on this page.
 
 The right pane keeps each Session's selected tab and open documents while
 switching Sessions in this window. A file, plan or compaction summary gets

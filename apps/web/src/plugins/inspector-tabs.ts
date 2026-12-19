@@ -6,6 +6,7 @@ import { t } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { tabList } from "../primitives/tab-list.ts";
 
 export function inspectorKey(tab: RightDockTab) {
@@ -14,6 +15,53 @@ export function inspectorKey(tab: RightDockTab) {
 
 type ClosableTab = Extract<RightDockTab, {kind:"browser" | "document"}>;
 type Tab = {button:HTMLButtonElement; current?:boolean; close?:HTMLButtonElement; title?:SlotOutletController};
+
+export function mountInspectorStart(
+  host:HTMLElement, plugins:ReadonlyMap<string,RegisteredSlotContribution>,
+  select:(tab:RightDockTab)=>void, browser:()=>boolean, addBrowser:()=>void,
+) {
+  const doc = host.ownerDocument;
+  host.classList.add("rsi-inspector-start");
+  host.append(icon(doc,"compass"));
+  function card(name:WorkbenchIcon, id:string, detail?:string) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.dataset.guide = id;
+    const label = doc.createElement("span");
+    label.textContent = t("guide." + id);
+    if (detail) {
+      const text = doc.createElement("small");
+      text.textContent = t(detail);
+      label.append(text);
+    }
+    button.append(icon(doc,name),label);
+    host.append(button);
+    return button;
+  }
+  const files = card("folder","files","guide.filesHint");
+  files.onclick = () => select({kind:"builtin",tab:"files"});
+  const terminal = card("terminal","terminal","guide.terminalHint");
+  terminal.onclick = () => select({kind:"builtin",tab:"terminal"});
+  const more = card("apps-add","more");
+  more.setAttribute("aria-haspopup","menu");
+  more.setAttribute("aria-expanded","false");
+  more.setAttribute("aria-label",t("guide.more"));
+  let menu:ReturnType<typeof createContextMenu> | undefined;
+  more.onclick = () => {
+    const actions: ContextAction[] = [];
+    for (const tab of ["review","tasks"] as const) {
+      actions.push({id:tab,label:t("dock." + tab),onSelect:()=>select({kind:"builtin",tab})});
+    }
+    if (browser()) actions.push({id:"browser",label:t("dock.newBrowser"),onSelect:addBrowser});
+    for (const [key,item] of plugins) {
+      actions.push({id:key,label:item.title?.trim() || item.id,onSelect:()=>{
+        if (plugins.get(key) === item) select({kind:"plugin",key});
+      }});
+    }
+    (menu ??= createContextMenu(doc)).open(more,actions);
+  };
+  return () => menu?.dispose();
+}
 
 function eachInspectorTab(state: DockLayoutState,
   plugins: ReadonlyMap<string, RegisteredSlotContribution>,

@@ -47,7 +47,7 @@ test("Peer RightDockTab ordering, 24-char truncation, and manual vs auto-open un
   assert.equal(
     compactDock.store.getSnapshot().rightOpen,
     true,
-    "manually opened dock must stay open and fall back to 'files' when plugin tab unmounts",
+    "manually opened dock must stay open and fall back to Start when plugin tab unmounts",
   );
   assert.ok(rightDockTabEquals(compactDock.store.getSnapshot().rightTab, DEFAULT_RIGHT_DOCK_TAB));
 });
@@ -290,7 +290,7 @@ test("Web navigation collapses below 1024px and becomes a drawer below 768px", (
   assert.equal(dock.store.getSnapshot().isCompactViewport, true);
   assert.equal(dock.store.getSnapshot().leftOpen, false);
   assert.equal(dock.store.getSnapshot().rightOpen, true);
-  assert.ok(rightDockTabEquals(dock.store.getSnapshot().rightTab, DEFAULT_RIGHT_DOCK_TAB));
+  assert.deepEqual(dock.store.getSnapshot().rightTab, {kind:"builtin",tab:"files"});
 
   // 390 opens drawer on toggleLeft and closes on closeCompactDrawers
   dock.syncViewportWidth(390);
