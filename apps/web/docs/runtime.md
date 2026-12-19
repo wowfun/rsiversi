@@ -489,6 +489,14 @@ creation directory is only a label. Changing selection discards the previous
 Session's coordinates. Delayed replies cannot redirect actions in another
 Session. File and review actions use these same coordinates.
 
+The workspace picker requests `directory-picker/list/2/read` only for
+navigation. Its two displayed listings belong to one location and one
+dialog. The selected folder is the physical path returned by the Host.
+Creating one folder sends `directory-picker/create/2/mutation` for the
+current location, physical parent and single name. On an uncertain result
+show the Host error and let the user reread the parent. Never replay
+creation automatically. A dismissed form cannot adopt a late result.
+
 `Open in` is local only. A workspace requests `directory-picker/apps/1/read`
 on demand. The first Settings dialog checks `settings-document/1/read` without
 enumerating apps. Both reads are shared within the workbench. These reads

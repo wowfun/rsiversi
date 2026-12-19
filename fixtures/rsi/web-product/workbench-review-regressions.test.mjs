@@ -944,13 +944,20 @@ const mockMux = {
       };
     }
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
+    if (path.endsWith("/directory-picker/create/2/mutation")) {
+      if (req.request.name === 'uncertain') throw new MuxCallError("outcome_unknown","Creation acknowledgement missing");
+      const {parent,name} = req.request;
+      return {requested_parent:parent,parent,name,path:parent+"/"+name};
+    }
     if (path.endsWith("/directory-picker/list/2/read")) {
       if (req.location.kind === "local" && !bridge.isDesktop) throw new MuxCallError("domain", "unsupported");
       if (req.request.path === "/pending") {
         window.__E2E__.browseSignal = signal;
         await new Promise(resolve => { window.__E2E__.finishBrowse = resolve; });
       }
-      return { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}],
+      const listed = req.request.path ?? "/srv";
+      return {path:listed, breadcrumbs:listed.split("/").slice(1),
+        entries:req.request.path ? [] : [{name:"demo",path:"/srv/demo",hidden:false,symlink:false}],
         truncated: false, unrepresentable: false };
     }
     if (path.endsWith("/workspace/register/6/mutation")) {
@@ -1495,6 +1502,7 @@ window.__E2E__ = {
     await checkReviewRows(context, serverOrigin, locale);
     await checkNativePicker(context, serverOrigin, locale);
     await checkDirectorySources(context, serverOrigin, locale);
+    await checkDirectoryColumns(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
@@ -6574,7 +6582,7 @@ async function checkDirectorySources(context,origin,locale) {
       const {controller}=window.__E2E__;
       const field=document.querySelector("input[name=directory]");
       const browse=field.closest("fieldset").querySelector(".rsi-directory-browser button");
-      const listing=Promise.resolve({path:"/old",entries:[]});
+      const listing=Promise.resolve({path:"/old",breadcrumbs:["old"],entries:[]});
       controller.browseWorkspace=()=>listing;
       browse.click();
       await listing;
@@ -17612,5 +17620,46 @@ async function checkSectionOrder(context, origin, locale) {
     assert.deepEqual(await order(),['tests','release']);
     assert.deepEqual(await page.evaluate(() => window.mounts),['tests','release']);
     console.info("section order",await writes());
+  } finally { await page.close(); }
+}
+
+async function checkDirectoryColumns(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    const zh = locale === "zh-CN";
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.locator('[data-action=add-workspace]').first().click();
+    const picker = page.locator("dialog.rsi-workspace-picker");
+    await picker.locator("select").selectOption("ssh");
+    assert.equal(await picker.locator('h2').textContent(),zh?'选择 SSH 目录':'Choose an SSH directory');
+    await picker.locator('[name=sshTarget]').fill('build');
+    const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes("/directory-picker/") &&
+      (r.path.includes('/list/') || r.path.includes('/create/'))).map(r=>r.req));
+    await picker.getByRole("button",{name:zh?"浏览目录":"Browse directories"}).click();
+    const demo = picker.getByRole("button",{name:"demo",exact:true});
+    await demo.waitFor();
+    const search = picker.getByRole("searchbox");
+    await search.fill("miss");
+    assert(await demo.isHidden());
+    await search.fill("DEM");
+    await picker.getByRole("checkbox").check();
+    await demo.click();
+    await picker.locator('.rsi-directory-list').nth(1).waitFor();
+    await picker.getByRole("button",{name:zh?"返回":"Back",exact:true}).click();
+    assert.equal((await calls()).length,2);
+    assert.equal(await picker.locator('input[name=directory]').inputValue(),'/srv');
+    const folder = picker.getByRole('button',{name:zh?"新建文件夹":"New folder"});
+    await folder.click();
+    const nested = picker.locator('dialog[open]');
+    await nested.getByRole('textbox').fill('uncertain');
+    await nested.getByRole('textbox').press('Enter');
+    await nested.getByRole('alert').waitFor();
+    assert.match(await nested.getByRole('alert').innerText(),zh?/可能已创建/:/may have been created/);
+    await page.keyboard.press('Escape');
+    await nested.waitFor({state:"detached"});
+    assert(await picker.isVisible());
+    assert.deepEqual((await calls()).slice(2),[{location:{kind:'ssh',target:'build'},request:{parent:'/srv',name:'uncertain'}}]);
+    await page.keyboard.press('Escape');
   } finally { await page.close(); }
 }

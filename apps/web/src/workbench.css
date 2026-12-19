@@ -5357,14 +5357,93 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow: hidden;
 }
 .rsi-history-excerpt { white-space: pre-wrap; padding: 4px 8px; }
+.rsi-workspace-picker {
+  inline-size: min(680px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  scrollbar-gutter: stable;
+}
 .rsi-workspace-picker :is(form, fieldset, label, .rsi-directory-browser) { display: grid; gap: 8px; min-width: 0; }
 .rsi-workspace-picker :is(select, input) { min-width: 0; }
-.rsi-workspace-picker fieldset { margin: 0; border: 0; padding: 0; }
-.rsi-workspace-picker h2 { margin: 0 0 4px; }
-.rsi-directory-list { display: grid; gap: 4px; max-height: 32vh; overflow-y: auto; }
-.rsi-directory-list button { text-align: start; overflow-wrap: anywhere; }
+.rsi-workspace-picker fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr);
+}
+.rsi-workspace-picker fieldset > :not(label:nth-child(-n+2)) { grid-column: 1 / -1; }
+.rsi-workspace-picker h2, .rsi-create-directory h3 { margin: 0 0 4px; font-size: 18px; }
+.rsi-workspace-picker form > .rsi-inline-row:last-child { justify-content: end; }
+.rsi-workspace-picker [role="status"]:empty,
+.rsi-create-directory [role="alert"]:empty { display: none; }
+.rsi-directory-browser .rsi-inline-row { flex-wrap: wrap; }
+.rsi-directory-browser input[type="search"] { flex: 1 1 150px; }
+.rsi-directory-trail {
+  overflow-x: auto;
+  direction: rtl;
+  text-align: left;
+}
+.rsi-directory-trail > div {
+  display: inline-flex;
+  direction: ltr;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.rsi-directory-trail .rsi-btn { background: transparent; padding: 3px 6px; border: 0; color: var(--rsi-text-muted); }
+.rsi-directory-trail .rsi-btn:hover { background: var(--rsi-hover-bg); }
+.rsi-directory-trail .rsi-icon { width: 12px; height: 12px; color: var(--rsi-text-muted); transform: rotate(-90deg); flex: none; }
+.rsi-directory-trail bdi { padding: 0 6px; font-weight: 500; }
+.rsi-directory-columns {
+  display: flex;
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+  height: clamp(120px, 27dvh, 248px);
+  overflow: hidden;
+}
+.rsi-directory-list { flex: 1; overflow-y: auto; padding: 4px; min-width: 0; }
+.rsi-directory-list + .rsi-directory-list { border-inline-start: 1px solid var(--rsi-border); }
+.rsi-directory-list .rsi-btn {
+  display: flex;
+  inline-size: 100%;
+  gap: 8px;
+  justify-content: start;
+  padding: 8px;
+  border: none;
+  background: none;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  outline-offset: -2px;
+}
+.rsi-directory-list .rsi-icon { color: var(--rsi-accent); flex: none; }
+.rsi-directory-list .rsi-btn:hover { background: var(--rsi-hover-bg); }
+.rsi-directory-list .rsi-btn[aria-current] { color: var(--rsi-accent-ink); background: color-mix(in srgb, var(--rsi-accent) 11%, transparent); }
+.rsi-directory-empty { color: var(--rsi-text-muted); text-align: center; font-size: 13px; margin: 20px 0; }
+.rsi-directory-footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.rsi-workspace-picker .rsi-directory-footer label { display: inline-flex; align-items: center; flex-direction: row-reverse; font-size: 14px; }
+.rsi-directory-footer .rsi-icon { margin-inline-end: 5px; }
+.rsi-directory-list bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rsi-create-directory {
+  color: var(--rsi-text);
+  background: var(--rsi-surface);
+  border: 1px solid var(--rsi-border);
+  border-radius: 18px;
+  inline-size: min(380px, calc(100vw - 40px));
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.rsi-create-directory p { margin: 0; font-size: 14px; color: var(--rsi-text-muted); }
+.rsi-create-directory [role="alert"] { color: var(--rsi-danger-ink); }
+.rsi-create-directory::backdrop { background: #0004; }
 @media (max-width: 767px), (pointer: coarse) {
-  .rsi-workspace-picker :is(button, input, select) { min-height: 44px; }
+  .rsi-workspace-picker :is(button, input:not([type=checkbox]), select), .rsi-workspace-picker .rsi-directory-footer label { min-height: 44px; }
+}
+@media (max-width: 540px) {
+  .rsi-workspace-picker { padding: 14px; }
+  .rsi-directory-list:not(:last-child) { display: none; }
+  .rsi-directory-list + .rsi-directory-list { border: none; }
 }
 
 .rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }

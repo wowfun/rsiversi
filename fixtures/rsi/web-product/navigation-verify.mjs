@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {observeJsonStream} from './model-stream-probe.mjs';
 import {closePaired, paired} from './paired-env.mjs';
@@ -17,6 +17,7 @@ try {
   await connectWithDeviceReceipt(page, service.origin, service.register('sidebar navigation'));
   const browseRoot = join(service.workspace, 'picker');
   await mkdir(join(browseRoot, 'Alpha'), {recursive:true});
+  await mkdir(join(browseRoot, '.tools'));
   await mkdir(join(browseRoot, '子目录', 'Leaf'), {recursive:true});
   const longName = '界'.repeat(process.platform === 'win32' ? 100 : 85);
   await mkdir(join(browseRoot, longName));
@@ -34,17 +35,59 @@ try {
   await browse.click();
   const child = picker.getByRole('button', {name:'子目录',exact:true});
   await child.waitFor();
-  const names = picker.locator('.rsi-directory-list button');
+  const names = picker.locator('.rsi-directory-list button:visible');
   assert.deepEqual(await names.allTextContents(), ['Alpha','子目录',longName]);
+  const show = picker.getByRole('checkbox',{name:'Show hidden'});
+  await show.check();
+  const folderFilter = picker.getByRole('searchbox');
+  await folderFilter.fill('.TO');
+  assert.deepEqual(await names.allTextContents(),['.tools']);
+  await show.uncheck();
+  assert.equal(await names.count(),0);
+  await folderFilter.fill('');
   const physicalRoot = await pathField.inputValue();
   await child.click();
   await picker.getByRole('button', {name:'Leaf',exact:true}).waitFor();
   assert.equal(await pathField.inputValue(), physicalRoot + '/子目录');
+  assert.equal(await picker.locator('.rsi-directory-list:visible').count(),2);
+  assert.equal(await child.getAttribute('aria-current'),'true');
+  for (const control of [browse, picker.getByRole('button',{name:'Back',exact:true}), show]) {
+    assert(await control.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.x + box.width/2,box.y + box.height/2));
+    }), 'navigation control unobscured');
+  }
+  await picker.screenshot({path:join(report,'columns.png')});
   await picker.getByRole('button', {name:'Back',exact:true}).click();
   await child.waitFor();
   assert.equal(await pathField.inputValue(), physicalRoot);
   assert(await pathField.evaluate(el => el === document.activeElement));
-  assert.equal(await picker.getByRole('status').innerText(), '');
+  assert.equal(await picker.locator('[role=status]').textContent(), '');
+  await picker.getByRole('button',{name:'New folder'}).click();
+  const create = page.getByRole('dialog',{name:'New folder',exact:true});
+  const name = create.getByRole('textbox',{name:'Folder name'});
+  await name.fill('bad/path');
+  await name.press('Enter');
+  await create.getByRole('alert').waitFor();
+  assert(!(await readdir(browseRoot)).includes('bad'));
+  await name.fill('Alpha');
+  await name.press('Enter');
+  await page.waitForFunction(() => {
+    const alert = document.querySelector('.rsi-create-directory [role=alert]')?.textContent;
+    return alert && !alert.includes('one folder name');
+  });
+  await create.screenshot({path:join(report,'create.png')});
+  await name.fill('New directory');
+  assert.equal(await create.locator('[role=alert]').textContent(),'');
+  assert(await create.getByRole('alert').isHidden());
+  await name.press('Enter');
+  await create.waitFor({state:'detached'});
+  await picker.getByRole('button',{name:'New directory',exact:true}).waitFor();
+  assert.equal(await pathField.inputValue(),physicalRoot+'/New directory');
+  assert.deepEqual(await readdir(join(browseRoot,'New directory')),[]);
+  await picker.locator('.rsi-directory-trail').getByRole('button',{name:'picker',exact:true}).click();
+  await page.waitForFunction(expected => document.querySelector('[name="directory"]').value === expected,physicalRoot);
+  assert.equal(await picker.locator('.rsi-directory-list').count(),1);
   await page.screenshot({path:join(report,'browse.png')});
   await page.setViewportSize({width:390,height:844});
   const wide = picker.getByRole('button', {name:longName,exact:true});
@@ -53,6 +96,10 @@ try {
     const list = button.parentElement;
     return list.scrollWidth <= list.clientWidth && button.scrollHeight <= button.clientHeight;
   }));
+  assert(await picker.locator('[aria-current=location]').evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.left >= 0 && box.right <= innerWidth;
+  }), 'the last breadcrumb stays visible after narrowing');
   await picker.screenshot({path:join(report,'browse-narrow.png')});
   await wide.press('Enter');
   await page.waitForFunction(expected => document.querySelector('[name="directory"]')?.value === expected,
@@ -152,7 +199,7 @@ try {
   await waitUntil(() => discovery.snapshots > 0, 'initial workspace plugin inventory', 5000);
   assert.equal(service.provider.requests.length, 0);
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,
-    first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
+    picker:{columns:2, hiddenFilter:true, physicalCreation:true}, first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
     recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
   assert.deepEqual(discovery, {subscriptions:1, reads:0, snapshots:1});
 } catch (error) {

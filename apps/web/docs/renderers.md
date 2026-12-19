@@ -1041,7 +1041,7 @@ form uses the dialog's Add workspace submit button.
 
 The manual form offers one directory source at a time. The Host uses
 `directory.browser.web`, SSH uses `directory.browser.dialog`. Both root
-factories receive the current `path` and the registration state `busy`
+factories receive the dialog `title`, current `path` and the registration state `busy`
 through getters. `placeContent(host)` places the default browsing controls.
 A renderer can instead request `listDirectory(path)` and call
 `onPicked(path)` to fill the path without registering it. A null

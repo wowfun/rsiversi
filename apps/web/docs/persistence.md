@@ -66,6 +66,10 @@ Disconnect, workspace change and disposal release the local URLs. An upload
 finishing later still belongs to its original draft and cannot repopulate
 the released previews.
 
+Directory picker listings, selection, prefix filter and hidden-entry choice
+live only in the open form. New folder changes the selected filesystem.
+Registration alone adds a workspace to the Host catalog.
+
 Only explicit submission saves feedback. Session feedback appends one
 `feedback/record` to the owning Session with the selected category and
 trimmed comment when provided. Unsaved edits and acknowledgements stay

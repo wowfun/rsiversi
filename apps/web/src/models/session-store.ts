@@ -59,9 +59,16 @@ interface WorkspaceRecord {
   coordinates: WorkspaceCoordinates;
 }
 
+export interface CreatedDirectory {
+  name: string;
+  parent: string;
+  path: string;
+}
+
 export interface DirectoryListing {
   path: string;
-  entries: Array<{ name: string; path: string }>;
+  breadcrumbs: string[];
+  entries: Array<{ name: string; path: string; hidden: boolean; symlink: boolean }>;
   truncated: boolean;
   unrepresentable: boolean;
 }
@@ -1396,6 +1403,12 @@ export class WorkbenchController {
       `${DIRECTORY_PICKER_API}/list/2/read`,
       { location, request: { path } },
       signal,
+    );
+  }
+
+  createDirectory(location: WorkspaceLocation, parent: string, name: string) {
+    return this.mux.call<CreatedDirectory>(
+      `${DIRECTORY_PICKER_API}/create/2/mutation`, {location, request:{parent, name}},
     );
   }
 

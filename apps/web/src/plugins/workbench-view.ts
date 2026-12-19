@@ -1353,7 +1353,8 @@ export function mountWorkbenchApp(
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();
-      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"]));
+      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"],
+        t("workspace.scheduleDirectory")));
     activePanel = {opener, ...mounted};
   }
   function startDraftWith(prompt: string) {

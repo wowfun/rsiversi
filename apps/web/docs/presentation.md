@@ -1028,7 +1028,17 @@ The folder with a plus sign beside the workspace selector opens Add workspace
 for a directory on the Host or a named SSH target. Location selects the
 source and reveals the required SSH target only for SSH. Browse reads the directory
 picker on request and displays the returned physical directory and its
-selectable children. A new selection, edit, registration or dismissal cancels
+selectable children. The dialog heading names its caller or SSH source.
+After selecting a child, keep the listed level on the left and show the
+child's contents on the right. Breadcrumbs navigate physical ancestors.
+Back reuses the previous level while it is displayed. On small screens the
+current list has priority. A prefix filter applies to the last column.
+Show hidden reveals Host-flagged entries. Both controls operate locally.
+
+New folder opens a separate confirmation naming the displayed parent. A
+successful [creation](../../../crates/rsi/directory-picker-api/README.md)
+selects the returned directory. Add workspace remains a separate action.
+A new selection, edit, registration or dismissal cancels
 an outstanding browse. Only the current result may update the dialog.
 On Desktop the Host source offers one native chooser at a time.
 Selecting a folder in the native desktop dialog clears the previous listing
