@@ -6,15 +6,16 @@ export function slotList<Owner>(
   slots: SlotRegistry,
   name: SlotName,
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
-  {tag = "span", fallbackPlugin, focusOnRemoval}: {
+  {tag = "span", fallbackPlugin, focusOnRemoval, arrangeWithSiblings}: {
     tag?: "span" | "div";
     fallbackPlugin?: string;
+    arrangeWithSiblings?(items: readonly RegisteredSlotContribution[]): void;
     focusOnRemoval?(container: HTMLElement): void;
   } = {},
 ) {
   element.dataset.slot = name;
   element.hidden = true;
-  const display = createSlotListRenderer(element, tag, mount);
+  const display = createSlotListRenderer(element, tag, mount, !!arrangeWithSiblings);
   let owner: Owner | undefined;
   let unsubscribe: (() => void) | undefined;
   const render = createSlotRefresh(() => {
@@ -27,7 +28,10 @@ export function slotList<Owner>(
     const items = fallbackPlugin && entries.length > 1 ? entries.filter(item => item.pluginId !== fallbackPlugin ||
       !entries.some(peer => peer.pluginId !== fallbackPlugin && peer.id === item.id && peer.order === item.order)) : entries;
     display(owner, items, focusOnRemoval);
-    if (!items.length) element.hidden = true;
+    if (arrangeWithSiblings) {
+      element.hidden = false;
+      arrangeWithSiblings(items);
+    } else if (!items.length) element.hidden = true;
   });
 
   return (next: Owner | undefined) => {

@@ -334,6 +334,7 @@ export function createSlotListRenderer<Owner>(
   element: HTMLElement,
   tag: "span" | "div",
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
+  keepSiblings = false,
 ) {
   const mounted = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
   let displayed: Owner | undefined;
@@ -353,7 +354,7 @@ export function createSlotListRenderer<Owner>(
     }
     if (owner === undefined || !items.length) return;
     element.hidden = false;
-    if (!mounted.size && element.firstChild) element.replaceChildren();
+    if (!keepSiblings && !mounted.size && element.firstChild) element.replaceChildren();
     let cursor = element.firstChild;
     for (const item of items) {
       const previous = mounted.get(item);

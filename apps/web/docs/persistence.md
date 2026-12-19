@@ -89,6 +89,11 @@ Presentation-only layout and transcript view preferences live in browser-local
   default. In a narrower Chat, the toggle opens an overlay for that session
   only. Dismissal, switching sessions or views, and gaining room to dock
   clear the overlay in memory.
+- `rsi.sessionPanel.order` holds the ordered section IDs for this origin
+  across Sessions as a JSON array. Native and currently registered sections
+  keep their places when empty. New sections follow their predecessor in
+  the default order. Only a completed move saves a change. Returning to
+  the default removes the preference. Invalid data uses registered order.
 - `rsi.transcript.view`, `rsi.transcript.timing`, `rsi.transcript.replies` and
   `rsi.transcript.usage` each store one explicit non-default display choice as
   a string. A new workbench reads each choice independently. Unknown values

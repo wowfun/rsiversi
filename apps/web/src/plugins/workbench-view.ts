@@ -1849,6 +1849,9 @@ export function mountWorkbenchApp(
     openNativeInspector("tasks");
     rightAside.querySelector<HTMLElement>('[data-section="background-jobs"]')?.focus();
   };
+  const island = doc.createElement("div");
+  island.className = "rsi-session-island";
+  island.append(sessionPanel.toggleButton, jobsButton);
   let observations: SessionObservations | undefined;
   const headerActions = doc.createElement("div");
   const showHeaderActions = slotList<string>(headerActions, slots, "conversation.session.header.actions",
@@ -1926,8 +1929,10 @@ export function mountWorkbenchApp(
     }
     if (refresh) jobList.refresh();
     if (jobList.region.parentNode === host) return;
-    if (tasksHost) host.prepend(jobList.region);
-    else host.append(jobList.region);
+    if (tasksHost) {
+      delete jobList.region.dataset.panelSection;
+      host.prepend(jobList.region);
+    } else sessionPanel.showJobs(jobList.region);
   }
   function updateJobCount() {
     syncJobList(true);
@@ -2106,8 +2111,7 @@ export function mountWorkbenchApp(
     tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     if (state.activeSessionId) {
       renderConversationTitle();
-      identity.append(conversationHeading, lineageHost, headerActions, jobsButton,
-        sessionPanel.toggleButton, headerUtilities, tools, headerCorner);
+      identity.append(conversationHeading, lineageHost, headerActions, island, headerUtilities, tools, headerCorner);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       if (views) views.refresh();

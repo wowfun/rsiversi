@@ -1546,6 +1546,7 @@ window.__E2E__ = {
     await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
     await checkPanelJobs(context, serverOrigin, locale);
+    await checkSectionOrder(context, serverOrigin, locale);
     await checkWorkflowSettlement(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
@@ -10345,8 +10346,10 @@ async function checkActivityGlyph(context, origin, locale) {
     });
     const prior=await reads();
     await toggle.click();
-    await badge.waitFor();
+    await page.locator('[data-panel-section="activity"]').waitFor();
+    assert(await badge.isHidden());
     await toggle.click();
+    await badge.waitFor();
     assert.equal(await badge.textContent(),"1");
     const loaded=await reads();
     assert.equal(loaded,prior+1);
@@ -10363,19 +10366,20 @@ async function checkActivityGlyph(context, origin, locale) {
     assert(await toggle.evaluate(el=>el===document.activeElement));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"activity-glyph-"+locale+".png")});
     await page.evaluate(()=>window.__E2E__.remove());
-    assert(await toggle.locator('[data-icon="list"]').isVisible());
+    assert(await toggle.locator('[data-icon="team"]').isVisible());
     assert(await toggle.evaluate(el=>el===document.activeElement));
     await page.evaluate(()=>{ const env=window.__E2E__;env.install();env.childRemoved=true; });
     assert.equal(await reads(),loaded);
     await toggle.click();
-    await badge.waitFor({state:"hidden"});
-    assert.equal(await toggle.getAttribute("aria-description"),null);
+    await page.locator("[data-action=toggle-session-panel][aria-description]").waitFor({state:"hidden"});
+    assert(await badge.isHidden());
     assert(await glyph.isHidden());
     await toggle.click();
     await page.evaluate(()=>window.__E2E__.childRemoved=false);
     await toggle.click();
-    await glyph.waitFor();
+    await page.locator('[data-panel-section="activity"]').waitFor();
     await toggle.click();
+    await glyph.waitFor();
     await page.evaluate(async ()=>{
       const env=window.__E2E__;
       env.childPaneProbe=false;
@@ -13380,7 +13384,8 @@ async function checkToolResults(page, locale) {
     const branch = activity.locator('li > details').first();
     await branch.locator('summary').waitFor();
     assert.equal(await activity.locator('li').count(), 1);
-    assert.equal(await panelToggle.locator('.rsi-session-panel-badge').innerText(), '1');
+    assert(await panelToggle.locator('.rsi-session-panel-badge').isHidden());
+    assert.match(await panelToggle.getAttribute('aria-description'), /1/);
     const callsBeforeBranch = await rpcCount();
     const moreAgents = activity.getByRole("button",{name:zh ? "显示全部 13 个子智能体" : "Show all 13 subagents",exact:true});
     await moreAgents.press("Enter");
@@ -17526,5 +17531,86 @@ async function checkPanelJobs(context, origin, locale) {
     await page.locator('[data-action=toggle-session-panel]').click();
     await region.waitFor({state:'detached'});
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length),0);
+    await page.locator('[data-action=toggle-session-panel]').click();
+  } finally { await page.close(); }
+}
+
+async function checkSectionOrder(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1540,height:860});
+    await page.addInitScript(() => {
+      window.sectionWrites = [];
+      for (const method of ["setItem","removeItem"]) {
+        const original = Storage.prototype[method];
+        Storage.prototype[method] = function(key,...args) {
+          if (this === localStorage && key === 'rsi.sessionPanel.order') window.sectionWrites.push([method,...args]);
+          return original.call(this,key,...args);
+        };
+      }
+    });
+    const panel = page.locator('[data-session-panel]');
+    const order = () => panel.locator('[data-order-key]:visible').evaluateAll(els => els.map(el => el.dataset.panelSection));
+    const writes = () => page.evaluate(() => window.sectionWrites);
+    const load = async () => {
+      await page.goto(origin + '/workbench');
+      await panel.waitFor();
+      await page.evaluate(zh => {
+        window.mounts = [];
+        const {slots} = window.__E2E__;
+        const register = (id,order,title) => slots.forGeneration('panel-'+id+'@1','build').register({
+          id, slot:'conversation.session.panel.section', title, order, render(host) {
+            if (id === 'empty') return;
+            host.textContent = id === 'tests' ? (zh?'12 项检查通过':'12 checks passed') : (zh?'准备就绪':'Ready');
+            window.mounts.push(id);
+          },
+        });
+        register('empty',1,'No content');
+        register('tests',2,zh?'检查':'Tests');
+        window.registerLast = () => register('release',3,zh?'发布':'Release');
+      },locale === 'zh-CN');
+      assert.equal(await panel.locator('.rsi-panel-grip:visible').count(),0);
+      await page.evaluate(() => { window.registerLast(); });
+    };
+    await load();
+    assert.deepEqual(await order(),['tests','release']);
+    const grip = id => panel.locator('[data-panel-section='+id+'] .rsi-panel-grip');
+    const tests = grip('tests');
+    const release = grip('release');
+    await tests.focus();
+    await tests.press('ArrowUp');
+    assert.deepEqual(await writes(),[]);
+    const drag = async (from,to) => {
+      const start = await from.boundingBox(), end = await to.boundingBox();
+      await page.mouse.move(start.x+start.width/2,start.y+start.height/2);
+      await page.mouse.down();
+      await page.mouse.move(end.x+end.width/2,end.y+3,{steps:5});
+      await panel.locator('[data-insert=before]').waitFor();
+    };
+    await drag(release,tests);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.deepEqual(await writes(),[]);
+    assert.deepEqual(await order(),['tests','release']);
+    await drag(release,tests);
+    if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'move-'+locale+'.png')});
+    await page.mouse.up();
+    assert.deepEqual(await order(),['release','tests']);
+    assert.deepEqual(await page.evaluate(() => window.mounts),['tests','release']);
+    assert.equal((await writes()).length,1);
+    await load();
+    assert.deepEqual(await order(),['release','tests']);
+    assert.deepEqual(await writes(),[]);
+    await release.press('ArrowDown');
+    assert(await release.evaluate(el => document.activeElement === el));
+    assert.deepEqual(await order(),['tests','release']);
+    assert.deepEqual(await writes(),[['removeItem']]);
+    await tests.click();
+    await page.locator('[data-menu-action=down]').click();
+    assert.deepEqual(await order(),['release','tests']);
+    await release.press('ArrowDown');
+    assert.deepEqual(await order(),['tests','release']);
+    assert.deepEqual(await page.evaluate(() => window.mounts),['tests','release']);
+    console.info("section order",await writes());
   } finally { await page.close(); }
 }

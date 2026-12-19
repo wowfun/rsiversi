@@ -1,3 +1,4 @@
+import { sectionOrder } from "../src/features/conversation/section-order.ts";
 import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import assert from "node:assert/strict";
@@ -2961,4 +2962,13 @@ test("file mentions use committed effects from the closing turn, with no ambiguo
   assert.equal(mentions.get("kept.txt"),"kept.txt");
   assert.equal(mentions.get("/work/a/index.ts"),"a/index.ts");
   for (const path of ["outside.txt","../outside.txt","ignored.txt","gone.txt","error.txt"]) assert(!mentions.has(path));
+});
+
+test("the panel retains chosen order and places a new contribution after its registered predecessor", () => {
+  const registered = ["activity","tasks","build/run","build/check","logs/details"];
+  assert.deepEqual(sectionOrder([],registered),registered);
+  assert.deepEqual(sectionOrder(["build/run","tasks","activity","logs/details"],registered),
+    ["build/run","build/check","tasks","activity","logs/details"]);
+  assert.deepEqual(sectionOrder(["tasks","tasks","missing","activity"],registered),
+    ["tasks","build/run","build/check","logs/details","activity"]);
 });

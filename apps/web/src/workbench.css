@@ -6202,8 +6202,39 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 .rsi-turn-totals { display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
 .rsi-turn-totals > :first-child { color: var(--rsi-success); }
 .rsi-turn-totals > :last-child { color: var(--rsi-danger-ink); }
-.rsi-session-panel-toggle {
+.rsi-session-island {
   margin-inline-start: auto;
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: 999px;
+}
+.rsi-session-island:has([aria-description], .rsi-session-jobs:not([hidden])) {
+  color: var(--rsi-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+}
+@keyframes rsi-island-glow { to { offset-distance: 100%; } }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .rsi-session-island:has([aria-description], .rsi-session-jobs:not([hidden]))::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    offset-path: inset(1px round 100px);
+    width: 10px;
+    height: 2px;
+    border-radius: 99px;
+    background: currentColor;
+    box-shadow: 0 0 5px currentColor, -6px 0 4px currentColor;
+    animation: rsi-island-glow 4.8s linear infinite;
+  }
+}
+.rsi-session-island button { border-radius: 999px; }
+.rsi-island-source { white-space: nowrap; font-size: 12px; }
+.rsi-island-source:empty, .rsi-session-island:has(.rsi-session-jobs:not([hidden])) .rsi-island-source { display: none; }
+@container (width < 720px) { .rsi-island-source { display: none; } }
+.rsi-session-panel-toggle {
+  gap: 4px;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -6227,7 +6258,8 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   .rsi-topbar:has(.rsi-conversation-identity) { padding: 1px 4px 0; }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }
   .rsi-conversation-identity [data-slot="shell.leading"] button { margin: 0; }
-  .rsi-topbar .rsi-conversation-identity > button {
+  .rsi-topbar .rsi-conversation-identity > button,
+  .rsi-topbar .rsi-session-island > button {
     min-width: 44px;
     height: 44px;
   }
@@ -6247,18 +6279,10 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   overflow: hidden;
 }
 .rsi-session-panel-badge {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: 999px;
-  background: var(--rsi-accent);
-  color: var(--rsi-accent-fg);
-  font-size: 10px;
-  line-height: 14px;
-  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--rsi-accent-ink);
 }
 
 .rsi-interactions,
@@ -6436,10 +6460,48 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
     [data-slot="conversation.session.panel.environment.row"] > :not(:empty))) {
   display: none;
 }
-[data-slot="conversation.session.panel.section"] > [data-panel-section] {
-  margin-top: 10px;
-  border-top: 1px solid var(--rsi-border);
-  padding-top: 6px;
+.rsi-panel-grip { display: none; }
+[data-slot="conversation.session.panel.section"] {
+  & > [data-order-key] {
+    position: relative;
+    margin-top: 10px;
+    border-top: 1px solid var(--rsi-border);
+    padding-top: 6px;
+  }
+  & > :is(:nth-child(n+2 of [data-order-key]:not(:has(> .rsi-panel-section-body:empty))),
+           :nth-last-child(n+2 of [data-order-key]:not(:has(> .rsi-panel-section-body:empty)))) {
+    & > .rsi-panel-grip {
+      display: grid;
+      place-items: center;
+      cursor: grab;
+      position: absolute;
+      inset-block-start: 2px;
+      inset-inline-end: 0;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      color: var(--rsi-text-muted);
+      touch-action: none;
+      opacity: 0;
+    }
+    &:is(:hover, :focus-within, [data-dragging]) > .rsi-panel-grip { opacity: 1; }
+    & .rsi-panel-heading { padding-inline-end: 26px; }
+    @media (pointer: coarse) {
+      & > .rsi-panel-grip { width: 44px; height: 44px; opacity: 1; }
+      & > :is(h3, .rsi-panel-heading) { min-height: 40px; padding-inline-end: 44px; align-content: center; }
+    }
+  }
+  & > [data-dragging] { opacity: .55; }
+  & > [data-insert]::before {
+    content: "";
+    pointer-events: none;
+    background: var(--rsi-accent);
+    position: absolute;
+    inset-inline: 0;
+    height: 2px;
+  }
+  & > [data-insert="before"]::before { top: -4px; }
+  & > [data-insert="after"]::before { bottom: -4px; }
 }
 .rsi-panel-section-body {
   padding: 4px 6px 8px;
@@ -6501,7 +6563,6 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 @media (pointer: coarse) {
   .rsi-session-details .rsi-fold-mode-btn { min-height: 44px; }
 }
-.rsi-session-panel > .rsi-session-panel-section { margin-top: 10px; }
 .rsi-session-panel-section {
   display: flex;
   flex-direction: column;

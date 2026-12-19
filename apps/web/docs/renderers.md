@@ -209,7 +209,7 @@ and enforce the complete client composition contract:
   `conversation.session.panel.activity.item.content` are keyed by
   `subagents` and receive the row's `itemId`. All three release on collapse.
   Replacement of focused details returns focus to the summary.
-- The Chat panel toggle can show the inline
+- The closed Chat panel toggle can show the inline
   `conversation.session.panel.activity.icon` keyed by `subagents` while
   the last observed subtree has running or waiting Agents. Keep the
   native glyph when no renderer succeeds. The activity count has a
@@ -267,7 +267,8 @@ and enforce the complete client composition contract:
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
   that supplied it. Sections use the registration title and render
   `conversation.session.panel.section.actions` keyed by section ID. Keep
-  siblings mounted across list edits. Closing the panel, changing its
+  siblings mounted across list edits and panel reordering. The native owner
+  supplies the move controls. Closing the panel, changing its
   presentation or switching Sessions retires the current mounts.
 - `conversation.header` supplies the conversation header even in a private
   draft. While it is selected, `conversation.session.header` has no mount.

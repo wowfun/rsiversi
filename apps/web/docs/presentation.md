@@ -2258,8 +2258,19 @@ Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). A [Chat aside](renderers.md)
 can supply the panel body. The built-in details action and its meter give
 way to that body while it is visible. Panel buttons provide at least
-44 by 44 pixels on touch screens. The built-in panel initially shows the working
-folder, any SSH target, current activity and shared tasks. Extensions can
+44 by 44 pixels on touch screens. The Session island groups the panel toggle with the Jobs shortcut while
+work runs. Its border glows for running activity and respects reduced motion.
+In closed Chat it summarizes ongoing work with the source icon and count.
+Wider headers also name the source when only one kind of work is active.
+An open panel or Trajectory keeps the list glyph. Completed work contributes
+no count. The Jobs action opens Tasks directly.
+
+The built-in panel initially shows the working folder, any SSH target,
+current activity, shared tasks and background jobs. Environment stays first.
+When at least two other sections have content, use their handles to drag
+them, press Up or Down on a focused handle, or open the handle's move menu.
+A line marks the insertion point. Escape cancels the gesture. The
+[section order](persistence.md) applies to every Session. Extensions can
 add rows beneath the same Environment heading and sections with their own
 heading actions. Empty contributions leave no visible heading or spacing.
 A focused contribution that is removed returns focus to the panel toggle.
@@ -2303,7 +2314,7 @@ Streaming text and width changes within
 the same layout preserve mounted panel controls, scroll and keyboard focus.
 Cached input uses the model's reported cache-read count. A ready MCP server
 contributes its selected tools. The MCP summary appears once configuration status is available, including
-an explicit empty state for zero configured servers. The activity badge counts the current open turn and descendants with open
+an explicit empty state for zero configured servers. The activity summary counts the current open turn and descendants with open
 turns, active activations, waking messages or unfinished programs. The Subagents
 section also lists inactive children, grouped under their immediate parent.
 Opening a branch uses its direct children from the same subtree read.

@@ -24,6 +24,8 @@ export type WorkbenchIcon =
   | "thumb-up"
   | "thumb-down"
   | "fork"
+  | "activity"
+  | "grip"
   | "team"
   | "plugins"
   | "back"
@@ -314,6 +316,14 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   "thumb-down": {
     viewBox: "0 0 24 24",
     nodes: [["path", "M7 10H3v10h4zm0 0 5-7c1.4 0 2.4 1.3 2.1 2.6L13.5 9H19a2 2 0 0 1 2 2.4l-1.4 7a2 2 0 0 1-2 1.6h-7L7 18.5", { transform: "rotate(180 12 12)" }]],
+  },
+  activity: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M2 12h5l3-9 4 18 3-9h5"]],
+  },
+  grip: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M9 6v.4M9 12v.4M9 18v.4M15 6v.4M15 12v.4M15 18v.4"]],
   },
   team: {
     viewBox: "0 0 24 24",

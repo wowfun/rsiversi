@@ -1,5 +1,6 @@
 import type { SessionMetrics } from "../../models/usage.ts";
 import type { TeamSummary, SessionPanelDetails, McpSummary, Subagent } from "../../models/session-observations.ts";
+import { createPanelSections } from "./section-order.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
@@ -111,6 +112,7 @@ export interface SessionPanelController {
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
   setTeam(target: string | undefined, board?: TeamSummary): void;
+  showJobs(region: HTMLElement): void;
   update(data: SessionPanelViewData): void;
   resize(stageWidth: number, readingWidth: number): void;
   dispose(): void;
@@ -169,12 +171,23 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   toggleBadge.className = "rsi-session-panel-badge";
   toggleBadge.hidden = true;
   const listIcon = icon(doc, "list");
-  toggleButton.append(listIcon, toggleBadge);
+  const turnIcon = icon(doc, "activity");
+  const agentIcon = icon(doc, "team");
+  const source = doc.createElement("span");
+  source.className = "rsi-island-source";
+  let currentGlyph: Element = listIcon;
+  let customIcon: HTMLElement | null = null;
+  function showGlyph(glyph: Element) {
+    if (currentGlyph === glyph) return;
+    currentGlyph = glyph;
+    toggleButton.replaceChildren(glyph, source, toggleBadge);
+  }
+  toggleButton.append(listIcon, source, toggleBadge);
   const activityIcon = options.panelSlots?.["conversation.session.panel.activity.icon"]?.mountOutlet(doc.createElement("span"), {
     entryKey:"subagents", visible:false,
     onSelection(host) {
-      const glyph = host ?? listIcon;
-      if (toggleButton.firstElementChild !== glyph) toggleButton.replaceChildren(glyph, toggleBadge);
+      customIcon = host;
+      if (host || currentGlyph !== listIcon) showGlyph(host ?? agentIcon);
     },
   });
   activityIcon?.element.setAttribute("aria-hidden", "true");
@@ -201,7 +214,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       return;
     }
     sharedTasks ??= createSharedTasks(doc, options.readTeamTask);
-    sharedTasks.update(panel, teamSession, board, lastData.details?.subagents);
+    sharedTasks.update(teamSession, board, lastData.details?.subagents);
+    ordered.append(sharedTasks.element, t("team.shared"));
   }
   let activity: ReturnType<typeof createSessionActivity> | undefined;
   const releaseActivity = () => {
@@ -235,6 +249,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const heading = sectionHeading(environment, "environment", false);
   const rows = doc.createElement("div");
   const sections = doc.createElement("div");
+  const ordered = createPanelSections(sections, storage);
   type Owner = {presentation: "docked" | "overlay"};
   const {slots} = options;
   const list = {tag:"div", focusOnRemoval} as const;
@@ -248,13 +263,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     (item, host, owner) => slots.mountContribution(item, host, `environment:${item.pluginId}:${item.id}`, props(owner)), list);
   const showSections = slotList<Owner>(sections, slots, "conversation.session.panel.section", (item, host, owner) => {
     const {title, actions} = sectionHeading(host, item.id);
+    ordered.extension(host, item);
     title.textContent = item.title ?? "";
     const body = doc.createElement("div");
     body.className = "rsi-panel-section-body";
     host.append(body);
     const unmount = slots.mountContribution(item, body, `section:${item.pluginId}:${item.id}`, props(owner));
     return () => { actions?.dispose(); unmount(); };
-  }, list);
+  }, {...list, arrangeWithSiblings:ordered.arrangeWithSiblings});
 
   const folder = doc.createElement("button");
   folder.type = "button";
@@ -341,6 +357,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     heading.actions?.show(false);
     showRows(undefined);
     showSections(undefined);
+    ordered.clear();
     panel.replaceChildren();
     onVisibilityChange?.(false);
   }
@@ -400,6 +417,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (hasNativeBody()) releaseBody();
       if (effectiveOpen) mountBody();
     }
+    if (!hasNativeBody()) updateIndicators();
     return true;
   }
 
@@ -452,7 +470,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
     const subagents = lastData.sessionId && lastData.viewMode === "chat"
       ? lastData.details?.subagents?.activeCount ?? 0 : 0;
-    activityIcon?.show(subagents > 0);
+    const summarized = layoutMode === "closed" && lastData.viewMode === "chat";
+    activityIcon?.show(summarized && subagents > 0);
     const agents = subagents ? t("sessionPanel.subagents") + " · " + subagents : null;
     const description = activeTurns
       ? t("sessionPanel.activeTurns") + (agents ? " · " + agents : "") : agents;
@@ -461,7 +480,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       else toggleButton.removeAttribute("aria-description");
     }
     const totalActive = activeTurns + subagents;
-    const badge = totalActive ? String(totalActive) : "";
+    showGlyph(!summarized || !totalActive ? listIcon : subagents ? customIcon ?? agentIcon : turnIcon);
+    const title = !summarized ? "" : subagents && !activeTurns ? t("sessionPanel.subagents")
+      : activeTurns && !subagents ? t("sessionPanel.activeTurns") : "";
+    if (source.textContent !== title) source.textContent = title;
+    const badge = totalActive && summarized ? String(totalActive) : "";
     if (toggleBadge.textContent !== badge) {
       toggleBadge.textContent = badge;
       toggleBadge.hidden = !badge;
@@ -491,7 +514,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
         activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
-        panel.insertBefore(activity.element, environment.nextSibling);
+        ordered.append(activity.element, t("sessionPanel.activity"));
       }
       activity.update(lastData.sessionId, activeTurns, agents);
     } else {
@@ -666,6 +689,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sandboxVal.dataset.sessionSandbox = mode || "default";
       sandboxVal.textContent = t(sandboxLabels[mode]);
     },
+    showJobs(region) {
+      region.dataset.panelSection = "background-jobs";
+      ordered.append(region, t("tasks.jobs"));
+    },
     setTeam(target, next) {
       if (teamSession === target && board === next) return;
       teamSession = target;
@@ -700,11 +727,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (remounted) {
-        if (!hasNativeBody()) updateIndicators();
-      } else if (viewChanged || previous.cwd !== data.cwd || environmentChanged ||
+      if (!remounted && (viewChanged || previous.cwd !== data.cwd || environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
-          previous.details !== data.details) renderPanelBody();
+          previous.details !== data.details)) renderPanelBody();
     },
     dispose() {
       doc.removeEventListener("pointerdown", onPointerDown);

@@ -160,8 +160,8 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
     section.remove();
   }
   return {
-    clear,
-    update(panel: HTMLElement, target: string, tasks: TeamSummary, agents?: SubagentCatalog) {
+    element:section, clear,
+    update(target: string, tasks: TeamSummary, agents?: SubagentCatalog) {
       if (session !== target) {
         clear();
         expanded = false;
@@ -176,7 +176,6 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
         roster = agents;
         render(refreshLabels);
       }
-      if (section.parentNode !== panel) panel.append(section);
     },
   };
 }
