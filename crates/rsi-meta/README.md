@@ -22,5 +22,3 @@ and maps trusted native artifacts, then adapts them into ordinary
 
 Current contracts live in the product [architecture](docs/architecture.md),
 [security boundary](docs/security.md), and [testing policy](docs/testing.md).
-The rationale and cutover criteria are recorded in the
-[Cordis capability foundation Agent Note](../../.agents/notes/implemented/architecture/2026-08-24-cordis-capability-foundation.md).

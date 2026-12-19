@@ -25,7 +25,8 @@ deterministic suites do not resolve developer credentials or call live providers
 Self-contained Node extension tests (`minimal-peer.mjs`) exercise `rsi.extension.transport` v3
 (`64` business + `16` `BodyTransfer` + `1` `ping` + `1` `close` slots), generation replacement,
 and paged body transfers using `RSI_EXTENSION_NODE` with zero external repository dependencies.
-Companion cross-repository plugin verification runs in [rsi-integration](../../../.github/workflows/rsi-integration.yml).
+The [Linux test job](../../../.github/workflows/ci.yml) runs the native
+`rsi-plugin-host` tests, including provider fields and v3 transport.
 The native-sized Tool body publication/reload acceptance uses a two-worker Tokio
 runtime, matching the CLI and Desktop runtime shape. Large synchronous
 serialization and reconstruction must not occupy the only thread servicing
