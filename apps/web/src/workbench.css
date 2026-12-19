@@ -3819,6 +3819,15 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   flex-wrap: wrap;
 }
 
+.rsi-model-settings { display: contents; }
+@media (pointer: coarse) {
+  :is(.rsi-model-settings, [data-slot="settings.models.footer"]) button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .rsi-model-settings :is(.rsi-input, .rsi-select) { min-height: 44px; }
+}
+
 .rsi-provider-meta {
   display: flex;
   align-items: center;

@@ -1708,6 +1708,10 @@ settings access can open Models
 from the notice. Dismissal leaves the turn outcome in the conversation.
 The notice makes no account request.
 
+On coarse pointers, Models keeps buttons at least 44px in both dimensions
+and gives text fields and selectors at least 44px of height. Its saved
+providers and account readings remain visible through model row edits.
+
 Check balance in Models requests a one-time account reading for a saved
 provider. Only a reported balance can show a numeric amount. Unsupported
 providers, unavailable results and rejected keys have distinct messages.

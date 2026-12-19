@@ -294,6 +294,8 @@ export function createSettingsDialogController(
     };
   };
 
+  const focusSelectedTab = () => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+
   const renderModelsTab = (panel: HTMLElement) => {
     const lifetime = new AbortController();
     const listeners = {signal:lifetime.signal};
@@ -460,6 +462,12 @@ export function createSettingsDialogController(
     headerRow.append(provTitle, headerBtns);
     panel.appendChild(headerRow);
 
+    const cards: {
+      card: HTMLElement;
+      entry: ManagedProviderWire;
+      keyConfigured: boolean;
+      outlet?: SlotOutletController;
+    }[] = [];
     for (const entry of deployments) {
       const depName = entry.config.deployment;
       const slot = providerSlot(entry);
@@ -481,8 +489,8 @@ export function createSettingsDialogController(
       famBadge.textContent = entry.provider;
 
       const keyPill = doc.createElement("span");
-      const avail = credStatus?.availability;
-      keyPill.className = avail?.kind === "configured" ? "rsi-pill is-ok" : "rsi-pill is-warn";
+      const keyConfigured = credStatus?.availability.kind === "configured";
+      keyPill.className = keyConfigured ? "rsi-pill is-ok" : "rsi-pill is-warn";
       keyPill.textContent = credentialLabel(credStatus);
 
       meta.append(nameEl, famBadge, keyPill);
@@ -565,8 +573,44 @@ export function createSettingsDialogController(
         card.append(account);
       }
       panel.appendChild(card);
+      cards.push({card, entry, keyConfigured});
     }
 
+    const extras = handles["settings.models.provider-card"];
+    const focusCard = (card: HTMLElement) => {
+      const edit = card.querySelector<HTMLElement>('[data-action^="edit-provider-"]');
+      if (edit) edit.focus();
+      else focusSelectedTab();
+    };
+    const syncCards = createSlotRefresh(() => {
+      if (!extras) return;
+      const items = slots.contributionsFor(extras.name);
+      for (const row of cards) {
+        const {entry, card, keyConfigured, outlet} = row;
+        const entryKey = PROVIDER_OWNER_BY_KIND[entry.provider];
+        if (!items.some(item => item.key === entryKey)) {
+          if (!outlet) continue;
+          if (outlet.element.contains(doc.activeElement)) focusCard(card);
+          delete row.outlet;
+          outlet.dispose();
+          outlet.element.remove();
+        } else if (!outlet) {
+          const area = doc.createElement("div");
+          card.append(area);
+          row.outlet = extras.mountOutlet(area, {
+            entryKey, focusOnRemoval:() => focusCard(card),
+            props: {
+              provider:{id:entry.config.deployment, kind:entry.provider},
+              configured:true, keyConfigured,
+            },
+          });
+        }
+      }
+    });
+    const unsubscribeCards = cards.length ? slots.subscribe("settings.models.provider-card", syncCards) : undefined;
+    if (unsubscribeCards && slots.contributionsFor("settings.models.provider-card").length) syncCards();
+
+    let rowEvents: AbortController | undefined;
     // Provider Editor Card (Add or Edit)
     if (editor) {
       const d = editor;
@@ -730,9 +774,9 @@ export function createSettingsDialogController(
       discoverBtn.textContent = t("settings.models.discover");
       discoverBtn.disabled = Boolean(setupSnap.busyOperation);
       const focusModel = (index: number) => {
-        rerender();
+        renderRows();
         const field = index >= 0 ? `#rsi-model-id-${index}` : '[data-action="add-model-row"]';
-        panel.querySelector<HTMLElement>(field)?.focus();
+        editorCard.querySelector<HTMLElement>(field)?.focus();
       };
       discoverBtn.addEventListener("click", async () => {
         if (discoverBtn.ariaBusy === "true") return;
@@ -844,92 +888,102 @@ export function createSettingsDialogController(
       const modelLabel = t("settings.models.modelId");
       const contextLabel = t("settings.models.contextWindow");
       const outputLabel = t("settings.models.maxOutput");
-      d.rows.forEach((row, idx) => {
-        const rowGrid = doc.createElement("div");
-        rowGrid.className = "rsi-grid-3";
-
-        const idInput = doc.createElement("input");
-        idInput.type = "text";
-        idInput.className = "rsi-input";
-        idInput.placeholder = "deepseek-chat";
-        idInput.value = row.id;
-        idInput.setAttribute("aria-label", `${modelLabel} ${idx + 1}`);
-        idInput.addEventListener("input", () => {
-          row.id = idInput.value;
-          const auto = supplementDiscoveredModel(
-            { provider: d.provider, endpoint: d.endpoint, slot: d.slot },
-            { id: row.id.trim() },
-          );
-          if (auto.context_window_tokens && !row.contextText) {
-            row.contextText = formatCapacity(auto.context_window_tokens);
-            ctxInput.value = row.contextText;
-          }
-          if (auto.max_output_tokens && !row.outputText) {
-            row.outputText = formatCapacity(auto.max_output_tokens);
-            outInput.value = row.outputText;
-          }
-        }, listeners);
-
-        const ctxInput = doc.createElement("input");
-        ctxInput.type = "text";
-        ctxInput.className = "rsi-input";
-        ctxInput.placeholder = "128K";
-        ctxInput.value = row.contextText;
-        ctxInput.setAttribute("aria-label", `${contextLabel} ${idx + 1}`);
-        ctxInput.addEventListener("input", () => {
-          row.contextText = ctxInput.value;
-        }, listeners);
-
-        const outWrap = doc.createElement("div");
-        outWrap.className = "rsi-inline-row";
-        const outInput = doc.createElement("input");
-        outInput.id = `rsi-model-out-${idx}`;
-        outInput.type = "text";
-        outInput.className = "rsi-input";
-        outInput.placeholder = "8192";
-        outInput.value = row.outputText;
-        outInput.setAttribute("aria-label", `${outputLabel} ${idx + 1}`);
-        outInput.addEventListener("input", () => {
-          row.outputText = outInput.value;
-        }, listeners);
-        outWrap.appendChild(outInput);
-
-        if (d.rows.length > 1 || (d.provider === "openai" && d.baseDefinition?.config.image)) {
-          const rmRowBtn = doc.createElement("button");
-          rmRowBtn.type = "button";
-          rmRowBtn.className = "rsi-btn-ghost";
-          rmRowBtn.dataset.action = `remove-model-row-${idx}`;
-          rmRowBtn.textContent = "✕";
-          rmRowBtn.setAttribute("aria-label", t("settings.models.removeModel", {row: idx + 1}));
-          rmRowBtn.addEventListener("click", () => {
-            d.rows.splice(idx, 1);
-            if (!d.rows.length) d.setAsDefault = false;
-            focusModel(Math.min(idx, d.rows.length - 1));
-          }, listeners);
-          outWrap.appendChild(rmRowBtn);
-        }
-
-        const outFieldWrap = doc.createElement("div");
-        outFieldWrap.className = "rsi-field";
-        const outLbl = doc.createElement("label");
-        outLbl.htmlFor = `rsi-model-out-${idx}`;
-        outLbl.textContent = outputLabel;
-        outFieldWrap.append(outLbl, outWrap);
-
-        rowGrid.append(
-          makeField(doc, `rsi-model-id-${idx}`, modelLabel, idInput),
-          makeField(doc, `rsi-model-ctx-${idx}`, contextLabel, ctxInput),
-          outFieldWrap,
-        );
-        editorCard.appendChild(rowGrid);
-      });
+      const fields = doc.createElement("div");
+      fields.style.display = "contents";
+      editorCard.append(fields);
 
       const defaultToggleLabel = doc.createElement("label");
       defaultToggleLabel.className = "rsi-leaf-toggle";
       const defaultCb = doc.createElement("input");
       defaultCb.type = "checkbox";
-      defaultCb.checked = d.setAsDefault;
-      defaultCb.disabled = d.rows.length === 0;
+      const renderRows = () => {
+        rowEvents?.abort();
+        rowEvents = new AbortController();
+        const listeners = {signal:rowEvents.signal};
+        fields.replaceChildren();
+        defaultCb.checked = d.setAsDefault;
+        defaultCb.disabled = d.rows.length === 0;
+        d.rows.forEach((row, idx) => {
+          const rowGrid = doc.createElement("div");
+          rowGrid.className = "rsi-grid-3";
+
+          const idInput = doc.createElement("input");
+          idInput.type = "text";
+          idInput.className = "rsi-input";
+          idInput.placeholder = "deepseek-chat";
+          idInput.value = row.id;
+          idInput.setAttribute("aria-label", `${modelLabel} ${idx + 1}`);
+          idInput.addEventListener("input", () => {
+            row.id = idInput.value;
+            const auto = supplementDiscoveredModel(
+              { provider: d.provider, endpoint: d.endpoint, slot: d.slot },
+              { id: row.id.trim() },
+            );
+            if (auto.context_window_tokens && !row.contextText) {
+              row.contextText = formatCapacity(auto.context_window_tokens);
+              ctxInput.value = row.contextText;
+            }
+            if (auto.max_output_tokens && !row.outputText) {
+              row.outputText = formatCapacity(auto.max_output_tokens);
+              outInput.value = row.outputText;
+            }
+          }, listeners);
+
+          const ctxInput = doc.createElement("input");
+          ctxInput.type = "text";
+          ctxInput.className = "rsi-input";
+          ctxInput.placeholder = "128K";
+          ctxInput.value = row.contextText;
+          ctxInput.setAttribute("aria-label", `${contextLabel} ${idx + 1}`);
+          ctxInput.addEventListener("input", () => {
+            row.contextText = ctxInput.value;
+          }, listeners);
+
+          const outWrap = doc.createElement("div");
+          outWrap.className = "rsi-inline-row";
+          const outInput = doc.createElement("input");
+          outInput.id = `rsi-model-out-${idx}`;
+          outInput.type = "text";
+          outInput.className = "rsi-input";
+          outInput.placeholder = "8192";
+          outInput.value = row.outputText;
+          outInput.setAttribute("aria-label", `${outputLabel} ${idx + 1}`);
+          outInput.addEventListener("input", () => {
+            row.outputText = outInput.value;
+          }, listeners);
+          outWrap.appendChild(outInput);
+
+          if (d.rows.length > 1 || (d.provider === "openai" && d.baseDefinition?.config.image)) {
+            const rmRowBtn = doc.createElement("button");
+            rmRowBtn.type = "button";
+            rmRowBtn.className = "rsi-btn-ghost";
+            rmRowBtn.dataset.action = `remove-model-row-${idx}`;
+            rmRowBtn.textContent = "✕";
+            rmRowBtn.setAttribute("aria-label", t("settings.models.removeModel", {row: idx + 1}));
+            rmRowBtn.addEventListener("click", () => {
+              d.rows.splice(idx, 1);
+              if (!d.rows.length) d.setAsDefault = false;
+              focusModel(Math.min(idx, d.rows.length - 1));
+            }, listeners);
+            outWrap.appendChild(rmRowBtn);
+          }
+
+          const outFieldWrap = doc.createElement("div");
+          outFieldWrap.className = "rsi-field";
+          const outLbl = doc.createElement("label");
+          outLbl.htmlFor = `rsi-model-out-${idx}`;
+          outLbl.textContent = outputLabel;
+          outFieldWrap.append(outLbl, outWrap);
+
+          rowGrid.append(
+            makeField(doc, `rsi-model-id-${idx}`, modelLabel, idInput),
+            makeField(doc, `rsi-model-ctx-${idx}`, contextLabel, ctxInput),
+            outFieldWrap,
+          );
+          fields.appendChild(rowGrid);
+        });
+      };
+      renderRows();
       defaultCb.addEventListener("change", () => {
         d.setAsDefault = defaultCb.checked;
       }, listeners);
@@ -1006,6 +1060,9 @@ export function createSettingsDialogController(
     }
     return (leaving: boolean) => {
       lifetime.abort();
+      rowEvents?.abort();
+      unsubscribeCards?.();
+      for (const row of cards) row.outlet?.dispose();
       if (editor?.keyField && (leaving || draft !== editor || !controller.setup.store.getSnapshot().allowed)) {
         editor.keyField.value = "";
         delete editor.keyField;
@@ -1032,15 +1089,21 @@ export function createSettingsDialogController(
         readModels = true;
         void controller.setup.refreshProviderSettings();
       }
-      let release = renderModelsTab(host);
+      const content = doc.createElement("div");
+      content.className = "rsi-model-settings";
+      const footer = doc.createElement("div");
+      host.append(content, footer);
+      let release = renderModelsTab(content);
+      const tail = handles["settings.models.footer"]?.mountOutlet(footer, {focusOnRemoval:focusSelectedTab});
       updateModels = () => {
         release(false);
-        host.replaceChildren();
-        release = renderModelsTab(host);
+        content.replaceChildren();
+        release = renderModelsTab(content);
       };
       return () => {
         updateModels = undefined;
         release(true);
+        tail?.dispose();
       };
     }
 
@@ -1053,7 +1116,7 @@ export function createSettingsDialogController(
         releaseContent?.();
         releaseContent = undefined;
       },
-      focusOnRemoval:() => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(),
+      focusOnRemoval:focusSelectedTab,
     });
   }
 

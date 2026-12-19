@@ -819,6 +819,17 @@ infer account state or poll for notifications. Entering the rail,
 closing the drawer, replacing the sidebar content or removing the
 notice releases its child and any scoped injection.
 
+In Models, each saved deployment can add one
+`settings.models.provider-card` contribution, keyed by provider owner ID.
+Its props are `provider: {id, kind}` (deployment name and adapter kind),
+`configured: true` and `keyConfigured` from the existing credential status.
+Only confirmed configuration sets that flag. Unsaved fields, raw
+definitions and credentials stay out of this join. Adding or removing a
+model row leaves the saved cards mounted. The ordered
+`settings.models.footer` receives no model data and lives for one visit to
+the section. If a focused extension leaves, focus returns to the card's
+Edit action when available or the selected tab.
+
 The ordered `settings.onboarding` list supplies one step at a time.
 While the connected workbench shows an empty conversation it selects the
 first incomplete ID. `complete()` advances within that visit. Completion

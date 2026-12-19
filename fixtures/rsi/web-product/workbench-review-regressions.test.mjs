@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkProviderSlots(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
@@ -6340,6 +6341,96 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkProviderSlots(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    await openSettingsPage(page);
+    const tab=page.locator('[data-settings-tab="models"]');
+    await tab.click();
+    const card=page.locator('[data-deployment="deepseek-prod"]');
+    const edit=card.locator('[data-action="edit-provider-deepseek-prod"]');
+    await edit.click();
+    await page.evaluate(()=>{
+      const env=window.__E2E__, scope=env.slots.forGeneration("extras@1","extras");
+      env.extraVisits=[];
+      env.extraRetired=0;
+      env.otherCard=false;
+      scope.register({
+        id:"other",slot:"settings.models.provider-card",key:"rsi.ai.provider.openai",
+        render() { env.otherCard=true; },
+      });
+      env.dropExtra=scope.register({
+        id:"deepseek",slot:"settings.models.provider-card",key:"rsi.ai.provider.deepseek",
+        render(host,ctx) {
+          env.extraVisits.push(ctx);
+          const button=document.createElement("button");
+          button.className="rsi-btn";
+          button.id="provider-extra";
+          button.textContent=document.documentElement.lang.startsWith("zh")?"管理套餐":"Manage plan";
+          host.append(button);
+          return ()=>env.extraRetired++;
+        },
+      });
+      scope.register({
+        id:"notes",slot:"settings.models.footer",
+        render(host) {
+          const input=document.createElement("input");
+          input.id="models-note";
+          input.setAttribute("aria-label","Notes");
+          host.append(input);
+        },
+      });
+    });
+    const before=await card.elementHandle();
+    const note=page.locator("#models-note");
+    if (await note.count()) await note.fill("remember");
+    await page.locator("#rsi-prov-secret").fill("fixture-only");
+    await page.locator('[data-action="add-model-row"]').click();
+    const kept=await before.evaluate(el=>el.isConnected);
+    console.info("saved card retained",kept);
+    assert.ok(kept);
+    assert.ok(await page.locator("#rsi-model-id-1:focus").count());
+    const extra=card.locator("#provider-extra");
+    await extra.scrollIntoViewIfNeeded();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"extra-"+locale+".png")});
+    const target=await card.evaluate(el=>Math.min(...Array.from(el.querySelectorAll("button"),button=>{
+      const rect=button.getBoundingClientRect();
+      return Math.min(rect.height,rect.width);
+    })));
+    console.info("provider target",target);
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert.ok(target>=44);
+    await page.locator('[data-action="remove-model-row-1"]').click();
+    assert.ok(await page.locator("#rsi-model-id-0:focus").count());
+    assert.equal(await page.locator("#rsi-prov-secret").inputValue(),"fixture-only");
+    const facts=()=>page.evaluate(()=>{
+      const env=window.__E2E__;
+      const ctx=env.extraVisits.at(-1);
+      const p=ctx.props;
+      return [env.extraVisits.length,env.extraRetired,env.otherCard,ctx.isActionValid(),
+        Object.keys(p).sort().join()==="configured,keyConfigured,provider"&&
+        Object.keys(p.provider).sort().join()==="id,kind"&&
+        p.provider.id==="deepseek-prod"&&p.provider.kind==="deepseek",p.configured,p.keyConfigured];
+    });
+    assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
+    await page.evaluate(()=>{
+      window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{}}));
+    });
+    assert.deepEqual(await facts(),[2,1,false,true,true,true,false]);
+    assert.equal(await note.inputValue(),"remember");
+    await extra.focus();
+    await page.evaluate(()=>window.__E2E__.dropExtra());
+    assert.ok(await edit.evaluate(e=>e===document.activeElement));
+    const retired=await facts();
+    console.info("card retired",JSON.stringify(retired));
+    assert.deepEqual(retired,[2,2,false,false,true,true,false]);
+    await note.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("extras@1"));
+    assert.ok(await tab.evaluate(e=>e===document.activeElement));
+    assert.equal(await note.count(),0);
+  } finally { await page.close(); }
 }
 
 async function checkOnboarding(context,origin,locale) {
