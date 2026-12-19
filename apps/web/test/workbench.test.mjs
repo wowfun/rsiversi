@@ -2536,7 +2536,7 @@ test("review scopes use the Session location before its workspace is listed", as
   assert.equal(controller.store.getSnapshot().activeWorkspaceId, null);
   await controller.loadDiffReview();
   controller.store.setState(s => ({...s, sessions:[{
-    sessionId:"listed", title:null, cwd:"/moved", attention:false, workspaceCoordinates:coordinate("deploy"),
+    sessionId:"listed", title:null, cwd:"/moved", workspaceCoordinates:coordinate("deploy"),
   }]}));
   await controller.selectSession("listed");
   await controller.loadDiffReview();

@@ -6,6 +6,13 @@ process. Each case owns its origin, browser, storage and protocol fixtures.
 The sandbox test applies its own response policy. Packaged product checks
 use the paired release on disk.
 
+With a paired build and a fresh `RSI_WEB_REPORT`, run
+`node attention-verify.mjs` for shared reading positions. This test uses
+full Chromium with focus emulation disabled so the background reader has
+real focus loss. It observes Mux traffic from two tabs, checks stale and
+future marks against the Host, and interrupts one reply before delivery.
+Only the provider and that transport fault are synthetic.
+
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
 and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against

@@ -79,7 +79,7 @@ export async function checkPreviewThemes(page, report, settingsDocument) {
   }
   assert.notEqual(colors.dark, colors.light);
   await page.emulateMedia({colorScheme:null});
-  await page.locator('[data-action="open-settings"]').click();
+  await openSidebarSettings(page);
   if (settingsDocument) {
     const action = page.getByRole('button', {name:/^(Open configuration file|打开配置文件)$/});
     await action.focus();
@@ -147,6 +147,16 @@ export async function openBrowserPage(
   }
 }
 
+export async function openSidebarSettings(page) {
+  const menu = page.locator('[data-action="footer-menu"]');
+  const direct = page.locator('[data-action="open-settings"]');
+  if (!await direct.isVisible()) {
+    if (!await menu.isVisible()) await page.locator('main:visible [data-action="toggle-navigation"]').first().click();
+    await menu.click();
+  }
+  await direct.click();
+}
+
 export async function waitForWorkbench(page) {
   const path = new URL(page.url()).pathname;
   if (path !== '/' && !path.startsWith('/document/')) {
@@ -203,6 +213,7 @@ export async function verifySignOut(page, retryScreenshot) {
   const confirm = page.locator('[data-action="confirm-logout"]');
   const cancel = page.locator('dialog[open] button[value="cancel"]');
   const openConfirmation = async () => {
+    await page.locator('[data-action=footer-menu]').click();
     await logout.click();
     await confirm.waitFor();
     assert(await page.locator('.rsi-sidebar-footer [role="alert"]').isHidden(), 'previous sign-out failure cleared');
@@ -217,7 +228,7 @@ export async function verifySignOut(page, retryScreenshot) {
     await openConfirmation();
     await dismiss();
     await confirm.waitFor({state:'detached'});
-    assert(await logout.evaluate(el => el === document.activeElement));
+    assert(await page.locator('[data-action=footer-menu]').evaluate(el => el === document.activeElement));
     assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
   }
   page.off('request', record);

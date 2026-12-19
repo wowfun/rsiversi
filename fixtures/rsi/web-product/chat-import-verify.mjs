@@ -8,7 +8,7 @@ import { cleanupAll } from "./cleanup.mjs";
 import { closePaired, paired } from "./paired-env.mjs";
 import { startService, waitUntil } from "./service.mjs";
 import { browserNames } from "./task-checks.mjs";
-import { connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, openWorkspaceSession, protocols, readSessionHistory, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench } from "./workbench-browser.mjs";
+import { openSidebarSettings, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, openWorkspaceSession, protocols, readSessionHistory, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench } from "./workbench-browser.mjs";
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, "Provide a fresh RSI_WEB_REPORT directory");
@@ -68,8 +68,7 @@ async function check(name, engine) {
     assert.equal(limits.body.max_conversation_bytes, 16 * 1024 ** 2);
     await page.reload();
     await waitForWorkbench(page);
-    const settings = page.locator('[data-action="open-settings"]');
-    await settings.click();
+    await openSidebarSettings(page);
     const importer = page.locator(".rsi-chat-import");
     const choose = importer.locator('[data-action="choose-chat-archive"]');
     const submit = importer.locator('[data-action="import-chat"]');

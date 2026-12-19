@@ -6,7 +6,7 @@ import {liveFixture} from './live-fixture.mjs';
 import {assistantText} from './model-attempt.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {
+import { openSidebarSettings,
   chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult,
   readSessionHistory, submitSessionPrompt,
 } from './workbench-browser.mjs';
@@ -25,9 +25,7 @@ async function editor(locale, width, colorScheme) {
   });
   page.setDefaultTimeout(25_000);
   await connectWithDeviceReceipt(page, service.origin, service.register(locale + ' preset author'));
-  const settings = page.locator('[data-action="open-settings"]');
-  if (!await settings.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').first().click();
-  await settings.click();
+  await openSidebarSettings(page);
   await page.locator('[data-settings-tab="agent-presets"]').click();
   const choice = page.locator('.rsi-preset-roster input:checked:enabled');
   await choice.waitFor();

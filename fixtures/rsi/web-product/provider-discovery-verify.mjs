@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
+import { openSidebarSettings, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report);
@@ -32,7 +32,7 @@ try {
   const page = await browser.newPage({locale:'en',hasTouch:true,viewport:{width:1120,height:850}});
   page.setDefaultTimeout(6000);
   await connectWithLocalLaunch(page,service.launchUrl);
-  await page.locator('[data-action="open-settings"]:visible').click();
+  await openSidebarSettings(page);
   await page.locator('[data-settings-tab="models"]').click();
   await page.setViewportSize({width:390,height:844});
   const panel = page.locator('.rsi-settings-panel');

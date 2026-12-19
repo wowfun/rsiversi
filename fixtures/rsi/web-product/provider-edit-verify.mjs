@@ -3,7 +3,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
+import { openSidebarSettings,connectWithDeviceReceipt, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -36,7 +36,7 @@ try {
   });
   assert.equal(seeded.status, 200, seeded.rawText);
   for (const page of [first,second]) {
-    await page.locator('[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
     await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-action="edit-provider-collaboration"]').click();
   }
@@ -191,7 +191,7 @@ try {
   const active = await newSession(null);
   const before = await sessionModel(active);
   assert.equal(before.selection.model.model,modelId);
-  await second.locator('[data-action="open-settings"]').click();
+  await openSidebarSettings(second);
   await second.locator('[data-settings-tab="models"]').click();
   await second.locator('[data-action="edit-provider-collaboration"]').click();
   const makeDefault = second.getByRole('checkbox',{name:'Set first model as default for new conversations'});
@@ -231,7 +231,7 @@ try {
     await second.locator('[data-action="save-provider"]').click();
     await second.locator('[data-section="provider-editor"]').waitFor({state:'hidden',timeout:5000});
   };
-  await second.locator('[data-action="open-settings"]').click();
+  await openSidebarSettings(second);
   await second.locator('[data-settings-tab="models"]').click();
   await second.locator('[data-action="edit-provider-illustration"]').click();
   assert.equal(await second.locator('#rsi-model-id-0').count(),0);

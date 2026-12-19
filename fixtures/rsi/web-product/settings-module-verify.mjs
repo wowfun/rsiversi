@@ -4,7 +4,7 @@ import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
+import { openSidebarSettings,connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -149,7 +149,7 @@ try {
     assert.equal(entry.abi, 'rsi-esm-v1');
     const title = locale === 'en' ? 'Notebook' : '笔记本';
     await page.locator('.rsi-sidebar-footer').getByRole('button', {name:title, exact:true}).waitFor();
-    await page.locator('[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
     const dialog = page.getByRole('dialog');
     const heading = locale === 'en' ? 'Notebook settings' : '笔记本设置';
     const closeLabel = locale === 'en' ? 'Close notebook settings' : '关闭笔记本设置';
@@ -290,7 +290,7 @@ try {
     const draft = await input.inputValue();
     await close.press('Enter');
     assert(await dialog.isHidden());
-    assert(await page.locator('[data-action="open-settings"]').evaluate(el => el === document.activeElement));
+    assert(await page.locator('[data-action="footer-menu"]').evaluate(el => el === document.activeElement));
     const sidebar = page.locator('.rsi-pane-left');
     const action = sidebar.getByRole('button', {name:title, exact:true});
     const expandedLabel = await action.innerText();

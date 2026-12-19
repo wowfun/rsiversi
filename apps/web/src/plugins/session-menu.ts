@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
+import type { AttentionStore } from "../models/attention-store.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import type { SessionSummaryItem } from "../models/session-store.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
@@ -15,7 +16,7 @@ interface MenuRow {
 type SessionValue = {sessionId: string; displayTitle: string};
 
 export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
-  binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void) {
+  binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, attention: AttentionStore) {
   const doc = root.ownerDocument;
   let menu: ReturnType<typeof createContextMenu> | undefined;
   const itemSlot = "sidebar.workspaces.session.menu.item";
@@ -26,6 +27,11 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
     const actions: ContextAction[] = [];
     if (pin) actions.push({id:item.pinned ? "unpin" : "pin", label:pin.title, onSelect:() => pin.click()});
     actions.push({id:"rename", label:t("rename.title"), onSelect:() => rename(sessionId)});
+    const mark = !item.archived && !item.draftKind && attention.action(sessionId);
+    if (mark) actions.push({
+      id:"mark-" + mark.action, label:t(mark.action === "read" ? "nav.markRead" : "nav.markUnread"),
+      onSelect:() => { void attention.mark(mark).catch(attention.reportFailure); },
+    });
     if (archive) actions.push({id:"archive", label:archive.title, onSelect:() => archive.click()});
 
     menu ??= createContextMenu(doc);
@@ -37,7 +43,8 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
         const glyph = doc.createElement("span");
         glyph.setAttribute("aria-hidden", "true");
         button.prepend(glyph);
-        const fallback = icon(doc, key === "workspace.rename" ? "edit" : key === "workspace.archive" ? "archive" : "pin");
+        const fallback = icon(doc, key === "workspace.rename" ? "edit" : key === "workspace.archive" ? "archive" :
+          key === "workspace.mark-read" ? "mail-open" : key === "workspace.mark-unread" ? "mail" : "pin");
         if (glyphs) releases.push(glyphs.mountOutlet(glyph, {entryKey:key, props:{icon:{key}}, fallback}).dispose);
         else glyph.append(fallback);
       }

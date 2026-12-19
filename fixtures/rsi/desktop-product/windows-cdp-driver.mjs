@@ -1,5 +1,5 @@
 import { inspectWorkflowExtension } from '../web-product/service-extensions-browser.mjs';
-import { checkPreviewThemes, fixtureDefaultWorkspace } from '../web-product/workbench-browser.mjs';
+import { checkPreviewThemes, fixtureDefaultWorkspace, openSidebarSettings } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -447,7 +447,7 @@ async function verifySession(page) {
     await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 20000 });
 
     if (opts.chatImport) {
-      await page.locator('[data-action="open-settings"]').click();
+      await openSidebarSettings(page);
       const row = page.locator('.rsi-chat-import');
       await row.locator('input[type=file]').setInputFiles({
         name: 'export.zip', mimeType: 'application/zip', buffer: Buffer.from(opts.chatImport, 'base64'),

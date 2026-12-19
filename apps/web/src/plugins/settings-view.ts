@@ -1159,6 +1159,8 @@ export function createSettingsDialogController(
     tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
     const navigation = doc.createElement("div");
     navigation.className = "rsi-settings-navigation";
+    navigation.setAttribute("role", "navigation");
+    navigation.setAttribute("aria-labelledby", headingEl.id);
     navigation.append(tabsBarEl, navigationActions);
     const revealFocus = () => {
       const focused = doc.activeElement;
@@ -1273,7 +1275,16 @@ export function createSettingsDialogController(
         if (typeof id === "string") tabBtn.append(icon(doc, id === "general" ? "settings" : "models"));
         else if (id.id === "agent-presets") tabBtn.append(icon(doc, "presets"));
         else if (id.id === "remote") tabBtn.append(icon(doc, "remote"));
-        tabBtn.append(title);
+        if (typeof id !== "string" && id.id === "remote") {
+          tabBtn.setAttribute("aria-label", title);
+          const long = doc.createElement("span");
+          long.className = "rsi-settings-full";
+          long.textContent = title;
+          const compact = doc.createElement("span");
+          compact.className = "rsi-settings-short";
+          compact.textContent = t("settings.tab.remote");
+          tabBtn.append(long, compact);
+        } else tabBtn.append(title);
         tabBtn.addEventListener("click", () => {
           if (id === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;
           activeTab = id;

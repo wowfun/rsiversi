@@ -927,7 +927,9 @@ child and pending injections. A stale action cannot advance another step
 or open Settings.
 
 With no launcher override, `settings.trigger` can replace the decorative
-inline content of the Settings button for its current width. The native
+inline content of the Settings button for its current width. The expanded
+sidebar hosts the built-in button in the footer popover. Notices and
+custom launchers keep their own visible position. The native
 button owns its accessible name, dialog state and keyboard hint. A
 replacement higher in this hierarchy retires the lower controls and their
 callbacks until it leaves. Settings launchers on a touch rail or in

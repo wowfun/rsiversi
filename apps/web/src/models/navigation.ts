@@ -14,7 +14,8 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-const api = "/api/v2/rsi-navigation-api/21/navigation/";
+export const NAVIGATION_API = "rsi-navigation-api/21";
+const api = `/api/v2/${NAVIGATION_API}/navigation/`;
 
 export function searchRow(entry: Entry) {
   return {

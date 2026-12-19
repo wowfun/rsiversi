@@ -13,6 +13,9 @@ export type WorkbenchIcon =
   | "copy"
   | "check"
   | "alert"
+  | "keyboard"
+  | "mail"
+  | "mail-open"
   | "eye"
   | "eye-off"
   | "search"
@@ -317,6 +320,18 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 6, 19, 2],
       ["path", "M6 7v10m12-10c0 6-12 3-12 9"],
     ],
+  },
+  keyboard: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm3 4h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"]],
+  },
+  mail: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM3 7l9 6 9-6"]],
+  },
+  "mail-open": {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "m2 9 10-7 10 7v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9l10 6 10-6"]],
   },
   eye: {
     viewBox: "0 0 24 24",

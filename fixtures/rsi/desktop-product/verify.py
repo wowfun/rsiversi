@@ -594,6 +594,8 @@ try:
     if args.chat_import:
         from chat_archive import archive
         phase = 'chat-import'
+        if script("return !!document.querySelector('[data-action=footer-menu]')"):
+            click('[data-action="footer-menu"]')
         click('[data-action="open-settings"]')
         field = '.rsi-chat-import input[type=file]'
         element(field)

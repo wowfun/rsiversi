@@ -25,6 +25,7 @@ interface Group {
 }
 
 const pageSize = 5;
+const attentionLimit = 50;
 const GROUP_BY_STORAGE_KEY = "rsi.navigation.groupBy";
 
 function loadPersistedGroupBy(doc: Document): "workspace" | "flat" {
@@ -116,7 +117,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     let entries: readonly RegisteredSlotContribution[];
     function sync(binding: SessionRow, previous?: SessionSummaryItem) {
       const {item, row} = binding;
-      const visible = !item.draftKind && (key !== "leading" || (!item.attention && !item.archived));
+      const visible = !item.draftKind && (key !== "leading" || (!binding.badge && !item.archived));
       if (binding[key]) {
         if (visible && previous?.sessionId === item.sessionId && (key !== "action" || item.title === previous.title)) return;
         binding[key].dispose();
@@ -177,14 +178,25 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   const bindingFor = (row: HTMLButtonElement) => rowBindings.get(row.parentElement!)!;
   const preview = sessionPreview(root, slots, row => bindingFor(row).item);
-  const menu = sessionMenu(root, slots, handles, bindingFor, rename);
+  const {attention} = controller;
+  const menu = sessionMenu(root, slots, handles, bindingFor, rename, attention);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
   let anchor: VirtualListAnchor | null = null;
   function render() {
     drawDirectory();
     if (watchers) return;
-    const owner = watchers = [preview.watch(), menu.watch()];
+    const owner = watchers = [preview.watch(), menu.watch(), attention.rows.subscribe(() => {
+      if (flatVirtual) {
+        for (const row of root.querySelectorAll<HTMLButtonElement>(".rsi-session-item")) {
+          const binding = bindingFor(row);
+          syncStatus(binding);
+          for (const sync of extensions) sync(binding, binding.item);
+        }
+      } else {
+        for (const view of sections.values()) view.draw();
+      }
+    })];
     watchRowSlot(owner, "leading", "sidebar.session.row.leading");
     watchRowSlot(owner, "trailing", "sidebar.session.row.trailing");
     watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
@@ -341,6 +353,33 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     control.setAttribute("aria-label", `${label} · ${title}`);
   }
 
+  function syncStatus(binding: SessionRow) {
+    const {item, row} = binding;
+    const entry = !item.draftKind && !item.archived && attention.get(item.sessionId);
+    if (!entry) {
+      binding.badge?.remove();
+      binding.badge = undefined;
+      return;
+    }
+    if (!binding.badge) {
+      const badge = binding.badge = doc.createElement("span");
+      badge.className = "rsi-badge-attention";
+      badge.setAttribute("role", "img");
+      row.prepend(badge);
+    }
+    const {badge} = binding;
+    const unread = entry.reading.manual || entry.reading.unseen;
+    const state = entry.status === "unread" && entry.reading.failed ? "failed" : entry.status;
+    const label = t(state === "waiting" ? "nav.attention" : `nav.${state}`);
+    const description = unread && state !== "unread" ? `${label} · ${t("nav.unread")}` : label;
+    if (badge.title !== description) {
+      badge.setAttribute("aria-label", description);
+      badge.title = description;
+      badge.dataset.status = state;
+      badge.classList.toggle("has-reminder", unread && state !== "unread" && state !== "failed");
+    }
+  }
+
   function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
     const flat = groupBy === "flat";
     const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
@@ -373,18 +412,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const text = conversationTitle(item.title, item.draftKind);
     const titleChanged = title.data !== text;
     if (titleChanged) title.data = text;
-    if (item.attention) {
-      if (!binding.badge) {
-        binding.badge = doc.createElement("span");
-        binding.badge.className = "rsi-badge-attention";
-        row.append(binding.badge);
-      }
-      const label = t("nav.attention");
-      if (binding.badge.textContent !== label) binding.badge.textContent = label;
-    } else if (binding.badge) {
-      binding.badge.remove();
-      binding.badge = undefined;
-    }
+    syncStatus(binding);
 
     const showPin = item.pinned !== undefined && !item.archived;
     const showArchive = canArchive && item.draftKind !== "local";
@@ -563,6 +591,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const count = Math.min(group.rows.length, limit);
       for (let i = shown; i < count; i++) show(group.rows[i]!);
       firstHidden = count;
+      const {activeSessionId} = controller.store.getSnapshot();
+      for (let i = count; i < Math.min(group.rows.length, attentionLimit); i++) {
+        const item = group.rows[i]!;
+        if (item.pinned || item.sessionId === activeSessionId || item.sessionId === revealedSession ||
+            (!item.archived && !item.draftKind && attention.get(item.sessionId))) {
+          show(item);
+          if (i === firstHidden) firstHidden++;
+        }
+      }
       for (const index of group.required) {
         if (index < count) continue;
         show(group.rows[index]!);
@@ -615,7 +652,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const name = group.workspace?.name ?? t("nav.otherSessions");
       section.setAttribute("aria-label", name);
       toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
-      if (group.workspace) updateHeader!(group.workspace, active, active && !activeSessionId);
+      if (group.workspace) {
+        const draft = active && !activeSessionId &&
+          (group.rows.length !== 0 || controller.store.getSnapshot().draft.retained);
+        updateHeader!(group.workspace, active, draft);
+      }
       else select.textContent = name;
       draw();
     }};
@@ -640,7 +681,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           cwd: activeWorkspace?.path ?? "",
           title: activeSummary?.title ?? null,
           draftKind: activeSummary?.draftKind,
-          attention: false,
         }, ...sessions];
       }
       const sorted = sortSessionsForFlatList(rows, activeSessionId);
@@ -716,14 +756,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         currentListed = true;
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
       }
-      if (index >= pageSize && (item.sessionId === activeSessionId || item.sessionId === revealedSession ||
-          item.pinned || (item.attention && index < 50))) group.required.push(index);
+      if (index >= attentionLimit && (item.pinned || item.sessionId === activeSessionId ||
+          item.sessionId === revealedSession)) group.required.push(index);
     }
     for (const item of sessions) append(item);
     if (activeSessionId && !currentListed && !activeSummary?.archived) append({
       sessionId:activeSessionId,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace?.path ?? "",
-      title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind, attention:false,
+      title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind,
     });
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
@@ -754,7 +794,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         const index = group.rows.findIndex(item => item.sessionId === session);
         if (index < 0) continue;
         rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
-        if (index >= pageSize) {
+        if (index >= attentionLimit) {
           const at = group.required.findIndex(existing => existing >= index);
           if (at < 0) group.required.push(index);
           else if (group.required[at] !== index) group.required.splice(at, 0, index);

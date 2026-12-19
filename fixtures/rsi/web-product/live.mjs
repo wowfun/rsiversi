@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import { chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import { openSidebarSettings, chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -79,7 +79,7 @@ try {
   assert.equal(await input.inputValue(), 'Unsent workspace note');
   await page.screenshot({path:join(report,'live-blank-workspace.png')});
   await input.fill('');
-  await page.locator('[data-action="open-settings"]').click();
+  await openSidebarSettings(page);
   await page.locator('[data-settings-tab="models"]').click();
   await page.locator('#rsi-prov-family').selectOption('deepseek');
   await page.locator('#rsi-prov-deployment').fill('live-deepseek');
@@ -381,6 +381,7 @@ try {
   await sidebarPin.waitFor();
   assert.equal(await sidebarPin.getAttribute('data-session-id'),target);
   await page.screenshot({path:join(report,'live-sidebar-pin.png')});
+  await page.locator('[data-action="footer-menu"]').click();
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {

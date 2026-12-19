@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { liveFixture } from './live-fixture.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
+import { openSidebarSettings, connectWithLocalLaunch, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const live = process.argv.includes('--live');
@@ -94,7 +94,7 @@ try {
     expected_revision:original,deployment:'saved',
   });
   assert.notEqual(stale.status,200);
-  await page.locator('[data-action="open-settings"]:visible').click();
+  await openSidebarSettings(page);
   await page.locator('[data-settings-tab="models"]').click();
   const check = async (name,kind,pattern) => {
     const card = page.locator('[data-deployment="' + name + '"] .rsi-provider-quota');

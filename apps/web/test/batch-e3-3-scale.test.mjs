@@ -16,6 +16,7 @@ import {
   stepSummary,
   turnOutcome,
 } from "../src/features/conversation/process-folding.ts";
+import { AttentionStore } from "../src/models/attention-store.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
 
 class FakeClassList {
@@ -459,16 +460,20 @@ function createFakeEnv() {
   return { doc, win, localStorage };
 }
 
+function unread(id) {
+  return new Map([[id,{status:"unread",reading:{manual:true, unseen:false, failed:false}}]]);
+}
+
 function flatDirectory(read) {
   const { doc } = createFakeEnv();
   const store = createStore({
     sessions: [
-      { sessionId: "saved", title: "Existing", cwd: "/ws", attention: false },
-      { sessionId: "recent", title: "Latest", cwd: "/ws", lastActivityMs: 50, attention: false },
+      { sessionId: "saved", title: "Existing", cwd: "/ws" },
+      { sessionId: "recent", title: "Latest", cwd: "/ws", lastActivityMs: 50 },
     ],
     workspaces: [], activeSessionId: null, recentNext: { token: "page" }, recentError: null,
   });
-  const controller = { store, refreshRecentSessions: direction => read(direction, store) };
+  const controller = { attention:new AttentionStore(), store, refreshRecentSessions: direction => read(direction, store) };
   const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   store.subscribe(browser.render);
@@ -528,7 +533,7 @@ test("list owners restore focus only when the focused entry goes away", () => {
 test("row contributions keep published session identity through drafts, updates and folding", () => {
   const {doc} = createFakeEnv();
   const sessions = ["a","b","c","d"].map(sessionId => ({
-    sessionId, title:sessionId, workspaceId:"one", cwd:"/one", attention:false,
+    sessionId, title:sessionId, workspaceId:"one", cwd:"/one",
   }));
   sessions[2].draftKind = "shared";
   sessions[3].draftKind = "local";
@@ -547,7 +552,8 @@ test("row contributions keep published session identity through drafts, updates 
       return () => current.delete(key);
     }});
   }
-  const browser = createWorkspaceBrowser(doc, {store,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
+  const attention = new AttentionStore();
+  const browser = createWorkspaceBrowser(doc, {store,attention,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
   doc.body.append(browser.root);
   store.subscribe(browser.render);
   browser.render();
@@ -556,7 +562,8 @@ test("row contributions keep published session identity through drafts, updates 
   const stable = current.get("trailingb");
   const stale = current.get("actionb");
   const [a,b,c,d] = sessions;
-  store.setState(s => ({...s, sessions:[{...b, title:"edited", attention:true},a,{...c,draftKind:undefined},d]}));
+  attention.rows.setState(unread("b"));
+  store.setState(s => ({...s, sessions:[{...b, title:"edited"},a,{...c,draftKind:undefined},d]}));
   assert.deepEqual(entries(), ["actiona","actionb","actionc","leadinga","leadingc","trailinga","trailingb","trailingc"]);
   assert.equal(current.get("trailingb"),stable);
   assert.equal(stale.isActionValid(),false);
@@ -581,7 +588,7 @@ test("row effects stop when a registration hides its own directory or retires du
     const slots = new SlotRegistry();
     const store = createStore({
       sessions:["first","second"].map(sessionId => ({
-        sessionId, title:sessionId, workspaceId:"one", cwd:"/one", attention:false,
+        sessionId, title:sessionId, workspaceId:"one", cwd:"/one",
       })),
       activeWorkspaceId:"one", activeSessionId:null,
       workspaces:[{id:"one",name:"one",path:"/one",location:{kind:"local"}}],
@@ -607,7 +614,7 @@ test("row effects stop when a registration hides its own directory or retires du
     });
     if (mode === "notify") slots.subscribe(slot, () => browser.hide());
     if (mode === "early") register();
-    browser = createWorkspaceBrowser(doc, {store,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
+    browser = createWorkspaceBrowser(doc, {store,attention:new AttentionStore(),hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
     doc.body.append(browser.root);
     browser.render();
     if (mode === "reopen") browser.hide();
@@ -627,7 +634,7 @@ test("row effects stop when a registration hides its own directory or retires du
 test("workspace groups keep pending actions, focus and row identity across selection and reordering", async () => {
   const {doc} = createFakeEnv();
   const sessions = ["a","b","c"].map(sessionId => ({
-    sessionId, title:sessionId, pinned:false, workspaceId:"one", cwd:"/one", attention:false,
+    sessionId, title:sessionId, pinned:false, workspaceId:"one", cwd:"/one",
   }));
   const store = createStore({
     sessions, activeWorkspaceId:"one", activeSessionId:null,
@@ -636,7 +643,7 @@ test("workspace groups keep pending actions, focus and row identity across selec
   const pending = Promise.withResolvers();
   const calls = [];
   const controller = {
-    store, hasRetainedWorkspaceDraft:() => false,
+    attention:new AttentionStore(), store, hasRetainedWorkspaceDraft:() => false,
     setSessionPin(id, pinned) { calls.push([id,pinned]); return pending.promise; },
   };
   const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
@@ -657,7 +664,8 @@ test("workspace groups keep pending actions, focus and row identity across selec
   const title = browser.root.querySelector('[data-session-id="b"]');
   assert.equal(title.getAttribute("aria-current"), "page");
   const [a,b,c] = sessions;
-  store.setState(s => ({...s, sessions:[c,{...b, title:"Updated",attention:true},{...a,pinned:true}],
+  controller.attention.rows.setState(unread("b"));
+  store.setState(s => ({...s, sessions:[c,{...b, title:"Updated"},{...a,pinned:true}],
     workspaces:s.workspaces.toReversed()}));
   assert.equal(pin(), first);
   assert.ok(pin().classList.contains("is-pinned"));
@@ -666,7 +674,8 @@ test("workspace groups keep pending actions, focus and row identity across selec
   assert.deepEqual(rows.map(row => row.dataset.sessionId), ["c","b","a"]);
   assert.equal(rows[1], title);
   assert.equal(title.title, "Updated");
-  assert.ok(title.querySelector(".rsi-badge-attention"));
+  assert.equal(title.querySelector(".rsi-badge-attention").getAttribute("aria-label"),t("nav.unread"));
+  controller.attention.rows.setState(new Map());
   store.setState(s => ({...s, sessions:[b], workspaces:s.workspaces.slice(1)}));
   assert.equal(pin(), null);
   assert.equal(browser.root.querySelectorAll(".rsi-workspace-group").length,1);
@@ -677,11 +686,13 @@ test("workspace groups keep pending actions, focus and row identity across selec
 test("a grouped refresh drops removed rows without losing the paging action or a renamed workspace", () => {
   const {doc} = createFakeEnv();
   const sessions = Array.from({length:14}, (_,i) => ({
-    sessionId:String(i), title:String(i), workspaceId:"one", cwd:"/one", attention:i === 10,
+    sessionId:String(i), title:String(i), workspaceId:"one", cwd:"/one",
   }));
   const ws = {id:"one", name:"alpha", path:"/one", location:{kind:"local"}};
   const store = createStore({sessions, activeWorkspaceId:"one", activeSessionId:"13", workspaces:[ws]});
-  const browser = createWorkspaceBrowser(doc, {store, hasRetainedWorkspaceDraft:() => false}, () => {}, () => {}, () => true, new SlotRegistry());
+  const attention = new AttentionStore();
+  attention.rows.setState(unread("10"));
+  const browser = createWorkspaceBrowser(doc, {store, attention, hasRetainedWorkspaceDraft:() => false}, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   store.subscribe(browser.render);
   browser.render();
@@ -763,7 +774,6 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
       cwd: "/tmp/ws",
       workspaceId: "ws-1",
       lastActivityMs: 1_700_000_000_000 + (3000 - (start + idx)) * 1000,
-      attention: false,
     }));
 
   const store = createStore({
@@ -780,7 +790,7 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
 
   const refreshCalls = [];
   const controller = {
-    store,
+    attention:new AttentionStore(), store,
     async selectSession() {},
     async refreshRecentSessions(direction, limit) {
       refreshCalls.push({ direction, limit });
@@ -905,7 +915,7 @@ test("history search cancels the title request and uses the displayed result and
   const muxCalls = [];
   const store = createStore({
     sessions: [
-      { sessionId: "s-1", title: "Session One", cwd: "/tmp/ws", attention: false },
+      { sessionId: "s-1", title: "Session One", cwd: "/tmp/ws" },
     ],
   });
 
@@ -1228,7 +1238,7 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
   const { doc } = createFakeEnv();
   const sessions = Array.from({ length: 120 }, (_, i) => ({
     sessionId: "s" + i, title: "Title " + i, cwd: "/ws", lastActivityMs: 120 - i,
-    pinned: false, attention: i === 0,
+    pinned: false,
   }));
   const store = createStore({workspaces:[], sessions, activeSessionId:"s0", canArchive:true});
   const first = Promise.withResolvers();
@@ -1236,7 +1246,7 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
   const pins = [];
   const archives = [];
   const controller = {
-    store,
+    attention:new AttentionStore(), store,
     setSessionPin(id, pin) {
       pins.push([id, pin]);
       return pins.length === 1 ? first.promise : second.promise;
@@ -1246,6 +1256,8 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
   doc.body.append(browser.root);
   browser.setGroupBy("flat");
   const row = browser.root.querySelector('[data-session-id="s0"]');
+  controller.attention.rows.setState(unread("s0"));
+  assert.ok(row.querySelector(".rsi-badge-attention"));
   const wrapper = row.parentElement;
   const pin = () => wrapper.querySelector('[data-action="pin-session"]');
   assert.ok(pin());
@@ -1303,7 +1315,6 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
         cwd: "/tmp/ws",
         workspaceId: "ws-1",
         lastActivityMs: 1_700_000_000_000 + n * 1000,
-        attention: false,
       };
     });
     const store = createStore({
@@ -1319,7 +1330,7 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
     });
     const selected = [];
     const controller = {
-      store,
+      attention:new AttentionStore(), store,
       async selectSession(item) {
         selected.push(item.sessionId);
       },

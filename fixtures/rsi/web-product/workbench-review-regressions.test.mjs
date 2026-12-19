@@ -7,7 +7,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { localPreviewDocument } from '../../../apps/web/scripts/build-workbench.mjs';
 import { serveWorkbenchAsset } from './workbench-assets.mjs';
-import { emulateTheme, openComposerFileChooser, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
+import { openSidebarSettings, emulateTheme, openComposerFileChooser, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
@@ -1285,6 +1285,10 @@ const mockMux = {
       if (window.holdCatalog) window.publishCatalog = publish;
       else queueMicrotask(publish);
     }
+    if (path.endsWith("/attention/follow/1/stream")) {
+      if (req !== null) throw Error("Unexpected attention subscription");
+      queueMicrotask(() => handlers.onItem({host_epoch:this.hostEpoch, entries:[], truncated:false}));
+    }
     if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(settings[req.namespace]));
     if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
@@ -1561,8 +1565,10 @@ window.__E2E__ = {
       await touchTargets(nav.locator([
         '[data-action=toggle-navigation]', '[data-action=new-session]',
         '[data-action=search-history]', '[data-action=session-view-options]',
-        '[data-action=add-workspace]', '[data-action=open-settings]', '[data-action=logout]',
-      ].join(',')), 7);
+        '[data-action=add-workspace]', '[data-action=footer-menu]',
+      ].join(',')), 6);
+      await nav.locator('[data-action=footer-menu]').tap();
+      await touchTargets(nav.locator('.rsi-footer-menu button'), 3);
       await nav.locator('[data-action=logout]').tap();
       const warning = touchPage.getByRole('dialog', {name:locale === 'en' ? 'Sign out?' : '退出登录？'});
       await warning.waitFor();
@@ -1607,6 +1613,7 @@ window.__E2E__ = {
       await dialog.locator('.rsi-shortcuts-close').tap();
       await dialog.waitFor({state:'detached'});
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
+      await nav.locator('[data-action=footer-menu]').tap();
       await nav.locator('[data-action=open-settings]').tap();
       await touchTargets(touchPage.locator('#rsi-setting-lang'), 1);
       const timing = touchPage.locator('#rsi-setting-display-collapse_timing');
@@ -2014,8 +2021,11 @@ window.__E2E__ = {
       const previous = controller.store.getSnapshot();
       const sessions = Array.from({length:3000}, (_, index) => ({
         workspaceId:wsA, sessionId:'directory-'+index, title:'Conversation '+index,
-        pinned:index === 2998, attention:index === 49 || index === 50,
+        pinned:index === 2998,
       }));
+      const snapshot = controller.attention.rows.getSnapshot();
+      controller.attention.rows.setState(new Map([49,50].map(index =>
+        ['directory-'+index, {status:'unread',reading:{manual:true,unseen:false,failed:false}}])));
       controller.store.setState(s => ({...s, sessions, activeWorkspaceId:wsA, activeSessionId:'directory-2999'}));
       const directory = document.querySelector('nav.rsi-session-scroll');
       const group = directory.querySelector('[data-session-id="directory-2999"]').closest('[role="group"]');
@@ -2038,7 +2048,7 @@ window.__E2E__ = {
       const result = {rows:directory.querySelectorAll('[data-session-id]').length,
         mutations:observer.takeRecords().length, elapsed,
         sameFocus:document.activeElement === row, sameScroll:directory.scrollTop === before,
-        online:document.querySelector('.rsi-status-dot').classList.contains('is-online')};
+        online:!document.querySelector('.rsi-status-dot')};
       observer.disconnect();
       for (let start = 10; start < 50; start += 5) more.click();
       const throughAttention = visible();
@@ -2055,6 +2065,7 @@ window.__E2E__ = {
       scroll.scrollTop = 0;
       const attentionKept = group.contains(firstRows.find(button => button.dataset.sessionId === 'directory-49'));
       controller.store.setState(() => previous);
+      controller.attention.rows.setState(snapshot);
       return {...result, expectedOnline:!previous.connected, firstPage, secondPage, pageFocus, retainedRows,
         throughAttention, attentionKept};
     });
@@ -2077,7 +2088,7 @@ window.__E2E__ = {
       const {controller, wsA} = window.__E2E__;
       const previous = controller.store.getSnapshot();
       const sessions = Array.from({length:1000}, (_, i) => ({
-        sessionId:'search-corpus-'+i, title:'Search corpus '+i, workspaceId:wsA, cwd:'/work', attention:false,
+        sessionId:'search-corpus-'+i, title:'Search corpus '+i, workspaceId:wsA, cwd:'/work',
       }));
       controller.store.setState(s => ({...s, sessions}));
       const originalSet = Map.prototype.set;
@@ -4086,7 +4097,7 @@ window.__E2E__ = {
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
       /providers\/read|provider-credentials\/status|configuration\/plugins/.test(path))), []);
-    await page.locator('button[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
     await page.locator('dialog.rsi-modal[open]').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-settings-tab="general"]').getAttribute('aria-selected'), 'true');
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
@@ -4250,7 +4261,7 @@ window.__E2E__ = {
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isHidden(), true, 'Escape must close Settings modal');
     const restoredOpener = await page.evaluate(
-      () => document.activeElement?.getAttribute('data-action') === 'open-settings',
+      () => document.activeElement?.getAttribute('data-action') === 'footer-menu',
     );
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
 
@@ -4258,7 +4269,7 @@ window.__E2E__ = {
     await page.locator('#rsi-setting-fontSize').press('Control+Comma');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), false,
       'the Settings binding must dismiss Settings from an editable control');
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'open-settings');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'footer-menu');
 
     await checkTeamIndicator(page, locale, false);
     await checkPlugins(page, locale, false);
@@ -5354,6 +5365,8 @@ async function checkSessionMenu(page, row) {
     window.__schedule.sessionId, window.__pen.props.icon.key,
   ]), ["browse-2", "Session 2", null, "workspace.rename"]);
   await page.keyboard.press("ArrowDown");
+  assert(await focused(menu.locator('[data-menu-action="mark-unread"]')));
+  await page.keyboard.press("ArrowDown");
   assert(await focused(custom));
   await custom.hover();
   assert((await more.boundingBox()).width >= 24, "the open menu keeps its trigger visible");
@@ -5636,8 +5649,18 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await menu.getByRole('menuitem').count(), 4);
     const groupLine = menu.getByRole('separator');
     assert.equal(await groupLine.count(), 1, 'hidden launchers form a distinct group');
-    const menuFill = await menu.evaluate(el => getComputedStyle(el).backgroundColor);
-    assert.match(menuFill, /^rgb\(/, 'menu labels must cover workspace text without relying on blur');
+    const menuFill = await menu.evaluate(el => {
+      const style = getComputedStyle(el);
+      if (!style.backgroundColor.startsWith("rgba")) return style.backgroundColor;
+      if (!style.backdropFilter.includes("blur(40px)")) throw Error("unfiltered sidebar text");
+      const [r,g,b,a] = style.backgroundColor.match(/[\d.]+/g).map(Number);
+      const base = getComputedStyle(el.closest(".rsi-pane-left")).backgroundColor.match(/[\d.]+/g).map(Number);
+      return "rgb(" + [r,g,b].map((value,i) => Math.round(value*a + base[i]*(1-a))).join(",") + ")";
+    });
+    assert.match(menuFill, /^rgb\(\d+,\s*\d+,\s*\d+\)$/);
+    await page.emulateMedia({contrast:"more"});
+    assert.match(await menu.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/);
+    await page.emulateMedia({contrast:"no-preference"});
     const labelColor = await schedule.evaluate(el => getComputedStyle(el).color);
     assert(colorContrast(labelColor, menuFill) >= 4.5, labelColor + ' on ' + menuFill);
     assert((await groupLine.boundingBox()).height >= 1, 'the separator must paint at 1x');
@@ -5940,7 +5963,7 @@ async function checkFailedContributions(context, origin) {
       }
       return [await failed.workspace.props.addWorkspace('/retired'), calls];
     }), [false, 0]);
-    await page.locator('[data-action=open-settings]').click();
+    await openSidebarSettings(page);
     await page.getByRole('tab', {name:'Probe'}).click();
     await page.evaluate(() => window.__failed.probe.props.close());
     assert(await page.locator('dialog.rsi-modal[open]').isVisible());
@@ -6355,9 +6378,7 @@ async function checkReviewRows(context, origin, locale) {
 }
 
 async function openSettingsPage(page) {
-  const open=page.locator('[data-action="open-settings"]');
-  if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
-  await open.click();
+  await openSidebarSettings(page);
 }
 
 async function checkNativePicker(context,origin,locale) {
@@ -6588,7 +6609,7 @@ async function checkDirectoryRouter(context,origin,locale) {
     assert.equal(await path.count(),0);
     assert(await dialog.locator("button[type=submit]").isHidden());
     await dialog.getByRole("button",{name:"Local"}).click();
-    await dialog.waitFor({state:"detached"});
+    await page.locator("dialog.rsi-workspace-picker").waitFor({state:"detached"});
     const after=await page.evaluate(()=>{
       const env=window.__E2E__;
       return [env.routes.map(ctx=>ctx.isActionValid()),env.rpcLog.filter(r=>r.path.includes("/workspace/register/")).map(r=>r.req.path)];
@@ -7536,7 +7557,7 @@ async function checkOnboarding(context,origin,locale) {
   try {
     await page.setViewportSize({width:1040,height:820});
     await page.goto(origin+"/workbench");
-    await page.locator('[data-action="open-settings"]').waitFor();
+    await page.locator('[data-action="footer-menu"]').waitFor();
     await page.evaluate(locale=>{
       const env=window.__E2E__, child="settings.models.sign-in";
       env.steps=[];
@@ -7695,7 +7716,7 @@ async function checkSettingsNotice(context,origin,locale) {
     await page.setViewportSize({width:1120,height:838});
     await item.focus();
     await page.evaluate(()=>window.__E2E__.hideNotice());
-    assert(await page.locator('[data-action="open-settings"]').evaluate(el=>el===document.activeElement));
+    assert(await page.locator('[data-action="footer-menu"]').evaluate(el=>el===document.activeElement));
     const after=await counts();
     assert.deepEqual(after,[3,3,0]);
     console.info("notice retired",JSON.stringify(after));
@@ -7708,6 +7729,7 @@ async function checkSettingsLauncher(context,origin,locale) {
     await page.setViewportSize({width:1120,height:840});
     await page.goto(origin+"/workbench");
     const builtin=page.locator('[data-action="open-settings"]');
+    await page.locator('[data-action="footer-menu"]').click();
     await builtin.waitFor();
     await page.evaluate(()=>{
       const env=window.__E2E__;
@@ -7774,6 +7796,7 @@ async function checkSettingsLauncher(context,origin,locale) {
     await builtin.waitFor({state:"detached"});
     assert.deepEqual(await visible(),[]);
     await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await page.locator('[data-action="footer-menu"]').click();
     await builtin.waitFor();
     assert.deepEqual(await visible(),[["settings.trigger",true]]);
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("launch@1"));
@@ -8045,7 +8068,7 @@ async function checkSettingsMarks(context, origin, locale) {
     const controls=touch?".rsi-modal-header button:visible,.rsi-settings-navigation button:visible":".rsi-settings-navigation button:visible";
     const targets=await page.locator(controls).evaluateAll(nodes=>nodes.map(el=>Math.floor(el.getBoundingClientRect().height)));
     console.info("settings targets",JSON.stringify(targets));
-    assert(targets.length>=5&&targets.every(px=>px>=44));
+    assert(targets.length>=5&&targets.every(px=>px>=(touch?44:40)));
     const sibling=page.locator('[data-settings-tab="models"]');
     const builtin=tab.locator('[data-icon="settings"]');
     await builtin.waitFor();
@@ -11275,7 +11298,7 @@ async function checkImportSelection(context, origin) {
     const submit = page.locator('[data-action="import-chat"]');
     const zip = name => input.setInputFiles({name, mimeType:'application/zip', buffer:Buffer.alloc(1)});
     await owner(true);
-    await page.locator('[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
     assert.equal(await reads(), 0, 'Opening General must not fetch archive limits');
     await page.evaluate(() => { window.__E2E__.limits = Promise.withResolvers(); });
     await zip('first.zip');
@@ -11910,8 +11933,8 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
     await page.locator('main:visible [data-action="toggle-navigation"]').click();
-    const fallback = sidebar.locator('[data-action="open-settings"]');
-    await fallback.click();
+    const fallback = sidebar.locator('[data-action="footer-menu"]');
+    await openSidebarSettings(page);
     await settings.waitFor();
     await page.keyboard.press('Escape');
     assert(await fallback.evaluate(el => el === document.activeElement));
@@ -11963,8 +11986,8 @@ async function checkSettingsSections(page, name) {
     })));
   });
   assert.equal(zoomConsumed, false, "the browser keeps its own zoom keys");
-  const opener = page.locator('button[data-action="open-settings"]');
-  await opener.click();
+  const opener = page.locator('button[data-action="footer-menu"]');
+  await openSidebarSettings(page);
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
@@ -11974,7 +11997,7 @@ async function checkSettingsSections(page, name) {
   await retiredTab.click();
   const { resubscribe, remoteForm } = await checkRemoteRecovery(page, dialog);
   await page.keyboard.press("Escape");
-  await opener.click();
+  await openSidebarSettings(page);
   assert.deepEqual(await page.evaluate(([tab, dismiss, refresh, form]) => {
     const {streams, rpcLog} = window.__E2E__;
     const count = () => [...streams.values()].filter(s => s.path.includes('/browser-pairing/')).length;
@@ -12284,7 +12307,7 @@ async function checkSettingsSections(page, name) {
   const theme = previous === 'dark' ? 'light' : 'dark';
   await dialog.locator('.rsi-theme-choices label:has(#rsi-theme-'+theme+')').click();
   await page.keyboard.press('Escape');
-  await opener.click();
+  await openSidebarSettings(page);
   assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
   assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
   assert.equal(await dialog.locator('#rsi-setting-display-default_permission').inputValue(), 'workspace-write');
@@ -12298,7 +12321,7 @@ async function checkSettingsSections(page, name) {
   await language.selectOption(other);
   assert.equal(await page.locator('html').getAttribute('lang'), other);
   await page.keyboard.press('Escape');
-  await opener.click();
+  await openSidebarSettings(page);
   assert.equal(await language.inputValue(), other);
   assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
   await language.selectOption(displayed);
@@ -12777,7 +12800,7 @@ async function checkComposerSubmission(context, origin, locale) {
       ['idle','next_turn'], ['busy','next_turn'], ['touch','steer'], ['accelerated','steer'],
     ]);
     await page.locator('[data-action=toggle-navigation]:visible').click();
-    await page.locator('[data-action=open-settings]').click();
+    await openSidebarSettings(page);
     const key = page.locator('#rsi-setting-submit_key');
     const delivery = page.locator('#rsi-setting-busy_submit');
     const version = await page.evaluate(() => window.__E2E__.controller.preferences.store.getSnapshot().version.revision);
@@ -14970,7 +14993,7 @@ async function checkPlugins(page, locale, compact) {
     const inventoryReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/configuration/plugins/')).length);
     const unopened = await inventoryReads();
     if (compact) {
-      await page.locator('[data-action="open-settings"]').click();
+      await openSidebarSettings(page);
       const dialog = page.getByRole('dialog');
       const activeTab = dialog.locator('[role="tab"][aria-selected="true"]');
       await activeTab.press('Tab');

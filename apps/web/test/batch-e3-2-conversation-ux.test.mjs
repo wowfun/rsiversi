@@ -1606,12 +1606,12 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   setLocale("en");
   const { doc } = createFakeDoc();
   const sample = [
-    { sessionId: "s_ord_old", title: "Old", cwd: "/w", lastActivityMs: 1000, attention: false },
-    { sessionId: "s_pin_b", title: "Pin B", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
-    { sessionId: "s_blank", title: null, draftKind: "local", cwd: "/w", lastActivityMs: 500, attention: false },
-    { sessionId: "s_arch", title: "Archived", cwd: "/w", lastActivityMs: 9999, archived: true, attention: false },
-    { sessionId: "s_pin_a", title: "Pin A", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
-    { sessionId: "s_ord_new", title: "New", cwd: "/w", lastActivityMs: 8000, attention: false },
+    { sessionId: "s_ord_old", title: "Old", cwd: "/w", lastActivityMs: 1000 },
+    { sessionId: "s_pin_b", title: "Pin B", cwd: "/w", lastActivityMs: 5000, pinned: true },
+    { sessionId: "s_blank", title: null, draftKind: "local", cwd: "/w", lastActivityMs: 500 },
+    { sessionId: "s_arch", title: "Archived", cwd: "/w", lastActivityMs: 9999, archived: true },
+    { sessionId: "s_pin_a", title: "Pin A", cwd: "/w", lastActivityMs: 5000, pinned: true },
+    { sessionId: "s_ord_new", title: "New", cwd: "/w", lastActivityMs: 8000 },
   ];
   const ordered = sortSessionsForFlatList(sample, "s_blank").map(s => s.sessionId);
   assert.deepEqual(ordered, ["s_blank", "s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old"]);
@@ -1642,7 +1642,6 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
       cwd: "/workspace/main",
       workspaceId: "ws_1",
       lastActivityMs: 1_700_000_000_000 + i * 1000,
-      attention: false,
     });
   }
   controller.store.setState(s => ({
@@ -2179,7 +2178,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
         ? [{ path: "src/index.ts", display_path: "src/index.ts", kind: "file" }]
         : [{ path: "src", display_path: "src", kind: "directory" }],
     getSessionDirectory: () => ({
-      sessions: [{ sessionId: "sess_design", title: "Design Review", cwd: "/w", attention: false }],
+      sessions: [{ sessionId: "sess_design", title: "Design Review", cwd: "/w" }],
       activeSessionId: "here",
     }),
     canOpenPicker: () => true,

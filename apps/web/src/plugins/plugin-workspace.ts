@@ -105,6 +105,7 @@ function moduleOf(row: HostInstance) {
 }
 
 const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
+const tabIcons = { installed: "plugins", discover: "search", workspace: "folder", connectors: "remote", profile: "sliders" } as const;
 type PluginTab = typeof tabs[number] | RegisteredSlotContribution;
 const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
   subagent: "fork", search: "search", loop: "restore", shell: "terminal", mcp: "plugins", diagnostics: "sliders",
@@ -162,6 +163,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   empty.setAttribute("role", "status");
   const extensions = element("h2");
   const contributed = element("div", "", "rsi-plugin-shortcuts");
+  heading.id = "rsi-plugin-settings-heading";
+  extensions.id = "rsi-plugin-extensions-heading";
+  shortcuts.setAttribute("role", "group");
+  shortcuts.setAttribute("aria-labelledby", heading.id);
+  contributed.setAttribute("role", "group");
+  contributed.setAttribute("aria-labelledby", extensions.id);
   directory.append(field, heading, shortcuts, extensions, contributed, empty);
   const overview = element("div", "", "rsi-plugin-overview");
   const intro = element("p", "", "rsi-muted-note");
@@ -504,8 +511,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     control.setAttribute("role", "tab");
     control.setAttribute("aria-selected", "false");
     control.tabIndex = -1;
-    if (typeof tab === "string") control.addEventListener("click", () => select(tab), {signal});
-    else control.onclick = () => select(tab);
+    if (typeof tab === "string") {
+      control.append(icon(doc, tabIcons[tab]), doc.createElement("span"));
+      control.addEventListener("click", () => select(tab), {signal});
+    } else control.onclick = () => select(tab);
     parent.append(control);
     const panel = doc.createElement("section");
     panel.hidden = true;
@@ -584,7 +593,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       button.title = hint.textContent = t("pluginSettings." + page + ".summary");
     }
     filterSettings();
-    for (const button of bar.querySelectorAll<HTMLButtonElement>(":scope > button")) button.textContent = t("plugins." + button.dataset.pluginTab);
+    for (const tab of tabs) {
+      const {control} = panels.get(tab)!;
+      control.title = t("plugins." + tab);
+      control.setAttribute("aria-label", control.title);
+      control.lastElementChild!.textContent = control.title;
+    }
   }
   labels();
   select("installed");

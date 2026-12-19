@@ -1223,6 +1223,7 @@ export function mountWorkbenchApp(
       ? shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`) : settingsOpener;
     settingsOpener = "open-settings";
     if (opener?.checkVisibility()) opener.focus();
+    else if (settingsSlot.more.isConnected) settingsSlot.more.focus();
     else focusMain();
   });
   const quota = createQuotaNotice(bottom.element, composition.handles["shell.quota-notice"], () => {
@@ -1548,12 +1549,24 @@ export function mountWorkbenchApp(
   const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
     () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
-  const connBadge = doc.createElement("span");
-  connBadge.className = "rsi-status-dot";
+  const brandBar = doc.createElement("div");
+  brandBar.className = "rsi-brand-bar";
+  let connectionNotice: HTMLElement | undefined;
   function showConnection() {
     const {connected, signInRequired} = controller.store.getSnapshot();
-    connBadge.classList.toggle("is-online", connected);
-    connBadge.title = t(connected ? "status.connected" : signInRequired ? "status.signInRequired" : "status.reconnecting");
+    if (connected) {
+      connectionNotice?.remove();
+      connectionNotice = undefined;
+      return;
+    }
+    if (!connectionNotice) {
+      connectionNotice = doc.createElement("span");
+      connectionNotice.className = "rsi-status-dot";
+      connectionNotice.setAttribute("role", "status");
+    }
+    connectionNotice.title = t(signInRequired ? "status.signInRequired" : "status.reconnecting");
+    connectionNotice.setAttribute("aria-label", connectionNotice.title);
+    brandBar.insertBefore(connectionNotice, sidebarToggle ?? null);
   }
   const newBtn = doc.createElement("button");
   newBtn.type = "button";
@@ -1569,10 +1582,16 @@ export function mountWorkbenchApp(
   });
   const badge = singleRootSlot(composition.handles, "sidebar.toggle.badge", doc.createElement("span"));
   badge.element.id = "rsi-sidebar-badge";
+  const footerShortcuts = doc.createElement("button");
+  footerShortcuts.type = "button";
+  footerShortcuts.className = "rsi-btn-ghost rsi-full";
+  footerShortcuts.dataset.action = "open-shortcuts";
+  footerShortcuts.onclick = toggleShortcuts;
   const logoutBtn = doc.createElement("button");
   logoutBtn.type = "button";
   logoutBtn.className = "rsi-btn-ghost rsi-full";
   logoutBtn.dataset.action = "logout";
+  settingsSlot.menu.append(footerShortcuts, logoutBtn);
   const logoutStatus = doc.createElement("p");
   logoutStatus.className = "rsi-muted-note";
   logoutStatus.setAttribute("role", "alert");
@@ -1606,6 +1625,7 @@ export function mountWorkbenchApp(
           headers: {"x-rsi-csrf":"1", "x-rsi-expected-device":deviceId},
         });
         if (response.ok) {
+          controller.attention.disconnect();
           location.replace("/");
           return;
         }
@@ -1613,7 +1633,7 @@ export function mountWorkbenchApp(
     } catch { /* The listener may have received the request before the connection closed. */ }
     logoutBtn.disabled = false;
     logoutStatus.hidden = false;
-    if (doc.activeElement === doc.body) logoutBtn.focus();
+    if (doc.activeElement === doc.body) settingsSlot.more.focus();
   }
   const headerNavigation = desktopMenu ? undefined : navigationToggle(false);
   const leading = headerNavigation && singleRootSlot(composition.handles, "shell.leading",
@@ -1679,19 +1699,17 @@ export function mountWorkbenchApp(
       return;
     }
 
-    const brandBar = doc.createElement("div");
-    brandBar.className = "rsi-brand-bar";
-    showConnection();
-    brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
-
+    brandBar.replaceChildren(sidebarMark.element, sidebarName.element);
     if (!desktopMenu) brandBar.append(sidebarToggle ??= navigationToggle(true));
+    showConnection();
 
     const disconnectLabel = t("nav.disconnect");
     logoutBtn.title = disconnectLabel;
     logoutBtn.setAttribute("aria-label", disconnectLabel);
-    logoutBtn.replaceChildren(icon(doc, "sign-out"));
+    logoutBtn.replaceChildren(icon(doc, "sign-out"), disconnectLabel);
+    footerShortcuts.replaceChildren(icon(doc, "keyboard"), t("shortcuts.title"));
     logoutStatus.textContent = t("nav.logoutFailed");
-    footer.append(logoutBtn, logoutStatus);
+    footer.append(settingsSlot.more, settingsSlot.menu, logoutStatus);
     if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
     sidebarScroll.replaceChildren(panels.root, directorySection);
     leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
@@ -3127,7 +3145,31 @@ export function mountWorkbenchApp(
     },
   });
 
+  let renderedThrough: number | undefined;
+  let readFrame: number | undefined;
+  const {attention} = controller;
+  function scheduleReading() {
+    if (readFrame !== undefined || renderedThrough === undefined || !displayedChat ||
+        !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible") return;
+    readFrame = requestAnimationFrame(() => {
+      readFrame = undefined;
+      const state = controller.store.getSnapshot();
+      if (!displayedChat || displayedChat !== state.activeSessionId || !state.connected || !state.historyLoaded ||
+          renderedThrough === undefined || flowSource || trajectoryQuery || transcript.hidden ||
+          doc.visibilityState !== "visible" || !doc.hasFocus() || !transcript.clientHeight ||
+          transcript.closest("[inert]") || doc.querySelector("dialog[open]") ||
+          transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight > 1) return;
+      void attention.acknowledge(displayedChat, renderedThrough)?.catch(attention.reportFailure);
+    });
+  }
+  const stopReading = attention.rows.subscribe(scheduleReading);
+  doc.defaultView?.addEventListener("focus", scheduleReading);
+  doc.addEventListener("visibilitychange", scheduleReading);
+  doc.addEventListener("close", scheduleReading, true);
+  transcript.addEventListener("scroll", scheduleReading, {passive:true});
+
   const renderTranscript = (prepended = false, controlsChanged = false, foldOnly = false) => {
+    renderedThrough = undefined;
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
@@ -3218,6 +3260,10 @@ export function mountWorkbenchApp(
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
     durableRows.messages?.show(empty ? undefined : state.viewMode);
+    if (chat && durable && state.completedThrough !== undefined) {
+      renderedThrough = state.completedThrough;
+      scheduleReading();
+    }
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
@@ -4709,6 +4755,12 @@ export function mountWorkbenchApp(
       clearChoices();
       inspectorDrag.cancel();
       logoutConfirmation?.remove();
+      stopReading();
+      doc.defaultView?.removeEventListener("focus", scheduleReading);
+      doc.removeEventListener("visibilitychange", scheduleReading);
+      doc.removeEventListener("close", scheduleReading, true);
+      transcript.removeEventListener("scroll", scheduleReading);
+      if (readFrame !== undefined) cancelAnimationFrame(readFrame);
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(turnScrollRaf);
         turnScrollRaf = null;

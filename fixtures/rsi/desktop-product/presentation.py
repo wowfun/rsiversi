@@ -94,7 +94,7 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
         screenshot(capture)
         row['text'], row['placeholder'] = measure_input(report / capture, row.pop('input'), row.pop('ink'))
         assert row['text'] >= 4.5 and row['placeholder'] >= 4.5, row
-        assert row.get('focus') == 'open-settings', row
+        assert row.get('focus') == 'footer-menu', row
         if theme == 'system' and system_theme:
             assert resolved == system_theme, (system_theme, resolved)
         results.append({'selection': theme, **row})

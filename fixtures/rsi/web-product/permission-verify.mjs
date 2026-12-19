@@ -3,7 +3,7 @@ import {access, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {
+import { openSidebarSettings,
   openWorkspaceSession,
   emulateTheme,
   colorContrast, connectWithLocalLaunch, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols,
@@ -16,7 +16,6 @@ await mkdir(report, {recursive:true});
 const errors = [];
 const writes = [];
 let browser, service, page;
-const settings = '[data-action=open-settings]';
 const setting = '#rsi-setting-display-default_permission';
 const accessButton = '[data-action=permission-options]';
 const permission = mode => `[data-permission-preset="${mode}"]`;
@@ -122,7 +121,7 @@ try {
   const second = await context.newPage();
   await second.goto(service.origin);
   await waitForWorkbench(second);
-  await second.locator(settings).click();
+  await openSidebarSettings(second);
   const other = second.locator(setting);
   await other.waitFor();
   assert.equal(await other.inputValue(),initial);
@@ -192,7 +191,7 @@ try {
   await selected(page,'workspace-write');
   await page.setViewportSize({width:1440,height:900});
   await emulateTheme(page, 'light');
-  await page.locator(settings).click();
+  await openSidebarSettings(page);
   const owner = page.locator(setting);
   assert.equal(await owner.inputValue(),initial);
   await owner.selectOption('danger-full-access');

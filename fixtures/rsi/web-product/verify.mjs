@@ -8,7 +8,7 @@ import { verifyPairing } from './pairing.mjs';
 import { verifyLocalLaunch } from './local-launch.mjs';
 import { verifyConversationDrafts } from './conversation-drafts.mjs';
 import { startService, waitUntil } from './service.mjs';
-import {
+import { openSidebarSettings,
   emulateTheme,
   openComposerFileChooser,
   connectWithDeviceReceipt,
@@ -107,15 +107,14 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.screenshot({ path: join(serviceReport, 'wide-light.png') });
 
     // Settings modal focus entry (selected tab per presentation.md), Tab wrap, and Escape restoration.
-    const openSettingsBtn = page.locator('button[data-action="open-settings"]');
-    await openSettingsBtn.click();
+    await openSidebarSettings(page);
     await page.getByRole('dialog').waitFor();
     assert(await page.locator('[role="tab"][aria-selected="true"]').evaluate(tab => tab === document.activeElement));
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({state:'hidden'});
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('data-action')),
-      'open-settings',
+      'footer-menu',
       'closing Settings modal must restore focus to trigger button',
     );
 

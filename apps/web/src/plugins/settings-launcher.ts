@@ -6,6 +6,31 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenchComposition["handles"],
   open: (section?: string, opener?: HTMLElement) => void, openOnboarding: (id: string) => void, focusMain: () => void) {
   const element = doc.createElement("div");
+  const menu = doc.createElement("div");
+  menu.className = "rsi-footer-menu";
+  menu.popover = "auto";
+  menu.setAttribute("role", "group");
+  const more = doc.createElement("button");
+  more.type = "button";
+  more.className = "rsi-btn-ghost rsi-full";
+  more.dataset.action = "footer-menu";
+  more.popoverTargetElement = menu;
+  more.setAttribute("aria-expanded", "false");
+  const moreLabel = doc.createTextNode("");
+  more.append(icon(doc, "settings"), moreLabel);
+  menu.addEventListener("beforetoggle", event => {
+    more.setAttribute("aria-expanded", String(event.newState === "open"));
+  });
+  menu.addEventListener("click", event => {
+    if (!(event.target as Element).closest("button")) return;
+    menu.hidePopover();
+    more.focus();
+  }, true);
+  menu.addEventListener("focusout", event => {
+    if (event.relatedTarget && event.relatedTarget !== more && !menu.contains(event.relatedTarget as Node)) {
+      menu.hidePopover();
+    }
+  });
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-full";
@@ -22,12 +47,14 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   let wide: boolean | undefined;
 
   function mountButton(host: HTMLElement) {
-    host.append(button);
+    if (wide) menu.prepend(button);
+    else host.append(button);
     button.onclick = () => open();
     const content = handles["settings.trigger"]?.mountOutlet(trigger, {props:{wide}, fallback});
     if (!content) trigger.append(fallback);
     return () => {
       button.onclick = null;
+      button.remove();
       content?.dispose();
     };
   }
@@ -39,7 +66,7 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
     const notices = wide && handles["settings.notice"];
     const notice = notices ? notices.mountOutlet(host.appendChild(doc.createElement("div")), {
       props:valid => ({openSettings:openSettings(valid)}),
-      focusOnRemoval:() => button.isConnected ? button.focus() : focusMain(),
+      focusOnRemoval:() => more.isConnected ? more.focus() : focusMain(),
     }) : undefined;
     const launcher = handles["settings.launcher"];
     const row = host.appendChild(doc.createElement("div"));
@@ -63,12 +90,13 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
     visible:false, mountFallback:mountLauncher, focusOnRemoval:focusMain,
   });
   function localize() {
+    moreLabel.data = menu.ariaLabel = t("nav.footerMenu");
     button.ariaLabel = t("nav.settings");
     label.data = wide ? button.ariaLabel : "";
   }
   let release: (() => void) | undefined;
   return {
-    button, element, localize,
+    button, element, more, menu, localize,
     show(next?: boolean) {
       if (wide === next) return;
       wide = next;

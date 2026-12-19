@@ -5,7 +5,7 @@ import { cleanupAll } from './cleanup.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { recordTaskFailure } from './task-checks.mjs';
-import { checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
+import { openSidebarSettings, checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
   isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, openWorkspaceSession, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -45,7 +45,7 @@ try {
   const settingsDocument = capability.body;
   assert.equal(typeof settingsDocument, 'boolean');
   for (let visit = 0; visit < 2; visit++) {
-    await page.locator('[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
     const button = page.getByRole('button', {name:'Open configuration file', exact:true});
     await button.waitFor({state:settingsDocument ? 'visible' : 'hidden'});
     await page.locator('[data-action="close-settings"]').click();

@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { paired, closePaired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
+import { openSidebarSettings, connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
 
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
@@ -220,7 +220,7 @@ try {
 
       // Open Settings via ordinary button and test shortcut dialog overlay from Settings.
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
-      await page.locator('[data-action="open-settings"]').click();
+      await openSidebarSettings(page);
       await page.getByRole('tabpanel', { name: locale === 'en' ? 'General' : '通用设置' }).waitFor();
       const opener = page.getByRole('button', { name: locale === 'en' ? 'Edit shortcuts' : '编辑快捷键', exact: true });
       assert.equal(await opener.getAttribute('aria-keyshortcuts'), 'Control+/');

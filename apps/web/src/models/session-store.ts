@@ -1,3 +1,4 @@
+import { AttentionStore } from "./attention-store.ts";
 import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
 import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
 import { directoryLabel, pathLeaf } from "../primitives/path-label.ts";
@@ -90,7 +91,6 @@ export interface SessionSummaryItem {
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
   lastActivityMs?: number;
-  attention: boolean;
   pinned?: boolean;
   archived?: boolean;
 }
@@ -486,6 +486,7 @@ export interface WorkbenchModelState {
   historyLoaded: boolean;
   activeSessionRunning: boolean;
   lastTerminalTurn?: string;
+  completedThrough?: number;
   viewMode: "chat" | "trajectory";
   sessionModelSelection: ModelSelectionWire | null;
   sessionModelUnavailableReason: string | null;
@@ -971,6 +972,7 @@ interface HistoryPageSnapshot {
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly setup: SetupController;
+  readonly attention: AttentionStore;
   readonly preferences: ReturnType<typeof clientPreferences>;
   readonly hostOwner = createStore<boolean | null>(null);
   readonly store = createStore<WorkbenchModelState>({
@@ -1071,7 +1073,9 @@ export class WorkbenchController {
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
     this.setup = new SetupController(mux);
-    this.preferences = clientPreferences(mux, lastError => this.store.setState(s => ({...s, lastError})), bootPreferences);
+    const report = (lastError: string) => this.store.setState(s => ({...s, lastError}));
+    this.preferences = clientPreferences(mux, report, bootPreferences);
+    this.attention = new AttentionStore(mux, report);
     this.mux.onStatusChange((connected, signInRequired) => this.#connectionChanged(connected, signInRequired));
     if (typeof window !== "undefined") window.addEventListener("pagehide", this.#leaveDocument);
   }
@@ -1093,11 +1097,13 @@ export class WorkbenchController {
       this.#ownerRead = undefined;
       this.hostOwner.setState(null);
       this.preferences.disconnect();
+      this.attention.disconnect();
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
       this.#stopWorkspacePlugins();
     } else if (!prevConnected) {
       this.preferences.connect();
+      this.attention.connect();
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
       if (this.#wasDisconnected) void this.refreshRecentSessions();
@@ -1470,7 +1476,7 @@ export class WorkbenchController {
       ...(wsChanged ? emptyWorkspacePlugins(ws) : {}),
       activeSessionId: null,
       queue: emptyQueue,
-      lastTerminalTurn: undefined,
+      lastTerminalTurn: undefined, completedThrough: undefined,
       reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
       activeSummary: undefined,
       terminalCatalog: null,
@@ -1546,7 +1552,6 @@ export class WorkbenchController {
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
           lastActivityMs: Number.isFinite(parsedActivity) && parsedActivity > 0 ? parsedActivity : undefined,
-          attention: false,
           pinned: entry.metadata.pinned,
         });
       }
@@ -1722,7 +1727,7 @@ export class WorkbenchController {
     try {
       const {header, cwd, revision} = await this.#createDraft(wsId, sessionId, preset?.id ?? null, fork);
       const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
-        workspaceId:wsId, workspaceCoordinates:header.coordinates, attention:false};
+        workspaceId:wsId, workspaceCoordinates:header.coordinates};
       this.#localDrafts.set(sessionId, draftItem);
       const draft = inherit && selection === this.#selectionSeq
         ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
@@ -1736,7 +1741,7 @@ export class WorkbenchController {
         sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
         ...(draft && {
           activeSessionId:sessionId, activeWorkspace:header.coordinates,
-          lastTerminalTurn:undefined, activeSummary:draftItem, draft,
+          lastTerminalTurn:undefined, completedThrough:undefined, activeSummary:draftItem, draft,
         }),
       }));
       if (!inherit && selection === this.#selectionSeq) await this.selectSession(sessionId);
@@ -1856,9 +1861,9 @@ export class WorkbenchController {
       activeSessionId: sessionId,
       activeSummary: selectedLabel,
       draft,
-      lastError: draft.error,
+      lastError: sameSession ? s.lastError : draft.error,
       activeSessionRunning: bindingPending && s.activeSessionRunning,
-      lastTerminalTurn: undefined,
+      lastTerminalTurn: undefined, completedThrough: undefined,
       historyLoaded: false,
       queue: emptyQueue,
       entries: bindingPending ? s.entries : [],
@@ -1909,6 +1914,7 @@ export class WorkbenchController {
         historyLoaded:true, entries, queue:page.queue,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
+        completedThrough:page.lastTerminalTurn ? page.durableSeq : undefined,
       }));
       if (resolved && resolved.activeWorkspaceId !== current.activeWorkspaceId) this.#watchWorkspacePlugins();
     } catch (error) {
@@ -2024,7 +2030,7 @@ export class WorkbenchController {
                 const fact = obs.fact as Record<string, unknown>;
                 if (typeof fact.seq !== "number" || fact.seq <= this.#observedFactSeq) return;
                 const published = this.#observedFactSeq ? undefined : this.#publishedLabels(this.store.getSnapshot().activeSummary);
-                this.#observedFactSeq = fact.seq;
+                const factSeq = this.#observedFactSeq = fact.seq;
                 const signals = projectConversationFact(fact, this.#turnUsage, this.#pendingTools);
                 const terminal = signals.kind === "turn_terminal";
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
@@ -2055,6 +2061,7 @@ export class WorkbenchController {
                     return {
                       ...s, ...published, liveEntries, entries,
                       lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
+                      completedThrough: terminal ? factSeq : s.completedThrough,
                       activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
                     };
                   });
@@ -3062,7 +3069,9 @@ export class WorkbenchController {
   }
 
   readonly #leaveDocument = (event: PageTransitionEvent) => {
-    if (!event.persisted && this.#terminals.length) this.#clearTerminals();
+    if (event.persisted) return;
+    this.attention.disconnect();
+    if (this.#terminals.length) this.#clearTerminals();
   };
 
   #clearTerminals(): void {
@@ -3981,6 +3990,7 @@ export class WorkbenchController {
     this.#recentRead?.abort();
     this.#ownerRead?.abort();
     this.preferences.disconnect();
+    this.attention.disconnect();
     this.#clearTerminals();
     this.#terminalScreenListeners.clear();
     this.#workflowListeners.clear();

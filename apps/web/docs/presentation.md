@@ -37,8 +37,18 @@ hairline elevation shadows with typography delta tokens, and dual-theme Shiki
 syntax token bindings. Elevation presets inherit from the workbench body.
 The composer and open navigation menu resolve them again with their own
 stroke color. Arbitrary descendants inherit the resolved elevations.
-Dark mode uses separate colors for danger labels and
-filled destructive actions. Disabled action buttons appear muted. Placeholder
+The brand ink follows primary text (#0f1115 in light mode and #f9fafb
+in dark mode). The accent for controls is #4176e6 or #5686fe, with
+#6b98ff for dark links. Muted surfaces are #f5f6f7 or #2c2c2e.
+Use black at 10% or white at 12% for default separators. Destructive
+markers are #ec1313 or #f25a5a. Normal-size labels and filled actions
+use separate contrast-tested inks. Diff backgrounds use #e6f4e7 and
+#fce6e2 or #1f3124 and #3c1f1b. Their markers use #01a241 and #ba2723
+or #41c977 and #fa423e. Menus tint their underlying surface with
+70% #fcfdfe or 64% #303136. Keep text contrast at least 4.5 to 1.
+Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
+and a separate selection fill. The plugin directory groups settings
+and contributions with one heading per group and clear current state. Disabled action buttons appear muted. Placeholder
 text uses the muted text color at full opacity across the workbench.
 The workspace section heading uses the muted text color with at least 4.5 to 1
 contrast against the sidebar in both built-in themes. Standard workbench
@@ -296,12 +306,15 @@ on one line with a 44 pixel touch target. Each registered workspace has one
 disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
 visible beside the name and row controls in both groupings have separate hit areas of
-at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings
-launcher and Sign Out action on a single compact row. On coarse pointers
+at least 44 × 44 CSS pixels. The sidebar shows connection trouble only while disconnected.
+One compact Settings and account button at the foot of the expanded sidebar opens
+Settings, keyboard shortcuts and Sign Out. The rail has direct access
+to Settings. The popover supports Tab, Escape and outside dismissal.
+Closing a command returns focus to the visible launcher. On coarse pointers
 the navigation toggle, New Session, workspace toolbar and footer actions each
 have at least 44 × 44 CSS pixels. Sign Out confirms the loss of
 [unsent work](runtime.md) with Cancel focused. Escape or Cancel returns
-focus to Sign Out without a request. With nothing to lose it acts directly.
+focus to the footer button without a request. With nothing to lose it acts directly.
 On coarse pointers both choices in a risk confirmation have separate
 44 × 44 CSS pixel targets or larger.
 Archive notices fit a 640 pixel column or the available width. Long
@@ -327,11 +340,12 @@ where the viewport allows. When contributed actions exceed the available height,
 the menu scrolls within the viewport, including after a resize. A non-focusable
 separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
-is hidden. The popup uses the opaque raised surface so workspace names never
-show through its labels, including when the renderer skips background blur. Sidebar
-panel launchers and `More` menu rows keep their full-width 32 and 34 CSS
-pixel rows on both pointer types. Pin and unpin have their own hit area
-at least 44 CSS pixels wide on touchscreens. Neither action overlaps the
+is hidden. Use the menu tint over a 40px blurred backdrop. Use an opaque
+surface when transparency is reduced, contrast is increased or backdrop
+filtering is unavailable. Sidebar
+panel launchers and `More` menu rows use full-width 32 and 34 CSS
+pixel rows with a fine pointer. Touch rows, pin and unpin offer at least
+44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
 More opens the plugin catalog or prepares an editable plugin request in the
 workspace's private composer. Preparing the request preserves existing draft
@@ -879,8 +893,9 @@ The sidebar groups conversations by their registered workspace. A workspace
 name selects its latest conversation or unsent draft. Its disclosure opens
 the list without changing the conversation. New Session creates a shared
 session. The pencil opens a draft in this window without creating a session.
-An expanded workspace shows the draft in place of the pencil while it is
-selected or has content or pending work. Leaving an empty draft removes the
+An expanded workspace shows the draft in place of the pencil when it has
+content or pending work, or when selected alongside saved conversations.
+An empty workspace needs only its pencil for a blank composer. Leaving an empty draft removes the
 row. The draft does not count against the five conversations shown initially.
 More conversations are available on request.
 The selected conversation, pins, and conversations needing attention among
@@ -917,6 +932,20 @@ A pending pin change belongs to the row's original Session. Up and Down
 step between flat titles without opening a conversation. On fine pointers
 unpinned row actions appear on hover or keyboard focus. Touch users always
 have access to those actions.
+
+In either directory grouping the row's leading area shows live work, a
+pending request or uncertain ownership. An unread completion gets a small
+dot and an accessible description, including a failure label when appropriate.
+A manual reminder remains visible even after the focused reader catches up.
+The session menu offers **Mark as unread** or **Mark as read** for a saved,
+unarchived conversation with known status. Its action stays bound to the
+displayed row and position. A refreshed or recycled row cannot redirect it.
+
+Opening a conversation alone does not clear its reminder. Automatic
+acknowledgement requires the visible, focused main Chat at the end of the
+rendered transcript. A hidden tab, background preview, filtered view or
+reader partway through history leaves the position alone. The
+[reading contract](runtime.md#shared-reading-positions) owns the actions.
 
 Search opens in place of the directory in the left sidebar. Its launcher and
 keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
@@ -1774,8 +1803,8 @@ Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
-On phones the settings navigation prioritizes complete labels over decorative
-icons. Labels wrap between words. The standard tabs and Plugins fit at 390 CSS
+On phones the settings navigation uses short single-line labels and
+reserves an icon for the selected tab where space permits. The standard tabs and Plugins fit at 390 CSS
 pixels. In narrower windows or with extra sections the navigation scrolls
 horizontally to reveal the focused tab or action. Resizing the dialog keeps
 that target in view without moving focus out of the panel or remounting
@@ -1791,7 +1820,8 @@ tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
 On a compact screen Plugins can open the navigation drawer in place.
 Closing the drawer returns focus to its toggle. Back still returns to the
 conversation. Neither scrolling a long list nor resizing the window hides
-Back. The five built-in tabs and contributed tabs have distinct selected
+Back. On phones built-in tabs use icons with accessible names and reveal the
+label on focus or selection. The five built-in tabs and contributed tabs have distinct selected
 and focused states. Arrow keys move focus. Enter or Space opens a tab.
 Switching updates the previous and current controls. Additional rows
 scroll within the header to keep the selected panel
@@ -2082,7 +2112,7 @@ Send show a smaller circle inside their full hit areas. The bottom edge
 of the transcript fades as content scrolls toward the composer. End padding
 and focus clearance leave the final item fully visible. Empty draft sessions
 retain the larger centered layout.
-Menus, active terminal tabs and usage breakdowns use the opaque theme surface
+Active terminal tabs and usage breakdowns use the opaque theme surface
 so background content cannot obscure their text. In Detailed, a gauge
 identifies activity and the same token icon identifies usage for Sessions
 and Turns. Keep the icons with their primary readings when space is tight.

@@ -1,6 +1,8 @@
+import {openSidebarSettings} from '../web-product/workbench-browser.mjs';
+
 export async function openSettings(page, native, locale) {
   if (native) {
-    await page.locator('[data-action="open-settings"]').click();
+    await openSidebarSettings(page);
   } else {
     await page.getByRole('button', {name:locale === 'en' ? 'Account menu' : '账号菜单', exact:true}).click();
     await page.getByRole('menuitem', {name:locale === 'en' ? /^Settings\b/ : /^设置/}).click();

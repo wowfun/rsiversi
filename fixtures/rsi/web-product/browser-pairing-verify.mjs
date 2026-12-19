@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import jsQR from 'jsqr';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import { openSidebarSettings,connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const route = '/api/v2/browser-pairing';
@@ -12,10 +12,7 @@ const results = [];
 const browser = await launchWorkbenchBrowser();
 
 async function remotePanel(page) {
-  if (!await page.locator('[data-action="open-settings"]:visible').count()) {
-    await page.locator('[data-action="toggle-navigation"]:visible').first().click();
-  }
-  await page.locator('[data-action="open-settings"]:visible').click();
+  await openSidebarSettings(page);
   await page.getByRole('tab', {name:/^(Remote connection|远程连接)$/}).click();
   const panel = page.locator('.rsi-remote');
   await panel.waitFor();

@@ -524,6 +524,33 @@ still requires the device's Session access and a live target. Closing the
 pane or changing parents cancels the read. The pane creates no child
 controller, background subscription or writable attachment.
 
+## Shared reading positions
+
+One connected workbench follows the [Host attention page](../../../crates/rsi/navigation-api/README.md)
+with `attention/follow` and a JSON null request. The initial frame and every
+replacement belong to the connected Host. Only that page supplies reminders
+and busy indicators. A truncated page cannot prove an omitted row is idle.
+Keep the page in memory and abort its subscription on successful sign out,
+connection loss, page exit or disposal. The server ends it with the socket.
+Reconnect starts a fresh observation.
+
+Send `attention/mark` with exactly `{action, host_epoch, position}`.
+A position retains the conversation kind and ID and its decimal epoch and
+sequence. Explicit `unread` sets the shared manual reminder without moving
+the read position. An idle native row without a completion in the page can
+use epoch and sequence zero for this action. Explicit `read` clears the
+manual reminder through the displayed position. Automatic `acknowledge`
+advances only through a completion included in the rendered transcript and
+preserves the manual reminder. See the [visibility conditions](presentation.md).
+
+The Host rejects stale generations, replaced sources and future positions.
+A lost mutation reply or an acknowledgement for a different conversation,
+epoch or earlier position is an unknown outcome. Do not replay it. Reconcile
+from the live page or a fresh `attention/read` without applying speculative
+state. A mark receipt identifies a position and cannot replace the page.
+Restoring the same conversation on reconnect preserves an undismissed
+mutation warning.
+
 ## Local diagnostics
 
 Each workbench connection starts with diagnostics off. While enabled, the

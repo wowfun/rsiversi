@@ -3,7 +3,7 @@ import {copyFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {attachSession, chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
+import { openSidebarSettings,attachSession, chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -53,13 +53,12 @@ try {
     await identity.or(error).first().waitFor();
     if (!await identity.isVisible()) assert.fail(await error.innerText());
     const active = page.locator('.rsi-session-item[aria-current="page"]');
-    const opener = page.locator('[data-action="open-settings"]');
-    if (width === 390 && !await opener.isVisible()) await page.locator('main:visible [data-action="toggle-navigation"]').click();
+    if (width === 390 && !await page.locator('[data-action="footer-menu"]').isVisible()) await page.locator('main:visible [data-action="toggle-navigation"]').click();
     const id = await active.getAttribute('data-session-id');
     const {header} = await attachSession(page,id);
     assert.equal(header.agent_preset_id,'notes');
     results.push({locale,width,preset:header.agent_preset_id,session:id});
-    await opener.click();
+    await openSidebarSettings(page);
     await page.locator('[data-settings-tab="agent-presets"]').click();
     const choice = page.locator('.rsi-preset-roster input:checked:enabled');
     assert.equal(await choice.inputValue(), 'standard');
