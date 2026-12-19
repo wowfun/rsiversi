@@ -526,9 +526,7 @@ where
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr))
         .spawn()
-        .map_err(|error| RsiError::Boot(format!(
-            "spawn detached Service Host: {error}; Windows launchers must permit Job breakaway; run the built rsi executable from an unrestricted terminal"
-        )))?;
+        .map_err(host_spawn_error)?;
     let mut child = DaemonChildGuard::new(child);
     loop {
         if let Some(status) = child
@@ -554,6 +552,15 @@ where
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+fn host_spawn_error(error: std::io::Error) -> RsiError {
+    let hint = if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied {
+        ". If a Windows Job prevents breakaway, run rsi from an unrestricted terminal."
+    } else {
+        ""
+    };
+    RsiError::Boot(format!("spawn detached Service Host: {error}{hint}"))
 }
 
 pub(super) struct DaemonChildGuard(Option<std::process::Child>);
@@ -717,6 +724,20 @@ pub(super) async fn reload_host_daemon() -> rsi::Result<()> {
 #[cfg(test)]
 mod launcher_tests {
     use super::*;
+
+    #[test]
+    fn host_launch_preserves_the_spawn_error_and_limits_job_advice() {
+        use std::io::{Error, ErrorKind};
+
+        for (kind, hint) in [
+            (ErrorKind::NotFound, false),
+            (ErrorKind::PermissionDenied, cfg!(windows)),
+        ] {
+            let error = host_spawn_error(Error::new(kind, "test failure")).to_string();
+            assert!(error.contains("test failure"));
+            assert_eq!(error.contains("Windows Job"), hint);
+        }
+    }
 
     #[test]
     fn launcher_requires_all_three_durable_authorities() {

@@ -42,8 +42,10 @@ On Windows, persistent-Host integration tests must execute outside a child Job
 that forbids breakaway. Compile with `cargo test --no-run --message-format=json`,
 then execute the reported artifacts from an unrestricted native caller. CI uses
 the [bounded task helper](../../.github/scripts/README.md) for CLI and catalog
-targets because its runner also owns a Job. A restricted launcher receives an explicit startup
-error; the product never substitutes a transient embedded service.
+targets because its runner also owns a Job. A failed launch reports the OS
+error. Only a Windows access denial suggests checking Job breakaway. Other
+permissions can also deny access. The product never substitutes a transient
+embedded service.
 
 For artifact acceptance, set `RSI_TEST_PRODUCT_BINARY` to the absolute installed
 `rsi` path when running `service_host_cli`, `windows_acp`, `resident_listeners`,
