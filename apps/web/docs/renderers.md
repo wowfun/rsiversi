@@ -652,8 +652,11 @@ and enforce the complete client composition contract:
   - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
     first preview, overlapping the read with loading `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a
-    preview read nor a watch. Repeated activation of a pending file shares
-    its read. Each open has one 15 s deadline for the watch, file read and
+    preview read nor a watch. The navigator, Chat and comparison actions
+    share the pending read and the displayed, watched preview for the
+    same byte path. A watcher invalidation reloads even the active file.
+    Unwatched results cannot satisfy a later open.
+    Each open has one 15 s deadline for the watch, file read and
     initial viewer load together. A timeout releases an unready watch,
     discards a stalled frame and offers a retry. A completed, watched read
     within the cache limits remains usable for that retry. An invalidation

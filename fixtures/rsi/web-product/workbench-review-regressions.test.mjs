@@ -6315,10 +6315,29 @@ async function checkDeliveryActions(context, origin, locale) {
     assert.equal(retired,0);
     assert.deepEqual(await reads(),initial);
     await page.locator("#rsi-tab-chat").click();
-    await actions.first().click();
-    await page.waitForFunction(n=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length>n,initial.length);
+    const reopen=()=>page.evaluate(()=>{
+      const current=window.__E2E__.delivery.findLast(ctx=>ctx.isActionValid() && ctx.props.name==="笔记 1.txt");
+      current.props.preview();
+    });
+    await actions.first().evaluate(button=>{button.click();button.click();});
+    const body=page.frameLocator(".rsi-file-viewer iframe").locator("pre");
+    await body.waitFor();
+    await reopen();
+    const path=Buffer.from("space dir/笔记 1.txt").toString("hex");
+    const shared=await reads();
+    assert.deepEqual(shared.slice(initial.length),[path]);
+    const change=kind=>page.evaluate(kind=>{
+      const env=window.__E2E__;
+      env.fileBody=kind;
+      [...env.fileWatches].find(w=>w.input.path==="space dir/笔记 1.txt")[kind]();
+    },kind);
+    await change("invalidate");
+    await body.filter({hasText:"invalidate"}).waitFor();
+    await change("disconnect");
+    await reopen();
+    await body.filter({hasText:"disconnect"}).waitFor();
     const current=await reads();
-    assert.deepEqual(current.slice(initial.length),[Buffer.from("space dir/笔记 1.txt").toString("hex")]);
+    assert.deepEqual(current.slice(shared.length),[path,path]);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
@@ -6340,7 +6359,7 @@ async function checkDeliveryActions(context, origin, locale) {
       return hooks.filter(ctx=>ctx.isActionValid()).length;
     }),0);
     assert.deepEqual(await reads(),current);
-    console.info("file actions",JSON.stringify({height,retired,reads:current.length-initial.length}));
+    console.info("file actions",JSON.stringify({height,retired,reads:shared.length-initial.length,fresh:current.length-shared.length}));
   } finally { await page.close(); }
 }
 

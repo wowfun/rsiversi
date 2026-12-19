@@ -708,8 +708,11 @@ export function mountWorkspaceFiles(
       }
     };
 
-    selected?.button?.removeAttribute("aria-current");
-    file.button?.setAttribute("aria-current", "true");
+    if (!file.button && selected?.path === path) file = selected;
+    if (selected?.button !== file.button) {
+      selected?.button?.removeAttribute("aria-current");
+      file.button?.setAttribute("aria-current", "true");
+    }
     if (selected?.path === path && !forceReload && (readTask || (displayed === path && previewWatches.has(path)))) {
       selected.button = file.button;
       revealLayout();
@@ -1011,7 +1014,7 @@ export function mountWorkspaceFiles(
 
   return {
     syncFiles,
-    openFile: (file: WorkspaceFileSelection) => open(file, true),
+    openFile: open,
     focusFiles() {
       showNavigator(true);
       search.focus();
