@@ -101,14 +101,24 @@ async fn verify_document(independent: bool) {
     };
     let running = host.start(profile()).await.unwrap();
     let assets = running.lookup_local::<HttpAssetsContract>().unwrap();
-    assert_eq!(assets.get("/worker.js").unwrap().is_some(), !independent);
     assert_eq!(
-        assets.get("/font.woff2").unwrap().unwrap().kind.mime(),
+        assets.get("/worker.js").await.unwrap().is_some(),
+        !independent
+    );
+    assert_eq!(
+        assets
+            .get("/font.woff2")
+            .await
+            .unwrap()
+            .unwrap()
+            .kind
+            .mime(),
         "font/woff2"
     );
     assert_eq!(
         assets
             .get("/original.js")
+            .await
             .unwrap()
             .unwrap()
             .bytes
@@ -116,7 +126,7 @@ async fn verify_document(independent: bool) {
         b"original plugin"
     );
     assert!(matches!(
-        assets.get("/").unwrap().unwrap().policy,
+        assets.get("/").await.unwrap().unwrap().policy,
         rsi_api_http::DocumentPolicy::TrustedExtensionApplication { .. }
     ));
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
@@ -232,7 +242,13 @@ async fn paired_admission_retains_exact_checked_bytes_and_retires_cleanly() {
     assert_eq!(control.desktop_bridge().unwrap().unwrap().version, 5);
     std::fs::write(root.path().join("app.js"), "changed after admission").unwrap();
     assert_eq!(
-        assets.get("/app.js").unwrap().unwrap().bytes.as_bytes(),
+        assets
+            .get("/app.js")
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
         b"app.js"
     );
     assert!(running.shutdown().await.is_clean());
@@ -489,10 +505,11 @@ async fn default_verified_admission_and_staging_load_declared_renderer_extension
         let control = running.lookup_local::<WebAssetControlContract>().unwrap();
         let revision = control.revision().unwrap();
         let lease = control.acquire(&revision).unwrap();
-        assert!(assets.get("/extension.wasm").unwrap().is_none());
+        assert!(assets.get("/extension.wasm").await.unwrap().is_none());
         assert_eq!(
             assets
                 .get(&lease.url("extension.wasm").unwrap())
+                .await
                 .unwrap()
                 .unwrap()
                 .bytes
@@ -512,6 +529,7 @@ async fn default_verified_admission_and_staging_load_declared_renderer_extension
         assert_eq!(
             assets
                 .get(&next_lease.url("lazy.js").unwrap())
+                .await
                 .unwrap()
                 .unwrap()
                 .bytes
@@ -554,11 +572,17 @@ async fn paired_renderer_updates_retire_and_restart_without_changing_receipt() {
     let updated = candidate.publish(&old_revision).unwrap();
     assert_ne!(updated, old_revision);
     assert_eq!(
-        assets.get(&old_url).unwrap().unwrap().bytes.as_bytes(),
+        assets
+            .get(&old_url)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
         b"initial renderer"
     );
     drop(old);
-    assert!(assets.get(&old_url).unwrap().is_none());
+    assert!(assets.get(&old_url).await.unwrap().is_none());
     assert!(running.shutdown().await.is_clean());
     assert_eq!(
         std::fs::read(root.path().join("rsi-build.json")).unwrap(),

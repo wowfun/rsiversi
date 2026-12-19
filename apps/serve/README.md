@@ -16,7 +16,9 @@ Serve natively hosts the RSIversi browser workbench (`document/` or `workbench`)
 binary WebSocket multiplexing, `POST /api/v2/media/publish-file` streaming file
 uploads, and optional [`PluginHttpIngress`](../../crates/rsi/plugin-host/README.md)
 (`/plugins-http/...`) directly inside `rsi` / `rsi.exe` using the open `<assets>/document/`
-tree or leased `workbench` payload bundled with the selected Web assets. If the selected Web
+tree, a regular `workbench.tree` archive file or a leased `workbench` payload.
+The graph owns bounded file admission and any deferred reads. Serve passes the
+archive path directly. If the selected Web
 source has neither an explicit custom `rsi.web.application` owning `/document`
 nor a workbench asset tree, listener activation fails before issuing
 launch tickets or reporting ready. Native HTTP, WebSocket and plugin-forwarded

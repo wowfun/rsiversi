@@ -362,8 +362,9 @@ async fn expected_device_is_checked_before_domain_dispatch_and_cookie_removal() 
     }
     harness.close().await;
 }
+#[async_trait::async_trait]
 impl rsi_api_http::HttpAssets for Assets {
-    fn get(&self, path: &str) -> Result<Option<rsi_api_http::HttpAsset>> {
+    async fn get(&self, path: &str) -> Result<Option<rsi_api_http::HttpAsset>> {
         Ok((path == "/app.wasm").then(|| rsi_api_http::HttpAsset {
             policy: rsi_api_http::DocumentPolicy::default(),
             kind: rsi_api_http::AssetType::Wasm,
@@ -377,8 +378,9 @@ async fn svg_assets_retain_their_mime_bytes_and_document_policy_over_http() {
     use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset, HttpAssets};
     #[derive(Debug)]
     struct Logo(RetainedBytes);
+    #[async_trait::async_trait]
     impl HttpAssets for Logo {
-        fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
+        async fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
             Ok((path == "/logo.svg").then(|| HttpAsset {
                 kind: AssetType::Svg,
                 policy: DocumentPolicy::default(),
@@ -414,8 +416,9 @@ async fn sandbox_policies_survive_real_http_asset_delivery() {
     use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset, HttpAssets};
     #[derive(Debug)]
     struct Documents(rsi_api_protocol::RetainedBytes);
+    #[async_trait::async_trait]
     impl HttpAssets for Documents {
-        fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
+        async fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
             let policy = match path {
                 "/local.html" => DocumentPolicy::SandboxLocal,
                 "/online.html" => DocumentPolicy::SandboxHttps,
@@ -1963,8 +1966,9 @@ async fn browser_bootstrap_rejects_noncanonical_tickets_before_redemption() {
 
 #[derive(Debug)]
 struct EmptyWebAssets;
+#[async_trait::async_trait]
 impl rsi_api_http::HttpAssets for EmptyWebAssets {
-    fn get(&self, _: &str) -> Result<Option<rsi_api_http::HttpAsset>> {
+    async fn get(&self, _: &str) -> Result<Option<rsi_api_http::HttpAsset>> {
         Ok(None)
     }
 }

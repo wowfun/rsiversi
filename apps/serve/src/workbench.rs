@@ -96,24 +96,6 @@ pub(crate) struct WorkbenchDocumentHandler {
     retry_running: AtomicBool,
 }
 
-fn read_directory_workbench_tree(dir: &Path) -> std::result::Result<Option<Vec<u8>>, String> {
-    let tree_path = dir.join("workbench.tree");
-    let meta = match fs::symlink_metadata(&tree_path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("stat {}: {err}", tree_path.display())),
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(format!(
-            "workbench.tree must be a regular non-symlink file inside {}",
-            dir.display()
-        ));
-    }
-    fs::read(&tree_path)
-        .map(Some)
-        .map_err(|e| format!("read {}: {e}", tree_path.display()))
-}
-
 fn active_enabled_web_modules(context: &Context) -> Vec<EnabledWebModuleSpec> {
     context
         .lookup_local::<PluginWebModulesContract>()
@@ -305,7 +287,7 @@ impl WorkbenchDocumentHandler {
             };
 
             let expected_prev = graph.current().map(|c| c.revision().to_owned());
-            let archive_buf;
+            let tree_path;
             let doc_dir;
             let source = match &candidate_input {
                 RetainedWorkbenchInput::Package(lease) => WorkbenchSource::LeasedPackage(lease),
@@ -316,10 +298,8 @@ impl WorkbenchDocumentHandler {
                     {
                         WorkbenchSource::Directory(&doc_dir)
                     } else {
-                        archive_buf = read_directory_workbench_tree(dir)?.ok_or_else(|| {
-                            format!("missing document/ or workbench.tree in {}", dir.display())
-                        })?;
-                        WorkbenchSource::Archive(&archive_buf)
+                        tree_path = dir.join("workbench.tree");
+                        WorkbenchSource::Archive(&tree_path)
                     }
                 }
             };
@@ -517,7 +497,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
         let asset = if index {
             Some(self.graph.document_html()?)
         } else {
-            self.graph.get_asset(path)?
+            self.graph.get_asset(path).await?
         };
         let personalized = asset.as_ref().filter(|asset| {
             index

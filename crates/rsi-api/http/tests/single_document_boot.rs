@@ -60,8 +60,9 @@ impl BrowserBootstrap for FakeTickets {
 struct FakeAssets {
     budget: ByteBudget,
 }
+#[async_trait::async_trait]
 impl HttpAssets for FakeAssets {
-    fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
+    async fn get(&self, path: &str) -> Result<Option<HttpAsset>> {
         if path == "/" || path == "/index.html" {
             let html = b"<!doctype html>\n<html lang=\"en\" data-rsi-manual-boot=\"1\"><head><title>RSI</title></head><body><div id=\"root\"></div></body></html>";
             return Ok(Some(HttpAsset {

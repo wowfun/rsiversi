@@ -70,7 +70,8 @@ unknown paths return 404. Host/Origin checks apply before lookup. Assets are
 public application code, require no device credential, and cannot expose API
 operations. At most eight asset deliveries exist per listener, retaining their
 slot through HTTP/2 buffering and flush. Asset bytes retain their provider's
-immutable budget lease; no response copy or filesystem lookup occurs here.
+immutable budget lease. The asynchronous provider resolves any cold files inside
+that slot. HTTP never opens paths or copies the response payload.
 Responses use a closed MIME set, no-store, nosniff and a same-origin CSP permitting
 WASM compilation but no inline or remote scripts. The provider owns bundle input
 validation, aggregate retention and retirement.

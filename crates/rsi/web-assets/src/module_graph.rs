@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::Path,
     sync::{
         Arc, Mutex, Weak,
@@ -54,8 +55,8 @@ pub struct EnabledWebModuleSpec {
 pub enum WorkbenchSource<'a> {
     /// Unpacked workbench directory (`index.html`, `assets/*.js`, `assets/*.css`, etc.) served directly.
     Directory(&'a Path),
-    /// Complete `RSITREE1` archive bytes from an explicit `--assets` directory.
-    Archive(&'a [u8]),
+    /// Regular `RSITREE1` archive file from an explicit `--assets` directory.
+    Archive(&'a Path),
     /// Admitted `PackageLease` whose `workbench` `PayloadTree` was expanded at install.
     LeasedPackage(&'a Arc<PackageLease>),
 }
@@ -170,7 +171,7 @@ fn render_and_reserve_bootstrap_html(
         json
     };
     rsi_counters::observe!(Encoding);
-    let raw_html = std::str::from_utf8(index_asset.file.bytes.as_bytes())
+    let raw_html = std::str::from_utf8(index_asset.file.resident().as_bytes())
         .map_err(|_| AssetError::Invalid("workbench index.html must be UTF-8".into()))?;
     let bytes = raw_html.len() + OPEN.len() + json.len() + CLOSE.len();
     let reservation = budget.reserve(bytes).map_err(|_| AssetError::Capacity)?;
@@ -238,18 +239,22 @@ fn validate_portable_rel(path: &str) -> AssetResult<()> {
     Ok(())
 }
 
-fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
-    if index_bytes.len() < 12 || &index_bytes[..8] != WORKBENCH_TREE_MAGIC {
+fn parse_tree_index(cursor: &mut &fs::File) -> AssetResult<(TreeHeader, u64)> {
+    let mut prefix = [0u8; 12];
+    cursor.read_exact(&mut prefix).map_err(super::io_error)?;
+    if &prefix[..8] != WORKBENCH_TREE_MAGIC {
         return Err(AssetError::Invalid("invalid workbench.tree magic".into()));
     }
-    let header_len =
-        u32::from_le_bytes(index_bytes[8..12].try_into().expect("4-byte slice")) as usize;
-    let index_end = 12usize
-        .checked_add(header_len)
-        .filter(|end| *end <= index_bytes.len())
-        .ok_or_else(|| AssetError::Invalid("truncated workbench.tree header".into()))?;
+    let header_len = u32::from_le_bytes(prefix[8..].try_into().expect("4-byte slice"));
+    if header_len > 16 * 1024 * 1024 {
+        return Err(AssetError::Invalid(
+            "workbench.tree header exceeds 16 MiB".into(),
+        ));
+    }
+    let mut bytes = vec![0; header_len as usize];
+    cursor.read_exact(&mut bytes).map_err(super::io_error)?;
     rsi_counters::observe!(Serialization);
-    let header: TreeHeader = serde_json::from_slice(&index_bytes[12..index_end])
+    let header: TreeHeader = serde_json::from_slice(&bytes)
         .map_err(|_| AssetError::Invalid("malformed workbench.tree JSON header".into()))?;
     if header.format != 1
         || header.files.is_empty()
@@ -259,15 +264,30 @@ fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
             "workbench.tree file count or format out of bounds".into(),
         ));
     }
-    Ok((header, index_end))
+    Ok((header, u64::from(header_len) + 12))
 }
 
 fn parse_workbench_tree(
-    tree_bytes: &[u8],
+    path: &Path,
     shared_pool: &SharedAssetPool,
     trusted_inline_styles: bool,
 ) -> AssetResult<WorkbenchFiles> {
-    let (header, mut offset) = parse_tree_index(tree_bytes)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| AssetError::Invalid("missing archive directory".into()))?;
+    let dir = super::open_directory(parent).map_err(super::io_error)?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| AssetError::Invalid("invalid archive name".into()))?;
+    let tree = Arc::new(super::open_file(&dir, parent, name).map_err(super::io_error)?);
+    if !tree.metadata().map_err(super::io_error)?.is_file() {
+        return Err(AssetError::Invalid(
+            "workbench.tree must be a regular file".into(),
+        ));
+    }
+    let mut cursor = tree.as_ref();
+    let (header, mut offset) = parse_tree_index(&mut cursor)?;
     let mut out = BTreeMap::new();
     for entry in header.files {
         if entry.executable {
@@ -282,17 +302,25 @@ fn parse_workbench_tree(
                 entry.path
             ))
         })?;
-        let end = offset
-            .checked_add(entry.bytes)
-            .filter(|end| *end <= tree_bytes.len())
-            .ok_or_else(|| {
-                AssetError::Invalid("workbench.tree payload slice out of bounds".into())
-            })?;
-        let slice = &tree_bytes[offset..end];
-        offset = end;
+        if entry.bytes > rsi_api_protocol::MAXIMUM_API_BYTES {
+            return Err(AssetError::Invalid(
+                "workbench.tree entry exceeds 64 MiB".into(),
+            ));
+        }
+        let source = super::deferred::cold(&entry.path).then(|| super::deferred::Source::Tree {
+            file: Arc::clone(&tree),
+            offset,
+        });
+        let file = super::AssetFile::admit(
+            cursor.by_ref().take(entry.bytes as u64),
+            entry.bytes,
+            source,
+            shared_pool,
+            None,
+        )?;
+        offset += entry.bytes as u64;
         rsi_counters::observe!(Verification);
-        let file = shared_pool.copy(slice)?;
-        if hex::encode(file.digest) != entry.digest {
+        if hex::encode(file.digest()) != entry.digest {
             return Err(AssetError::Invalid(format!(
                 "workbench.tree SHA-256 digest mismatch for {}",
                 entry.path
@@ -309,16 +337,7 @@ fn parse_workbench_tree(
             ));
         }
     }
-    if offset != tree_bytes.len() {
-        return Err(AssetError::Invalid(
-            "trailing bytes in workbench.tree".into(),
-        ));
-    }
-    if !out.contains_key("index.html") {
-        return Err(AssetError::Invalid(
-            "workbench.tree must contain index.html".into(),
-        ));
-    }
+    super::check_eof(&mut cursor)?;
     Ok(out)
 }
 
@@ -346,7 +365,7 @@ fn validate_dir_segment(seg: &str) -> AssetResult<()> {
     reason = "Directory handle, depth, and visited counters remain explicit across recursion."
 )]
 fn collect_directory_assets(
-    dir_handle: &super::AssetDirectory,
+    dir_handle: &Arc<super::AssetDirectory>,
     current_path: &Path,
     prefix: &str,
     depth: usize,
@@ -404,7 +423,7 @@ fn collect_directory_assets(
                 .map_err(super::io_error)?;
             let child_path = current_path.join(file_name);
             collect_directory_assets(
-                &child_handle,
+                &Arc::new(child_handle),
                 &child_path,
                 &rel,
                 depth + 1,
@@ -428,9 +447,14 @@ fn collect_directory_assets(
                 "web asset directory file count exceeds ceiling".into(),
             ));
         }
-        let file =
-            super::open_file(dir_handle, current_path, file_name).map_err(super::io_error)?;
-        let file = super::read_asset_bytes(file, shared_pool, None)?;
+        let file = super::AssetFile::open(
+            dir_handle,
+            current_path,
+            file_name,
+            workbench_inline_styles.is_some() && super::deferred::cold(&rel),
+            shared_pool,
+            None,
+        )?;
         let policy = workbench_inline_styles
             .map(|inline| super::workbench_policy(&rel, inline))
             .unwrap_or_default();
@@ -457,7 +481,7 @@ fn load_directory_workbench(
     let mut visited = 0usize;
     let mut out = BTreeMap::new();
     collect_directory_assets(
-        &dir_handle,
+        &Arc::new(dir_handle),
         root,
         "",
         0,
@@ -466,12 +490,63 @@ fn load_directory_workbench(
         Some(trusted_inline_styles),
         &mut out,
     )?;
-    if !out.contains_key("index.html") {
-        return Err(AssetError::Invalid(
-            "workbench directory must contain index.html".into(),
-        ));
-    }
     Ok(out)
+}
+
+fn load_package_workbench(
+    lease: &PackageLease,
+    root: &Path,
+    pool: &SharedAssetPool,
+    trusted_inline_styles: bool,
+) -> AssetResult<WorkbenchFiles> {
+    let dir = Arc::new(super::open_directory(root).map_err(super::io_error)?);
+    let prefix = format!("{}/", lease.manifest().exports["workbench"].path);
+    let mut files = BTreeMap::new();
+    for record in &lease.manifest().files {
+        let Some(rel) = record.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(kind) = kind(rel) else { continue };
+        validate_portable_rel(rel)?;
+        if files.len() == MAXIMUM_WORKBENCH_FILES
+            || record.bytes > rsi_api_protocol::MAXIMUM_API_BYTES as u64
+        {
+            return Err(AssetError::Invalid(
+                "workbench package exceeds asset limits".into(),
+            ));
+        }
+        let size = usize::try_from(record.bytes).expect("bounded asset size");
+        let mut digest = [0; 32];
+        hex::decode_to_slice(&record.digest, &mut digest).expect("verified package SHA-256");
+        let file = if super::deferred::cold(rel) {
+            super::AssetFile::deferred(
+                super::deferred::Source::Directory {
+                    directory: Arc::clone(&dir),
+                    root: root.to_owned(),
+                    name: rel.to_owned(),
+                },
+                size,
+                digest,
+                pool,
+            )
+        } else {
+            let file = super::open_file(&dir, root, rel).map_err(super::io_error)?;
+            let loaded = super::read_asset_bytes(file, size, pool, None)?;
+            if rsi_counters::observe!(Verification, loaded.digest != digest) {
+                return Err(AssetError::Invalid("changed package asset".into()));
+            }
+            super::AssetFile::Resident(loaded)
+        };
+        files.insert(
+            rel.to_owned(),
+            StoredAsset {
+                kind,
+                policy: super::workbench_policy(rel, trusted_inline_styles),
+                file,
+            },
+        );
+    }
+    Ok(files)
 }
 
 fn load_workbench(
@@ -485,8 +560,8 @@ fn load_workbench(
             load_directory_workbench(dir, shared_pool, trusted_inline_styles)?,
             None,
         ),
-        WorkbenchSource::Archive(bytes) => (
-            parse_workbench_tree(bytes, shared_pool, trusted_inline_styles)?,
+        WorkbenchSource::Archive(path) => (
+            parse_workbench_tree(path, shared_pool, trusted_inline_styles)?,
             None,
         ),
         WorkbenchSource::LeasedPackage(lease) => {
@@ -512,12 +587,19 @@ fn load_workbench(
             let directory = lease
                 .export("workbench", kind)
                 .map_err(|e| AssetError::Invalid(format!("resolve workbench export: {e}")))?;
-            (
-                load_directory_workbench(&directory, shared_pool, trusted_inline_styles)?,
-                Some(Arc::clone(lease)),
-            )
+            let files = if kind == ExportKind::WebAssets {
+                load_package_workbench(lease, &directory, shared_pool, trusted_inline_styles)?
+            } else {
+                load_directory_workbench(&directory, shared_pool, trusted_inline_styles)?
+            };
+            (files, Some(Arc::clone(lease)))
         }
     };
+    if !files.contains_key("index.html") {
+        return Err(AssetError::Invalid(
+            "workbench must contain index.html".into(),
+        ));
+    }
     let core = WorkbenchCore {
         sha256: compute_core_sha256(trusted_inline_styles, &files),
         package_digest: lease.as_ref().map(|package| package.digest().to_owned()),
@@ -650,7 +732,7 @@ fn load_module(
     let mut visited = 0usize;
     let mut files = BTreeMap::new();
     collect_directory_assets(
-        &dir_handle,
+        &Arc::new(dir_handle),
         &export_dir,
         "",
         0,
@@ -665,7 +747,7 @@ fn load_module(
             spec.package, spec.entry
         ))
     })?;
-    let entry_sha256 = hex::encode(entry_asset.file.digest);
+    let entry_sha256 = hex::encode(entry_asset.file.digest());
     for style in &spec.styles {
         if !files.contains_key(style) {
             return Err(AssetError::Invalid(format!(
@@ -870,22 +952,6 @@ impl WebModuleGraph {
             .any(|g| g.revision() == revision && g.leases.load(Ordering::Acquire) > 0)
     }
 
-    /// Stages a validated candidate generation from an archive slice without mutating `current`.
-    pub fn stage_candidate(
-        self: &Arc<Self>,
-        workbench_tree_bytes: &[u8],
-        store: Option<&PackageStore>,
-        enabled_specs: &[EnabledWebModuleSpec],
-        trusted_inline_styles: bool,
-    ) -> AssetResult<ModuleGraphCandidate> {
-        self.stage_workbench(
-            WorkbenchSource::Archive(workbench_tree_bytes),
-            store,
-            enabled_specs,
-            trusted_inline_styles,
-        )
-    }
-
     /// Stages the bounded boot manifest and retained UTF-8 document before publication.
     pub fn stage_workbench(
         self: &Arc<Self>,
@@ -1031,7 +1097,30 @@ impl WebModuleGraph {
     }
 
     /// Resolves workbench assets (`/document/<file>`) or digest-addressed module assets (`/document/modules/<module_digest>/<pkg>/<file>`).
-    pub fn get_asset(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+    pub async fn get_asset(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+        let Some(rel) = path.strip_prefix("/document/") else {
+            return Ok(None);
+        };
+        if let Some(rest) = rel.strip_prefix("modules/") {
+            let mut parts = rest.splitn(3, '/');
+            let (Some(digest), Some(package), Some(file)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Ok(None);
+            };
+            return StoredAsset::response(self.module_asset(digest, package, file)?).await;
+        }
+        let current = self.current().ok_or(ApiError::Unavailable)?;
+        let rel = if rel.is_empty() { "index.html" } else { rel };
+        StoredAsset::response(current.core.files.get(rel).cloned()).await
+    }
+
+    fn module_asset(
+        &self,
+        digest: &str,
+        package: &str,
+        file: &str,
+    ) -> rsi_api_protocol::Result<Option<StoredAsset>> {
         rsi_counters::observe!(Locking);
         let mut guard = self
             .state
@@ -1039,43 +1128,21 @@ impl WebModuleGraph {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         prune_unleased_retiring(&mut guard.retiring);
         let current = guard.current.as_ref().ok_or(ApiError::Unavailable)?;
-        if let Some(rest) = path.strip_prefix("/document/modules/") {
-            let Some((mod_digest, pkg_and_rel)) = rest.split_once('/') else {
-                return Ok(None);
-            };
-            let Some((pkg, rel)) = pkg_and_rel.split_once('/') else {
-                return Ok(None);
-            };
-            if let Some(m) = current.modules.get(pkg).filter(|m| {
-                rsi_counters::observe!(Verification, m.boot.module_digest == mod_digest)
-            }) {
-                return Ok(m.files.get(rel).map(StoredAsset::response));
-            }
-            for retiring_gen in guard
+        let lookup = |generation: &ModuleGraphGeneration| {
+            generation
+                .modules
+                .get(package)
+                .filter(|m| rsi_counters::observe!(Verification, m.boot.module_digest == digest))
+                .and_then(|m| m.files.get(file).cloned())
+        };
+        Ok(lookup(current).or_else(|| {
+            guard
                 .retiring
                 .iter()
                 .filter_map(Weak::upgrade)
                 .filter(|g| g.leases.load(Ordering::Acquire) > 0)
-            {
-                if let Some(m) = retiring_gen.modules.get(pkg).filter(|m| {
-                    rsi_counters::observe!(Verification, m.boot.module_digest == mod_digest)
-                }) {
-                    return Ok(m.files.get(rel).map(StoredAsset::response));
-                }
-            }
-            return Ok(None);
-        }
-        if let Some(rel) = path.strip_prefix("/document/") {
-            if rel.is_empty() || rel == "index.html" {
-                return Ok(current
-                    .core
-                    .files
-                    .get("index.html")
-                    .map(StoredAsset::response));
-            }
-            return Ok(current.core.files.get(rel).map(StoredAsset::response));
-        }
-        Ok(None)
+                .find_map(|g| lookup(&g))
+        }))
     }
 }
 

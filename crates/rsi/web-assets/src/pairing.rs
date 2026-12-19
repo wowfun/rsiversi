@@ -238,7 +238,7 @@ pub(super) fn verify(
         let asset = files
             .get(&format!("/{name}"))
             .ok_or_else(|| failure(format!("missing bootstrap file {name}")))?;
-        let actual = hex::encode(asset.file.digest);
+        let actual = hex::encode(asset.file.digest());
         rsi_counters::observe!(Verification);
         if receipt.bootstrap.get(*name) != Some(&actual) {
             return Err(failure(format!("bootstrap digest mismatch for {name}")));
@@ -250,7 +250,7 @@ pub(super) fn verify(
                 .get(&format!("/{name}"))
                 .ok_or_else(|| failure(format!("missing document asset {name}")))?;
             rsi_counters::observe!(Verification);
-            if hex::encode(asset.file.digest) != *digest {
+            if hex::encode(asset.file.digest()) != *digest {
                 return Err(failure(format!(
                     "document asset digest mismatch for {name}"
                 )));
@@ -360,7 +360,7 @@ fn build_receipt(
             .map(|(path, asset)| {
                 (
                     path.trim_start_matches('/').to_owned(),
-                    hex::encode(asset.file.digest),
+                    hex::encode(asset.file.digest()),
                 )
             })
             .collect(),
@@ -370,7 +370,7 @@ fn build_receipt(
         .map(|name| {
             (
                 (*name).to_owned(),
-                hex::encode(files.files[&format!("/{name}")].file.digest),
+                hex::encode(files.files[&format!("/{name}")].file.digest()),
             )
         })
         .collect();

@@ -45,13 +45,13 @@ pub type AssetResult<T> = std::result::Result<T, AssetError>;
 
 pub(super) fn renderer_catalog(manifest: &StoredAsset) -> AssetResult<RendererCatalog> {
     rsi_counters::observe!(Budgets);
-    if manifest.file.bytes.len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
+    if manifest.file.resident().len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
         return Err(AssetError::Invalid(
             "renderer manifest exceeds limit".into(),
         ));
     }
     rsi_counters::observe!(Serialization);
-    let catalog: RendererCatalog = serde_json::from_slice(manifest.file.bytes.as_bytes())
+    let catalog: RendererCatalog = serde_json::from_slice(manifest.file.resident().as_bytes())
         .map_err(|_| AssetError::Invalid("renderer manifest JSON".into()))?;
     catalog
         .validate()
@@ -111,7 +111,7 @@ impl Bundle {
                             .get(&name)
                             .ok_or_else(|| AssetError::Invalid("renderer file is absent".into()))?;
                         rsi_counters::observe!(Verification);
-                        if hex::encode(asset.file.digest) != file.sha256 {
+                        if hex::encode(asset.file.digest()) != file.sha256 {
                             return Err(AssetError::Invalid(
                                 "renderer file digest mismatch".into(),
                             ));
@@ -403,8 +403,14 @@ impl WebAssetControl {
         self.tasks.wait().await;
     }
 }
+#[async_trait::async_trait]
 impl HttpAssets for WebAssetControl {
-    fn get(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+    async fn get(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+        StoredAsset::response(self.lookup(path)?).await
+    }
+}
+impl WebAssetControl {
+    fn lookup(&self, path: &str) -> rsi_api_protocol::Result<Option<StoredAsset>> {
         rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("Web assets poisoned");
         if self.stop.is_cancelled() {
@@ -435,13 +441,13 @@ impl HttpAssets for WebAssetControl {
             let name = format!("/{file}");
             return Ok(bundle
                 .filter(|bundle| bundle.renderer_files.contains(&name))
-                .and_then(|bundle| bundle.files.get(&name).map(StoredAsset::response)));
+                .and_then(|bundle| bundle.files.get(&name).cloned()));
         }
         let name = if path == "/" { "/index.html" } else { path };
         if current.renderer_files.contains(name) {
             return Ok(None);
         }
-        Ok(current.files.get(name).map(StoredAsset::response))
+        Ok(current.files.get(name).cloned())
     }
 }
 /// Complete immutable renderer graph, independently of individual HTTP response bytes.
@@ -534,7 +540,7 @@ impl AssetCandidate {
             for (name, asset) in &base.files {
                 if !base.renderer_files.contains(name)
                     && other.files.get(name).is_none_or(|other| {
-                        asset.file.digest != other.file.digest || asset.policy != other.policy
+                        asset.file.digest() != other.file.digest() || asset.policy != other.policy
                     })
                 {
                     return Err(AssetError::RestartRequired);
@@ -691,7 +697,9 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::Html,
                             policy,
-                            file: owner.shared_pool.copy(b"same document bytes").unwrap(),
+                            file: crate::AssetFile::Resident(
+                                owner.shared_pool.copy(b"same document bytes").unwrap(),
+                            ),
                         },
                     ),
                     (
@@ -699,7 +707,9 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::JavaScript,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            file: owner.shared_pool.copy(renderer).unwrap(),
+                            file: crate::AssetFile::Resident(
+                                owner.shared_pool.copy(renderer).unwrap(),
+                            ),
                         },
                     ),
                     (
@@ -707,7 +717,9 @@ mod tests {
                         StoredAsset {
                             kind: rsi_api_http::AssetType::Json,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            file: owner.shared_pool.copy(&catalog).unwrap(),
+                            file: crate::AssetFile::Resident(
+                                owner.shared_pool.copy(&catalog).unwrap(),
+                            ),
                         },
                     ),
                 ]),
@@ -748,7 +760,7 @@ mod tests {
                 StoredAsset {
                     policy: rsi_api_http::DocumentPolicy::default(),
                     kind: rsi_api_http::AssetType::JavaScript,
-                    file: owner.shared_pool.copy(b"renderer").unwrap(),
+                    file: crate::AssetFile::Resident(owner.shared_pool.copy(b"renderer").unwrap()),
                 },
             )]),
             renderer_files: BTreeSet::from(["/renderer.js".into()]),
@@ -758,17 +770,17 @@ mod tests {
         owner.state.lock().unwrap().current = Some(bundle.clone());
         // `read` retains this same extra Arc throughout candidate preparation.
         let url = format!("/rsi-renderers/{revision}/renderer.js");
-        assert!(owner.get(&url).unwrap().is_none());
+        assert!(owner.get(&url).await.unwrap().is_none());
         let lease = owner.acquire(&revision).unwrap();
-        let response = owner.get(&url).unwrap().unwrap();
+        let response = owner.get(&url).await.unwrap().unwrap();
         drop(lease);
-        assert!(owner.get(&url).unwrap().is_none());
+        assert!(owner.get(&url).await.unwrap().is_none());
         {
             let mut state = owner.state.lock().unwrap();
             state.retiring = Some(Arc::downgrade(&bundle));
             state.current = Some(Bundle::new(BTreeMap::new(), None).unwrap());
         }
-        assert!(owner.get(&url).unwrap().is_none());
+        assert!(owner.get(&url).await.unwrap().is_none());
         assert_eq!(response.bytes.as_bytes(), b"renderer");
         owner.close().await;
     }

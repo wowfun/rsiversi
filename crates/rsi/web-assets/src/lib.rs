@@ -26,29 +26,24 @@ struct AdmittedFile {
     bytes: RetainedBytes,
 }
 
-impl AdmittedFile {
-    fn update(&self, aggregate: &mut Sha256, path: &str) {
-        aggregate.update((path.len() as u64).to_le_bytes());
-        aggregate.update(path.as_bytes());
-        aggregate.update((self.bytes.len() as u64).to_le_bytes());
-        aggregate.update(self.digest);
-    }
-}
+mod deferred;
+use deferred::AssetFile;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StoredAsset {
-    file: Arc<AdmittedFile>,
+    file: AssetFile,
     kind: AssetType,
     policy: DocumentPolicy,
 }
 
 impl StoredAsset {
-    fn response(&self) -> HttpAsset {
-        HttpAsset {
-            bytes: self.file.bytes.clone(),
-            kind: self.kind,
-            policy: self.policy.clone(),
-        }
+    async fn response(asset: Option<Self>) -> rsi_api_protocol::Result<Option<HttpAsset>> {
+        let Some(asset) = asset else { return Ok(None) };
+        Ok(Some(HttpAsset {
+            bytes: asset.file.bytes().await?,
+            kind: asset.kind,
+            policy: asset.policy,
+        }))
     }
 }
 
@@ -119,6 +114,7 @@ impl SharedAssetPool {
         live
     }
 
+    #[cfg(test)]
     fn copy(&self, raw: &[u8]) -> AssetResult<Arc<AdmittedFile>> {
         for existing in self.candidates(raw.len()) {
             if existing.bytes.as_bytes() == raw {
@@ -330,7 +326,7 @@ fn load(
     stop: Option<&CancellationToken>,
     shared_pool: &SharedAssetPool,
 ) -> AssetResult<LoadedAssets> {
-    let directory = open_directory(&config.directory).map_err(io_error)?;
+    let directory = Arc::new(open_directory(&config.directory).map_err(io_error)?);
     let receipt = config
         .pairing
         .as_ref()
@@ -359,12 +355,18 @@ fn load(
         }
         next += 1;
         let path = format!("/{name}");
-        let file = open_file(&directory, &config.directory, name).map_err(io_error)?;
-        let bytes = read_asset_bytes(file, shared_pool, stop)?;
+        let file = AssetFile::open(
+            &directory,
+            &config.directory,
+            name,
+            deferred::cold(name),
+            shared_pool,
+            stop,
+        )?;
         let asset = StoredAsset {
             policy: workbench_policy(name, config.trusted_inline_styles),
             kind: kind(name).expect("validated extension"),
-            file: bytes,
+            file,
         };
         if config.discover_renderers && name == "ui-renderers.json" {
             discover_renderer_files(&mut config, &asset)?;
@@ -389,7 +391,7 @@ fn parse_desktop_bridge_meta(
         return Ok(None);
     };
     rsi_counters::observe!(Encoding);
-    let html = std::str::from_utf8(asset.file.bytes.as_bytes())
+    let html = std::str::from_utf8(asset.file.resident().as_bytes())
         .map_err(|_| AssetError::Invalid("Web launcher index.html must be UTF-8".into()))?;
     let marker = r#"name="rsi-desktop-bridge""#;
     let Some(pos) = html.find(marker) else {
@@ -468,11 +470,7 @@ fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetRes
         .validate()
         .map_err(|error| AssetError::Invalid(error.to_string()))
 }
-fn read_asset_bytes(
-    mut file: File,
-    pool: &SharedAssetPool,
-    stop: Option<&CancellationToken>,
-) -> AssetResult<Arc<AdmittedFile>> {
+fn asset_size(file: &File) -> AssetResult<usize> {
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file()
         || rsi_counters::observe!(Budgets, metadata.len() > MAXIMUM_API_BYTES as u64)
@@ -481,7 +479,15 @@ fn read_asset_bytes(
             "Web asset must be a regular file within 64 MiB".into(),
         ));
     }
-    let size = usize::try_from(metadata.len()).expect("bounded asset length");
+    Ok(usize::try_from(metadata.len()).expect("bounded asset length"))
+}
+
+fn read_asset_bytes(
+    mut file: impl Read,
+    size: usize,
+    pool: &SharedAssetPool,
+    stop: Option<&CancellationToken>,
+) -> AssetResult<Arc<AdmittedFile>> {
     let mut candidates = pool.candidates(size);
     let Some(mut first) = candidates.pop() else {
         return read_new_asset(file, pool, stop, size, &[], &[]);
@@ -509,7 +515,7 @@ fn read_asset_bytes(
 }
 
 fn read_new_asset(
-    mut file: File,
+    mut file: impl Read,
     pool: &SharedAssetPool,
     stop: Option<&CancellationToken>,
     size: usize,
@@ -539,7 +545,7 @@ fn read_new_asset(
     ))
 }
 
-fn check_eof(file: &mut File) -> AssetResult<()> {
+fn check_eof(file: &mut impl Read) -> AssetResult<()> {
     rsi_counters::observe!(Verification);
     if file.read(&mut [0; 1]).map_err(io_error)? != 0 {
         return Err(AssetError::Invalid("Web asset grew while loading".into()));

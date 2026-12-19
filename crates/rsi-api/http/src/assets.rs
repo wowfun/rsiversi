@@ -220,9 +220,10 @@ pub struct HttpAsset {
 }
 
 /// Read-only exact bundle lookup; providers own input validation and retirement.
+#[async_trait::async_trait]
 pub trait HttpAssets: fmt::Debug + Send + Sync + 'static {
     /// Returns one exact absolute URI path, or None for a missing asset.
-    fn get(&self, path: &str) -> Result<Option<HttpAsset>>;
+    async fn get(&self, path: &str) -> Result<Option<HttpAsset>>;
 }
 
 /// Nominal Local capability for explicitly composed application assets.

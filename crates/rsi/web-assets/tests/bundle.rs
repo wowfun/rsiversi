@@ -59,7 +59,7 @@ async fn selected_extension_styles_and_fonts_survive_renderer_staging() {
     let assets = running.lookup_local::<HttpAssetsContract>().unwrap();
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
     let revision = control.revision().unwrap();
-    let policy = assets.get("/").unwrap().unwrap().policy;
+    let policy = assets.get("/").await.unwrap().unwrap().policy;
     assert!(matches!(
         policy,
         rsi_api_http::DocumentPolicy::TrustedExtensionApplication { .. }
@@ -80,6 +80,7 @@ async fn selected_extension_styles_and_fonts_survive_renderer_staging() {
         assert_eq!(
             assets
                 .get(&format!("/{file}"))
+                .await
                 .unwrap()
                 .unwrap()
                 .kind
@@ -128,7 +129,7 @@ async fn rejected_current_can_be_replaced_without_losing_last_good_renderer() {
     let b = candidate.publish(&a).unwrap();
     let offered = control.acquire(&b).unwrap();
     let rejected_url = offered.url("lazy.js").unwrap();
-    let escaped = assets.get(&rejected_url).unwrap().unwrap().bytes;
+    let escaped = assets.get(&rejected_url).await.unwrap().unwrap().bytes;
     drop(offered); // The document rejected B and kept displaying A.
     for label in *b"cd" {
         let directory = root.path().join(char::from(label).to_string());
@@ -143,10 +144,16 @@ async fn rejected_current_can_be_replaced_without_losing_last_good_renderer() {
             .expect("an unleased failed current must not prevent recovery");
         assert_ne!(next, b);
         assert_eq!(
-            assets.get(&old_url).unwrap().unwrap().bytes.as_bytes(),
+            assets
+                .get(&old_url)
+                .await
+                .unwrap()
+                .unwrap()
+                .bytes
+                .as_bytes(),
             b"aaa"
         );
-        assert!(assets.get(&rejected_url).unwrap().is_none());
+        assert!(assets.get(&rejected_url).await.unwrap().is_none());
     }
     assert_eq!(
         escaped.as_bytes(),
@@ -173,28 +180,40 @@ async fn complete_bundle_is_immutable_and_retirement_fences_escaped_capability()
         .await
         .unwrap();
     let assets = running.lookup_local::<HttpAssetsContract>().unwrap();
-    let page = assets.get("/").unwrap().unwrap();
+    let page = assets.get("/").await.unwrap().unwrap();
     assert_eq!(page.kind, AssetType::Html);
-    let logo = assets.get("/logo.svg").unwrap().unwrap();
+    let logo = assets.get("/logo.svg").await.unwrap().unwrap();
     assert_eq!(logo.kind, AssetType::Svg);
     std::fs::write(root.path().join("logo.svg"), b"tampered").unwrap();
     assert_eq!(
-        assets.get("/logo.svg").unwrap().unwrap().bytes.as_bytes(),
+        assets
+            .get("/logo.svg")
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
         svg
     );
     assert_eq!(
-        assets.get("/index.html").unwrap().unwrap().bytes.as_bytes(),
+        assets
+            .get("/index.html")
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
         page.bytes.as_bytes()
     );
-    assert!(assets.get("/../index.html").unwrap().is_none());
+    assert!(assets.get("/../index.html").await.unwrap().is_none());
     std::fs::write(root.path().join("index.html"), b"changed").unwrap();
     assert_eq!(
-        assets.get("/").unwrap().unwrap().bytes.as_bytes(),
+        assets.get("/").await.unwrap().unwrap().bytes.as_bytes(),
         b"<main>fixture</main>"
     );
     assert!(running.shutdown().await.is_clean());
     assert!(matches!(
-        assets.get("/"),
+        assets.get("/").await,
         Err(rsi_api_protocol::ApiError::ShuttingDown)
     ));
     assert_eq!(page.bytes.as_bytes(), b"<main>fixture</main>");
@@ -319,13 +338,14 @@ async fn renderer_cas_keeps_the_same_http_capability_and_exact_old_lazy_import_g
     assert!(
         assets
             .get(&format!("/rsi-renderers/{a}/ui-renderers.json"))
+            .await
             .unwrap()
             .is_none()
     );
-    assert!(assets.get("/renderer.js").unwrap().is_none());
+    assert!(assets.get("/renderer.js").await.unwrap().is_none());
     let old = control.acquire(&a).unwrap();
     let old_lazy_url = old.url("lazy.js").unwrap();
-    let escaped = assets.get(&old_lazy_url).unwrap().unwrap().bytes;
+    let escaped = assets.get(&old_lazy_url).await.unwrap().unwrap().bytes;
     let b_files = renderer_bundle(&root.path().join("b"), b'b', 16);
     let candidate = control
         .stage(root.path().join("b"), b_files)
@@ -344,13 +364,20 @@ async fn renderer_cas_keeps_the_same_http_capability_and_exact_old_lazy_import_g
         &running.lookup_local::<HttpAssetsContract>().unwrap()
     ));
     assert_eq!(
-        assets.get(&old_lazy_url).unwrap().unwrap().bytes.as_bytes(),
+        assets
+            .get(&old_lazy_url)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
         b"aaa"
     );
     let current = control.acquire(&b).unwrap();
     assert_eq!(
         assets
             .get(&current.url("lazy.js").unwrap())
+            .await
             .unwrap()
             .unwrap()
             .bytes
@@ -368,7 +395,7 @@ async fn renderer_cas_keeps_the_same_http_capability_and_exact_old_lazy_import_g
     assert_eq!(control.revision().unwrap(), b);
     drop(old);
     assert!(
-        assets.get(&old_lazy_url).unwrap().is_none(),
+        assets.get(&old_lazy_url).await.unwrap().is_none(),
         "missing old revision never falls back"
     );
     let c = next.publish(&b).unwrap();
@@ -376,7 +403,7 @@ async fn renderer_cas_keeps_the_same_http_capability_and_exact_old_lazy_import_g
     drop(current);
     assert!(running.shutdown().await.is_clean());
     assert!(matches!(
-        assets.get("/"),
+        assets.get("/").await,
         Err(rsi_api_protocol::ApiError::ShuttingDown)
     ));
     assert!(matches!(control.acquire(&c), Err(AssetError::Closed)));
@@ -407,6 +434,7 @@ async fn hot_staging_and_escaped_responses_share_one_pool_and_bootstrap_changes_
     let lease = control.acquire(&a).unwrap();
     let escaped = assets
         .get(&lease.url("renderer.js").unwrap())
+        .await
         .unwrap()
         .unwrap()
         .bytes;
@@ -571,7 +599,7 @@ async fn small_renderer_change_shares_a_large_unchanged_worker_allocation() {
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
     let original = control.revision().unwrap();
     let lease = control.acquire(&original).unwrap();
-    let before = assets.get("/rsi_web_bg.wasm").unwrap().unwrap();
+    let before = assets.get("/rsi_web_bg.wasm").await.unwrap().unwrap();
     let next = control
         .stage(b, files)
         .unwrap()
@@ -580,7 +608,7 @@ async fn small_renderer_change_shares_a_large_unchanged_worker_allocation() {
         .unwrap()
         .publish(&original)
         .unwrap();
-    let after = assets.get("/rsi_web_bg.wasm").unwrap().unwrap();
+    let after = assets.get("/rsi_web_bg.wasm").await.unwrap().unwrap();
     assert_eq!(
         before.bytes.as_bytes().as_ptr(),
         after.bytes.as_bytes().as_ptr()
@@ -589,6 +617,7 @@ async fn small_renderer_change_shares_a_large_unchanged_worker_allocation() {
     assert!(
         assets
             .get(&format!("/rsi-renderers/{original}/lazy.js"))
+            .await
             .unwrap()
             .is_some()
     );

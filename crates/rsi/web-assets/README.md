@@ -72,8 +72,20 @@ and read chunks. Its byte reservations precede allocation. Withdrawal cancels
 that worker and waits for it; a blocked OS read can exceed cleanup's deadline and
 must not be reported as successful cleanup. Publication occurs only after the
 complete bundle validates. Withdrawal fences escaped lookups; outstanding asset
-bytes retain their leases until delivery ends. HTTP request handling never opens
-the filesystem or sees subsequent file edits. The plugin remains RestartRequired.
+bytes retain their leases until delivery ends. The plugin remains RestartRequired.
+
+Workbench source maps, spreadsheet and delimited previews, math and optional
+import scripts defer byte retention until first use. Admission streams a bounded
+digest for directory sources and validates archive entries against their header.
+Leased `web_assets` workbenches use the package's declared paths, lengths and
+digests directly. They skip directory discovery and opening cold files during
+staging. The selected generation retains the lease through a cold lookup.
+A cold lookup uses the retained directory or archive file, never a path from the
+request. Off the async executor, the provider rechecks size and digest before
+returning any bytes. Missing or changed data fails that request. Concurrent
+lookups share a successful load within the generation and every retained copy
+consumes the same pool budget as startup assets. No publication lock spans I/O.
+The HTML, renderer catalog, entry scripts and enabled modules remain resident.
 Within that activation, `WebAssetControl` stages and compare-and-swap publishes
 renderer-only generations through the same `Arc<HttpAssets>`. A publication
 changes no listener, Worker or bootstrap bytes.
@@ -116,8 +128,7 @@ and publishes by expected revision, retaining the original verified or paired
 receipt policy. Invalid or incomplete writes retain the
 current bundle and a bounded diagnostic; another observed edit retries. Changes
 to bootstrap files report RestartRequired. Production defaults to no watcher.
-Watch tasks and preparation readers share this activation's cleanup owner; no
-filesystem work occurs on HTTP request paths.
+Watch tasks and preparation readers share this activation's cleanup owner.
 
 Unchanged files are checked against their exact retained bytes in bounded chunks
 and reuse the same last-reader allocation and charge across generations, including
@@ -127,8 +138,8 @@ across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
 grouped by length. Compare the exact bytes against all live candidates of
 that length before charging for new content. A matching file still fits
 when there is no room for another copy, regardless of how many files have
-that size. Read each file once, including when only the last chunk differs.
-Each generation holds the shared bytes directly in its file entries, with
+that size. Each retention reads a file once, including when only the last chunk differs.
+Each generation holds loaded bytes directly in its file entries, with
 the policy for each path. A standalone module graph uses its own pool with
 the supplied budget. Closing a generation drops its pool references.
 HTTP responses retain their bytes independently.
@@ -179,7 +190,7 @@ The ordinary `WebAssetsFactory` remains a generic library provider.
 an open `<assets>/document/` directory (`WorkbenchSource::Directory`), an
 installed `PackageLease`'s `workbench` `web_assets` export (or legacy
 `PayloadTree` archive, `WorkbenchSource::LeasedPackage`), or an `RSITREE1`
-archive slice—together with explicitly enabled `HostProfile` `web_module`
+archive file—together with explicitly enabled `HostProfile` `web_module`
 package exports (`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular
 module files, stylesheets, chunks, and static assets under each export
 directory. Directory staging bounds visited entries and nesting depth, opens

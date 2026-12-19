@@ -625,7 +625,7 @@ impl State {
             };
             let path = request.uri().path();
             let is_root_doc = path == "/" || path == "/index.html";
-            let asset = assets.get(path)?;
+            let asset = assets.get(path).await?;
             if is_root_doc
                 && let Some(provider) = &self.browser_session_bootstrap
                 && let Ok(device) = self

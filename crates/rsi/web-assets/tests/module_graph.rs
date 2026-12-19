@@ -6,10 +6,17 @@ use rsi_packages::{
 };
 use rsi_web_assets::{
     AssetError, EnabledWebModuleSpec, WebBootManifest, WebModuleAbi, WebModuleGraph,
+    WorkbenchSource,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+fn tree_file(data: &[u8]) -> tempfile::TempPath {
+    let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    std::fs::write(&path, data).unwrap();
+    path
+}
 
 fn pack_workbench_tree(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut entries = Vec::with_capacity(files.len());
@@ -108,7 +115,7 @@ fn install_web_module_package(
     resolution.packages[name].digest.clone()
 }
 
-fn check_same_size_reuse(from_directory: bool) {
+async fn check_same_size_reuse(from_directory: bool) {
     use rsi_web_assets::{SharedAssetPool, WorkbenchSource};
 
     const SIZE: usize = 32 * 1024 + 1;
@@ -155,6 +162,7 @@ fn check_same_size_reuse(from_directory: bool) {
         .publish(None)
         .unwrap();
     let second = new_graph();
+    let tree = tree_file(&tree);
     let source = if from_directory {
         WorkbenchSource::Directory(dir.path())
     } else {
@@ -174,8 +182,8 @@ fn check_same_size_reuse(from_directory: bool) {
     ));
     for (name, expected) in files {
         let path = format!("/document/{name}");
-        let a = first.get_asset(&path).unwrap().unwrap().bytes;
-        let b = second.get_asset(&path).unwrap().unwrap().bytes;
+        let a = first.get_asset(&path).await.unwrap().unwrap().bytes;
+        let b = second.get_asset(&path).await.unwrap().unwrap().bytes;
         assert_eq!(b.as_bytes(), expected);
         assert_eq!(a.as_bytes().as_ptr(), b.as_bytes().as_ptr());
     }
@@ -183,20 +191,19 @@ fn check_same_size_reuse(from_directory: bool) {
     assert_eq!(pool.used(), 0);
 }
 
-#[test]
-fn same_size_directory_assets_reuse_every_matching_buffer() {
-    check_same_size_reuse(true);
+#[tokio::test]
+async fn same_size_directory_assets_reuse_every_matching_buffer() {
+    check_same_size_reuse(true).await;
 }
 
-#[test]
-fn same_size_archive_assets_reuse_every_matching_buffer() {
-    check_same_size_reuse(false);
+#[tokio::test]
+async fn same_size_archive_assets_reuse_every_matching_buffer() {
+    check_same_size_reuse(false).await;
 }
 
-#[test]
-fn workbench_document_policy_stays_with_its_document() {
+#[tokio::test]
+async fn workbench_document_policy_stays_with_its_document() {
     use rsi_api_http::DocumentPolicy;
-    use rsi_web_assets::WorkbenchSource;
 
     let files: &[(&str, &[u8])] = &[
         ("index.html", b"<html><head></head><body></body></html>"),
@@ -210,6 +217,7 @@ fn workbench_document_policy_stays_with_its_document() {
     for (name, data) in files {
         std::fs::write(dir.path().join(name), data).unwrap();
     }
+    let tree = tree_file(&tree);
     for source in [
         WorkbenchSource::Archive(&tree),
         WorkbenchSource::Directory(dir.path()),
@@ -229,21 +237,22 @@ fn workbench_document_policy_stays_with_its_document() {
             .unwrap()
             .publish(None)
             .unwrap();
-        let policy = |path| graph.get_asset(path).unwrap().unwrap().policy;
+        let policy = async |path| graph.get_asset(path).await.unwrap().unwrap().policy;
         assert_eq!(
-            policy("/document/preview-local.html"),
+            policy("/document/preview-local.html").await,
             DocumentPolicy::SandboxLocalPreview
         );
         assert_eq!(
-            policy("/document/preview-online.html"),
+            policy("/document/preview-online.html").await,
             DocumentPolicy::SandboxHttps
         );
         assert_eq!(
-            policy("/document/plugin-sandbox.html"),
+            policy("/document/plugin-sandbox.html").await,
             DocumentPolicy::SandboxLocal
         );
-        assert_eq!(policy("/document/main.js"), DocumentPolicy::default());
-        let DocumentPolicy::TrustedExtensionApplication { frame_paths, .. } = policy("/document/")
+        assert_eq!(policy("/document/main.js").await, DocumentPolicy::default());
+        let DocumentPolicy::TrustedExtensionApplication { frame_paths, .. } =
+            policy("/document/").await
         else {
             panic!("missing inline style policy");
         };
@@ -251,8 +260,8 @@ fn workbench_document_policy_stays_with_its_document() {
     }
 }
 
-#[test]
-fn module_graph_lease_failure_rollback_and_reload_fence() {
+#[tokio::test]
+async fn module_graph_lease_failure_rollback_and_reload_fence() {
     let temp = tempfile::tempdir().unwrap();
     let store = PackageStore::open(&temp.path().join("packages")).unwrap();
 
@@ -298,8 +307,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         config: Some(json!({"slot": "sidebar", "label": "<!--<script>雪</script>"})),
     };
     let pub1 = graph
-        .stage_candidate(
-            &workbench,
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
             std::slice::from_ref(&spec_enabled),
             false,
@@ -374,8 +383,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     corrupt_tree[last_idx] ^= 0xff;
     assert!(
         graph
-            .stage_candidate(
-                &corrupt_tree,
+            .stage_workbench(
+                WorkbenchSource::Archive(&tree_file(&corrupt_tree)),
                 Some(&store),
                 std::slice::from_ref(&spec_enabled),
                 false
@@ -386,6 +395,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(
         graph
             .get_asset(&boot1.modules[0].entry_url)
+            .await
             .unwrap()
             .is_some(),
         "Gen 1 must remain completely live after candidate failure"
@@ -408,8 +418,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         config: None,
     };
     let pub2 = graph
-        .stage_candidate(
-            &workbench,
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
             &[spec_enabled.clone(), spec_cjs.clone()],
             false,
@@ -449,8 +459,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     // Tab A stays paused on Gen 1 (`lease1`), Tab B pauses on Gen 2 (`lease2`), and fast Tab C moves to Gen 3!
     let lease2 = graph.acquire_retained_lease(&pub2.revision).unwrap();
     let pub3 = graph
-        .stage_candidate(
-            &workbench,
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
             std::slice::from_ref(&spec_cjs),
             false,
@@ -472,10 +482,12 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(
         graph
             .get_asset(&boot1.modules[0].entry_url)
+            .await
             .unwrap()
             .is_some()
             && graph
                 .get_asset(&boot2.modules[1].entry_url)
+                .await
                 .unwrap()
                 .is_some(),
         "both leased retiring generations must keep serving their versioned module URLs"
@@ -488,8 +500,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         ..spec_cjs.clone()
     };
     let blocked_cand = graph
-        .stage_candidate(
-            &workbench,
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
             std::slice::from_ref(&spec_cjs_cfg),
             false,
@@ -502,11 +514,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert_eq!(graph.current().unwrap().revision(), pub3.revision);
 
     // Dropping Tab A's lease (`lease1`) frees 1 retiring slot and fires `lease_released`!
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    rt.block_on(async {
+    {
         let notify = graph.lease_released();
         let notified = notify.notified();
         tokio::pin!(notified);
@@ -519,7 +527,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         tokio::time::timeout(std::time::Duration::from_millis(200), notified)
             .await
             .expect("dropping the last lease on a retiring generation must notify lease_released waiters");
-    });
+    }
     assert!(
         !graph.has_retained_revision(&pub1.revision),
         "unleased Gen 1 must no longer report retained"
@@ -527,8 +535,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
 
     // Now Gen 4 publishes cleanly while `lease2` (Gen 2) and `lease3` (Gen 3) occupy the 2 retiring slots!
     let pub4 = graph
-        .stage_candidate(
-            &workbench,
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
             std::slice::from_ref(&spec_cjs_cfg),
             false,
@@ -553,11 +561,9 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     );
 }
 
-#[test]
-fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fresh_boot_reload_false()
+#[tokio::test]
+async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fresh_boot_reload_false()
  {
-    use rsi_web_assets::WorkbenchSource;
-
     let temp = tempfile::tempdir().unwrap();
     let store = PackageStore::open(&temp.path().join("packages")).unwrap();
 
@@ -743,6 +749,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
     assert!(
         graph
             .get_asset("/document/assets/main.js")
+            .await
             .unwrap()
             .is_some(),
         "LeasedPackage workbench must serve unpacked payload files directly"
@@ -770,7 +777,11 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         "stylesheet cascade reorder must change generation revision"
     );
     assert!(!pub_ba.reload_required);
-    let previous_index = graph.get_asset("/document/index.html").unwrap().unwrap();
+    let previous_index = graph
+        .get_asset("/document/index.html")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         std::ptr::eq(first.core_sha256(), graph.current().unwrap().core_sha256()),
         "changing a module in the same workbench package must reuse its verified core"
@@ -789,7 +800,11 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         pub_policy.reload_required,
         "document CSP change (trusted_inline_styles) must set reload_required = true"
     );
-    let current_index = graph.get_asset("/document/index.html").unwrap().unwrap();
+    let current_index = graph
+        .get_asset("/document/index.html")
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(current_index.policy, previous_index.policy);
     assert!(std::ptr::eq(
         current_index.bytes.as_bytes(),
@@ -827,16 +842,15 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
     assert!(
         dir_graph
             .get_asset("/document/plugins/view.js")
+            .await
             .unwrap()
             .is_some(),
         "WorkbenchSource::Directory must serve nested ES modules directly without RSITREE1"
     );
 }
 
-#[test]
-fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_preflight() {
-    use rsi_web_assets::WorkbenchSource;
-
+#[tokio::test]
+async fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_preflight() {
     let temp = tempfile::tempdir().unwrap();
     let store = PackageStore::open(&temp.path().join("packages")).unwrap();
 
@@ -900,6 +914,8 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     let wb_index = b"<!doctype html><html><head><title>WB</title></head><body><script type=\"module\" src=\"/document/main.js\"></script></body></html>";
     let wb_main = b"import './plugins/view.js';\n";
     let wb_view = b"export const view = 1;\n";
+    let source_map = vec![b'M'; 128 * 1024];
+    std::fs::write(web_dir.join("workbench/main.js.map"), &source_map).unwrap();
     std::fs::write(web_dir.join("assets/index.html"), b"launcher").unwrap();
     std::fs::write(web_dir.join("workbench/index.html"), wb_index).unwrap();
     std::fs::write(web_dir.join("workbench/main.js"), wb_main).unwrap();
@@ -944,6 +960,12 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
                 path: "workbench/main.js".into(),
                 bytes: wb_main.len() as u64,
                 digest: format!("{:x}", Sha256::digest(wb_main)),
+                executable: false,
+            },
+            FileRecord {
+                path: "workbench/main.js.map".into(),
+                bytes: source_map.len() as u64,
+                digest: format!("{:x}", Sha256::digest(&source_map)),
                 executable: false,
             },
             FileRecord {
@@ -994,9 +1016,8 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
         name: "rsi.desktop.bridge".into(),
         version: 8,
     };
-    let graph = Arc::new(
-        WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge.clone()).unwrap(),
-    );
+    let pool = rsi_web_assets::SharedAssetPool::with_budget(ByteBudget::new(1024 * 1024).unwrap());
+    let graph = Arc::new(WebModuleGraph::with_shared_pool(pool.clone(), bridge.clone()).unwrap());
     let spec_alpha = EnabledWebModuleSpec {
         package: "pkg.alpha".into(),
         export: "client".into(),
@@ -1027,10 +1048,24 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     assert!(
         graph
             .get_asset("/document/plugins/view.js")
+            .await
             .unwrap()
             .is_some(),
         "R1: LeasedPackage with ExportKind::WebAssets workbench must serve nested ES modules"
     );
+    let before = pool.used();
+    assert!(before < source_map.len());
+    assert_eq!(
+        graph
+            .get_asset("/document/main.js.map")
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
+        source_map
+    );
+    assert_eq!(pool.used(), before + source_map.len());
     let boot1 = graph.current().unwrap().boot_manifest().clone();
     let alpha_entry_url = boot1
         .modules
@@ -1061,7 +1096,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     assert!(!graph.has_retained_revision(&pub1.revision));
     assert_eq!(
         graph
-            .get_asset(&alpha_lazy_url)
+            .get_asset(&alpha_lazy_url).await
             .unwrap()
             .expect("R16: lazy relative import on unchanged module must resolve after predecessor generation retires")
             .bytes
@@ -1192,8 +1227,8 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         .unwrap();
     let after_graph = pool.used();
     assert!(
-        after_graph >= large_js.len() + large_map.len(),
-        "graph must account for its admitted buffers"
+        after_graph >= large_js.len() && after_graph - large_js.len() < 16 * 1024,
+        "source maps must stay cold until requested"
     );
 
     let mut builder = HostBuilder::without_paths("native");
@@ -1238,9 +1273,14 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
     let http_assets = running.lookup_local::<HttpAssetsContract>().unwrap();
 
     // Identical files in WebAssetControl and WebModuleGraph MUST share the exact same backing buffer pointer!
-    let ctrl_js = http_assets.get("/assets/workbench.js").unwrap().unwrap();
+    let ctrl_js = http_assets
+        .get("/assets/workbench.js")
+        .await
+        .unwrap()
+        .unwrap();
     let graph_js = graph
         .get_asset("/document/assets/workbench.js")
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1250,10 +1290,12 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
     );
     let ctrl_map = http_assets
         .get("/assets/workbench.js.map")
+        .await
         .unwrap()
         .unwrap();
     let graph_map = graph
         .get_asset("/document/assets/workbench.js.map")
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1264,7 +1306,7 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
     // Total retained bytes must NOT double-charge the 1.25 MiB duplicated assets!
     let after_both = pool.used();
     assert!(
-        after_both - after_graph < 16 * 1024,
+        (large_map.len()..large_map.len() + 16 * 1024).contains(&(after_both - after_graph)),
         "shared pool must not double-buffer duplicated assets: after_graph={after_graph}, after_both={after_both}"
     );
 
@@ -1331,4 +1373,96 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         0,
         "dropping all generations and closing WebAssetControl must return pool to 0"
     );
+}
+
+#[tokio::test]
+async fn cold_preview_rejects_replacement_then_shares_a_verified_generation() {
+    use rsi_web_assets::SharedAssetPool;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assets/preview-xls.js");
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("index.html"), b"<html><body></body></html>").unwrap();
+    let content = vec![b'a'; 128 * 1024];
+    std::fs::write(&path, &content).unwrap();
+    let pool = SharedAssetPool::with_budget(ByteBudget::new(160 * 1024).unwrap());
+    let graph = Arc::new(
+        WebModuleGraph::with_shared_pool(
+            pool.clone(),
+            ProtocolDescriptor {
+                name: "rsi.desktop.bridge".into(),
+                version: 11,
+            },
+        )
+        .unwrap(),
+    );
+    graph
+        .stage_workbench(WorkbenchSource::Directory(dir.path()), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    let before = pool.used();
+    assert!(before < 16 * 1024);
+    let url = "/document/assets/preview-xls.js";
+    std::fs::write(&path, vec![b'b'; content.len()]).unwrap();
+    assert!(graph.get_asset(url).await.is_err());
+    assert_eq!(pool.used(), before);
+    std::fs::write(&path, &content).unwrap();
+    let (first, second) = tokio::join!(graph.get_asset(url), graph.get_asset(url));
+    let first = first.unwrap().unwrap().bytes;
+    let second = second.unwrap().unwrap().bytes;
+    assert_eq!(first.as_bytes(), content);
+    assert_eq!(first.as_bytes().as_ptr(), second.as_bytes().as_ptr());
+    assert_eq!(pool.used(), before + content.len());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        graph
+            .get_asset(url)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_bytes(),
+        content
+    );
+}
+
+#[tokio::test]
+async fn archive_keeps_cold_ranges_pinned_and_bounds_the_header_before_allocating() {
+    use rsi_web_assets::SharedAssetPool;
+    let pool = SharedAssetPool::with_budget(ByteBudget::new(192 * 1024).unwrap());
+    let graph = Arc::new(
+        WebModuleGraph::with_shared_pool(
+            pool.clone(),
+            ProtocolDescriptor {
+                name: "rsi.desktop.bridge".into(),
+                version: 11,
+            },
+        )
+        .unwrap(),
+    );
+    let bad = tree_file(b"RSITREE1\xff\xff\xff\xff");
+    assert!(matches!(
+        graph.stage_workbench(WorkbenchSource::Archive(&bad), None, &[], false),
+        Err(AssetError::Invalid(_))
+    ));
+    let xls = vec![3; 64 * 1024];
+    let map = vec![7; 64 * 1024];
+    let archive = tree_file(&pack_workbench_tree(&[
+        ("assets/preview-xls.js", &xls),
+        ("index.html", b"<html><body></body></html>"),
+        ("assets/workbench.js.map", &map),
+    ]));
+    graph
+        .stage_workbench(WorkbenchSource::Archive(&archive), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    drop(archive);
+    assert!(pool.used() < 16 * 1024);
+    let (first, second) = tokio::join!(
+        graph.get_asset("/document/assets/preview-xls.js"),
+        graph.get_asset("/document/assets/workbench.js.map"),
+    );
+    assert_eq!(first.unwrap().unwrap().bytes.as_bytes(), xls);
+    assert_eq!(second.unwrap().unwrap().bytes.as_bytes(), map);
 }
