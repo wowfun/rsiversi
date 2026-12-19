@@ -15565,7 +15565,7 @@ async function checkPendingQuestion(page, locale) {
 }
 
 async function checkClosedReview(page, locale) {
-  const plan = "Release notes\n\n<em>Check every heading.</em>\n" + "界".repeat(200);
+  const plan = "**Release notes**\n\n<em>Check every heading.</em>\n" + "界".repeat(200);
   const original = await page.evaluate(() => {
     const {store} = window.__E2E__.controller;
     const entries = store.getSnapshot().entries;
@@ -15584,7 +15584,9 @@ async function checkClosedReview(page, locale) {
   await publish("first", plan);
   const card = page.locator('[data-question-id="review"]');
   assert.deepEqual(await card.getByRole('button').allTextContents(), [locale === "en" ? "Approve and execute" : "批准并执行", "Revise"]);
-  assert.equal(await card.locator('.rsi-review-document').textContent(), plan);
+  const paragraphs = card.locator('.rsi-review-document p');
+  assert.equal(await paragraphs.first().locator('strong').textContent(), 'Release notes');
+  assert.deepEqual(await paragraphs.allTextContents(), ['Release notes', plan.split('\n\n')[1]]);
   assert.equal(await card.locator('em').count(), 0);
   const feedback = card.getByRole('textbox', {name:locale === 'en' ? 'Feedback (optional)' : '反馈（选填）'});
   await feedback.fill("  Keep examples. 界  ");
