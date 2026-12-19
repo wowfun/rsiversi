@@ -392,6 +392,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.dataset.sessionId = item.sessionId;
       row.dataset.rowKey = `session:${item.sessionId}`;
     }
+    if (changed || previous.draftKind !== item.draftKind || item.archived !== previous.archived) {
+      row.draggable = !item.archived && !item.draftKind;
+    }
     const renamed = changed || previous.title !== item.title;
     if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind)) preview.retire(row);
     if (renamed) {

@@ -2,7 +2,7 @@ import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import { workspacePathHex } from "../files/file-path.ts";
 import {
-  MAXIMUM_MESSAGE_REFERENCES,
+  canReference, MAXIMUM_MESSAGE_REFERENCES,
   type CommandRevisionWire,
   type DraftReference,
   type SessionCommandDescriptor,
@@ -64,7 +64,7 @@ export type TriggerOption =
     }
   | {
       kind: "skill";
-      name: string;
+      replacement:string;
       description: string;
     };
 
@@ -128,6 +128,18 @@ function isUnquotedPath(path: string): boolean {
   return path.includes(".") || path.includes("/");
 }
 
+/** A native path in the active cwd can use the same spelling as a tree selection. */
+export function mentionPath(path:string, cwd?:string):string {
+  if (!cwd) return path;
+  if (cwd.includes("\\") || /^[A-Za-z]:/.test(cwd)) {
+    path = path.replaceAll("\\","/");
+    cwd = cwd.replaceAll("\\","/");
+  }
+  const base = cwd.endsWith("/") ? cwd.slice(0,-1) : cwd;
+  if (path === base) return ".";
+  return path.startsWith(base+"/") ? path.slice(base.length+1) : path;
+}
+
 export function formatMention(path: string, quoted = false): string | undefined {
   if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return;
   if (quoted || !isUnquotedPath(path) || /[\s)\]}]/u.test(path) || pathPunctuation.test(path.at(-1)!)) {
@@ -179,7 +191,7 @@ export interface RichComposerOptions {
   launcher: HTMLButtonElement;
   viewport: HTMLElement;
   lookupFiles: (query: string, signal: AbortSignal) => Promise<WorkspacePathCandidate[]>;
-  getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId">;
+  getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId" | "activeWorkspace">;
   lookupCommands: (signal: AbortSignal) => Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }>;
   lookupSkills: (signal: AbortSignal) => Promise<SessionSkillDescriptor[]>;
   getStagedReferences: () => readonly DraftReference[];
@@ -246,7 +258,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function startLookup() {
-    pending = new AbortController();
+    pending ??= new AbortController();
     return pending.signal;
   }
 
@@ -404,7 +416,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
     if (option.kind === "skill") {
       const trailing = trigger.end === input.value.length ? " " : "";
-      replaceRange(`$${option.name}${trailing}`, trigger);
+      replaceRange(option.replacement + trailing, trigger);
       close();
       options.onEdited();
       syncTokens();
@@ -526,7 +538,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       main.textContent = `@${option.title}`;
       meta.textContent = option.cwd;
     } else if (option.kind === "skill") {
-      main.textContent = `$${option.name}`;
+      main.textContent = option.replacement;
       meta.textContent = option.description;
     } else if (option.kind === "command") {
       const name = "/" + option.name;
@@ -612,8 +624,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     caretAtOpen = input.selectionStart;
     activeTrigger = detected;
     let fileCount = 0;
+    let commandNames:Set<string> | undefined;
     if (detected.trigger === "@") {
-      const files = await options.lookupFiles(detected.query, startLookup());
+      let query = detected.query;
+      if (/^(?:[\\/]|[a-z]:[\\/])/i.test(query)) {
+        query = mentionPath(query, options.getSessionDirectory().activeWorkspace?.path);
+        if (query === ".") query = "";
+      }
+      const files = await options.lookupFiles(query, startLookup());
       if (activeTrigger !== detected) return;
       for (const item of files) {
         // Only labels with a replacement character might have lost filename bytes.
@@ -630,7 +648,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         const { sessions, activeSessionId } = options.getSessionDirectory();
         for (const item of sessions) {
           if (item.sessionId === activeSessionId || item.archived || item.draftKind) continue;
-          if (references.some(ref => ref.sourceSessionId === item.sessionId)) continue;
+          if (!canReference(references,item.sessionId)) continue;
           if (lowerQuery && !item.title?.toLowerCase().includes(lowerQuery)) continue;
           activeOptions.push({kind: "session", sessionId: item.sessionId, title: item.title ?? item.sessionId, cwd: item.cwd});
           if (activeOptions.length === fileCount + 6) break;
@@ -645,21 +663,23 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         appendOptionButton(file, 0, "");
         showList();
       }
-      const hostResult = await (commands ??= options.lookupCommands(startLookup()));
+      commands ??= options.lookupCommands(startLookup());
+      if (!detected.launched) skills ??= options.lookupSkills(startLookup());
+      const hostResult = await commands;
       if (activeTrigger !== detected) return;
       if (!hostResult.revision && options.getSessionDirectory().activeSessionId) commands = undefined;
       const lowerQuery = detected.query.toLowerCase();
-      const seen = new Set<string>();
+      const seen = commandNames = new Set<string>();
       for (const cmd of hostResult.commands) {
         const permission = cmd.id === "rsi.permission.select";
         if (permission && !options.canOpenPicker("permission")) continue;
         if (cmd.inputKind === "text" && (!detected.leading || commandClaim)) continue;
         const name = cmd.name.toLowerCase();
+        seen.add(name);
         if (detected.launched && name === "file") continue;
         const description = permission ? t("composer.command.permission")
           : cmd.id === "rsi.goal.command" ? t("composer.command.goal") : cmd.description;
         if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
-        seen.add(name);
         activeOptions.push({
           kind: "command",
           id: cmd.id,
@@ -676,11 +696,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         if (seen.has(name) || (name === "file" && detected.launched)) continue;
         if (name === "compact" && !options.getSessionDirectory().activeSessionId) continue;
         if (name === "model" && !options.canOpenPicker("model")) continue;
+        seen.add(name);
         const option = builtin(name);
         if (lowerQuery && !name.includes(lowerQuery) && !option.description.toLowerCase().includes(lowerQuery)) continue;
         activeOptions.push(option);
       }
-    } else {
+      if (activeOptions.length > optionButtons.length) {
+        appendSectionHeader(t("composer.section.commands"));
+        for (let i=optionButtons.length;i<activeOptions.length;i++) appendOptionButton(activeOptions[i]!,i,"");
+        showList();
+      }
+    }
+    if (detected.trigger !== "@" && !detected.launched) {
       const matches = await (skills ??= options.lookupSkills(startLookup()));
       if (activeTrigger !== detected) return;
       const lowerQuery = detected.query.toLowerCase();
@@ -688,10 +715,12 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         if (lowerQuery && !sk.name.toLowerCase().includes(lowerQuery) && !sk.description.toLowerCase().includes(lowerQuery)) {
           continue;
         }
+        const slash = detected.trigger === "/" && detected.leading;
+        const conflict = sk.name === "skill" || commandNames?.has(sk.name.toLowerCase());
         activeOptions.push({
           kind: "skill",
-          name: sk.name,
-          description: sk.description,
+          replacement: slash ? (conflict ? "/skill " : "/") + sk.name : "$" + sk.name,
+          description: sk.model_readable === false ? t("composer.userOnly")+" · "+sk.description : sk.description,
         });
       }
     }
@@ -716,22 +745,23 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
     if (detected.trigger === "@") {
       if (fileCount && sessions) appendSectionHeader(t("composer.section.files"));
-    } else {
-      appendSectionHeader(t(detected.trigger === "/" ? "composer.section.commands" : "composer.section.skills"));
+    } else if (activeOptions.length > optionButtons.length) {
+      appendSectionHeader(t("composer.section.skills"));
     }
+    const preserve = optionButtons.length > 0;
     for (let index = optionButtons.length; index < activeOptions.length; index++) {
       if (sessions && index === fileCount) appendSectionHeader(t("composer.section.sessions"));
       appendOptionButton(activeOptions[index]!, index, prefix);
     }
-    showList();
+    showList(preserve);
   }
 
-  function showList() {
+  function showList(preserve = false) {
     list.style.gridRow = "1 / span " + list.childElementCount;
     if (menu.hidden) {
       list.hidden = false;
       openMenu();
-    } else if (activeTrigger?.launched) {
+    } else if (preserve || activeTrigger?.launched) {
       return;
     }
     selectedIndex = 0;

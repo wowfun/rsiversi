@@ -139,6 +139,10 @@ interface SessionModelRead {
 
 export const MAXIMUM_MESSAGE_REFERENCES = 4;
 
+export function canReference(references:readonly DraftReference[], sessionId:string) {
+  return references.length < MAXIMUM_MESSAGE_REFERENCES && !references.some(ref => ref.sourceSessionId === sessionId);
+}
+
 export function referencesReady(references: readonly DraftReference[]): boolean {
   return references.length <= MAXIMUM_MESSAGE_REFERENCES && !references.some(ref => ref.pending);
 }
@@ -154,11 +158,9 @@ export interface SessionCommandDescriptor {
 }
 
 export interface SessionSkillDescriptor {
-  id: string;
   name: string;
   description: string;
-  source: string;
-  modelReadable: boolean;
+  model_readable: boolean;
 }
 
 export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived"> & {cwd?: string};
@@ -2567,8 +2569,7 @@ export class WorkbenchController {
   async captureSessionReference(sourceSessionId: string, label: string): Promise<void> {
     const {draft, activeSessionId, activeWorkspaceId} = this.store.getSnapshot();
     const sources = draft.references.getSnapshot();
-    if (activeSessionId === sourceSessionId || sources.length >= MAXIMUM_MESSAGE_REFERENCES ||
-        sources.some(ref => ref.sourceSessionId === sourceSessionId)) return;
+    if (activeSessionId === sourceSessionId || !canReference(sources,sourceSessionId)) return;
     const pending = new AbortController();
     const choice = {sourceSessionId, label, pending};
     draft.references.setState([...sources, choice]);
@@ -2815,48 +2816,19 @@ export class WorkbenchController {
     }
   }
 
-  async listSessionSkills(sessionId: string | null, signal?: AbortSignal): Promise<SessionSkillDescriptor[]> {
+  async listSessionSkills(sessionId:string | null, signal?:AbortSignal):Promise<SessionSkillDescriptor[]> {
     if (!sessionId) return [];
+    const source = "rsi.workspace-skills";
     try {
-      const sourcesRes = await this.mux.call<{
-        body?: { kind?: string; sources?: Array<{ id?: string; name?: string } | string> };
-      }>(`/api/v2/${SESSION_API}/session/resource/1/read`, { target: sessionId, input: { kind: "sources" } }, signal);
-      const rawSources = sourcesRes?.body?.sources ?? [];
-      const sourceIds = rawSources
-        .map(s => (typeof s === "string" ? s : s.id ?? s.name ?? ""))
-        .filter(Boolean);
-      const results: SessionSkillDescriptor[] = [];
-      for (const source of sourceIds) {
-        if (signal?.aborted) break;
-        const listRes = await this.mux.call<{
-          body?: {
-            items?: Array<{
-              id: string;
-              name?: string;
-              description?: string;
-              source?: string;
-              model_readable?: boolean;
-            }>;
-          };
-        }>(
-          `/api/v2/${SESSION_API}/session/resource/1/read`,
-          { target: sessionId, input: { kind: "list", source } },
-          signal,
-        ).catch(() => null);
-        for (const item of listRes?.body?.items ?? []) {
-          results.push({
-            id: item.id,
-            name: item.name ?? item.id,
-            description: item.description ?? "",
-            source: item.source ?? source,
-            modelReadable: item.model_readable !== false,
-          });
-        }
+      const {target,body} = await this.mux.call<{
+        target:string;
+        body:{session_id:string;request:{source:string};value:{kind:"list";entries:SessionSkillDescriptor[]}};
+      }>(`/api/v2/${SESSION_API}/session/resource/1/read`,{target:sessionId,input:{kind:"list",source}},signal);
+      if (target === sessionId && body.session_id === sessionId && body.request.source === source && body.value.kind === "list") {
+        return body.value.entries;
       }
-      return results;
-    } catch {
-      return [];
-    }
+    } catch { /* A missing optional skills provider leaves commands available. */ }
+    return [];
   }
 
   async recordedFact(seq: number, signal: AbortSignal) {

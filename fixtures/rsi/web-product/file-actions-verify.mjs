@@ -26,6 +26,9 @@ try {
     <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
     <script src="code.js"></script><script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
   await mkdir(join(service.workspace, folder));
+  const skill = join(service.workspace,".agents","skills","audit-notes");
+  await mkdir(skill,{recursive:true});
+  await writeFile(join(skill,"SKILL.md"),"---\nname: audit-notes\ndescription: Review the local notes\n---\nReport missing citations.\n");
   await writeFile(join(service.workspace, original), 'Recorded notes.');
   await writeFile(join(service.workspace, htmlName), html);
   const script = "window.fixtureScript = 'external';";
@@ -55,8 +58,9 @@ try {
       };
     }
   });
-  let documentReads = 0, appReads = 0, capabilityReads = 0;
+  let skillReads = 0, documentReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/session/resource/1/read\n')) skillReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/2/read\n')) documentReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/apps/1/read\n')) appReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/settings-document/1/read\n')) capabilityReads++;
@@ -82,6 +86,18 @@ try {
   await waitForWorkbench(page);
   await openWorkspaceSession(page, workspace, sessionId);
   const prompt = page.locator('textarea[name=prompt]');
+  assert.equal(skillReads,0);
+  await prompt.fill("/audi");
+  const suggestion = page.locator('[data-trigger-kind=skill]').filter({hasText:"audit-notes"});
+  await suggestion.waitFor();
+  await prompt.press("t");
+  await suggestion.click();
+  assert.equal(await prompt.inputValue(),"/audit-notes ");
+  assert.equal(skillReads,1);
+  await prompt.fill("Check /audit");
+  await suggestion.click();
+  assert.equal(await prompt.inputValue(),"Check $audit-notes ");
+  assert.equal(skillReads,2);
   const listing = page.getByRole('listbox', {name:'Workspace paths'});
   const child = listing.getByRole('option', {name:'@' + original, exact:true});
   const open = page.getByRole('button', {name:'Open folder ' + folder + '/', exact:true});
@@ -290,7 +306,7 @@ try {
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeBrowserResult(join(report, 'result.json'), browser, {
-    ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
+    ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   });

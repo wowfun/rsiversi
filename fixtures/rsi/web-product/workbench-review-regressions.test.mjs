@@ -1460,6 +1460,7 @@ window.__E2E__ = {
     await checkPromptRecall(page);
     await checkAttachmentOutlet(context, serverOrigin, locale);
     await checkDraftPreviews(context, serverOrigin);
+    await checkSessionDrop(context,serverOrigin,locale);
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
@@ -12762,6 +12763,42 @@ async function checkDraftPreviews(context, origin) {
     });
     assert.deepEqual(states,[true,true,false]);
   } finally { await page.close(); }
+}
+
+async function checkSessionDrop(context,origin,locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1366,height:850});
+    await page.goto(origin+"/workbench");
+    const input = page.locator("textarea[name=prompt]");
+    const card = page.locator(".rsi-composer");
+    const row = page.locator('.rsi-session-item[data-session-id="sess_b"]');
+    const reference = page.locator('[data-session-ref-id=sess_b]');
+    await input.waitFor();
+    const workspace = await page.evaluate(()=>window.__E2E__.wsB);
+    const group = page.locator('[data-action=toggle-workspace][data-workspace-id="'+workspace+'"]');
+    if (await group.getAttribute("aria-expanded")==="false") await group.click();
+    await input.fill("Keep editing");
+    await input.evaluate(el=>el.setSelectionRange(2,5));
+    await row.dragTo(input);
+    await reference.waitFor({timeout:4000});
+    assert.equal(await input.inputValue(),"Keep editing");
+    assert.deepEqual(await input.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,5]);
+    assert(await page.evaluate(()=>typeof window.__E2E__.finishReference==="function"));
+    assert.equal(await page.evaluate(()=>window.__E2E__.finishReference()),false);
+    await page.waitForFunction(()=>window.__E2E__.controller.store.getSnapshot().draft.references.getSnapshot()[0]?.raw);
+    assert.equal(await reference.textContent(),"@Session B");
+    await row.dragTo(card);
+    assert.equal(await reference.count(),1);
+    await reference.getByRole("button").click();
+    assert.equal(await reference.count(),0);
+    await page.locator('.rsi-session-item[data-session-id="sess_a"]').dragTo(input);
+    assert.equal(await page.locator("[data-session-ref-id]").count(),0);
+    assert.equal(await input.inputValue(),"Keep editing");
+    if (process.env.RSI_WEB_REPORT) await card.screenshot({path:join(process.env.RSI_WEB_REPORT,"drop-clean-"+locale+".png")});
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkComposerSubmission(context, origin, locale) {

@@ -35,7 +35,7 @@ import {
 } from "../features/conversation/process-folding.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
-import { createRichComposer, formatMention, type CommandClaim } from "../features/composer/rich-composer.ts";
+import { createRichComposer, formatMention, mentionPath, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
   renderUserContent,
@@ -117,6 +117,7 @@ import {
   referencesReady,
   type ConversationEntry,
   type WorkbenchModelState,
+  canReference,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { submitDelivery } from "../models/client-preferences.ts";
@@ -945,18 +946,11 @@ export function mountWorkbenchApp(
     suggestions.syncTokens(edited());
   };
   const appendMentionPaths = (paths: readonly string[]) => {
-    const activeWorkspace = controller.store.getSnapshot().workspaces.find(
-      w => w.id === controller.store.getSnapshot().activeWorkspaceId,
-    );
-    const wsRoot = activeWorkspace?.path?.replace(/[\\/]+$/, "");
-    const mentions: string[] = [];
+    const {activeWorkspace} = controller.store.getSnapshot();
+    const cwd = activeWorkspace?.location.kind === "local" ? activeWorkspace.path : undefined;
+    const mentions:string[] = [];
     for (const raw of paths) {
-      let display = raw;
-      if (wsRoot && (raw === wsRoot || raw.startsWith(wsRoot + "/") || raw.startsWith(wsRoot + "\\"))) {
-        const rel = raw.slice(wsRoot.length).replace(/^[\\/]+/, "");
-        display = rel || ".";
-      }
-      const mention = formatMention(display);
+      const mention = formatMention(mentionPath(raw,cwd));
       if (mention) mentions.push(mention);
     }
     if (mentions.length < paths.length) {
@@ -1004,10 +998,15 @@ export function mountWorkbenchApp(
     const transfer = event.dataTransfer;
     if (!transfer || !composerAddressable()) return;
     const activeSid = controller.store.getSnapshot().activeSessionId;
-    const path = activeSid && fileTransfers.acceptDrop(activeSid, transfer);
-    if (path) {
+    const item = fileTransfers.acceptDrop(activeSid, transfer);
+    if (item) {
       event.preventDefault();
-      appendMentionPaths([path]);
+      if (typeof item === "string") appendMentionPaths([item]);
+      else {
+        suggestions.close();
+        void controller.captureSessionReference(item.sourceSessionId,item.label);
+        promptInput.focus();
+      }
       return;
     }
     const files = transfer.files;
@@ -1197,6 +1196,18 @@ export function mountWorkbenchApp(
   const {run:archive, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey));
+  workspaceBrowser.root.addEventListener("dragstart",event=>{
+    const row = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[draggable=true]");
+    if (!row) return;
+    const {activeSessionId,draft,sessions} = controller.store.getSnapshot();
+    const item = sessions.find(session=>session.sessionId === row.dataset.sessionId);
+    if (!event.dataTransfer || !item || item.sessionId === activeSessionId ||
+        !composerAddressable() || !canReference(draft.references.getSnapshot(),item.sessionId)) {
+      event.preventDefault();
+      return;
+    }
+    fileTransfers.beginDrag(row,event.dataTransfer,{sourceSessionId:item.sessionId,label:item.title ?? item.sessionId});
+  });
   function chooseDraftDirectory() {
     openWorkspacePicker(shell, controller, "blank", bridge, slots, composition.handles["conversation.hero.workspace.directoryFlow"]);
   }

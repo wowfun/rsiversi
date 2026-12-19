@@ -33,6 +33,7 @@ import {
   createRichComposer,
   detectComposerTrigger,
   formatMention,
+  mentionPath,
 } from "../src/features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
@@ -2029,12 +2030,12 @@ test("file suggestions only insert paths that round-trip through the mention gra
   composer.dispose();
 });
 
-test("command and skill prefixes share one read until the picker closes", async () => {
+test("command and skill prefixes share one read per catalog until the picker closes", async () => {
   const {doc} = createFakeDoc();
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const commands = Promise.withResolvers();
-  const requests = [];
+  const requests = [], skills = [];
   let result = commands.promise;
   let disconnects = 0;
   doc.defaultView.ResizeObserver = class {
@@ -2051,7 +2052,7 @@ test("command and skill prefixes share one read until the picker closes", async 
       return result;
     },
     async lookupSkills(signal) {
-      requests.push(signal);
+      skills.push(signal);
       return [{name: "review", description: ""}, {name: "render", description: ""}];
     },
   });
@@ -2064,6 +2065,7 @@ test("command and skill prefixes share one read until the picker closes", async 
   const first = edit("/");
   const second = edit("/mo");
   assert.equal(requests.length, 1);
+  assert.deepEqual(skills,requests);
   assert(!requests[0].aborted);
   commands.resolve({revision: {kind:"durable", control_seq: 1}, commands: []});
   await Promise.all([first, second]);
@@ -2081,19 +2083,22 @@ test("command and skill prefixes share one read until the picker closes", async 
   assert(list.textContent.includes("/model"));
   assert.equal(requests.length, 1, "backspacing past a miss reuses the catalog");
 
+  await edit("/rev");
+  assert(list.textContent.includes("/review"));
+  assert.equal(skills.length,1);
   await edit("$re");
   assert(list.textContent.includes("render"));
   await edit("$rev");
   assert(list.textContent.includes("review"));
   assert(!list.textContent.includes("render"));
-  assert.equal(requests.length, 2);
+  assert.equal(skills.length, 2);
   composer.close();
   await edit("$rev");
-  assert.equal(requests.length, 3);
+  assert.equal(skills.length, 3);
 
   const stale = edit("/");
   composer.close();
-  assert(requests[3].aborted);
+  assert(requests[1].aborted && skills[3].aborted);
   await stale;
   assert(list.hidden);
 
@@ -2101,7 +2106,7 @@ test("command and skill prefixes share one read until the picker closes", async 
   await edit("/");
   result = commands.promise;
   await edit("/m");
-  assert.equal(requests.length, 6, "missing active-session catalog can be retried");
+  assert.equal(requests.length, 4, "missing active-session catalog can be retried");
 });
 
 test("Add keeps the selection and offers files even while command discovery is pending", async () => {
@@ -2117,6 +2122,7 @@ test("Add keeps the selection and offers files even while command discovery is p
     getStagedReferences: () => [],
     canOpenPicker: () => true,
     lookupCommands: () => catalog.promise,
+    lookupSkills: async()=>[],
     onExecuteBuiltinCommand: name => actions.push(name),
     onEdited: () => actions.push("edited"),
   });
@@ -2160,6 +2166,15 @@ test("Add keeps the selection and offers files even while command discovery is p
   composer.dispose();
 });
 
+test("native drops and absolute completion use the selected session's working directory",()=>{
+  assert.equal(mentionPath("/work/plan 1.md","/work"),"plan 1.md");
+  assert.equal(mentionPath("/work2/x","/work"),"/work2/x");
+  assert.equal(mentionPath("C:\\work\\src\\x.ts","C:/work/"),"src/x.ts");
+  assert.equal(mentionPath("/work","/work/"),".");
+  assert.equal(mentionPath("/src/x","/"),"src/x");
+  assert.equal(mentionPath("src/name\\1","/repo"),"src/name\\1");
+});
+
 test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $skill, and IME guard", async () => {
   setLocale("en");
   assert.equal(detectComposerTrigger("https://example.com/a", 21), null);
@@ -2190,7 +2205,10 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
       revision: { kind: "durable", control_seq: 3 },
       commands: [{ id: "cmd_1", name: "review", description: "Run review", draftSafe: true, inputKind: "text", inputHint: "scope", acceptsAttachments: false }],
     }),
-    lookupSkills: async () => [{ id: "sk_1", name: "tdd", description: "Test-driven dev", source: "builtin", modelReadable: true }],
+    lookupSkills: async () => [
+      {name:"tdd",description:"Test-driven dev",model_readable:true},
+      {name:"review",description:"My checklist",model_readable:false},
+    ],
     getStagedReferences: () => capturedRefs,
     onCaptureSessionReference: async (sid, title) => {
       capturedRefs.push({ label: title, sourceSessionId: sid, raw: { session_id: sid } });
@@ -2251,6 +2269,15 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   await composer.refresh();
   composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
   assert.deepEqual(builtins, ["model"]);
+
+  for (const [text,expected] of [["/td","/tdd "],["See /td","See $tdd "],["/checklist","/skill review "]]) {
+    input.value = text;
+    input.selectionStart = input.selectionEnd = text.length;
+    await composer.refresh();
+    composer.keyDown({key:"Enter",target:input,preventDefault(){}});
+    assert.equal(input.value,expected);
+    assert.equal(composer.getCommandClaim(),null);
+  }
 
   // 5. $skill pill
   input.value = "$td";

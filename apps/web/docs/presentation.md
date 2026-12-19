@@ -1125,6 +1125,12 @@ Completion reads the unfinished token at the caret. The first
 opening parenthesis, bracket or brace owns the token. Whitespace
 ends an unquoted word. A quoted path can span spaces up to a closing
 quote or line break. A command claim suppresses slash completion.
+Slash completion groups commands and user-invocable workspace skills.
+A selected skill at the start of the message inserts `/name`, or
+`/skill name` if it shares a command name. Inside a sentence it inserts
+`$name`, the inline [skill syntax](../../../crates/rsi-agent/workspace-context/README.md).
+A direct `$` trigger limits the list to skills. Selection edits the
+draft and never submits a skill automatically.
 After `@`, workspace paths appear before the first six matching saved
 conversations in the loaded directory. The active, archived, blank and draft
 conversations are excluded. An opening quote restricts completion to paths.
@@ -1151,6 +1157,8 @@ belongs to the IME.
 Committed input after composition ends releases the shortcut guard across
 the workbench, even if no key release was delivered.
 Only a current menu choice at the same caret can edit the draft.
+Dragging a saved sidebar session onto the composer stages the same
+reference as choosing it after `@`. The drop preserves text and selection.
 A selected session appears immediately with a loading label. The user can
 keep editing the draft or remove the pending choice. Sending waits for
 capture to finish. Already selected sources and sources beyond the
@@ -1165,7 +1173,9 @@ a dot or slash. Selecting a file with neither character quotes its name. Removin
 including any quotes and one adjacent separator. Other mentions, punctuation,
 indentation and line breaks stay in place. Focus returns to the editor.
 Repeated mentions keep their label until the last occurrence is removed.
-Path suggestions and dropped paths use the same quoting rules. A path with
+Path suggestions and dropped paths use the same quoting rules. An absolute
+path within the active working directory becomes workspace-relative. Paths
+already relative to that directory keep their spelling. A path with
 a double quote or a control character cannot be represented. Suggestions
 omit it, and dropping it reports the problem while keeping the other paths.
 Long labels truncate visually. The labels and transcript quotes each scroll

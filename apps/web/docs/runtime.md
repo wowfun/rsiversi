@@ -246,6 +246,12 @@ that already includes the outcome satisfies that signal. Detail revisions
 come from the workflow API, whose sequence strings preserve all 64 bits.
 There is no polling or separate workflow subscription to the Host.
 
+While the slash or skill menu is open, the composer reads
+`rsi.workspace-skills` with one `session/resource/1/read` List request
+for the attached Session. It displays only the returned human catalog.
+Closing the trigger cancels unfinished work and releases the catalog.
+A command remains usable while discovery is pending or unavailable.
+
 A session reference belongs to the originating composer draft from the
 moment it is selected. Pending and captured sources share the message limit
 of four distinct sessions. Capture preserves selection order, regardless of
@@ -547,7 +553,11 @@ passes through. Other supported raster images are decoded and converted
 only for copying. A lost pane cancels outstanding reads and releases
 temporary resources.
 
-Cross-pane `file-drag` keeps one active gesture. Only the matching opaque
+Cross-pane file and session drags share one active gesture. A sidebar
+session drop uses the same opaque transfer token and invokes capture
+only on the target composer. It cannot capture the active Session,
+drafts, archived sessions or an already staged source. For `file-drag`,
+the original workspace binding is required. Only the matching opaque
 token dropped on the composer in the source Session inserts a workspace
 mention. The Session and path stay in the workbench. An already cached
 file may also supply a `DownloadURL` with its export name and original bytes.
