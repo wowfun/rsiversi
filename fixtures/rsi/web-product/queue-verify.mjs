@@ -140,7 +140,7 @@ try {
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),[held]);
   assert.equal(await page.locator(prompt).inputValue(),wake);
   assert.equal(service.provider.requests.length,1);
-  const outcomes = page.locator('.rsi-turn-outcome');
+  const outcomes = page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]');
   await outcomes.filter({hasText:'Stopped'}).waitFor({timeout:5000});
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
