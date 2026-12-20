@@ -271,12 +271,10 @@ uses one `session/history/11/read` with limit one and the exclusive cursor
 immediately after the indicated Fact. The result stays with the mounted
 detail. A Session change or a different record invalidates a pending read.
 
-The same control stream signals terminal Program events to expanded
-[workflow details](presentation.md) by Session and run ID. A live detail
-reads its final snapshot at most once in response. An in-flight page
-that already includes the outcome satisfies that signal. Detail revisions
-come from the workflow API, whose sequence strings preserve all 64 bits.
-There is no polling or separate workflow subscription to the Host.
+The Tasks inspector reads workflow run summaries through `session/list-workflows`
+without polling or a separate workflow subscription. Detailed workflow reads,
+live state updates, cancellation and frozen script/result fragments flow through
+the Service extensions `Workflows` surface.
 
 While the slash or skill menu is open, the composer reads
 `rsi.workspace-skills` with one `session/resource/1/read` List request
@@ -663,11 +661,10 @@ that revision retires the read and its text. Unrelated activity does not
 reload details. A failed read offers a retry.
 
 A child conversation in the right pane must belong to the selected parent's
-Agent subtree. A mounted activity row already holds that parent's inspection.
-Its initial history read uses the selected descendant directly. A workflow
-link supplies only an ID, so the client inspects the current subtree before
-reading history. Refresh always repeats that check. Paging continues the
-admitted child's own history cursor.
+Agent subtree. A mounted activity row already holds that parent's inspection,
+including admitted workflow children (`execution_owner.kind = program`).
+Its initial history read uses the selected descendant directly. Refresh always
+repeats the subtree check. Paging continues the admitted child's own history cursor.
 
 [Subtree membership and retirement](../../../crates/rsi-agent/store-protocol/README.md)
 prevent reparenting or reusing a retired Session identity. Each history page

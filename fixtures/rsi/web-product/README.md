@@ -347,13 +347,15 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   includes the operating system's `SystemRoot` so Node can initialize its crypto
   provider. The fixture reads the selected conversation through `session/list-workflows`.
   It checks the completed run again after a Host restart, opens that run in the
-  authenticated Workflows extension and checks the frozen script. It observes
-  a second run in the open extension across a separate cancellation request,
-  without a manual refresh, then checks the recorded outcome and the
-  disappearance of the native Node process. Both
-  outcomes must also appear in the conversation's Tasks panel. After restart,
-  Chat and Tasks must show the same two numbered children and their settled outcomes.
-  Their navigation and displayed results are checked against the recorded children.
+  authenticated Workflows extension and checks the frozen script, recorded result
+  and admitted child entries. It verifies the recorded `run_workflow` tool output
+  in Chat without leaking raw child Session IDs, and opens the two admitted workflow
+  children from Session activity under Subagents to check their read-only side
+  conversations and `report_result` payloads against the recorded children. It
+  observes a second run in the open Workflows extension across a separate
+  cancellation request, without a manual refresh, then checks the recorded outcome
+  and the disappearance of the native Node process. Both outcomes must also appear
+  in the conversation's Tasks panel summary list.
   The independent cancellation request starts a new Turn.
   The live conversation check reads the operator's messages through `session/history`.
 

@@ -1,11 +1,23 @@
-import type { OpenChildChat } from "../features/conversation/child-chat.ts";
 import { t } from "../kernel/i18n.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
-import { mountWorkflowRun, workflowStatus, type WorkflowRun } from "./workflow-run.ts";
 
-export function mountTasks(root: HTMLElement, controller: WorkbenchController, roster: SessionObservations | undefined,
-  openChild: OpenChildChat) {
+interface WorkflowRun {
+  run_id: string;
+  phase: string | null;
+  progress: string | null;
+  outcome: { status: "completed" | "cancelled" | "interrupted" | "failed"; message?: string } | null;
+  started: boolean;
+  orphaned: boolean;
+  cancelling: boolean;
+}
+
+function workflowStatus(run: WorkflowRun) {
+  return t("tasks." + (run.outcome?.status ?? (run.orphaned ? "orphaned"
+    : run.cancelling ? "cancelling" : run.started ? "running" : "queued")));
+}
+
+export function mountTasks(root: HTMLElement, controller: WorkbenchController, roster: SessionObservations | undefined) {
   const {mux} = controller;
   const doc = root.ownerDocument;
   const region = doc.createElement("section");
@@ -36,14 +48,6 @@ export function mountTasks(root: HTMLElement, controller: WorkbenchController, r
   more.textContent = t("history.more");
   more.hidden = true;
   region.append(refresh, more);
-  let opened: {row:HTMLDetailsElement; dispose:() => void} | undefined;
-  function closeRun() {
-    if (opened) {
-      opened.dispose();
-      opened.row.open = false;
-      opened = undefined;
-    }
-  }
   let next: object | null = null;
   async function load(cursor: object | null) {
     const opener = doc.activeElement;
@@ -54,30 +58,23 @@ export function mountTasks(root: HTMLElement, controller: WorkbenchController, r
         `/api/v2/${SESSION_API}/session/list-workflows/3/read`,
         {target, input: {cursor, limit: 16}}, read.signal);
       if (read.signal.aborted) return;
-      if (!cursor) { closeRun(); list.replaceChildren(); }
+      if (!cursor) list.replaceChildren();
       for (const run of body.runs) {
         const row = doc.createElement("li");
         row.className = "rsi-task-row";
-        const details = doc.createElement("details");
-        const summary = doc.createElement("summary");
+        const heading = doc.createElement("div");
         const label = doc.createElement("span");
+        label.textContent = run.phase ?? run.run_id;
         const status = doc.createElement("small");
-        const update = (value: WorkflowRun) => {
-          label.textContent = value.phase ?? value.run_id;
-          status.textContent = workflowStatus(value);
-        };
-        update(run);
-        summary.append(label, status);
-        details.append(summary);
-        details.ontoggle = () => {
-          if (!details.open) {
-            if (opened?.row === details) closeRun();
-          } else if (!read.signal.aborted && details.isConnected && opened?.row !== details) {
-            closeRun();
-            opened = {row:details, dispose:mountWorkflowRun(details, controller, target, run.run_id, openChild, {updateSummary:update})};
-          }
-        };
-        row.append(details);
+        status.textContent = workflowStatus(run);
+        heading.append(label, " ", status);
+        row.append(heading);
+        const detail = [run.progress, run.outcome?.message].filter(Boolean).join(" · ");
+        if (detail) {
+          const note = doc.createElement("p");
+          note.textContent = detail;
+          row.append(note);
+        }
         list.append(row);
       }
       next = body.next;
@@ -96,5 +93,5 @@ export function mountTasks(root: HTMLElement, controller: WorkbenchController, r
   refresh.onclick = () => void load(null);
   more.onclick = () => void load(next);
   void load(null);
-  return () => { read.abort(); closeRun(); };
+  return () => { read.abort(); };
 }

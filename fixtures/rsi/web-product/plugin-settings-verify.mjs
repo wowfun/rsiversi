@@ -32,7 +32,7 @@ async function exercise(locale) {
   await connectWithDeviceReceipt(page,service.origin,receipt);
   const api = (domain,name,op,payload) => rsiApi(page,
     domain === 'settings' ? protocols.settings : protocols.configuration,domain,name,
-    name === 'set_fields' ? 2 : 1,op,payload);
+    name === 'set_fields' || name === 'describe' ? 2 : 1,op,payload);
   async function read(namespace) {
     const response = await api('settings','read','read',{namespace});
     assert.equal(response.status,200);
@@ -102,6 +102,13 @@ async function exercise(locale) {
   await input('timeout_ms').fill(zh ? '9000':'8000');
   await save();
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:8101});
+  await detail.locator('[data-overridden-field="timeout_ms"]:visible').waitFor();
+  await detail.locator('[data-action="reset-field-timeout_ms"]').click();
+  await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+  assert.deepEqual((await api('settings','describe','read',{namespace:'rsi.shell'})).body.overridden, ['output_bytes']);
+  await input('timeout_ms').fill(zh ? '9000':'8000');
+  await save();
+  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:8101});
   await capture('shell');
   await back();
   await open('diagnostics');
@@ -123,13 +130,20 @@ async function exercise(locale) {
   await open('subagent');
   await input('max_depth').fill(zh ? '2' : '0');
   await input('max_live').fill(zh ? '3' : '2');
+  await input('allowed_models_mode').selectOption('disallow');
   await save();
+  assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2,allowed_models:[]});
+  await detail.locator('[data-action="reset-field-allowed_models"]').click();
+  await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
   assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
   await page.setViewportSize(phone);
   await capture('subagent-phone');
   await back();
   await open('search');
   await input('web_fetch').waitFor();
+  const providers = detail.locator('[data-section="retrieval-providers"]');
+  await providers.getByText(zh ? 'Exa 搜索' : 'Exa Search', {exact:true}).first().waitFor();
+  await providers.getByText(zh ? '本地 HTTP/S 读取' : 'Local HTTP/S Fetch', {exact:true}).waitFor();
   await input('web_fetch').setChecked(!zh);
   await input('web_search').setChecked(!zh);
   await save();

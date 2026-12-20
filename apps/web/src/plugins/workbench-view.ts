@@ -135,7 +135,6 @@ import {
   WORKSPACE_SURFACE_PLUGIN_ID,
 } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
-import { registerWorkflowRun } from "./workflow-run.ts";
 import { registerGeneralSettings } from "./general-settings.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
@@ -1330,7 +1329,6 @@ export function mountWorkbenchApp(
   shortcutButton.id = "rsi-edit-shortcuts";
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
-  const removeWorkflowRun = registerWorkflowRun(slots, controller, childChat.open);
   const localLauncher = createLocalLauncher(root, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop, () => browserFeatureEnabled);
   let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
@@ -4270,7 +4268,7 @@ export function mountWorkbenchApp(
       };
     } else {
       const { activeSessionId: sessionId } = state;
-      const dispose = mountTasks(content, controller, observationsFor(sessionId), childChat.open);
+      const dispose = mountTasks(content, controller, observationsFor(sessionId));
       tasksHost = content;
       syncJobList();
       readPane = {
@@ -5253,7 +5251,6 @@ export function mountWorkbenchApp(
       removePluginSettingsLink();
       removePresetSettings?.();
       childChat.close();
-      removeWorkflowRun();
       actionCards.reset();
       removeRemoteSettings();
       removeGeneralSettings();

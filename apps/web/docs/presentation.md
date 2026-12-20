@@ -752,7 +752,7 @@ the declaration that applied at invocation time. The view marks truncated
 output and shows contract mismatches. A successful disclosure temporarily
 replaces the generic preview to avoid showing the same JSON twice. Tool-specific
 views and plugin output stay in place. A failed lookup leaves the ordinary
-result readable. Closing the disclosure or changing Sessions releases the read. A workflow locator can open the Session-owned run detail described under Tasks. The session-scoped `tool.call.toolview` outlet selects by recorded tool
+result readable. Closing the disclosure or changing Sessions releases the read. The session-scoped `tool.call.toolview` outlet selects by recorded tool
 name while the disclosure is expanded and mounted. Closing or unmounting the
 row releases the view. Assistant summaries use the visible Markdown text, including
 link labels and code, in one line. A user-message summary ends at its first masked value.
@@ -1562,30 +1562,16 @@ coverage, a pending capture, an expired interval and an unavailable
 comparison have distinct labels. Only a complete comparison can show no
 text changes. An interrupted read offers another attempt in Review.
 
-The Tasks inspector reads workflow runs for the selected Session. The list
-shows each recorded outcome or current phase and offers continuation and
-retry. Expanding a run in Tasks or a recorded workflow call in Chat reads the
-same Session-owned detail view. It shows the phase, progress and admitted child
-Sessions in order. A phase without a progress value shows just the phase
-and status. Each row shows the localized child number and its outcome.
-Activating the number opens the exact child using its recorded Session ID. Opening another
-child page uses the revision displayed by the current page and places keyboard
-focus on the first new child's button. A stale page
-can be refreshed from the start. A collapsed row sends no detail request.
-When a background run finishes, its expanded detail in Chat or Tasks shows
-the outcome and any available result without requiring Refresh. A frozen
-script already open keeps its text and keyboard focus. Child admission
-order is stable. Refreshing the first page keeps its child buttons and
-drops later pages from the previous revision. Focus on a dropped row
-returns to the control for loading the next page. Closing the view
-releases its completion listener.
-The recorded result and frozen script open independently as literal text.
-A result already displayed inline has no second viewer. Opening a disclosure
-requests just its first fragment at that revision, without child rows. Load
-more follows the returned byte offset. Closing releases the read and text
-without taking keyboard focus off the summary.
-Neither view executes the script.
-Closing the inspector or switching Sessions releases its reads and rows.
+The Tasks inspector reads workflow runs for the selected Session through
+`session/list-workflows`. The list shows each run's current phase or identifier,
+recorded outcome or active state, and any progress or outcome note, and offers
+continuation and retry. Detailed workflow inspection—including setup readiness,
+live cancellation status, admitted children, frozen script and recorded result—lives
+in the Service extensions `Workflows` surface. Admitted workflow children also
+appear in Session activity under Subagents so their read-only conversation can
+open beside the parent. A recorded `run_workflow` tool disclosure in Chat renders
+its recorded tool output without extra workflow detail requests. Closing the
+inspector or switching Sessions releases its reads and rows.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows the saved Agent teamwork mode and an expandable setting.
 When enabled the model button carries a Team label beside the icon. Compact

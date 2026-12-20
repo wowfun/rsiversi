@@ -449,11 +449,12 @@ Switching to a drawer width closes the inspector and requires reopening
 it through the conversation menu.
 
 `--workflows` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
-shipped Runtime leaf in the private Host, selects the built-in Workflow preset
-and opens the completed run in the conversation. Both WebKitGTK and WebView2
-check the localized title, actual Node result and frozen script before and
-after a requested restart. They also open the first listed Workflow through
-Service extensions and compare its frozen script with the conversation's script. Windows passes the host SystemRoot to Node. The
+shipped Runtime leaf in the private Host, selects the built-in Workflow preset,
+verifies the recorded `run_workflow` tool disclosure in Chat and opens the
+completed run in the Service extensions `Workflows` dialog. Both WebKitGTK and
+WebView2 check the workflow summary, state, phase, actual Node result and frozen
+script through `Workflows` before and after a requested restart. Windows passes
+the host SystemRoot to Node. The
 provider remains deterministic and keyless. Run each of the workflow, attention
 and recorded catalog scenarios in its own private Desktop session.
 `python3 fixtures/rsi/desktop-product/test_workflow.py` checks the isolated Host

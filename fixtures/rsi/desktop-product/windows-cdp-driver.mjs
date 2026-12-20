@@ -403,28 +403,21 @@ async function verifySession(page) {
   const workflow = {};
   async function inspectWorkflow(phase) {
     const tool = await openTool('run_workflow');
-    const section = tool.locator('.rsi-workflow-detail');
-    await section.locator('[data-workflow-part="result"]').waitFor();
-    workflow.locale = await page.locator('html').getAttribute('lang');
-    workflow.rows = (await section.locator(':scope > p').allTextContents()).filter(Boolean);
-    for (const kind of ['result', 'script']) {
-      const part = section.locator(`[data-workflow-part="${kind}"]`);
-      const toggle = part.locator('summary');
-      await toggle.click();
-      const pre = part.locator('pre');
-      await pre.waitFor();
-      workflow[kind] = await pre.textContent();
-      assert(await pre.evaluate(el => {
-        el.scrollIntoView({block:'center'});
-        return [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
-      }));
-      await page.screenshot({path:join(reportDir, `workflow-${kind}-${phase}.png`)});
-      await toggle.click();
-      await pre.waitFor({state:'detached'});
-    }
+    await tool.locator(':scope > div .rsi-tool-output').waitFor();
     await tool.locator(':scope > summary').click();
-    const view = await inspectWorkflowExtension(page, 'Completed · Native Desktop');
-    assert.equal(view.script, workflow.script);
+    workflow.locale = await page.locator('html').getAttribute('lang');
+    const summary = 'Completed · Native Desktop';
+    const view = await inspectWorkflowExtension(page, summary, {
+      readResult: true,
+      checkFit: true,
+      resultScreenshot: join(reportDir, `workflow-result-${phase}.png`),
+      scriptScreenshot: join(reportDir, `workflow-script-${phase}.png`),
+    });
+    workflow.summary = summary;
+    workflow.state = view.state;
+    workflow.phase = view.phase;
+    workflow.result = view.result;
+    workflow.script = view.script;
   }
 
   const approval = page.locator('.rsi-interaction-card[data-approval-id]');

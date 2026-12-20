@@ -107,12 +107,13 @@ export async function checkServiceExtensions(page, locale) {
   }), 3);
 }
 
-export async function inspectWorkflowExtension(page, firstSummary) {
+export async function inspectWorkflowExtension(page, firstSummary, options = {}) {
   await chooseConversationAction(page, '[data-action="service-extensions"]');
   const dialog = page.locator('dialog.rsi-service-extensions[open]');
   const open = name => dialog.getByRole('button', {name, exact:true}).click();
-  const field = label => dialog.locator('.rsi-surface-field-row')
-    .filter({has:page.getByText(label, {exact:true})}).locator('.rsi-surface-field-value').textContent();
+  const fieldLocator = label => dialog.locator('.rsi-surface-field-row')
+    .filter({has:page.getByText(label, {exact:true})}).locator('.rsi-surface-field-value');
+  const field = label => fieldLocator(label).textContent();
   await open('Workflows');
   await dialog.getByRole('button', {name:'Open workflow 1', exact:true}).waitFor();
   assert.equal(await dialog.getByText('Readiness', {exact:true}).count(), 0);
@@ -122,11 +123,38 @@ export async function inspectWorkflowExtension(page, firstSummary) {
   assert.match(await field('Readiness'), /Runtime: Available/);
   await open('Latest workflows');
   await open('Open workflow 1');
-  assert.equal(await field('State'), 'Completed');
+  const state = await field('State');
+  assert.equal(state, 'Completed');
+  const phase = await field('Phase');
   const id = await field('Run');
+  if (options.expectChildren) {
+    for (let ordinal = 1; ordinal <= options.expectChildren; ordinal++) {
+      await fieldLocator(`Child ${ordinal}`).waitFor();
+      await dialog.getByRole('button', {name:`Inspect child ${ordinal}`, exact:true}).waitFor();
+    }
+  }
+  const verifyFit = async locator => {
+    assert(await locator.evaluate(el => {
+      el.scrollIntoView({block:'center'});
+      return [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
+    }));
+  };
+  let result;
+  if (options.readResult) {
+    await open('Read result');
+    const resultNode = fieldLocator('Result');
+    await resultNode.waitFor();
+    result = await resultNode.textContent();
+    if (options.checkFit) await verifyFit(resultNode);
+    if (options.resultScreenshot) await page.screenshot({path:options.resultScreenshot});
+  }
   await open('Read frozen script');
-  const script = await field('Frozen script');
+  const scriptNode = fieldLocator('Frozen script');
+  await scriptNode.waitFor();
+  const script = await scriptNode.textContent();
+  if (options.checkFit) await verifyFit(scriptNode);
+  if (options.scriptScreenshot) await page.screenshot({path:options.scriptScreenshot});
   await page.keyboard.press('Escape');
   await page.locator('dialog.rsi-service-extensions').waitFor({state:'detached'});
-  return {id, script};
+  return {id, state, phase, script, result};
 }

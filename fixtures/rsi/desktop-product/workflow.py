@@ -60,45 +60,21 @@ def inspect(script, click, until, screenshot, report, phase):
     if not script('return !!document.querySelector(arguments[0])', [TOOL]):
         click(fold)
     click(TOOL + ' > summary')
-    section = TOOL + ' .rsi-workflow-detail '
-    until(lambda: script('return !!document.querySelector(arguments[0])', [section + '[data-workflow-part="result"]']))
-
-    details = script("""
-        return {
-            locale: document.documentElement.lang,
-            rows: [...document.querySelectorAll(arguments[0])].map(el => el.textContent).filter(Boolean),
-        };
-    """, [section + '> p'])
-
-    def read(kind):
-        part = section + f'[data-workflow-part="{kind}"]'
-        click(part + ' summary')
-        pre = part + ' pre'
-        value = until(lambda: script('return document.querySelector(arguments[0])?.textContent', [pre]))
-        assert script("""
-            const el = document.querySelector(arguments[0]);
-            el.scrollIntoView({block:'center'});
-            return [el,document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
-        """, [pre])
-        screenshot(f'workflow-{kind}-{phase}.png')
-        click(part + ' summary')
-        until(lambda: script('return !document.querySelector(arguments[0])', [pre]))
-        return value
-
-    details['result'] = read('result')
-    details['script'] = read('script')
+    until(lambda: script('return !!document.querySelector(arguments[0])', [TOOL + ' > div .rsi-tool-output']))
     click(TOOL + ' > summary')
-    check(details, report, phase)
+    locale = script('return document.documentElement.lang')
     click('[data-action="conversation-actions"]')
     click('.rsi-topbar :popover-open [data-action="service-extensions"]')
     dialog = '.rsi-service-extensions[open]'
     click(dialog + ' section button', 'Workflows')
+    summary = 'Completed · Native Desktop'
     until(lambda: script("""
         const rows = document.querySelectorAll('.rsi-service-extensions .rsi-surface-field-row');
         return [...rows].some(row => row.firstChild.textContent === 'Workflow 1' &&
-            row.lastChild.textContent === 'Completed · Native Desktop')
-    """))
-    for label in ('Open workflow 1', 'Read frozen script'):
+            row.lastChild.textContent === arguments[0]);
+    """, [summary]))
+
+    def press_action(label):
         # A live revision can replace the button between WebDriver lookup and activation.
         until(lambda: script("""
             const buttons = document.querySelectorAll('.rsi-service-extensions[open] fieldset button:enabled');
@@ -107,22 +83,54 @@ def inspect(script, click, until, screenshot, report, phase):
             button.click();
             return true;
         """, [label]))
-    script_text = until(lambda: script("""
-        const rows = document.querySelectorAll('.rsi-service-extensions .rsi-surface-field-row');
-        return [...rows].find(row => row.firstChild.textContent === 'Frozen script')?.lastChild.textContent
-    """))
-    assert script_text == details['script']
+
+    def read_field(label):
+        return until(lambda: script("""
+            const rows = document.querySelectorAll('.rsi-service-extensions[open] .rsi-surface-field-row');
+            const row = [...rows].find(item => item.firstChild.textContent === arguments[0]);
+            return row?.lastChild.textContent || null;
+        """, [label]))
+
+    def check_fit(label):
+        assert script("""
+            const rows = document.querySelectorAll('.rsi-service-extensions[open] .rsi-surface-field-row');
+            const el = [...rows].find(item => item.firstChild.textContent === arguments[0])?.lastChild;
+            if (!el) return false;
+            el.scrollIntoView({block:'center'});
+            return [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
+        """, [label])
+
+    press_action('Open workflow 1')
+    state = read_field('State')
+    workflow_phase = read_field('Phase')
+    press_action('Read result')
+    result_text = read_field('Result')
+    check_fit('Result')
+    screenshot(f'workflow-result-{phase}.png')
+    press_action('Read frozen script')
+    script_text = read_field('Frozen script')
+    check_fit('Frozen script')
+    screenshot(f'workflow-script-{phase}.png')
     click(dialog + ' header button:last-child')
     until(lambda: script("return !document.querySelector('.rsi-service-extensions')"))
+    check({
+        'locale': locale,
+        'summary': summary,
+        'state': state,
+        'phase': workflow_phase,
+        'result': result_text,
+        'script': script_text,
+    }, report, phase)
 
 
 def check(details, report, phase):
-    completed = '已完成' if details['locale'].startswith('zh') else 'Completed'
-    assert details['rows'] == [f'Native Desktop · {completed}'], details['rows']
+    assert details['summary'] == 'Completed · Native Desktop', details['summary']
+    assert details['state'] == 'Completed', details['state']
+    assert details['phase'] == 'Native Desktop', details['phase']
     result = json.loads(details['result'])
     assert result == {'total': 42}
     assert details['script'] == SCRIPT
     (report / f'workflow-{phase}.json').write_text(json.dumps({
-        'status': 'passed', 'phase': phase, 'locale': details['locale'], 'title': details['rows'][0],
+        'status': 'passed', 'phase': phase, 'locale': details['locale'], 'title': details['summary'],
         'result': result, 'frozen_script_matches': True,
     }, indent=2))

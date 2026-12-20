@@ -23,11 +23,22 @@ class WorkflowControlTest(unittest.TestCase):
 
     def test_native_inspection_needs_the_exact_script_value_and_title_without_null(self):
         with tempfile.TemporaryDirectory() as directory:
-            payload = {'rows': ['Native Desktop · 已完成'], 'locale': 'zh-CN',
-                       'result': '{"total":42}', 'script': SCRIPT}
+            payload = {
+                'summary': 'Completed · Native Desktop',
+                'state': 'Completed',
+                'phase': 'Native Desktop',
+                'locale': 'zh-CN',
+                'result': '{"total":42}',
+                'script': SCRIPT,
+            }
             check(payload, Path(directory), 'first')
-            for key, value in [('script', SCRIPT + ' '), ('result', '{"total":43}'),
-                               ('rows', ['Native Desktop · 已完成', 'null'])]:
+            for key, value in [
+                ('script', SCRIPT + ' '),
+                ('result', '{"total":43}'),
+                ('summary', 'Running · Native Desktop'),
+                ('state', 'Running'),
+                ('phase', 'Other'),
+            ]:
                 with self.subTest(key=key), self.assertRaises(AssertionError):
                     check({**payload, key: value}, Path(directory), 'restart')
 
