@@ -638,6 +638,7 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
     });
     let api = ExaClient::new(raw);
     assert!(matches!(api.status().await, Err(ApiError::Unauthorized)));
+    assert!(matches!(api.providers().await, Err(ApiError::Unauthorized)));
     assert!(matches!(
         api.set(SecretValue::new("rejected-fixture-key").unwrap())
             .await,
@@ -651,6 +652,13 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
         .unwrap()
         .await
         .unwrap();
+    let providers = api.providers().await.unwrap();
+    assert_eq!(providers.search.len(), 1);
+    assert_eq!(providers.search[0].id, "exa");
+    assert!(providers.search[0].requires_credential);
+    assert_eq!(providers.fetch.len(), 1);
+    assert_eq!(providers.fetch[0].id, "local");
+    assert!(!providers.fetch[0].requires_credential);
     let status = api.status().await.unwrap();
     assert_eq!(status.availability, CredentialAvailability::Missing);
     assert!(status.editable);

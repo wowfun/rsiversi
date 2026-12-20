@@ -2,7 +2,10 @@
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, Result, json_handler};
 use rsi_configuration_access::ConfigurationAccessContract;
-use rsi_configuration_api::{ExaCredentialReceipt, ExaCredentialStatus, ExaOperation};
+use rsi_configuration_api::{
+    ExaCredentialReceipt, ExaCredentialStatus, ExaOperation, RetrievalOperation,
+    RetrievalProviderInfo, RetrievalProviders,
+};
 use rsi_credentials_protocol::{
     CredentialStoreFailure, CredentialsAdminContract, CredentialsError, CredentialsStatusContract,
     SecretValue,
@@ -63,7 +66,41 @@ impl PluginFactory for RetrievalApiFactory {
         let grant = plan.local::<ConfigurationAccessContract>()?;
         let status = plan.local::<CredentialsStatusContract>()?;
         let admin = plan.local::<CredentialsAdminContract>()?;
+        let retrieval = plan.local::<rsi_retrieval::RetrievalContract>()?;
         let mut registrations: Vec<ApiRegistration> = vec![];
+        let authority = grant.clone();
+        registrations.push(
+            registrar
+                .register(
+                    RetrievalOperation::Providers.spec(),
+                    json_handler(move |context, _: Empty| {
+                        let grant = authority.clone();
+                        let retrieval = retrieval.clone();
+                        async move {
+                            grant
+                                .retained(&context.origin, async move {
+                                    let (search, fetch) = retrieval.providers();
+                                    let map = |list: Vec<rsi_retrieval::RetrievalProviderDescriptor>| {
+                                        list.into_iter()
+                                            .map(|item| RetrievalProviderInfo {
+                                                id: item.id.into(),
+                                                title: item.title.into(),
+                                                description: item.description.into(),
+                                                requires_credential: item.requires_credential,
+                                            })
+                                            .collect()
+                                    };
+                                    Ok(Ok::<_, Never>(RetrievalProviders {
+                                        search: map(search),
+                                        fetch: map(fetch),
+                                    }))
+                                })?
+                                .await
+                        }
+                    }),
+                )
+                .map_err(meta)?,
+        );
         let authority = grant.clone();
         registrations.push(
             registrar

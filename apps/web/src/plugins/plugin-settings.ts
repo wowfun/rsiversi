@@ -9,10 +9,12 @@ import {
   mountAccount,
   pluginControls,
   readModelRoutes,
+  readRetrievalProviders,
   readSettings,
   resetSettingField,
   settingsError,
   type Configuration,
+  type RetrievalProviders,
   type SettingsDescription,
 } from "./plugin-configuration.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
@@ -130,6 +132,7 @@ function options(
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const isSubagent = namespace === "rsi.subagent";
+  const isRetrieval = namespace === "rsi.retrieval";
   const notice = element("p");
   notice.setAttribute("role", "status");
   const reload = button(t("browser.reload"), () => void load(true));
@@ -283,7 +286,76 @@ function options(
   actions.append(save, reload);
   form.append(controls, actions, notice);
   panel.append(form);
-  const dismiss = namespace === "rsi.retrieval"
+
+  let retrievalBox: HTMLElement | undefined;
+  let retrievalState: "idle" | "loading" | "ready" | "error" = "idle";
+  let retrievalProviders: RetrievalProviders | undefined;
+  if (isRetrieval) {
+    retrievalBox = element("section", "", "rsi-plugin-section");
+    retrievalBox.dataset.section = "retrieval-providers";
+    panel.append(retrievalBox);
+  }
+  function renderRetrievalProviders() {
+    if (!retrievalBox) return;
+    retrievalBox.replaceChildren(element("h3", t("pluginSettings.search.providersSection"), "rsi-plugin-section-title"));
+    if (retrievalState === "loading") {
+      const msg = element("p", t("pluginSettings.search.providersLoading"), "rsi-muted-note");
+      msg.setAttribute("role", "status");
+      retrievalBox.append(msg);
+      return;
+    }
+    if (retrievalState === "error") {
+      const row = element("div", "", "rsi-inline-row");
+      row.setAttribute("role", "alert");
+      const msg = element("span", t("pluginSettings.search.providersFailed"), "rsi-muted-note");
+      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => void loadRetrievalProviders(), "rsi-btn-ghost");
+      retryBtn.dataset.action = "retry-retrieval-providers";
+      row.append(msg, retryBtn);
+      retrievalBox.append(row);
+      return;
+    }
+    if (!retrievalProviders) return;
+    for (const [labelKey, list] of [
+      ["pluginSettings.search.searchProviders", retrievalProviders.search],
+      ["pluginSettings.search.fetchProviders", retrievalProviders.fetch],
+    ] as const) {
+      if (!list.length) continue;
+      const group = element("div", "", "rsi-subagent-group");
+      group.append(element("div", t(labelKey), "rsi-subagent-group-title"));
+      for (const item of list) {
+        const card = element("div", "", "rsi-plugin-field");
+        card.dataset.retrievalProvider = item.id;
+        const head = element("div", "", "rsi-plugin-field-head");
+        const nameKey = `pluginSettings.search.provider.${item.id}`;
+        const translated = t(nameKey);
+        head.append(element("strong", translated === nameKey ? item.title : translated));
+        if (item.requires_credential) {
+          head.append(element("span", t("pluginSettings.search.credentialRequired"), "rsi-pill"));
+        }
+        card.append(head);
+        if (item.description) card.append(element("small", item.description, "rsi-muted-note"));
+        group.append(card);
+      }
+      retrievalBox.append(group);
+    }
+  }
+  async function loadRetrievalProviders() {
+    if (!isRetrieval) return;
+    retrievalState = "loading";
+    renderRetrievalProviders();
+    try {
+      const providers = await readRetrievalProviders(mux, signal);
+      if (signal.aborted) return;
+      retrievalProviders = providers;
+      retrievalState = "ready";
+    } catch {
+      if (signal.aborted) return;
+      retrievalState = "error";
+    }
+    renderRetrievalProviders();
+  }
+
+  const dismiss = isRetrieval
     ? mountAccount(panel, slots, "exa", t("pluginSettings.exa"), (section, abortSignal) =>
         credentialEditor(section, mux, abortSignal))
     : undefined;
@@ -627,6 +699,7 @@ function options(
   controls.hidden = reload.hidden = save.hidden = true;
   void load();
   if (isSubagent) void loadSubagentCatalog();
+  if (isRetrieval) void loadRetrievalProviders();
   return { dismiss, dispose() { dismiss?.(); lifetime.abort(); } };
 }
 

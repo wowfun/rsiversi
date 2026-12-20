@@ -2122,7 +2122,9 @@ child model-selection policy (Inherit unrestricted, Disallow explicit overrides,
 or Allow selected exact deployment/model routes grouped by deployment, keeping
 unavailable saved routes visible so they can be removed). Clearing either
 choice resets its field so unused optional keys stay absent from settings.
-Web Search keeps Exa key management separate from the two retrieval
+Web Search reads `retrieval/providers/1` dynamically (with an explicit Retry
+control on failure) to display the Host's active Search and Fetch provider
+descriptions, keeping Exa key management separate from the two retrieval
 permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Collapsing a

@@ -1,6 +1,12 @@
 # rsi-configuration-api
 
-Interface version 14 supports owner-reviewed installations across signed repositories.
+Interface version 15 supports owner-reviewed installations across signed repositories and dynamic retrieval provider discovery.
+
+`retrieval/providers/1` is an explicit configuration-authorized read. It takes an
+empty JSON object and returns bounded `search` and `fetch` provider descriptors
+(`id`, `title`, `description`, `requires_credential`) advertised by the active
+Host retrieval owner without contacting any external network service or
+disclosing credentials.
 
 Browser configuration calls use the authenticated cookie device for grant,
 owner and revocation checks. This includes status and credential reads. A

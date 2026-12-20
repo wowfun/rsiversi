@@ -7,7 +7,7 @@ mod service;
 pub use contribution::RetrievalToolsFactory;
 pub use owner::{RetrievalContract, RetrievalFactory};
 pub use rsi_retrieval_protocol::*;
-pub use service::RetrievalService;
+pub use service::{RetrievalProviderDescriptor, RetrievalService};
 
 /// Generation-owned public-web destination resolver. Construction performs no I/O.
 #[derive(Debug, Default)]

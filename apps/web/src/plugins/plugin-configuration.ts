@@ -45,6 +45,22 @@ export function resetSettingField<T>(mux: MuxClient, namespace: string,
     {namespace, expected: {scope_id, revision}, field}, signal);
 }
 
+export interface RetrievalProviderInfo {
+  id: string;
+  title: string;
+  description: string;
+  requires_credential: boolean;
+}
+
+export interface RetrievalProviders {
+  search: RetrievalProviderInfo[];
+  fetch: RetrievalProviderInfo[];
+}
+
+export function readRetrievalProviders(mux: MuxClient, signal: AbortSignal) {
+  return mux.call<RetrievalProviders>(`/api/v2/${CONFIG_API}/retrieval/providers/1/read`, {}, signal);
+}
+
 export async function readModelRoutes(mux: MuxClient, signal: AbortSignal): Promise<ModelRefWire[]> {
   const routes: ModelRefWire[] = [];
   let after: ModelRefWire | null = null;

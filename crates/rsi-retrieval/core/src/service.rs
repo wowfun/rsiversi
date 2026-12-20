@@ -54,7 +54,43 @@ pub struct RetrievalService {
     pub(crate) stop: CancellationToken,
     pub(crate) tasks: TaskTracker,
 }
+/// Static or registered retrieval provider descriptor returned by the active owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetrievalProviderDescriptor {
+    /// Stable provider identifier.
+    pub id: &'static str,
+    /// Human-readable title.
+    pub title: &'static str,
+    /// Concise provider behavior summary.
+    pub description: &'static str,
+    /// Whether this provider requires a separately configured Host credential.
+    pub requires_credential: bool,
+}
+
 impl RetrievalService {
+    /// Returns the active Search and Fetch providers without external network I/O.
+    #[must_use]
+    pub fn providers(
+        &self,
+    ) -> (
+        Vec<RetrievalProviderDescriptor>,
+        Vec<RetrievalProviderDescriptor>,
+    ) {
+        let search = vec![RetrievalProviderDescriptor {
+            id: "exa",
+            title: "Exa Search",
+            description: "Searches the public web via the Exa API using an independent Host credential.",
+            requires_credential: true,
+        }];
+        let fetch = vec![RetrievalProviderDescriptor {
+            id: "local",
+            title: "Local HTTP/S Fetch",
+            description: "Fetches public HTTP/S pages directly from the Host with private-network filtering.",
+            requires_credential: false,
+        }];
+        (search, fetch)
+    }
+
     /// Synchronous flags for pre-seal composition capture and current authorization.
     ///
     /// # Errors

@@ -303,3 +303,65 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, true);
   view.dispose();
 });
+
+test("web search settings loads retrieval/providers/1 dynamically, retries after error, and resets toggles", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  let providerCalls = 0;
+  let rev = "2";
+  const state = { web_fetch: true, web_search: false };
+  let overridden = ["web_fetch"];
+  const mux = {
+    async call(path, input) {
+      if (path.endsWith("/retrieval/providers/1/read")) {
+        providerCalls++;
+        if (providerCalls === 1) throw new Error("temporary");
+        return {
+          search: [{ id: "exa", title: "Exa Search", description: "Exa API search", requires_credential: true }],
+          fetch: [{ id: "local", title: "Local HTTP/S Fetch", description: "Direct fetch", requires_credential: false }],
+        };
+      }
+      if (path.endsWith("/settings/read/1/read")) {
+        return { scope_id: "r1", revision: rev, value: { ...state } };
+      }
+      if (path.endsWith("/settings/describe/2/read")) {
+        return {
+          namespace: "rsi.retrieval",
+          version: { scope_id: "r1", revision: rev },
+          defaults: { web_fetch: false, web_search: false },
+          overridden: [...overridden],
+          writable: true,
+        };
+      }
+      if (path.endsWith("/settings/reset_field/1/mutation")) {
+        rev = String(Number(rev) + 1);
+        state[input.field] = false;
+        overridden = overridden.filter(k => k !== input.field);
+        return { scope_id: "r1", revision: rev, value: { ...state } };
+      }
+      throw new Error("unexpected path " + path);
+    },
+  };
+
+  const view = mountPluginSettings(host, "search", mux, new SlotRegistry());
+  await flush();
+
+  const retryBtn = host.find(el => el.dataset.action === "retry-retrieval-providers");
+  assert.ok(retryBtn, "must render retry button when provider discovery fails");
+  retryBtn.click();
+  await flush();
+
+  assert.equal(providerCalls, 2);
+  assert.ok(host.find(el => el.dataset.retrievalProvider === "exa"));
+  assert.ok(host.find(el => el.dataset.retrievalProvider === "local"));
+
+  const resetFetch = host.find(el => el.dataset.action === "reset-field-web_fetch");
+  assert.equal(resetFetch.hidden, false);
+  resetFetch.click();
+  await flush();
+  assert.equal(host.find(el => el.name === "web_fetch").checked, false);
+  assert.equal(resetFetch.hidden, true);
+  view.dispose();
+});
