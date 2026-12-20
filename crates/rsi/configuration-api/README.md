@@ -183,6 +183,24 @@ exact operation receipt; there is no remote resolve, implicit provider apply or
 default selection. Secret serialization is restricted to immediate set or explicit
 transient discovery requests; it never enters a response or retained setup view.
 
+## Managed models
+
+The [deployment owner](../managed-providers/README.md) accepts exact named
+routes and keeps their provider-specific configuration together. A provider
+edit replaces one deployment against its desired revision. Optional model
+maps, request paths and retry policy are omitted while inherited. Removing
+a model also removes its overrides. The public catalog reports the effective
+profile without provider credentials, wire mappings or another settings copy.
+
+A deployment can supply `retry_policy` using the validated
+[AI retry policy](../../rsi-ai/protocol/README.md). Absence uses the
+adapter's policy. Zero retries disables automatic retry. Opting in to
+language regeneration can incur duplicate charges for a dispatched
+generation. It grants no additional tool or image execution authority.
+Adapters [own the model settings](../../rsi-ai/openai/README.md#model-settings).
+The [DeepSeek adapter](../../rsi-ai/deepseek/README.md) has a fixed
+translation for each supported reasoning level.
+
 `providers/discover/2` takes a closed request identity (provider kind, endpoint and
 owner-local credential slot) and an optional transient key before a deployment
 exists. A supplied key is used only for this read; otherwise the slot is resolved.

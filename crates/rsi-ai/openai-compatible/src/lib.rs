@@ -15,11 +15,12 @@ use std::{
 use async_stream::stream;
 use futures_util::StreamExt as _;
 use http::{HeaderName, HeaderValue, Method};
+use rsi_ai_openai::{EffortValues, ModelCatalog};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     HostedTool, ImageToolResultCapability, ImageToolResultMode, LanguageEvent, LanguageModelLimits,
-    LanguageModelProfiles, LanguageProfile, LanguageRequest, Message, MessageContent, MessageRole,
-    ResponseFormat, ToolCallKind, ToolChoice, ToolDialect,
+    LanguageProfile, LanguageRequest, Message, MessageContent, MessageRole, ResponseFormat,
+    ToolCallKind, ToolChoice, ToolDialect,
 };
 use rsi_ai_provider::{
     AdapterFuture, LanguageAdapter, LanguageAdapterStream, LanguageRegistrarContract,
@@ -62,8 +63,7 @@ pub struct ChatCompletionsConfig {
     developer_role: DeveloperMessageRole,
     disabled_reasoning_alias: Option<rsi_ai_protocol::ReasoningEffortId>,
     usage_accounting: UsageAccounting,
-    language_models: LanguageModelProfiles,
-    reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
+    catalog: ModelCatalog,
 }
 
 impl ChatCompletionsConfig {
@@ -82,15 +82,14 @@ impl ChatCompletionsConfig {
     /// Creates a configuration using `/v1/chat/completions` with image input enabled.
     pub fn new(endpoint: impl Into<String>) -> Result<Self, AiError> {
         let config = Self {
-            endpoint: endpoint.into().trim_end_matches('/').to_owned(),
+            endpoint: rsi_ai_openai::normalize_endpoint(endpoint),
             path: "/v1/chat/completions".to_owned(),
             stream_idle_timeout: None,
             allow_image_input: true,
             developer_role: DeveloperMessageRole::Developer,
             disabled_reasoning_alias: None,
             usage_accounting: UsageAccounting::default(),
-            language_models: LanguageModelProfiles::default(),
-            reasoning_efforts: BTreeMap::new(),
+            catalog: ModelCatalog::default(),
         };
         config.validate()?;
         Ok(config)
@@ -140,9 +139,7 @@ impl ChatCompletionsConfig {
         model: impl Into<String>,
         limits: LanguageModelLimits,
     ) -> Result<Self, AiError> {
-        self.language_models
-            .insert(model, limits)
-            .map_err(|error| invalid_profile(error.reason()))?;
+        self.catalog.insert(model, limits)?;
         Ok(self)
     }
 
@@ -152,18 +149,20 @@ impl ChatCompletionsConfig {
         model: impl Into<String>,
         efforts: rsi_ai_protocol::ReasoningEffortProfile,
     ) -> Result<Self, AiError> {
-        let model = model.into();
-        self.model_limits(&model)?;
-        if self.reasoning_efforts.insert(model, efforts).is_some() {
-            return Err(invalid_profile("duplicate model effort declaration"));
-        }
+        self.catalog.declare_efforts(model.into(), efforts)?;
         Ok(self)
     }
 
-    fn model_limits(&self, model: &str) -> Result<LanguageModelLimits, AiError> {
-        self.language_models
-            .get(model)
-            .ok_or_else(|| invalid_profile("language model has no configured capacity profile"))
+    /// Borrows the configured API base and language path for the owning deployment.
+    pub fn language_route(&self) -> (&str, &str) {
+        (&self.endpoint, &self.path)
+    }
+
+    /// Installs the validated deployment catalog in place of any previous declarations.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: ModelCatalog) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     fn url(&self) -> String {
@@ -225,18 +224,22 @@ impl fmt::Debug for ChatCompletionsAdapter {
 
 impl LanguageAdapter for ChatCompletionsAdapter {
     fn models(&self) -> &rsi_ai_protocol::LanguageModelProfiles {
-        &self.config.language_models
+        self.config.catalog.profiles()
     }
 
     fn describe(&self, model: &str) -> Result<LanguageProfile, AiError> {
-        let limits = self.config.model_limits(model)?;
+        let limits = self.config.catalog.limits(model)?;
         Ok(LanguageProfile::new(
             limits.context_window_tokens(),
             limits.default_output_reserve_tokens(),
             limits.max_output_reserve_tokens(),
             ToolDialect::ChatCompletions,
             false,
-            if self.config.allow_image_input {
+            if self
+                .config
+                .catalog
+                .images(model, self.config.allow_image_input)
+            {
                 ImageToolResultCapability::Yes(ImageToolResultMode::AdjacentUserMessage)
             } else {
                 ImageToolResultCapability::No
@@ -244,27 +247,13 @@ impl LanguageAdapter for ChatCompletionsAdapter {
             Vec::new(),
         )
         .expect("static Chat Completions profile is valid")
-        .with_reasoning_efforts(
-            self.config
-                .reasoning_efforts
-                .get(model)
-                .cloned()
-                .unwrap_or_default(),
-        ))
+        .with_reasoning_efforts(self.config.catalog.efforts(model)))
     }
 
     fn validate_request(&self, model: &str, request: &LanguageRequest) -> Result<(), AiError> {
-        self.describe(model)?
-            .reasoning_efforts()
-            .resolve(request.settings().reasoning_effort())
-            .map_err(|e| {
-                ai_error(
-                    ErrorKind::Unsupported,
-                    ErrorPhase::Prepare,
-                    DispatchStatus::NotStarted,
-                    e.to_string(),
-                )
-            })?;
+        self.config
+            .catalog
+            .validate(model, request, self.config.allow_image_input)?;
         if request
             .hosted_tools()
             .iter()
@@ -303,15 +292,12 @@ impl LanguageAdapter for ChatCompletionsAdapter {
         validate_chat_tool_result_adjacency(request)
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
-        if let Err(error) = self.validate_request(&model, &request) {
-            return Box::pin(async move { Err(error) });
-        }
+        let (model, request) = input.into_parts();
         let snapshot = context.snapshot().clone();
         let config = self.config.clone();
         let transport = Arc::clone(&self.transport);
@@ -383,11 +369,19 @@ struct CompatiblePluginConfig {
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
     reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
+    #[serde(default)]
+    image_input: BTreeMap<String, bool>,
+    #[serde(default)]
+    reasoning_values: EffortValues,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
 }
 
 #[derive(Debug)]
 struct PreparedCompatiblePlugin {
-    config: CompatiblePluginConfig,
+    deployment: String,
+    credential: rsi_credentials_protocol::CredentialRef,
+    retry_policy: rsi_ai_protocol::RetryPolicy,
     adapter: ChatCompletionsConfig,
 }
 
@@ -431,26 +425,31 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
                 "OpenAI-compatible deployment requires a nonempty exact model map".into(),
             ));
         }
-        let mut adapter = ChatCompletionsConfig::new(&config.endpoint)
-            .and_then(|adapter| adapter.with_path(&config.path))
+        let mut adapter = ChatCompletionsConfig::new(config.endpoint)
+            .and_then(|adapter| adapter.with_path(config.path))
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?
             .with_image_input(config.allow_image_input)
             .with_usage_accounting(config.usage_accounting);
-        for (model, limits) in &config.language_models {
-            adapter = adapter
-                .with_model_profile(model, *limits)
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        for (model, efforts) in &config.reasoning_efforts {
-            adapter = adapter
-                .with_reasoning_efforts(model, efforts.clone())
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        let retained = serde_json::to_vec(desired)
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?
-            .len();
+        adapter.catalog = ModelCatalog::new(
+            config.language_models,
+            config.reasoning_efforts,
+            config.image_input,
+            config.reasoning_values,
+        )
+        .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
+        let retained = size_of::<PreparedCompatiblePlugin>()
+            + adapter.endpoint.len()
+            + adapter.path.len()
+            + adapter
+                .catalog
+                .retained_bytes(&config.deployment, &config.credential);
         Ok(rsi_meta::PreparedActivation::unchanged_with_state(
-            PreparedCompatiblePlugin { config, adapter },
+            PreparedCompatiblePlugin {
+                deployment: config.deployment,
+                credential: config.credential,
+                retry_policy: config.retry_policy.unwrap_or_default(),
+                adapter,
+            },
             retained,
         )
         .requiring_local::<LanguageRegistrarContract>())
@@ -473,18 +472,18 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
         };
         let endpoint_fingerprint = format!(
             "sha256-{}",
-            hex::encode(Sha256::digest(prepared.config.endpoint.as_bytes()))
+            hex::encode(Sha256::digest(prepared.adapter.endpoint.as_bytes()))
         );
-        let registration =
-            ProviderRegistration::builder(&prepared.config.deployment, "openai-compatible")
-                .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
-                .with_credential(prepared.config.credential)
-                .with_protocol("chat-completions", "http", endpoint_fingerprint)
-                .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
-                .with_config_generation(generation)
-                .with_language(ChatCompletionsAdapter::new(prepared.adapter, transport))
-                .build()
-                .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?;
+        let registration = ProviderRegistration::builder(&prepared.deployment, "openai-compatible")
+            .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
+            .with_retry_policy(prepared.retry_policy)
+            .with_credential(prepared.credential)
+            .with_protocol("chat-completions", "http", endpoint_fingerprint)
+            .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
+            .with_config_generation(generation)
+            .with_language(ChatCompletionsAdapter::new(prepared.adapter, transport))
+            .build()
+            .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?;
         let publication = ProviderPublication::publish(
             Arc::new(registration),
             Some(plan.local::<LanguageRegistrarContract>()?),
@@ -560,7 +559,8 @@ async fn build_request_body(
     abort: rsi_ai_provider::AbortSignal,
     config: &ChatCompletionsConfig,
 ) -> Result<JsonRequestBody, AiError> {
-    let (messages, media) = serialize_messages(context, request, abort, config).await?;
+    let (messages, media) =
+        serialize_messages(context, request, abort, config.developer_role).await?;
     let tools = request
         .tools()
         .iter()
@@ -596,21 +596,16 @@ async fn build_request_body(
     if !settings.stop().is_empty() {
         body.insert("stop".to_owned(), json!(settings.stop()));
     }
-    let effort = config
-        .reasoning_efforts
-        .get(model)
-        .cloned()
-        .unwrap_or_default()
-        .resolve(settings.reasoning_effort())
-        .map_err(|e| invalid_profile(e.reason()))?;
-    if let Some(value) = effort {
+    if let Some(level) = config.catalog.selected(model, request) {
         if let Some(disabled) = &config.disabled_reasoning_alias {
             body.insert(
                 "thinking".into(),
-                json!({"type": if &value == disabled { "disabled" } else { "enabled" }}),
+                json!({"type": if level == disabled { "disabled" } else { "enabled" }}),
             );
         }
-        if config.disabled_reasoning_alias.as_ref() != Some(&value) {
+        if config.disabled_reasoning_alias.as_ref() != Some(level)
+            && let Some(value) = config.catalog.api_value(model, level)
+        {
             body.insert("reasoning_effort".to_owned(), json!(value));
         }
     }
@@ -651,7 +646,7 @@ async fn serialize_messages(
     context: &PrepareContext,
     request: &LanguageRequest,
     abort: rsi_ai_provider::AbortSignal,
-    config: &ChatCompletionsConfig,
+    developer_role: DeveloperMessageRole,
 ) -> Result<(Vec<Value>, Vec<JsonBase64Replacement>), AiError> {
     let mut messages = Vec::with_capacity(request.messages().len());
     let mut media = Vec::new();
@@ -664,36 +659,34 @@ async fn serialize_messages(
                 .position(|candidate| candidate.role() != MessageRole::Tool)
                 .map_or(request.messages().len(), |offset| request_index + offset);
             let group_len = group_end - request_index;
-            let mut tool_messages = Vec::with_capacity(group_len);
+            let first_image = messages.len() + group_len;
             let mut image_messages = Vec::new();
             for tool_message in &request.messages()[request_index..group_end] {
-                let image_index = messages.len() + group_len + image_messages.len();
+                let image_index = first_image + image_messages.len();
                 let (tool, images) = serialize_tool_result(
                     context,
                     tool_message,
                     abort.clone(),
-                    config.allow_image_input,
                     image_index,
                     &mut media,
                 )
                 .await?;
-                tool_messages.push(tool);
+                messages.push(tool);
                 if let Some(images) = images {
                     image_messages.push(images);
                 }
             }
-            messages.extend(tool_messages);
             messages.extend(image_messages);
             request_index = group_end;
             continue;
         }
         let message_index = messages.len();
-        messages.extend(
+        messages.push(
             serialize_message(
                 context,
                 message,
                 abort.clone(),
-                config,
+                developer_role,
                 message_index,
                 &mut media,
             )
@@ -715,27 +708,33 @@ fn serialize_tool_choice(choice: &ToolChoice) -> Value {
     }
 }
 
-#[allow(clippy::too_many_lines)] // One role-exhaustive serializer keeps wire mapping visible.
+fn content_message(role: &str, content: Value) -> Value {
+    let mut row = Map::new();
+    row.insert("role".into(), Value::String(role.into()));
+    row.insert("content".into(), content);
+    Value::Object(row)
+}
+
 async fn serialize_message(
     context: &PrepareContext,
     message: &Message,
     abort: rsi_ai_provider::AbortSignal,
-    config: &ChatCompletionsConfig,
+    developer_role: DeveloperMessageRole,
     message_index: usize,
     media_replacements: &mut Vec<JsonBase64Replacement>,
-) -> Result<Vec<Value>, AiError> {
+) -> Result<Value, AiError> {
     match message.role() {
         MessageRole::System | MessageRole::Developer | MessageRole::User => {
             let role = match message.role() {
                 MessageRole::System => "system",
-                MessageRole::Developer => match config.developer_role {
+                MessageRole::Developer => match developer_role {
                     DeveloperMessageRole::Developer => "developer",
                     DeveloperMessageRole::System => "system",
                 },
                 MessageRole::User => "user",
                 MessageRole::Assistant | MessageRole::Tool => unreachable!(),
             };
-            let mut wire_blocks = Vec::new();
+            let mut wire_blocks = Vec::with_capacity(message.content().len());
             for block in message.content() {
                 match block {
                     MessageContent::Text { text } => {
@@ -747,7 +746,7 @@ async fn serialize_message(
                     } => {
                         wire_blocks.push(json!({"type":"text", "text":context.file_handle(file, *local_execution)}));
                     }
-                    MessageContent::Image(media) if config.allow_image_input && role == "user" => {
+                    MessageContent::Image(media) if role == "user" => {
                         let bytes = context.resolve_media(media, abort.clone()).await?;
                         media_replacements.push(JsonBase64Replacement::new(
                             format!(
@@ -777,7 +776,7 @@ async fn serialize_message(
                     | MessageContent::ToolResult { .. } => unreachable!("role validation"),
                 }
             }
-            Ok(vec![json!({"role":role, "content":wire_blocks})])
+            Ok(content_message(role, Value::Array(wire_blocks)))
         }
         MessageRole::Assistant => {
             let mut text = String::new();
@@ -805,39 +804,21 @@ async fn serialize_message(
                     }
                 }
             }
-            let mut value = Map::new();
-            value.insert("role".to_owned(), Value::String("assistant".to_owned()));
-            value.insert(
-                "content".to_owned(),
-                if text.is_empty() {
-                    Value::Null
-                } else {
-                    Value::String(text)
-                },
-            );
+            let reply = if text.is_empty() {
+                Value::Null
+            } else {
+                Value::String(text)
+            };
+            let mut row = content_message("assistant", reply);
             if !calls.is_empty() {
-                value.insert("tool_calls".to_owned(), Value::Array(calls));
+                row["tool_calls"] = Value::Array(calls);
                 if !reasoning.is_empty() {
-                    value.insert("reasoning_content".to_owned(), Value::String(reasoning));
+                    row["reasoning_content"] = Value::String(reasoning);
                 }
             }
-            Ok(vec![Value::Object(value)])
+            Ok(row)
         }
-        MessageRole::Tool => {
-            let (tool, images) = serialize_tool_result(
-                context,
-                message,
-                abort,
-                config.allow_image_input,
-                message_index + 1,
-                media_replacements,
-            )
-            .await?;
-            match images {
-                Some(images) => Ok(vec![tool, images]),
-                None => Ok(vec![tool]),
-            }
-        }
+        MessageRole::Tool => unreachable!("serialized in adjacent groups"),
     }
 }
 
@@ -845,7 +826,6 @@ async fn serialize_tool_result(
     context: &PrepareContext,
     message: &Message,
     abort: rsi_ai_provider::AbortSignal,
-    allow_image_input: bool,
     image_message_index: usize,
     media_replacements: &mut Vec<JsonBase64Replacement>,
 ) -> Result<(Value, Option<Value>), AiError> {
@@ -860,8 +840,8 @@ async fn serialize_tool_result(
     for block in content {
         match block {
             MessageContent::Text { text: value } => text.push_str(value),
-            MessageContent::Image(image) if allow_image_input => images.push(image),
-            MessageContent::Image(_) | MessageContent::Audio(_) => {
+            MessageContent::Image(image) => images.push(image),
+            MessageContent::Audio(_) => {
                 return Err(ai_error(
                     ErrorKind::Unsupported,
                     ErrorPhase::Prepare,
@@ -872,7 +852,8 @@ async fn serialize_tool_result(
             _ => unreachable!("tool result validation"),
         }
     }
-    let tool = json!({"role":"tool", "tool_call_id":call_id, "content":text});
+    let mut tool = content_message("tool", Value::String(text));
+    tool["tool_call_id"] = json!(call_id);
     if images.is_empty() {
         return Ok((tool, None));
     }
@@ -892,7 +873,10 @@ async fn serialize_tool_result(
             "image_url":{"url":null}
         }));
     }
-    Ok((tool, Some(json!({"role":"user", "content":image_content}))))
+    Ok((
+        tool,
+        Some(content_message("user", Value::Array(image_content))),
+    ))
 }
 
 #[derive(Debug)]

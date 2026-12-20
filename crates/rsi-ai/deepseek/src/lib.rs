@@ -13,7 +13,7 @@ pub use fields::{
     PreparedFields,
 };
 
-use rsi_ai_openai::{OpenAiConfig, OpenAiResponsesAdapter, ResponsesState};
+use rsi_ai_openai::{ModelCatalog, OpenAiConfig, OpenAiResponsesAdapter, ResponsesState};
 use rsi_ai_openai_compatible::{
     ChatCompletionsAdapter, ChatCompletionsConfig, DeveloperMessageRole,
 };
@@ -57,54 +57,79 @@ impl DeepSeekProtocol {
     }
 }
 
+#[derive(Clone, Debug)]
+enum Endpoint {
+    Chat(ChatCompletionsConfig),
+    Responses(OpenAiConfig),
+}
+
 /// Fixed endpoint configuration for one `DeepSeek` deployment.
 #[derive(Clone, Debug)]
 pub struct DeepSeekConfig {
-    chat: ChatCompletionsConfig,
-    responses: OpenAiConfig,
-    protocol: DeepSeekProtocol,
+    catalog: ModelCatalog,
+    endpoint: Endpoint,
     default_output_tokens: BTreeMap<String, u32>,
     image_input: BTreeMap<String, bool>,
 }
 
 impl Default for DeepSeekConfig {
     fn default() -> Self {
-        Self::with_endpoint("https://api.deepseek.com").expect("static DeepSeek endpoint")
+        Self::official(DeepSeekProtocol::default())
     }
 }
 
 impl DeepSeekConfig {
-    /// Overrides the origin for an enterprise gateway or a loopback test server.
-    #[allow(clippy::missing_panics_doc)] // The only expect validates the constant `off` ID.
-    pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, AiError> {
-        let endpoint = endpoint.into();
-        let chat = ChatCompletionsConfig::new(endpoint.clone())?
-            .with_stream_idle_timeout(std::time::Duration::from_mins(5))?
-            .with_path("/chat/completions")?
-            .with_disabled_reasoning_alias(
-                rsi_ai_protocol::ReasoningEffortId::new("off").expect("static effort ID"),
-            )
-            .with_developer_role(DeveloperMessageRole::System);
-        let responses = OpenAiConfig::new(endpoint)?
-            .with_stream_idle_timeout(std::time::Duration::from_mins(5))?
-            .with_responses_options("/responses", ResponsesState::Stateless, MessageRole::System)?
-            .with_disabled_reasoning_alias(
-                rsi_ai_protocol::ReasoningEffortId::new("off").expect("static effort ID"),
-            );
+    /// Uses the official service with one explicit wire protocol.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)] // The endpoint is a constant.
+    pub fn official(protocol: DeepSeekProtocol) -> Self {
+        Self::new("https://api.deepseek.com", protocol).expect("static DeepSeek endpoint")
+    }
+
+    /// Selects one protocol for an endpoint before installing the model declarations.
+    pub fn new(endpoint: impl Into<String>, protocol: DeepSeekProtocol) -> Result<Self, AiError> {
+        let off = rsi_ai_protocol::ReasoningEffortId::new("off")
+            .map_err(rsi_ai_transport::invalid_request_error)?;
+        let idle = std::time::Duration::from_mins(5);
+        let endpoint = match protocol {
+            DeepSeekProtocol::ChatCompletions => Endpoint::Chat(
+                ChatCompletionsConfig::new(endpoint)?
+                    .with_stream_idle_timeout(idle)?
+                    .with_path("/chat/completions")?
+                    .with_disabled_reasoning_alias(off)
+                    .with_developer_role(DeveloperMessageRole::System),
+            ),
+            DeepSeekProtocol::Responses => Endpoint::Responses(
+                OpenAiConfig::new(endpoint)?
+                    .with_stream_idle_timeout(idle)?
+                    .with_responses_options(
+                        "/responses",
+                        ResponsesState::Stateless,
+                        MessageRole::System,
+                    )?
+                    .with_disabled_reasoning_alias(off),
+            ),
+        };
         Ok(Self {
-            chat,
-            responses,
-            protocol: DeepSeekProtocol::default(),
+            catalog: ModelCatalog::default(),
+            endpoint,
             default_output_tokens: BTreeMap::new(),
             image_input: BTreeMap::new(),
         })
     }
 
-    #[must_use]
-    /// Selects a protocol before the deployment is prepared.
-    pub const fn with_protocol(mut self, protocol: DeepSeekProtocol) -> Self {
-        self.protocol = protocol;
-        self
+    fn language_route(&self) -> (&str, &str) {
+        match &self.endpoint {
+            Endpoint::Chat(config) => config.language_route(),
+            Endpoint::Responses(config) => config.language_route(),
+        }
+    }
+
+    fn protocol(&self) -> DeepSeekProtocol {
+        match self.endpoint {
+            Endpoint::Chat(_) => DeepSeekProtocol::ChatCompletions,
+            Endpoint::Responses(_) => DeepSeekProtocol::Responses,
+        }
     }
 
     /// Overrides the default image support of an exact model.
@@ -136,8 +161,12 @@ impl DeepSeekConfig {
         mut self,
         timeout: std::time::Duration,
     ) -> Result<Self, AiError> {
-        self.chat = self.chat.with_stream_idle_timeout(timeout)?;
-        self.responses = self.responses.with_stream_idle_timeout(timeout)?;
+        self.endpoint = match self.endpoint {
+            Endpoint::Chat(config) => Endpoint::Chat(config.with_stream_idle_timeout(timeout)?),
+            Endpoint::Responses(config) => {
+                Endpoint::Responses(config.with_stream_idle_timeout(timeout)?)
+            }
+        };
         Ok(self)
     }
 
@@ -148,19 +177,16 @@ impl DeepSeekConfig {
         limits: LanguageModelLimits,
     ) -> Result<Self, AiError> {
         let model = model.into();
-        let cap = self
+        if self
             .default_output_tokens
             .get(&model)
-            .copied()
-            .unwrap_or(256_000.min(limits.max_output_reserve_tokens()));
-        if cap > limits.max_output_reserve_tokens() {
+            .is_some_and(|cap| *cap > limits.max_output_reserve_tokens())
+        {
             return Err(rsi_ai_transport::invalid_request_error(
                 "DeepSeek default_output_tokens exceeds the model's declared maximum output reserve",
             ));
         }
-        self.default_output_tokens.insert(model.clone(), cap);
-        self.chat = self.chat.with_model_profile(model.clone(), limits)?;
-        self.responses = self.responses.with_model_profile(model, limits)?;
+        self.catalog.insert(model, limits)?;
         Ok(self)
     }
     /// Declares exact `DeepSeek` effort choices for a configured model.
@@ -183,11 +209,7 @@ impl DeepSeekConfig {
             )
             .expect("static error"));
         }
-        let model = model.into();
-        self.chat = self
-            .chat
-            .with_reasoning_efforts(model.clone(), efforts.clone())?;
-        self.responses = self.responses.with_reasoning_efforts(model, efforts)?;
+        self.catalog.declare_efforts(model.into(), efforts)?;
         Ok(self)
     }
 }
@@ -205,15 +227,17 @@ impl DeepSeekAdapter {
     /// Binds `DeepSeek` endpoint policy to the no-retry HTTP transport.
     pub fn new(config: DeepSeekConfig, transport: Arc<dyn HttpTransport>) -> Self {
         Self {
-            inner: match config.protocol {
-                DeepSeekProtocol::Responses => {
-                    Arc::new(OpenAiResponsesAdapter::new(config.responses, transport))
-                }
-                DeepSeekProtocol::ChatCompletions => {
-                    Arc::new(ChatCompletionsAdapter::new(config.chat, transport))
-                }
+            protocol: config.protocol(),
+            inner: match config.endpoint {
+                Endpoint::Responses(backend) => Arc::new(OpenAiResponsesAdapter::new(
+                    backend.with_catalog(config.catalog),
+                    transport,
+                )),
+                Endpoint::Chat(backend) => Arc::new(ChatCompletionsAdapter::new(
+                    backend.with_catalog(config.catalog),
+                    transport,
+                )),
             },
-            protocol: config.protocol,
             default_output_tokens: config.default_output_tokens,
             image_input: config.image_input,
         }
@@ -238,8 +262,13 @@ impl LanguageAdapter for DeepSeekAdapter {
             profile =
                 profile.with_image_tool_result(rsi_ai_protocol::ImageToolResultCapability::No);
         }
+        let cap = self
+            .default_output_tokens
+            .get(model)
+            .copied()
+            .unwrap_or_else(|| 256_000.min(profile.max_output_reserve_tokens()));
         profile
-            .with_default_output_tokens(self.default_output_tokens.get(model).copied())
+            .with_default_output_tokens(Some(cap))
             .map_err(rsi_ai_transport::invalid_request_error)
     }
 
@@ -258,16 +287,12 @@ impl LanguageAdapter for DeepSeekAdapter {
         self.inner.validate_request(model, request)
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
-        if let Err(error) = self.validate_request(&model, &request) {
-            return Box::pin(async move { Err(error) });
-        }
-        let pending = self.inner.prepare(context, model, request);
+        let pending = self.inner.prepare_admitted(context, input);
         Box::pin(async move {
             let prepared = pending.await?;
             Ok(Prepared::new(prepared.snapshot().clone(), move |abort| {
@@ -391,6 +416,8 @@ struct DeepSeekPluginConfig {
     endpoint: String,
     #[serde(default)]
     protocol: DeepSeekProtocol,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
     image_input: BTreeMap<String, bool>,
@@ -403,34 +430,64 @@ struct DeepSeekPluginConfig {
 }
 
 impl DeepSeekPluginConfig {
-    fn apply_efforts(&self, mut adapter: DeepSeekConfig) -> Result<DeepSeekConfig, AiError> {
-        for model in self.language_models.keys() {
-            if !self.reasoning_efforts.contains_key(model)
-                && matches!(model.as_str(), "deepseek-flash" | "deepseek-v4-pro")
-            {
+    fn into_prepared(mut self) -> Result<PreparedDeepSeekPlugin, AiError> {
+        let mut adapter = DeepSeekConfig::new(self.endpoint, self.protocol)?
+            .with_stream_idle_timeout(std::time::Duration::from_millis(
+                self.http_timeouts.idle_ms,
+            ))?;
+        if self
+            .default_output_tokens
+            .keys()
+            .chain(self.image_input.keys())
+            .any(|model| !self.language_models.contains_key(model))
+        {
+            return Err(rsi_ai_transport::invalid_request_error(
+                "model settings name an unconfigured model",
+            ));
+        }
+        for &cap in self.default_output_tokens.values() {
+            rsi_ai_protocol::LanguageSettings::default()
+                .with_max_output_tokens(cap)
+                .map_err(rsi_ai_transport::invalid_request_error)?;
+        }
+        adapter.default_output_tokens = self.default_output_tokens;
+        adapter.image_input = self.image_input;
+        for (model, limits) in self.language_models {
+            let built_in = matches!(model.as_str(), "deepseek-flash" | "deepseek-v4-pro");
+            if built_in && !self.reasoning_efforts.contains_key(&model) {
                 let supported = ["off", "low", "high", "max"]
                     .into_iter()
                     .map(rsi_ai_protocol::ReasoningEffortId::new)
                     .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(rsi_ai_transport::invalid_request_error)?;
                 let default = supported[2].clone();
-                adapter = adapter.with_reasoning_efforts(
-                    model,
+                self.reasoning_efforts.insert(
+                    model.clone(),
                     rsi_ai_protocol::ReasoningEffortProfile::new(supported, Some(default))
                         .map_err(rsi_ai_transport::invalid_request_error)?,
-                )?;
+                );
             }
+            adapter = adapter.with_model_profile(model, limits)?;
         }
-        for (model, efforts) in &self.reasoning_efforts {
-            adapter = adapter.with_reasoning_efforts(model, efforts.clone())?;
+        for (model, efforts) in self.reasoning_efforts {
+            adapter = adapter.with_reasoning_efforts(model, efforts)?;
         }
-        Ok(adapter)
+        Ok(PreparedDeepSeekPlugin {
+            adapter,
+            deployment: self.deployment,
+            credential: self.credential,
+            retry_policy: self.retry_policy,
+            http_timeouts: self.http_timeouts,
+        })
     }
 }
 
 #[derive(Debug)]
 struct PreparedDeepSeekPlugin {
-    config: DeepSeekPluginConfig,
+    deployment: String,
+    credential: rsi_credentials_protocol::CredentialRef,
+    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
+    http_timeouts: DeepSeekTimeouts,
     adapter: DeepSeekConfig,
 }
 
@@ -485,49 +542,34 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
                 "DeepSeek HTTP timeouts must be nonzero".into(),
             ));
         }
-        let mut adapter = DeepSeekConfig::with_endpoint(&config.endpoint)
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?
-            .with_protocol(config.protocol)
-            .with_stream_idle_timeout(std::time::Duration::from_millis(
-                config.http_timeouts.idle_ms,
-            ))
+        let prepared = config
+            .into_prepared()
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        for (model, cap) in &config.default_output_tokens {
-            if !config.language_models.contains_key(model) {
-                return Err(rsi_meta::MetaError::InvalidInput(
-                    "output default names an unconfigured model".into(),
-                ));
-            }
-            adapter = adapter
-                .with_default_output_tokens(model, *cap)
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        for (model, limits) in &config.language_models {
-            adapter = adapter
-                .with_model_profile(model, *limits)
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        for (model, &enabled) in &config.image_input {
-            if !config.language_models.contains_key(model) {
-                return Err(rsi_meta::MetaError::InvalidInput(
-                    "image input names an unconfigured model".into(),
-                ));
-            }
-            adapter = adapter
-                .with_image_input(model, enabled)
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        adapter = config
-            .apply_efforts(adapter)
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        let retained = serde_json::to_vec(desired)
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?
-            .len();
-        Ok(rsi_meta::PreparedActivation::unchanged_with_state(
-            PreparedDeepSeekPlugin { config, adapter },
-            retained,
+        let (base, path) = prepared.adapter.language_route();
+        let retained = size_of::<PreparedDeepSeekPlugin>()
+            + base.len()
+            + path.len()
+            + "off".len()
+            + prepared
+                .adapter
+                .catalog
+                .retained_bytes(&prepared.deployment, &prepared.credential)
+            + prepared
+                .adapter
+                .default_output_tokens
+                .keys()
+                .map(|id| size_of::<(String, u32)>() + id.len())
+                .sum::<usize>()
+            + prepared
+                .adapter
+                .image_input
+                .keys()
+                .map(|id| size_of::<(String, bool)>() + id.len())
+                .sum::<usize>();
+        Ok(
+            rsi_meta::PreparedActivation::unchanged_with_state(prepared, retained)
+                .requiring_local::<LanguageRegistrarContract>(),
         )
-        .requiring_local::<LanguageRegistrarContract>())
     }
 
     async fn activate(&self, mut plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
@@ -542,19 +584,21 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
             Some(transport) => Arc::clone(transport),
             None => Arc::new(
                 rsi_ai_transport::ReqwestTransport::with_streaming_timeouts(
-                    std::time::Duration::from_millis(prepared.config.http_timeouts.connect_ms),
-                    std::time::Duration::from_millis(prepared.config.http_timeouts.headers_ms),
+                    std::time::Duration::from_millis(prepared.http_timeouts.connect_ms),
+                    std::time::Duration::from_millis(prepared.http_timeouts.headers_ms),
                 )
                 .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?,
             ),
         };
         let endpoint_fingerprint = format!(
             "sha256-{}",
-            hex::encode(Sha256::digest(prepared.config.endpoint.as_bytes()))
+            hex::encode(Sha256::digest(
+                prepared.adapter.language_route().0.as_bytes()
+            ))
         );
-        let registration = ProviderRegistration::builder(&prepared.config.deployment, "deepseek")
+        let registration = ProviderRegistration::builder(&prepared.deployment, "deepseek")
             .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
-            .with_retry_policy(
+            .with_retry_policy(prepared.retry_policy.unwrap_or_else(|| {
                 rsi_ai_protocol::RetryPolicy::new(
                     5,
                     vec![
@@ -569,11 +613,11 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
                     100,
                 )
                 .expect("static DeepSeek retry policy")
-                .with_language_regeneration(),
-            )
-            .with_credential(prepared.config.credential)
+                .with_language_regeneration()
+            }))
+            .with_credential(prepared.credential)
             .with_protocol(
-                prepared.config.protocol.name(),
+                prepared.adapter.protocol().name(),
                 "http",
                 endpoint_fingerprint,
             )
@@ -610,6 +654,29 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
 mod profile_tests {
     use super::*;
     #[test]
+    fn factory_admits_only_usable_model_and_retry_overrides() {
+        use rsi_meta::PluginFactory as _;
+        let factory = DeepSeekFactory::default();
+        let mut config = serde_json::json!({
+            "deployment":"test","endpoint":"https://api.deepseek.com",
+            "credential":{"owner":"test","slot":"default"},
+            "language_models":{"local":{"context_window_tokens":8192,"default_output_reserve_tokens":1024,"max_output_reserve_tokens":2048}},
+            "image_input":{"local":true},
+            "reasoning_efforts":{"local":{"supported":["off","high"],"default":"high"}},
+            "retry_policy":{"max_retries":0,"initial_delay_ms":500,"max_delay_ms":10000,"jitter_per_mille":100,"retryable_kinds":["timeout"]}
+        });
+        assert!(factory.prepare(&config).is_ok());
+        config["retry_policy"]["max_retries"] = 17.into();
+        assert!(factory.prepare(&config).is_err());
+        config["retry_policy"]["max_retries"] = 2.into();
+        config["reasoning_efforts"]["local"]["supported"][0] = "medium".into();
+        assert!(factory.prepare(&config).is_err());
+        config["reasoning_efforts"]["local"]["supported"][0] = "off".into();
+        config["image_input"]["missing"] = true.into();
+        assert!(factory.prepare(&config).is_err());
+    }
+
+    #[test]
     fn official_efforts_apply_only_without_an_explicit_declaration() {
         for model in ["deepseek-flash", "deepseek-v4-pro", "custom-model"] {
             for explicit in [false, true] {
@@ -624,13 +691,9 @@ mod profile_tests {
                         rsi_ai_protocol::ReasoningEffortProfile::default(),
                     );
                 }
-                let adapter = DeepSeekConfig::default()
-                    .with_default_output_tokens(model, 4096)
-                    .unwrap()
-                    .with_model_profile(model, config.language_models[model])
-                    .unwrap();
+                config.default_output_tokens.insert(model.into(), 4096);
                 let adapter = DeepSeekAdapter::new(
-                    config.apply_efforts(adapter).unwrap(),
+                    config.into_prepared().unwrap().adapter,
                     Arc::new(rsi_ai_transport::ReqwestTransport::new().unwrap()),
                 );
                 let profile = adapter.describe(model).unwrap();

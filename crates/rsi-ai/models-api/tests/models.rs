@@ -39,11 +39,10 @@ impl LanguageAdapter for Adapter {
     ) -> Result<(), rsi_ai_protocol::AiError> {
         panic!("Models must not validate an invocation")
     }
-    fn prepare(
+    fn prepare_admitted(
         &self,
         _: PrepareContext,
-        _: String,
-        _: LanguageRequest,
+        _: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, rsi_ai_protocol::AiError>> {
         panic!("Models must not prepare or perform provider I/O")
     }

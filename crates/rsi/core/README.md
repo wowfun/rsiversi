@@ -29,6 +29,11 @@ standard reader's `root` to point at another uploader's immutable file and
 normalized image namespace. Keep a single reader for the Host. Local publishers
 and readers of the same objects must share the root.
 
+The standard Host accepts custom language routes through the
+[managed provider document](../configuration-api/README.md#managed-models).
+Existing conversations keep the model, effective settings and retry
+policy captured for each prepared request.
+
 The standard Agent defaults plugin registers separate live namespaces for
 [Shell](../../rsi-shell/native/README.md) and
 [Subagent](../../rsi-agent/kernel/README.md) controls. An edit uses the

@@ -173,7 +173,7 @@ impl HttpTransport for Wire {
                 4 => 204,
                 _ => 200,
             },
-            headers: Default::default(),
+            headers: http::HeaderMap::new(),
             body: Box::pin(stream::empty()),
         })
     }
@@ -250,9 +250,8 @@ async fn either_protocol_confirms_at_headers_and_preserves_the_pending_prefix_af
             .await
             .unwrap();
         let adapter = DeepSeekAdapter::new(
-            DeepSeekConfig::with_endpoint("http://127.0.0.1:1")
+            DeepSeekConfig::new("http://127.0.0.1:1", protocol)
                 .unwrap()
-                .with_protocol(protocol)
                 .with_default_output_tokens("fixture", 1024)
                 .unwrap()
                 .with_model_profile(

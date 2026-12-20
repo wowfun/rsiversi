@@ -1152,3 +1152,71 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
         assert_eq!(Arc::strong_count(&guard), 1);
     }
 }
+
+#[tokio::test]
+async fn responses_use_declared_api_values_without_changing_semantic_efforts() {
+    let capture = Capture::default();
+    let app = Router::new()
+        .route("/v1/responses", post(endpoint))
+        .with_state(capture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let catalog = rsi_ai_openai::ModelCatalog::new(
+        BTreeMap::from([(
+            "gpt-5".into(),
+            LanguageModelLimits::new(200_000, 4096, 32768).unwrap(),
+        )]),
+        serde_json::from_value(
+            serde_json::json!({"gpt-5":{"supported":["off","max"],"default":"off"}}),
+        )
+        .unwrap(),
+        BTreeMap::from([("gpt-5".into(), false)]),
+        serde_json::from_value(serde_json::json!({"gpt-5":{"off":null,"max":"xhigh"}})).unwrap(),
+    )
+    .unwrap();
+    let model = TestLanguageModel {
+        adapter: OpenAiResponsesAdapter::new(
+            OpenAiConfig::new(format!("http://{address}"))
+                .unwrap()
+                .with_catalog(catalog),
+            Arc::new(ReqwestTransport::new().unwrap()),
+        ),
+        media: InMemoryMediaResolver::default(),
+        media_admission_bytes: 0,
+    };
+    let profile = model.adapter.describe("gpt-5").unwrap();
+    assert_eq!(
+        profile
+            .reasoning_efforts()
+            .default_effort()
+            .unwrap()
+            .as_str(),
+        "off"
+    );
+    assert_eq!(
+        profile.image_tool_result(),
+        rsi_ai_protocol::ImageToolResultCapability::No
+    );
+    let request = LanguageRequest::new(vec![Message::user_text("hello").unwrap()]).unwrap();
+    model.complete(request.clone()).await.unwrap();
+    model
+        .complete(
+            request
+                .with_settings(
+                    rsi_ai_protocol::LanguageSettings::default().with_reasoning_effort(
+                        rsi_ai_protocol::ReasoningEffortId::new("max").unwrap(),
+                    ),
+                )
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let calls = capture.0.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for (call, expected) in calls.iter().zip(["none", "xhigh"]) {
+        let value: Value = serde_json::from_slice(&call.2).unwrap();
+        assert_eq!(value["reasoning"]["effort"], expected);
+    }
+    server.abort();
+}

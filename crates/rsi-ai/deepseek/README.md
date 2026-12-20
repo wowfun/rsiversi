@@ -15,6 +15,8 @@ This package defaults to the stateless OpenAI Responses protocol at `/responses`
 Explicit `protocol = "chat-completions"` selects Chat at `/chat/completions`;
 there is no automatic protocol fallback. Endpoint, media and setting admission
 belong to this provider. The prepared snapshot records the selected protocol.
+`DeepSeekConfig::new(endpoint, protocol)` prepares just that protocol.
+`DeepSeekConfig::official(protocol)` selects the built-in service endpoint.
 
 A mounted workbench may contribute top-level JSON fields to the selected
 DeepSeek request. Both protocols use the same acceptance boundary. A field
@@ -72,9 +74,11 @@ Each exact model defaults to the smaller of 256,000 output tokens and its
 declared maximum output reserve. An explicit `default_output_tokens.<model>`
 overrides that choice and must fit the model. Explicit request limits take
 precedence, and summary requests keep their own cap. Capacity reserves do not
-substitute for the request default.
+substitute for the request default. Only explicit caps need storage in
+the adapter. It resolves the default from the selected model's profile.
 
-The registered language route allows at most five retries after the first
+An optional [deployment retry policy](../../rsi/configuration-api/README.md#managed-models)
+replaces the default. With no override the language route allows at most five retries after the first
 attempt for rate limiting, transient server/transport/timeouts and empty output.
 Its explicit regeneration policy permits retry after uncertain dispatch without
 changing dispatch evidence; duplicate generation charges are possible. Tools,

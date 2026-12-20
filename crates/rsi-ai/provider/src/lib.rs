@@ -577,6 +577,44 @@ impl<T> fmt::Debug for Prepared<T> {
     }
 }
 
+/// An immutable model and request checked together by the selected adapter.
+pub struct AdmittedLanguageRequest {
+    model: String,
+    request: LanguageRequest,
+}
+
+impl fmt::Debug for AdmittedLanguageRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdmittedLanguageRequest")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AdmittedLanguageRequest {
+    /// Checks compatibility before any effect dependencies are resolved.
+    pub fn new(
+        adapter: &(impl LanguageAdapter + ?Sized),
+        model: String,
+        request: LanguageRequest,
+    ) -> Result<Self, AiError> {
+        adapter.validate_request(&model, &request)?;
+        Ok(Self { model, request })
+    }
+
+    /// Borrows the original request for media and snapshot preparation.
+    #[must_use]
+    pub const fn request(&self) -> &LanguageRequest {
+        &self.request
+    }
+
+    /// Transfers both values to the adapter implementing the protocol.
+    #[must_use]
+    pub fn into_parts(self) -> (String, LanguageRequest) {
+        (self.model, self.request)
+    }
+}
+
 /// Language provider seam.
 pub trait LanguageAdapter: fmt::Debug + Send + Sync {
     /// Returns bounded configured declarations without credentials or provider I/O.
@@ -593,14 +631,38 @@ pub trait LanguageAdapter: fmt::Debug + Send + Sync {
         context: PrepareContext,
         model: String,
         request: LanguageRequest,
+    ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
+        match AdmittedLanguageRequest::new(self, model, request) {
+            Ok(input) => self.prepare_admitted(context, input),
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+
+    /// Freezes a call after this adapter's synchronous preflight.
+    fn prepare_admitted(
+        &self,
+        context: PrepareContext,
+        input: AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>>;
 
     /// Prepares one explicitly backgrounded response without provider I/O.
     fn prepare_deferred(
         &self,
+        context: PrepareContext,
+        model: String,
+        request: LanguageRequest,
+    ) -> AdapterFuture<Result<Prepared<DeferredLanguageAdapterHandle>, AiError>> {
+        match AdmittedLanguageRequest::new(self, model, request) {
+            Ok(input) => self.prepare_deferred_admitted(context, input),
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+
+    /// Freezes a deferred call after this adapter's synchronous preflight.
+    fn prepare_deferred_admitted(
+        &self,
         _context: PrepareContext,
-        _model: String,
-        _request: LanguageRequest,
+        _input: AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<DeferredLanguageAdapterHandle>, AiError>> {
         Box::pin(async { Err(deferred_unsupported()) })
     }
@@ -770,7 +832,7 @@ pub struct ProviderRegistrationBuilder {
     endpoint_fingerprint: String,
     config_generation: u64,
     credential: Option<CredentialRef>,
-    retry_policy: RetryPolicy,
+    retry_policy: Option<RetryPolicy>,
     language: Option<Arc<dyn LanguageAdapter>>,
     image: Option<Arc<dyn ImageAdapter>>,
 }
@@ -799,7 +861,7 @@ impl ProviderRegistrationBuilder {
     #[must_use]
     /// Replaces the finite retry facts attached to prepared snapshots.
     pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
-        self.retry_policy = policy;
+        self.retry_policy = Some(policy);
         self
     }
 
@@ -881,7 +943,7 @@ impl ProviderRegistrationBuilder {
             endpoint_fingerprint: self.endpoint_fingerprint,
             config_generation: self.config_generation,
             credential: self.credential,
-            retry_policy: self.retry_policy,
+            retry_policy: self.retry_policy.unwrap_or_default(),
             language: self.language,
             image: self.image,
         })

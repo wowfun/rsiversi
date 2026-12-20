@@ -9,20 +9,24 @@ const DEFERRED_PARSER_VERSION: u32 = 1;
 
 impl LanguageAdapter for OpenAiResponsesAdapter {
     fn models(&self) -> &rsi_ai_protocol::LanguageModelProfiles {
-        &self.config.language_models
+        self.config.catalog.profiles()
     }
 
     fn describe(&self, model: &str) -> Result<rsi_ai_protocol::LanguageProfile, AiError> {
-        let limits = self.config.model_limits(model)?;
+        let limits = self.config.catalog.limits(model)?;
         Ok(rsi_ai_protocol::LanguageProfile::new(
             limits.context_window_tokens(),
             limits.default_output_reserve_tokens(),
             limits.max_output_reserve_tokens(),
             rsi_ai_protocol::ToolDialect::Responses,
             true,
-            rsi_ai_protocol::ImageToolResultCapability::Yes(
-                rsi_ai_protocol::ImageToolResultMode::FunctionOutput,
-            ),
+            if self.config.catalog.images(model, true) {
+                rsi_ai_protocol::ImageToolResultCapability::Yes(
+                    rsi_ai_protocol::ImageToolResultMode::FunctionOutput,
+                )
+            } else {
+                rsi_ai_protocol::ImageToolResultCapability::No
+            },
             if self.config.responses_state == ResponsesState::Stateless {
                 Vec::new()
             } else {
@@ -33,39 +37,20 @@ impl LanguageAdapter for OpenAiResponsesAdapter {
             },
         )
         .expect("static OpenAI Responses profile is valid")
-        .with_reasoning_efforts(
-            self.config
-                .reasoning_efforts
-                .get(model)
-                .cloned()
-                .unwrap_or_default(),
-        ))
+        .with_reasoning_efforts(self.config.catalog.efforts(model)))
     }
 
     fn validate_request(&self, model: &str, request: &LanguageRequest) -> Result<(), AiError> {
-        self.describe(model)?
-            .reasoning_efforts()
-            .resolve(request.settings().reasoning_effort())
-            .map_err(|e| {
-                ai_error(
-                    ErrorKind::Unsupported,
-                    ErrorPhase::Prepare,
-                    DispatchStatus::NotStarted,
-                    e.to_string(),
-                )
-            })?;
+        self.config.catalog.validate(model, request, true)?;
         validate_responses_request(request, self.config.responses_state)
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
-        if let Err(error) = self.validate_request(&model, &request) {
-            return Box::pin(async move { Err(error) });
-        }
+        let (model, request) = input.into_parts();
         let snapshot = context.snapshot().clone();
         let config = self.config.clone();
         let transport = Arc::clone(&self.transport);
@@ -111,18 +96,15 @@ impl LanguageAdapter for OpenAiResponsesAdapter {
         })
     }
 
-    fn prepare_deferred(
+    fn prepare_deferred_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<DeferredLanguageAdapterHandle>, AiError>> {
         if self.config.responses_state == ResponsesState::Stateless {
             return Box::pin(async { Err(stateless_operation_error()) });
         }
-        if let Err(error) = self.validate_request(&model, &request) {
-            return Box::pin(async move { Err(error) });
-        }
+        let (model, request) = input.into_parts();
         let snapshot = context.snapshot().clone();
         let config = self.config.clone();
         let transport = Arc::clone(&self.transport);
@@ -818,18 +800,11 @@ async fn responses_request(
     if let Some(value) = settings.top_p() {
         body.insert("top_p".to_owned(), json!(value));
     }
-    let effort = config
-        .reasoning_efforts
-        .get(model)
-        .cloned()
-        .unwrap_or_default()
-        .resolve(settings.reasoning_effort())
-        .map_err(|e| invalid_language_profile(e.reason()))?;
-    if let Some(value) = effort {
-        let wire = if config.disabled_reasoning_alias.as_ref() == Some(&value) {
+    if let Some(level) = config.catalog.selected(model, request) {
+        let wire = if config.disabled_reasoning_alias.as_ref() == Some(level) {
             "none"
         } else {
-            value.as_str()
+            config.catalog.api_value(model, level).unwrap_or("none")
         };
         body.insert("reasoning".to_owned(), json!({"effort":wire}));
     }

@@ -6,6 +6,7 @@ use rsi_ai_protocol::{
     ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice,
     ToolDefinition, validate_json_structure,
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn tool_result_allows_one_retention_notice_without_expanding_outer_message_limits() {
@@ -91,6 +92,14 @@ fn model_profiles_own_identifier_uniqueness_and_capacity_bounds() {
 
     assert_eq!(profiles.get("model-a"), Some(limits));
     assert_eq!(
+        LanguageModelProfiles::try_from(BTreeMap::from([("model-a".to_owned(), limits)])).unwrap(),
+        profiles
+    );
+    assert!(
+        LanguageModelProfiles::try_from(BTreeMap::from([("line\nbreak".to_owned(), limits)]))
+            .is_err()
+    );
+    assert_eq!(
         profiles
             .clone()
             .with_profile("model-a", limits)
@@ -112,6 +121,15 @@ fn model_profiles_own_identifier_uniqueness_and_capacity_bounds() {
             .with_profile(format!("model-{index}"), limits)
             .expect("profile within capacity");
     }
+    let mut bulk = full
+        .iter()
+        .map(|(key, limits)| (key.to_owned(), limits))
+        .collect::<BTreeMap<_, _>>();
+    bulk.insert("overflow".to_owned(), limits);
+    assert_eq!(
+        LanguageModelProfiles::try_from(bulk).unwrap_err().code(),
+        "language_model_profiles.too_many"
+    );
     assert_eq!(
         full.with_profile("overflow", limits)
             .expect_err("profile capacity")

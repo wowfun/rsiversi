@@ -18,6 +18,14 @@ Incomplete or nonadjacent histories fail with InvalidRequest during Prepare,
 before media resolution, credentials or HTTP dispatch. Each start performs one HTTP
 attempt.
 
+The [per-model controls](../openai/README.md#model-settings) also
+apply to compatible routes. An exact `image_input` value overrides
+`allow_image_input`. An explicit `null` API value for `off` omits
+`reasoning_effort`. A string value is sent verbatim. Compatible
+routes select their own absolute Chat path. The deployment's optional
+[retry policy](../../rsi/configuration-api/README.md#managed-models)
+defaults to the provider-neutral policy.
+
 Typed endpoint configuration selects whether semantic Developer messages use
 the wire `developer` or `system` role; the default is `developer`. Concrete
 provider adapters own that choice. Translation preserves message order and

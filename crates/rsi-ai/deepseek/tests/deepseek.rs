@@ -38,9 +38,8 @@ async fn disabled_effort_uses_each_protocols_wire_value() {
             axum::serve(listener, app).await.unwrap();
         });
         let off = ReasoningEffortId::new("off").unwrap();
-        let config = DeepSeekConfig::with_endpoint(endpoint)
+        let config = DeepSeekConfig::new(endpoint, protocol)
             .unwrap()
-            .with_protocol(protocol)
             .with_default_output_tokens("model", 4096)
             .unwrap()
             .with_model_profile(
@@ -106,7 +105,7 @@ async fn responses_rejects_unsupported_media_and_unknown_custom_tools_before_dis
         ToolCall, ToolCallKind, ToolDefinition,
     };
     let adapter = DeepSeekAdapter::new(
-        DeepSeekConfig::with_endpoint("http://127.0.0.1:9")
+        DeepSeekConfig::new("http://127.0.0.1:9", DeepSeekProtocol::Responses)
             .unwrap()
             .with_default_output_tokens("model", 4096)
             .unwrap()
@@ -219,8 +218,7 @@ fn image_support_follows_the_exact_model_on_both_protocols() {
             ("custom", Some(true), true),
             ("deepseek-flash", Some(false), false),
         ] {
-            let mut config = DeepSeekConfig::default()
-                .with_protocol(protocol)
+            let mut config = DeepSeekConfig::official(protocol)
                 .with_model_profile(
                     model,
                     LanguageModelLimits::new(128_000, 4096, 16384).unwrap(),
@@ -329,7 +327,7 @@ async fn deepseek_defaults_to_stateless_responses_with_plain_reasoning() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let adapter = DeepSeekAdapter::new(
-        DeepSeekConfig::with_endpoint(format!("http://{address}"))
+        DeepSeekConfig::new(format!("http://{address}"), DeepSeekProtocol::Responses)
             .unwrap()
             .with_default_output_tokens("deepseek-v4-flash", 4096)
             .unwrap()
@@ -392,18 +390,20 @@ async fn deepseek_uses_its_chat_path_and_requires_the_done_sentinel() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
 
     let adapter = DeepSeekAdapter::new(
-        DeepSeekConfig::with_endpoint(format!("http://{address}"))
-            .map(|config| config.with_protocol(DeepSeekProtocol::ChatCompletions))
-            .and_then(|config| {
-                config
-                    .with_default_output_tokens("deepseek-chat", 4096)
-                    .unwrap()
-                    .with_model_profile(
-                        "deepseek-chat",
-                        LanguageModelLimits::new(128_000, 4_096, 16_384).expect("model limits"),
-                    )
-            })
-            .expect("config"),
+        DeepSeekConfig::new(
+            format!("http://{address}"),
+            DeepSeekProtocol::ChatCompletions,
+        )
+        .and_then(|config| {
+            config
+                .with_default_output_tokens("deepseek-chat", 4096)
+                .unwrap()
+                .with_model_profile(
+                    "deepseek-chat",
+                    LanguageModelLimits::new(128_000, 4_096, 16_384).expect("model limits"),
+                )
+        })
+        .expect("config"),
         Arc::new(ReqwestTransport::new().expect("transport")),
     );
     let output = complete_language(
@@ -433,8 +433,7 @@ async fn deepseek_uses_its_chat_path_and_requires_the_done_sentinel() {
 #[tokio::test]
 async fn deepseek_rejects_unsupported_settings_during_prepare() {
     let adapter = DeepSeekAdapter::new(
-        DeepSeekConfig::with_endpoint("http://127.0.0.1:9")
-            .map(|config| config.with_protocol(DeepSeekProtocol::ChatCompletions))
+        DeepSeekConfig::new("http://127.0.0.1:9", DeepSeekProtocol::ChatCompletions)
             .and_then(|config| {
                 config
                     .with_default_output_tokens("deepseek-reasoner", 4096)
@@ -473,8 +472,7 @@ fn output_default_fits_the_model_and_honors_explicit_overrides() {
         DeepSeekProtocol::Responses,
         DeepSeekProtocol::ChatCompletions,
     ] {
-        let config = DeepSeekConfig::default()
-            .with_protocol(protocol)
+        let config = DeepSeekConfig::official(protocol)
             .with_model_profile(
                 "model",
                 LanguageModelLimits::new(1_000_000, 256_000, 256_000).unwrap(),
@@ -547,9 +545,8 @@ async fn empty_eof_and_early_disconnect_are_retryable_but_invalid_json_is_not() 
                 axum::serve(listener, app).await.unwrap();
             });
             let adapter = DeepSeekAdapter::new(
-                DeepSeekConfig::with_endpoint(endpoint)
+                DeepSeekConfig::new(endpoint, protocol)
                     .unwrap()
-                    .with_protocol(protocol)
                     .with_model_profile(
                         "model",
                         LanguageModelLimits::new(1_000_000, 256_000, 256_000).unwrap(),
@@ -603,9 +600,8 @@ async fn retry_after_and_http_dispatch_evidence_survive_both_protocols() {
                 axum::serve(listener, app).await.unwrap();
             });
             let adapter = DeepSeekAdapter::new(
-                DeepSeekConfig::with_endpoint(endpoint)
+                DeepSeekConfig::new(endpoint, protocol)
                     .unwrap()
-                    .with_protocol(protocol)
                     .with_model_profile(
                         "model",
                         LanguageModelLimits::new(1_000_000, 256_000, 256_000).unwrap(),

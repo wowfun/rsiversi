@@ -32,6 +32,11 @@ the [product schemas](../../../schemas/rsi-ai/README.md); aggregate and temporal
 invariants remain enforced by this package.
 Retry policies validate their limits and unique failure kinds at construction
 and decoding. Prepared snapshots reuse the typed policy.
+A provider may configure 0–16 retries, 1–16 distinct failure kinds, an
+initial delay of at least 1 ms, a maximum delay up to 60,000 ms no
+smaller than the initial delay, and jitter of 0–1,000 per mille. By
+default only proven non-dispatch is eligible. Language regeneration
+must be explicit to allow uncertain or known dispatch.
 Message construction and decoding validate the role and every content block.
 Assembling or decoding a Language request checks the messages' aggregate limits
 and Tool call relationships once. Changing request options reuses those checked
@@ -52,7 +57,9 @@ zero. Concrete adapters own wire normalization; semantic consumers never add
 cache or reasoning subsets to the totals.
 
 Exact model-capacity facts are stored in `LanguageModelProfiles`, a bounded
-map shared by concrete adapters. Model identifiers must be explicit; an
+map shared by concrete adapters. The bulk constructor adopts the
+configuration map after checking the same count and identifiers as
+individual insertion. Model identifiers must be explicit; an
 unknown model has no inferred or family-based fallback capacity.
 Reasoning effort uses an adapter-owned ASCII identifier of 1–32 bytes rather
 than a neutral ordinal enum. A generation-pinned `LanguageProfile` declares up

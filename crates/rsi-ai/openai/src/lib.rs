@@ -3,6 +3,9 @@
 #![deny(unsafe_code)]
 #![allow(clippy::missing_errors_doc)] // AiError carries the public failure taxonomy.
 
+mod models;
+pub use models::{EffortValues, ModelCatalog};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
@@ -69,12 +72,18 @@ pub enum ResponsesState {
     Stateless,
 }
 
+/// Keeps the original API base allocation when removing trailing slashes.
+pub fn normalize_endpoint(endpoint: impl Into<String>) -> String {
+    let mut endpoint = endpoint.into();
+    endpoint.truncate(endpoint.trim_end_matches('/').len());
+    endpoint
+}
+
 /// Fixed endpoint policy shared by the Responses and Images adapters.
 #[derive(Clone, Debug)]
 pub struct OpenAiConfig {
     endpoint: String,
-    language_models: LanguageModelProfiles,
-    reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
+    catalog: ModelCatalog,
     disabled_reasoning_alias: Option<rsi_ai_protocol::ReasoningEffortId>,
     stream_idle_timeout: Option<std::time::Duration>,
     responses_path: String,
@@ -86,8 +95,7 @@ impl Default for OpenAiConfig {
     fn default() -> Self {
         Self {
             endpoint: "https://api.openai.com".to_owned(),
-            language_models: LanguageModelProfiles::default(),
-            reasoning_efforts: BTreeMap::new(),
+            catalog: ModelCatalog::default(),
             disabled_reasoning_alias: None,
             stream_idle_timeout: None,
             responses_path: "/v1/responses".into(),
@@ -124,7 +132,7 @@ impl OpenAiConfig {
     /// Creates endpoint policy after validating every capability URL.
     pub fn new(endpoint: impl Into<String>) -> Result<Self, AiError> {
         let config = Self {
-            endpoint: endpoint.into().trim_end_matches('/').to_owned(),
+            endpoint: normalize_endpoint(endpoint),
             ..Self::default()
         };
         for path in ["/v1/responses", "/v1/images/generations"] {
@@ -164,9 +172,7 @@ impl OpenAiConfig {
         model: impl Into<String>,
         limits: LanguageModelLimits,
     ) -> Result<Self, AiError> {
-        self.language_models
-            .insert(model, limits)
-            .map_err(|error| invalid_language_profile(error.reason()))?;
+        self.catalog.insert(model, limits)?;
         Ok(self)
     }
 
@@ -176,20 +182,20 @@ impl OpenAiConfig {
         model: impl Into<String>,
         efforts: rsi_ai_protocol::ReasoningEffortProfile,
     ) -> Result<Self, AiError> {
-        let model = model.into();
-        self.model_limits(&model)?;
-        if self.reasoning_efforts.insert(model, efforts).is_some() {
-            return Err(invalid_language_profile(
-                "duplicate model effort declaration",
-            ));
-        }
+        self.catalog.declare_efforts(model.into(), efforts)?;
         Ok(self)
     }
 
-    fn model_limits(&self, model: &str) -> Result<LanguageModelLimits, AiError> {
-        self.language_models.get(model).ok_or_else(|| {
-            invalid_language_profile("language model has no configured capacity profile")
-        })
+    /// Borrows the configured API base and language path for the owning deployment.
+    pub fn language_route(&self) -> (&str, &str) {
+        (&self.endpoint, &self.responses_path)
+    }
+
+    /// Installs the validated deployment catalog in place of any previous declarations.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: ModelCatalog) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -230,9 +236,12 @@ macro_rules! http_adapter {
         impl $name {
             #[must_use]
             /// Binds the official endpoint policy to the no-retry HTTP transport.
-            pub fn new(config: OpenAiConfig, transport: Arc<dyn HttpTransport>) -> Self {
+            pub fn new(
+                config: impl Into<Arc<OpenAiConfig>>,
+                transport: Arc<dyn HttpTransport>,
+            ) -> Self {
                 Self {
-                    config: Arc::new(config),
+                    config: config.into(),
                     transport,
                 }
             }
@@ -266,14 +275,26 @@ struct OpenAiPluginConfig {
     endpoint: String,
     language: bool,
     image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
     reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
+    #[serde(default)]
+    image_input: BTreeMap<String, bool>,
+    #[serde(default)]
+    reasoning_values: EffortValues,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
 }
 
 #[derive(Debug)]
 struct PreparedOpenAiPlugin {
-    config: OpenAiPluginConfig,
+    deployment: String,
+    credential: rsi_credentials_protocol::CredentialRef,
+    retry_policy: rsi_ai_protocol::RetryPolicy,
+    language: bool,
+    image: bool,
     adapter: OpenAiConfig,
 }
 
@@ -323,25 +344,37 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
                     .into(),
             ));
         }
-        let mut adapter = OpenAiConfig::new(&config.endpoint)
+        let mut adapter = OpenAiConfig::new(config.endpoint)
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        for (model, limits) in &config.language_models {
+        if let Some(path) = config.path {
             adapter = adapter
-                .with_model_profile(model, *limits)
+                .with_responses_options(path, ResponsesState::Stored, MessageRole::Developer)
                 .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         }
-        for (model, efforts) in &config.reasoning_efforts {
-            adapter = adapter
-                .with_reasoning_efforts(model, efforts.clone())
-                .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
-        }
-        let retained = serde_json::to_vec(desired)
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?
-            .len();
+        adapter.catalog = ModelCatalog::new(
+            config.language_models,
+            config.reasoning_efforts,
+            config.image_input,
+            config.reasoning_values,
+        )
+        .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
+        let retained = size_of::<PreparedOpenAiPlugin>()
+            + adapter.endpoint.len()
+            + adapter.responses_path.len()
+            + adapter
+                .catalog
+                .retained_bytes(&config.deployment, &config.credential);
         let language = config.language;
         let image = config.image;
         let mut prepared = rsi_meta::PreparedActivation::unchanged_with_state(
-            PreparedOpenAiPlugin { config, adapter },
+            PreparedOpenAiPlugin {
+                deployment: config.deployment,
+                credential: config.credential,
+                retry_policy: config.retry_policy.unwrap_or_default(),
+                language,
+                image,
+                adapter,
+            },
             retained,
         );
         if language {
@@ -370,37 +403,38 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
         };
         let endpoint_fingerprint = format!(
             "sha256-{}",
-            hex::encode(Sha256::digest(prepared.config.endpoint.as_bytes()))
+            hex::encode(Sha256::digest(prepared.adapter.endpoint.as_bytes()))
         );
-        let mut registration = ProviderRegistration::builder(&prepared.config.deployment, "openai")
+        let mut registration = ProviderRegistration::builder(&prepared.deployment, "openai")
             .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
-            .with_credential(prepared.config.credential)
+            .with_retry_policy(prepared.retry_policy)
+            .with_credential(prepared.credential)
             .with_protocol("openai-responses", "http", endpoint_fingerprint)
             .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
             .with_image_protocol("openai-images")
             .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?
             .with_config_generation(generation);
-        if prepared.config.language {
+        let adapter = Arc::new(prepared.adapter);
+        if prepared.language {
             registration = registration.with_language(OpenAiResponsesAdapter::new(
-                prepared.adapter.clone(),
+                Arc::clone(&adapter),
                 Arc::clone(&transport),
             ));
         }
-        if prepared.config.image {
-            registration =
-                registration.with_image(OpenAiImageAdapter::new(prepared.adapter, transport));
+        if prepared.image {
+            registration = registration.with_image(OpenAiImageAdapter::new(adapter, transport));
         }
         let registration = Arc::new(
             registration
                 .build()
                 .map_err(|error| rsi_meta::MetaError::Activation(error.to_string()))?,
         );
-        let language = if prepared.config.language {
+        let language = if prepared.language {
             Some(plan.local::<LanguageRegistrarContract>()?)
         } else {
             None
         };
-        let image = if prepared.config.image {
+        let image = if prepared.image {
             Some(plan.local::<ImageRegistrarContract>()?)
         } else {
             None

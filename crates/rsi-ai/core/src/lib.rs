@@ -91,16 +91,21 @@ impl Router {
         registration: &ProviderRegistration,
         model: &ModelRef,
         request: LanguageRequest,
-    ) -> Result<(LanguageRequest, PrepareContext), AiError> {
+    ) -> Result<(rsi_ai_provider::AdmittedLanguageRequest, PrepareContext), AiError> {
         let language = registration
             .language()
             .expect("route checked its Language facet");
         let profile = language.describe(model.model())?;
-        language.validate_request(model.model(), &request)?;
+        let input = rsi_ai_provider::AdmittedLanguageRequest::new(
+            language.as_ref(),
+            model.model().to_owned(),
+            request,
+        )?;
+        let request = input.request();
         profile
             .validate_output_cap(request.settings())
             .map_err(|error| invalid(error.to_string()))?;
-        let media_admission_bytes = language_media_admission_bytes(&request)?;
+        let media_admission_bytes = language_media_admission_bytes(request)?;
         validate_media_admission_bytes(media_admission_bytes)
             .map_err(|error| artifact(error.to_string()))?;
         let call_number = self
@@ -159,7 +164,7 @@ impl Router {
                 self.context
                     .lookup_local::<rsi_media_protocol::FileReadContract>(),
             );
-        Ok((request, context))
+        Ok((input, context))
     }
 
     async fn restore_context(
@@ -308,7 +313,7 @@ impl LanguageCall for Router {
         origin: LanguageCallOrigin,
     ) -> Result<Box<dyn PreparedLanguageCall>, AiError> {
         let route = self.route(&model)?;
-        let (request, context) = self
+        let (input, context) = self
             .prepare_request(&route.registration, &model, request)
             .await?;
         let expected_call = context.snapshot().clone();
@@ -316,11 +321,7 @@ impl LanguageCall for Router {
             .registration
             .language()
             .expect("route checked its Language facet")
-            .prepare(
-                context.with_origin(origin),
-                model.model().to_owned(),
-                request,
-            )
+            .prepare_admitted(context.with_origin(origin), input)
             .await?;
         validate_prepared_snapshot(prepared.snapshot(), &expected_call)?;
         Ok(Box::new(PinnedLanguageCall { prepared }))
@@ -332,7 +333,7 @@ impl LanguageCall for Router {
         request: LanguageRequest,
     ) -> Result<Box<dyn PreparedDeferredLanguageCall>, AiError> {
         let route = self.route(&model)?;
-        let (request, context) = self
+        let (input, context) = self
             .prepare_request(&route.registration, &model, request)
             .await?;
         let expected_call = context.snapshot().clone();
@@ -340,7 +341,7 @@ impl LanguageCall for Router {
             .registration
             .language()
             .expect("route checked its Language facet")
-            .prepare_deferred(context, model.model().to_owned(), request)
+            .prepare_deferred_admitted(context, input)
             .await?;
         validate_prepared_snapshot(prepared.snapshot(), &expected_call)?;
         Ok(Box::new(PinnedDeferredSubmission { prepared }))

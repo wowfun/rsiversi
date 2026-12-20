@@ -205,11 +205,10 @@ impl LanguageAdapter for ScriptedLanguageAdapter {
         Ok(())
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        _model: String,
-        _request: LanguageRequest,
+        _: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
         self.inner.prepare_count.fetch_add(1, Ordering::SeqCst);
         let snapshot = context.snapshot().clone();
@@ -286,14 +285,13 @@ impl LanguageAdapter for FunctionalLanguageAdapter {
         Ok(())
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        _model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
         self.prepare_count.fetch_add(1, Ordering::SeqCst);
-        let events = (self.handler)(request);
+        let events = (self.handler)(input.into_parts().1);
         let snapshot = context.snapshot().clone();
         let starts = Arc::clone(&self.start_count);
         Box::pin(async move {

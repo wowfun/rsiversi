@@ -52,11 +52,10 @@ impl LanguageAdapter for EnumeratedAdapter {
     ) -> Result<(), rsi_ai_protocol::AiError> {
         panic!("enumeration must not prepare")
     }
-    fn prepare(
+    fn prepare_admitted(
         &self,
         _: PrepareContext,
-        _: String,
-        _: LanguageRequest,
+        _: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, rsi_ai_protocol::AiError>> {
         panic!("enumeration must not perform I/O")
     }
@@ -205,6 +204,7 @@ struct Adapter {
 struct CountedAdapter {
     inner: Adapter,
     descriptions: Arc<AtomicUsize>,
+    preflights: Arc<AtomicUsize>,
     prepared_caps: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
@@ -242,26 +242,25 @@ impl LanguageAdapter for CountedAdapter {
         model: &str,
         request: &LanguageRequest,
     ) -> Result<(), rsi_ai_protocol::AiError> {
+        self.preflights.fetch_add(1, Ordering::SeqCst);
         self.inner.validate_request(model, request)
     }
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, rsi_ai_protocol::AiError>> {
-        self.observe_prepare(&context, &request);
-        self.inner.prepare(context, model, request)
+        self.observe_prepare(&context, input.request());
+        self.inner.prepare_admitted(context, input)
     }
-    fn prepare_deferred(
+    fn prepare_deferred_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<DeferredLanguageAdapterHandle>, rsi_ai_protocol::AiError>>
     {
-        self.observe_prepare(&context, &request);
-        self.inner.prepare_deferred(context, model, request)
+        self.observe_prepare(&context, input.request());
+        self.inner.prepare_deferred_admitted(context, input)
     }
 }
 
@@ -297,6 +296,7 @@ async fn direct_and_deferred_prepare_resolve_one_profile_for_defaults_and_snapsh
         .lookup_local::<LanguageRegistrarContract>()
         .unwrap();
     let descriptions = Arc::new(AtomicUsize::new(0));
+    let preflights = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(AtomicUsize::new(0));
     let caps = Arc::new(std::sync::Mutex::new(Vec::new()));
     let registration = Arc::new(
@@ -310,6 +310,7 @@ async fn direct_and_deferred_prepare_resolve_one_profile_for_defaults_and_snapsh
                     misreport_checkpoint: false,
                 },
                 descriptions: descriptions.clone(),
+                preflights: preflights.clone(),
                 prepared_caps: caps.clone(),
             })
             .build()
@@ -323,6 +324,7 @@ async fn direct_and_deferred_prepare_resolve_one_profile_for_defaults_and_snapsh
     for deferred in [false, true] {
         for explicit_cap in [None, Some(128)] {
             let before = descriptions.load(Ordering::SeqCst);
+            let checked = preflights.load(Ordering::SeqCst);
             let model = ModelRef::new("counted", "model").unwrap();
             let mut request =
                 LanguageRequest::new(vec![Message::user_text("hello").unwrap()]).unwrap();
@@ -374,6 +376,7 @@ async fn direct_and_deferred_prepare_resolve_one_profile_for_defaults_and_snapsh
             assert!(Arc::strong_count(&guard) > 1);
             drop(retained);
             assert_eq!(Arc::strong_count(&guard), 1);
+            assert_eq!(preflights.load(Ordering::SeqCst) - checked, 1);
             assert_eq!(
                 descriptions.load(Ordering::SeqCst) - before,
                 1,
@@ -486,23 +489,11 @@ impl LanguageAdapter for Adapter {
         Ok(())
     }
 
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        _model: String,
-        _request: LanguageRequest,
+        _: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, rsi_ai_protocol::AiError>> {
-        if self.reject_request {
-            return Box::pin(async {
-                Err(rsi_ai_protocol::AiError::new(
-                    ErrorKind::Unsupported,
-                    ErrorPhase::Prepare,
-                    DispatchStatus::NotStarted,
-                    "scripted provider does not support this request",
-                )
-                .expect("static compatibility error"))
-            });
-        }
         let starts = Arc::clone(&self.starts);
         let mut snapshot = context.snapshot().clone();
         if self.misreport_checkpoint {
@@ -522,11 +513,10 @@ impl LanguageAdapter for Adapter {
         })
     }
 
-    fn prepare_deferred(
+    fn prepare_deferred_admitted(
         &self,
         context: PrepareContext,
-        _model: String,
-        _request: LanguageRequest,
+        _: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<DeferredLanguageAdapterHandle>, rsi_ai_protocol::AiError>>
     {
         let starts = Arc::clone(&self.starts);

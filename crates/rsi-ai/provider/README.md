@@ -15,13 +15,21 @@ step. Decoded durable checkpoints revalidate the complete protocol contract,
 and adapters advance the same typed checkpoint in place.
 
 `Prepared<T>` always owns its executor; consuming Start enforces one-shot use.
-Concrete HTTP adapters share immutable configuration with their prepared and
+Provider registration materializes the default retry policy only when
+the deployment supplies no override. HTTP factories move validated configuration maps into the adapter.
+They declare retained state from typed fields at preparation without
+materializing a second JSON buffer. Concrete HTTP adapters share immutable configuration with their prepared and
 deferred calls, pinning the selected generation without copying model catalogs.
 
 Capability adapters expose a synchronous compatibility preflight with no
-credential, media, filesystem, or network access. Routers run it before
-resolving effect dependencies; direct adapter Prepare repeats the same check so
-the provider-author seam remains safe independently.
+credential, media, filesystem, or network access. Language admission consumes
+the model ID and immutable request as a pair. The router checks the pair
+once on the selected adapter before resolving effect dependencies. It
+passes that `AdmittedLanguageRequest` to the same adapter for ordinary or
+deferred preparation. An adapter delegating to a wire adapter preflights
+that adapter as part of its own check, then forwards the same pair.
+Direct Prepare admits its own input. Image preparation retains its
+independent compatibility check.
 
 Language adapters retain the original request and read the effective output cap
 through `PrepareContext::language_output_tokens`: an explicit caller cap wins,

@@ -662,30 +662,30 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
     server.abort();
 }
 
+#[derive(Clone, Default)]
+struct ScriptedSse(Arc<Mutex<std::collections::VecDeque<Vec<Value>>>>);
+
+async fn scripted(State(queue): State<ScriptedSse>) -> Response {
+    let frames = queue
+        .0
+        .lock()
+        .unwrap()
+        .pop_front()
+        .expect("scripted stream");
+    let mut body = String::new();
+    for frame in frames {
+        writeln!(&mut body, "data: {frame}\n").unwrap();
+    }
+    body.push_str("data: [DONE]\n\n");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from(body))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_reject_regression() {
-    #[derive(Clone, Default)]
-    struct ScriptedSse(Arc<Mutex<std::collections::VecDeque<Vec<Value>>>>);
-
-    async fn scripted(State(queue): State<ScriptedSse>) -> Response {
-        let frames = queue
-            .0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("scripted stream");
-        let mut body = String::new();
-        for frame in frames {
-            writeln!(&mut body, "data: {frame}\n").unwrap();
-        }
-        body.push_str("data: [DONE]\n\n");
-        Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", "text/event-stream")
-            .body(Body::from(body))
-            .unwrap()
-    }
-
     let queue = ScriptedSse::default();
     {
         let mut q = queue.0.lock().unwrap();
@@ -792,5 +792,84 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     assert!(!saw_usage, "truncated stream must not emit canonical Usage");
     assert!(saw_failed);
 
+    server.abort();
+}
+
+#[tokio::test]
+async fn custom_chat_values_override_only_the_declared_model_and_allow_protocol_off() {
+    let capture = Capture::default();
+    let app = Router::new()
+        .route("/gateway/infer", post(chat))
+        .with_state(capture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for off in [None, Some("disabled")] {
+        let catalog = rsi_ai_openai::ModelCatalog::new(
+            BTreeMap::from([
+                ("fixture-model".into(), model_limits()),
+                ("text".into(), model_limits()),
+            ]),
+            serde_json::from_value(
+                serde_json::json!({"fixture-model":{"supported":["off","high"],"default":"high"}}),
+            )
+            .unwrap(),
+            BTreeMap::from([("fixture-model".into(), true)]),
+            serde_json::from_value(
+                serde_json::json!({"fixture-model":{"off":off,"high":"strong"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let adapter = ChatCompletionsAdapter::new(
+            ChatCompletionsConfig::new(format!("http://{address}"))
+                .unwrap()
+                .with_path("/gateway/infer")
+                .unwrap()
+                .with_image_input(false)
+                .with_catalog(catalog),
+            Arc::new(ReqwestTransport::new().unwrap()),
+        );
+        let profile = adapter.describe("fixture-model").unwrap();
+        assert_eq!(
+            profile
+                .reasoning_efforts()
+                .default_effort()
+                .unwrap()
+                .as_str(),
+            "high"
+        );
+        let image = MediaDescriptor::new(MediaKind::Image, "image/png", 4, "0".repeat(64)).unwrap();
+        let request = LanguageRequest::new(vec![
+            Message::user(vec![MessageContent::Image(image)]).unwrap(),
+        ])
+        .unwrap();
+        adapter.validate_request("fixture-model", &request).unwrap();
+        assert_eq!(
+            adapter
+                .validate_request("text", &request)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+        for (choice, wire) in [(None, Some("strong")), (Some("off"), off)] {
+            let mut settings = LanguageSettings::default();
+            if let Some(choice) = choice {
+                settings = settings.with_reasoning_effort(ReasoningEffortId::new(choice).unwrap());
+            }
+            let request = LanguageRequest::new(vec![Message::user_text("hello").unwrap()])
+                .unwrap()
+                .with_settings(settings)
+                .unwrap();
+            complete(&adapter, request).await.unwrap();
+            let (_, body) = capture.0.lock().unwrap().take().unwrap();
+            assert_eq!(
+                body.get("reasoning_effort")
+                    .map(|value| value.as_str().unwrap()),
+                wire
+            );
+            assert!(body.get("thinking").is_none());
+        }
+    }
     server.abort();
 }

@@ -51,3 +51,28 @@ These options do not change Images URLs or provider-neutral request identity.
 Model-list helpers return typed `AiError` categories for request, transport,
 HTTP status and response failures. Their diagnostics exclude raw upstream bodies
 and transport text; discovery reads do not schedule provider retries.
+
+## Model settings
+
+The Responses and compatible Chat adapters share one validated
+`ModelCatalog`. A DeepSeek deployment transfers that catalog to the
+selected protocol. Only provider JSON translation uses the API values.
+The Responses and compatible Chat deployments accept optional per-model
+maps alongside `language_models`. Text input is always supported.
+`image_input` controls both user images and image Tool results. Responses
+enables both by default. A disabled model rejects either at Prepare.
+`reasoning_efforts` declares the ordered semantic choices and optional
+default for an exact model. An empty declaration offers no levels.
+`reasoning_values` maps those declared levels to explicit API strings
+per model. A mapping names a configured model and one of its levels.
+A string value is a nonempty provider identifier. A missing mapping sends
+the level's literal spelling, including `off`. Only `off` also accepts an
+explicit `null`, which selects the protocol instruction, `none` for
+Responses and the [compatible Chat policy](../openai-compatible/README.md)
+for Chat.
+Prepared requests and the catalog always retain the semantic level.
+
+`path` selects an absolute Responses request path, default `/v1/responses`.
+It never changes the Images or discovery paths. A deployment can override
+the [retry policy](../../rsi/configuration-api/README.md#managed-models).
+Each attempt remains one request.

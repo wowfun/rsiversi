@@ -75,16 +75,14 @@ impl LanguageAdapter for Adapter {
             request,
         )
     }
-    fn prepare(
+    fn prepare_admitted(
         &self,
         context: PrepareContext,
-        model: String,
-        request: LanguageRequest,
+        input: rsi_ai_provider::AdmittedLanguageRequest,
     ) -> AdapterFuture<Result<Prepared<LanguageAdapterStream>, AiError>> {
-        let validation = LanguageAdapter::validate_request(self, &model, &request);
+        let (model, request) = input.into_parts();
         let capability = self.capability.clone();
         Box::pin(async move {
-            validation?;
             let allowed = compatibility::language_media(&request);
             let mut seen = std::collections::HashSet::new();
             let file_handles = request

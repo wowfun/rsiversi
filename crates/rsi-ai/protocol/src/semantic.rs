@@ -144,7 +144,39 @@ pub struct LanguageModelProfiles {
     profiles: BTreeMap<String, LanguageModelLimits>,
 }
 
+impl TryFrom<BTreeMap<String, LanguageModelLimits>> for LanguageModelProfiles {
+    type Error = SemanticError;
+
+    fn try_from(profiles: BTreeMap<String, LanguageModelLimits>) -> Result<Self, Self::Error> {
+        if profiles.len() > MAX_LANGUAGE_MODEL_PROFILES {
+            return Err(Self::too_many());
+        }
+        for model in profiles.keys() {
+            Self::check_id(model)?;
+        }
+        Ok(Self { profiles })
+    }
+}
+
 impl LanguageModelProfiles {
+    fn check_id(model: &str) -> Result<(), SemanticError> {
+        validation::identifier("language_model_profiles.id", model).map_err(|reason| {
+            SemanticError::new(
+                "language_model_profiles.invalid_id",
+                "language_model_profiles.id",
+                reason,
+            )
+        })
+    }
+
+    fn too_many() -> SemanticError {
+        SemanticError::new(
+            "language_model_profiles.too_many",
+            "language_model_profiles",
+            format!("must contain at most {MAX_LANGUAGE_MODEL_PROFILES} entries"),
+        )
+    }
+
     /// Iterates exact configured models in strict lexical order without allocating.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, LanguageModelLimits)> {
         self.profiles
@@ -180,13 +212,7 @@ impl LanguageModelProfiles {
         limits: LanguageModelLimits,
     ) -> Result<(), SemanticError> {
         let model = model.into();
-        validation::identifier("language_model_profiles.id", &model).map_err(|reason| {
-            SemanticError::new(
-                "language_model_profiles.invalid_id",
-                "language_model_profiles.id",
-                reason,
-            )
-        })?;
+        Self::check_id(&model)?;
         if self.profiles.contains_key(&model) {
             return Err(SemanticError::new(
                 "language_model_profiles.duplicate",
@@ -195,11 +221,7 @@ impl LanguageModelProfiles {
             ));
         }
         if self.profiles.len() >= MAX_LANGUAGE_MODEL_PROFILES {
-            return Err(SemanticError::new(
-                "language_model_profiles.too_many",
-                "language_model_profiles",
-                format!("must contain at most {MAX_LANGUAGE_MODEL_PROFILES} entries"),
-            ));
+            return Err(Self::too_many());
         }
         self.profiles.insert(model, limits);
         Ok(())

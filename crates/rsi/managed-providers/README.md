@@ -91,6 +91,11 @@ Every mutation also holds the shared configuration grant lease, including existi
 Settings writes elsewhere. Retirement closes admission, drains writes, then closes
 the child Profile. Provider request lifetimes remain with the existing routers.
 
+[Model controls](../configuration-api/README.md#managed-models) are part
+of the existing provider configuration. Provider preparation validates
+model references and wire choices before publication. Changing a retry
+policy or language path does not probe the endpoint or touch the key.
+
 User-Profile deployments are not generated or edited here. The Models catalog
 remains the authority for currently callable routes; a collision with a source-owned
 deployment fails ordinary Profile convergence and preserves its source ownership.

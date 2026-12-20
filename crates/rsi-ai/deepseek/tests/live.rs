@@ -109,8 +109,7 @@ async fn deepseek_effort_modes_are_accepted_on_both_protocols() {
     ] {
         for effort in ["off", "low", "high", "max"] {
             let adapter = DeepSeekAdapter::new(
-                DeepSeekConfig::default()
-                    .with_protocol(protocol)
+                DeepSeekConfig::official(protocol)
                     .with_model_profile(model.clone(), limits)
                     .unwrap()
                     .with_reasoning_efforts(model.clone(), efforts.clone())
