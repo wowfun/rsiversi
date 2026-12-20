@@ -73,6 +73,7 @@ struct AttachmentStore {
 struct Quota {
     lock: File,
     usage: StoreUsage,
+    synced_shards: [u64; 4],
 }
 
 /// Ordinary Meta plugin providing [`FilePublishContract`].
@@ -536,7 +537,11 @@ impl AttachmentStore {
             .quota
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Quota { lock, usage } = match &mut *state {
+        let Quota {
+            lock,
+            usage,
+            synced_shards,
+        } = match &mut *state {
             Some(quota) => quota,
             None => state.insert(Quota {
                 lock: self
@@ -544,6 +549,7 @@ impl AttachmentStore {
                     .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
                     .map_err(super::native::io_error)?,
                 usage: StoreUsage::default(),
+                synced_shards: [0; 4],
             }),
         };
         lock.lock().map_err(super::native::io_error)?;
@@ -591,6 +597,10 @@ impl AttachmentStore {
                 "attachment file store byte quota exceeded".into(),
             ));
         }
+        let shard_index = u8::from_str_radix(shard, 16).expect("validated hex digest shard") as usize;
+        let shard_word = shard_index >> 6;
+        let shard_bit = 1u64 << (shard_index & 63);
+        let need_files_dir_sync = (synced_shards[shard_word] & shard_bit) == 0;
         let shard_dir = super::native::create_directory(&self.files_dir, shard.as_ref())?;
         let digest_dir = super::native::create_directory(&shard_dir, digest_hex.as_ref())?;
         // A peer must rescan even if this worker exits after linking but before sync.
@@ -599,11 +609,12 @@ impl AttachmentStore {
         digest_dir
             .link_child(&self.staging_dir, staging_name, Path::new(leaf_name))
             .map_err(super::native::io_error)?;
-        digest_dir
-            .sync_all()
-            .and_then(|()| shard_dir.sync_all())
-            .and_then(|()| self.files_dir.sync_all())
-            .map_err(|_| super::publication_unknown())?;
+        let mut synced = digest_dir.sync_all().and_then(|()| shard_dir.sync_all());
+        if need_files_dir_sync {
+            synced = synced.and_then(|()| self.files_dir.sync_all());
+        }
+        synced.map_err(|_| super::publication_unknown())?;
+        synced_shards[shard_word] |= shard_bit;
         usage.generation = next;
         usage.objects += 1;
         usage.total_bytes = total_bytes;

@@ -110,7 +110,11 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
     if (focusIndex !== -1) {
       (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
     } else if (files.length > listed.length && !strip.contains(doc.activeElement)) {
-      strip.scrollLeft = strip.scrollWidth;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => { strip.scrollLeft = strip.scrollWidth; });
+      } else {
+        strip.scrollLeft = strip.scrollWidth;
+      }
     }
     listed = files;
   }

@@ -3115,6 +3115,7 @@ export function mountWorkbenchApp(
       doc,
       scrollPort: transcript,
       host: root,
+      threshold: 48,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
         if (mode === "trajectory" || !("kind" in item)) return coarsePointer.matches ? 45 : 30;
@@ -3504,16 +3505,21 @@ export function mountWorkbenchApp(
     }
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
-    if (trajectory && (modeChanged || localeChanged)) {
+    if (trajectory && localeChanged) {
       trajectory.dispose();
       trajectory = undefined;
     }
-    if (state.viewMode === "trajectory") trajectory ??= createTrajectoryView(
-      trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
-        foldRevision++;
-        renderTranscript(false,false,true);
-      },
-    );
+    if (state.viewMode === "trajectory") {
+      trajectory ??= createTrajectoryView(
+        trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
+          foldRevision++;
+          renderTranscript(false,false,true);
+        },
+      );
+      if (modeChanged) trajectory.setActive(true);
+    } else if (trajectory && modeChanged) {
+      trajectory.setActive(false);
+    }
     if (nativeOffset !== undefined && !flowSource) {
       transcript.scrollTop = nativeOffset;
       nativeOffset = undefined;

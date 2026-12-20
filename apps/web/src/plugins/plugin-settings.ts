@@ -663,9 +663,14 @@ function options(
     const { setFields, resetFields, invalid } = pendingMutations();
     if (invalid) return;
     busy = true;
-    controls.disabled = save.disabled = true;
-    syncOverrideMeta();
-    notice.textContent = t("pluginSettings.saving");
+    let savingShown = false;
+    const showSaving = setTimeout(() => {
+      if (!busy || signal.aborted) return;
+      savingShown = true;
+      controls.disabled = save.disabled = true;
+      syncOverrideMeta();
+      notice.textContent = t("pluginSettings.saving");
+    }, 60);
     try {
       let current = accepted;
       const setKeys = Object.keys(setFields);
@@ -681,17 +686,20 @@ function options(
         accepted = current;
         overridden.delete(fieldName);
       }
+      clearTimeout(showSaving);
       busy = false;
       show(current);
       notice.textContent = t("pluginSettings.saved");
     } catch (error) {
+      clearTimeout(showSaving);
       if (signal.aborted) return;
       busy = false;
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
+      clearTimeout(showSaving);
       busy = false;
-      controls.disabled = !writable;
+      if (savingShown) controls.disabled = !writable;
       syncOverrideMeta();
       syncSaveState();
     }

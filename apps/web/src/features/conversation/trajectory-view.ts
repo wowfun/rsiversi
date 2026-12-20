@@ -98,8 +98,10 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   const resize = new ResizeObserver(([size])=>{
     width = size!.contentRect.width;
     if (!width) return;
-    canvas.width = Math.round(width * devicePixelRatio);
-    canvas.height = Math.round(size!.contentRect.height * devicePixelRatio);
+    const nextW = Math.round(width * devicePixelRatio);
+    const nextH = Math.round(size!.contentRect.height * devicePixelRatio);
+    if (canvas.width !== nextW) canvas.width = nextW;
+    if (canvas.height !== nextH) canvas.height = nextH;
     paint();
   });
   resize.observe(canvas);
@@ -201,6 +203,7 @@ export function createTrajectoryView(
     toolbar.append(button);
   }
   let duration = false;
+  let wrap = false;
   let collapsed = false;
   let subcallsHidden = false;
   let calls: boolean | undefined;
@@ -225,7 +228,10 @@ export function createTrajectoryView(
     refresh();
   });
   toggle("subcalls","hideSubcalls","showSubcalls",value => { subcallsHidden = value; refresh(); });
-  toggle("wrap","wrap","nowrap",value => transcript.classList.toggle("rsi-wrap-json",value));
+  toggle("wrap","wrap","nowrap",value => {
+    wrap = value;
+    transcript.classList.toggle("rsi-wrap-json",value);
+  });
   toolbar.append(status, filter);
   host.replaceChildren(toolbar,track.element);
   filter.placeholder = t("trajectory.search");
@@ -266,6 +272,10 @@ export function createTrajectoryView(
       if (calls === undefined || applied.has(entry)) return;
       applied.add(entry);
       element.open = calls;
+    },
+    setActive(active:boolean) {
+      transcript.classList.toggle("rsi-actual-time", active && duration);
+      transcript.classList.toggle("rsi-wrap-json", active && wrap);
     },
     dispose() {
       track.dispose();

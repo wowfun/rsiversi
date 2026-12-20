@@ -260,7 +260,7 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
       return;
     }
     busy = true;
-    refresh();
+    const showBusy = setTimeout(() => { if (busy) refresh(); }, 60);
     try {
       if (!retry) {
         const rule = timing();
@@ -278,14 +278,17 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
         workspace = undefined;
       }
       await controller.dispatchSessionCommand(target, retry);
+      clearTimeout(showBusy);
       if (dialog.open) {
         dialog.close();
         if ("created" in source) source.created();
       }
     } catch (error) {
+      clearTimeout(showBusy);
       if (!uncertainCommandOutcome(error)) retry = undefined;
       notice.textContent = error instanceof Error ? error.message : String(error);
     } finally {
+      clearTimeout(showBusy);
       busy = false;
       refresh();
     }

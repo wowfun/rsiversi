@@ -558,16 +558,27 @@ export class SetupController {
 
   async refreshProviderSettings(): Promise<void> {
     const signal = this.#beginModelRead();
+    const wasAllowed = this.store.getSnapshot().allowed;
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
+      const readProviders = () => this.mux.call<ProvidersSnapshotWire>(
+        `/api/v2/${CONFIG_API}/providers/read/1/read`, {}, signal,
+      );
+      const speculativelyReading = wasAllowed
+        ? readProviders().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+        : undefined;
       const allowed = await this.#readModelChoices(signal);
       if (signal.aborted) return;
       let providersSnapshot: ProvidersSnapshotWire | null = null;
       const credentialByKey: Record<string, CredentialStatusWire> = {};
       if (allowed) {
-        providersSnapshot = await this.mux.call<ProvidersSnapshotWire>(
-          `/api/v2/${CONFIG_API}/providers/read/1/read`, {}, signal,
-        );
+        if (speculativelyReading) {
+          const outcome = await speculativelyReading;
+          if (!outcome.ok) throw outcome.error;
+          providersSnapshot = outcome.value;
+        } else {
+          providersSnapshot = await readProviders();
+        }
         if (signal.aborted) return;
         const targets = new Map<string, CredentialTarget>();
         for (const entry of providersSnapshot.deployments) {
