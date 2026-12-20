@@ -187,15 +187,25 @@ impl Drop for ReadScope {
 pub(super) fn in_read_scope() -> bool {
     READ_SCOPE.with(|scope| scope.borrow().is_some())
 }
-pub(super) fn check() -> Result<()> {
+pub(super) fn private_cancel() -> Option<CancellationToken> {
+    READ_SCOPE.with(|scope| match scope.borrow().as_ref() {
+        Some(ReadMode::Private(stop)) => Some(stop.clone()),
+        _ => None,
+    })
+}
+pub(super) fn check_token(stop: &CancellationToken) -> Result<()> {
     rsi_counters::observe!(Verification);
-    if READ_SCOPE.with(|scope| {
-        matches!(scope.borrow().as_ref(), Some(ReadMode::Private(stop)) if stop.is_cancelled())
-    }) {
+    if stop.is_cancelled() {
         Err(abandoned())
     } else {
         Ok(())
     }
+}
+pub(super) fn check() -> Result<()> {
+    READ_SCOPE.with(|scope| match scope.borrow().as_ref() {
+        Some(ReadMode::Private(stop)) => check_token(stop),
+        _ => Ok(()),
+    })
 }
 fn abandoned() -> StoreError {
     StoreError::ValidationBusy

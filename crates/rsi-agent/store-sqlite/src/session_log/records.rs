@@ -159,9 +159,12 @@ pub(super) fn iter_frame_records<'a>(
     raw: &'a [u8],
     mut visit: impl FnMut(usize, usize, FrameRecord<'a>) -> Result<()>,
 ) -> Result<()> {
+    let cancel = crate::cold_validation::private_cancel();
     let mut start = 0;
     for newline in memchr::memchr_iter(b'\n', raw) {
-        crate::cold_validation::check()?;
+        if let Some(stop) = cancel.as_ref() {
+            crate::cold_validation::check_token(stop)?;
+        }
         let record = FrameRecord::parse(&raw[start..newline])
             .ok_or_else(|| StoreError::Corrupt("invalid compact session record".into()))?;
         visit(start, newline + 1, record)?;

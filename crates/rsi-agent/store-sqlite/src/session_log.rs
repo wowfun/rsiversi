@@ -2271,32 +2271,41 @@ struct ControlLocation {
 struct FrameControls<T = std::ops::Range<usize>> {
     first_seq: u64,
     lines: Vec<T>,
+    scanned_full: bool,
 }
 
 impl<T> FrameControls<T> {
+    fn push_control(&mut self, seq: u64, value: T) -> Result<()> {
+        if self.lines.is_empty() {
+            self.first_seq = seq;
+        }
+        if seq.checked_sub(self.first_seq) != Some(self.lines.len() as u64) {
+            return Err(StoreError::Corrupt(
+                "non-contiguous controls in session frame".into(),
+            ));
+        }
+        self.lines.push(value);
+        Ok(())
+    }
+
     fn index(raw: &[u8], select: impl Fn(ControlLocation) -> T) -> Result<Self> {
         let mut controls = Self {
             first_seq: 0,
             lines: Vec::new(),
+            scanned_full: true,
         };
         iter_frame_records(raw, |_, end, record| {
             if let Some(fact_seq) = record.fact_watermark {
-                let seq = record.seq;
-                if controls.lines.is_empty() {
-                    controls.first_seq = seq;
-                }
-                if seq.checked_sub(controls.first_seq) != Some(controls.lines.len() as u64) {
-                    return Err(StoreError::Corrupt(
-                        "non-contiguous controls in session frame".into(),
-                    ));
-                }
                 let body_end = end - 2; // closing envelope brace and LF
-                controls.lines.push(select(ControlLocation {
-                    body: body_end - record.body.len()..body_end,
-                    ms: record.ms,
-                    fact_seq,
-                    line_bytes: record.line_bytes,
-                }));
+                controls.push_control(
+                    record.seq,
+                    select(ControlLocation {
+                        body: body_end - record.body.len()..body_end,
+                        ms: record.ms,
+                        fact_seq,
+                        line_bytes: record.line_bytes,
+                    }),
+                )?;
             }
             Ok(())
         })?;
@@ -2316,20 +2325,31 @@ impl FrameControls {
         Self::index(raw, |control| control.body)
     }
 
-    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a str> {
-        if self.lines.is_empty() {
-            *self = Self::scan(raw)?;
+    fn record_inline(&mut self, end: usize, record: FrameRecord<'_>) -> Result<()> {
+        if !self.scanned_full {
+            let body_end = end - 2; // closing envelope brace and LF
+            self.push_control(record.seq, body_end - record.body.len()..body_end)?;
         }
-        let body = &raw[self.get(seq)?.clone()];
+        Ok(())
+    }
+
+    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
+        let range = match self.get(seq) {
+            Ok(range) => range.clone(),
+            Err(_) if !self.scanned_full => {
+                *self = Self::scan(raw)?;
+                self.get(seq)?.clone()
+            }
+            Err(error) => return Err(error),
+        };
+        let body = &raw[range];
         rsi_counters::observe!(Budgets);
         if body.len() > MAXIMUM_SESSION_FACT_BYTES {
             return Err(StoreError::Corrupt(
                 "claim acceptance control exceeds byte bound".into(),
             ));
         }
-        rsi_counters::observe!(Encoding);
-        std::str::from_utf8(body)
-            .map_err(|error| StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}")))
+        Ok(body)
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -2385,8 +2405,8 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
 
 type Claim = (InputMessageSource, Vec<AgentMessageContent>);
 
-fn decode_claim(text: &str) -> Result<Claim> {
-    let ClaimAcceptance::MessageAccepted { message } = decode_body(text.as_bytes())?;
+fn decode_claim(body: &[u8]) -> Result<Claim> {
+    let ClaimAcceptance::MessageAccepted { message } = decode_body(body)?;
     Ok(message.into_claimed_parts())
 }
 
@@ -2647,10 +2667,12 @@ pub(super) fn read_facts_admitted_mode(
         let (raw, mut controls) =
             frames.take(root, connection, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        iter_frame_records(&raw, |_, _, record| {
-            if record.fact_watermark.is_none()
-                && let Some(position) = wanted.next_if(|p| p.seq == record.seq)
-            {
+        iter_frame_records(&raw, |_, end, record| {
+            if record.fact_watermark.is_some() {
+                controls.record_inline(end, record)?;
+                return Ok(());
+            }
+            if let Some(position) = wanted.next_if(|p| p.seq == record.seq) {
                 let meta = position.meta;
                 if meta.acceptance_control_seq().is_none() && !mode.includes(record.body) {
                     if record.line_bytes != meta.logical_bytes() + 3 {
@@ -2980,7 +3002,7 @@ impl ControlSegmentLru {
         source: SegmentSource,
         seq: u64,
         log_file: &mut Option<(File, u64)>,
-    ) -> Result<&str> {
+    ) -> Result<&[u8]> {
         if let Some(pos) = self.entries.iter().position(|(src, ..)| *src == source) {
             let item = self.entries.remove(pos).expect("present entry");
             self.entries.push_back(item);
@@ -3082,8 +3104,10 @@ fn decode_streamed_fact_frame(
 ) -> Result<()> {
     let mut controls = FrameControls::default();
     let mut cursor = 0_usize;
-    iter_frame_records(raw, |_, _, record| {
-        if record.fact_watermark.is_none() {
+    iter_frame_records(raw, |_, end, record| {
+        if record.fact_watermark.is_some() {
+            controls.record_inline(end, record)?;
+        } else {
             let seq = record.seq;
             let meta = *metas
                 .get(cursor)
@@ -3689,10 +3713,25 @@ mod frame_tests {
     fn resolves_out_of_order_claims_against_the_same_frame() {
         let raw = controls(&[(31, r#"{"first":1}"#), (32, r#"{"second":2}"#)]);
         let mut frame = FrameControls::default();
-        assert_eq!(frame.acceptance(&raw, 32).unwrap(), r#"{"second":2}"#);
-        assert_eq!(frame.acceptance(&raw, 31).unwrap(), r#"{"first":1}"#);
+        assert_eq!(frame.acceptance(&raw, 32).unwrap(), br#"{"second":2}"#);
+        assert_eq!(frame.acceptance(&raw, 31).unwrap(), br#"{"first":1}"#);
         assert!(frame.acceptance(&raw, 30).is_err());
         assert!(frame.acceptance(&raw, u64::MAX).is_err());
+        // Inline control capture resolves seen controls without a second scan,
+        // and lazily scans the full frame if a later control is requested.
+        let mut inline = FrameControls::default();
+        iter_frame_records(&raw, |_, end, record| {
+            if record.seq == 31 {
+                inline.record_inline(end, record)?;
+                assert!(!inline.scanned_full);
+                assert_eq!(inline.acceptance(&raw, 31).unwrap(), br#"{"first":1}"#);
+                assert!(!inline.scanned_full);
+                assert_eq!(inline.acceptance(&raw, 32).unwrap(), br#"{"second":2}"#);
+                assert!(inline.scanned_full);
+            }
+            Ok(())
+        })
+        .unwrap();
         for invalid in [32, 34] {
             let raw = controls(&[(32, "{}"), (invalid, "{}")]);
             assert!(matches!(
