@@ -99,7 +99,7 @@ function documentAction(host: HTMLElement, launcher: LocalLauncher) {
 
 export function registerGeneralSettings(
   slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
-  controller: WorkbenchController, launcher: LocalLauncher,
+  controller: WorkbenchController, launcher: LocalLauncher, desktop: boolean,
 ) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
@@ -205,6 +205,32 @@ export function registerGeneralSettings(
       return () => { select.onchange = null; preference(); access(); };
     }});
   }
+  if (desktop) registrations.push(builtins.register({
+    slot:"settings.general.item", id:"desktop-tray", order:15, render(host) {
+      const doc = host.ownerDocument;
+      const label = doc.createElement("label");
+      label.className = "rsi-plugin-toggle";
+      const toggle = doc.createElement("input");
+      toggle.type = "checkbox";
+      toggle.id = "rsi-setting-desktop-tray";
+      label.append(toggle, settingLabel(doc.createElement("span"), "settings.desktopTray"));
+      host.append(label);
+      const sync = () => {
+        const {version, desktop_tray} = controller.preferences.store.getSnapshot();
+        toggle.checked = desktop_tray === true;
+        toggle.disabled = !version || !controller.setup.store.getSnapshot().allowed;
+      };
+      toggle.onchange = async () => {
+        toggle.disabled = true;
+        await controller.preferences.setDesktopTray(toggle.checked);
+        sync();
+      };
+      sync();
+      const prefs = controller.preferences.store.subscribe(sync);
+      const access = controller.setup.store.subscribe(sync);
+      return () => { toggle.onchange = null; prefs(); access(); };
+    },
+  }));
   let removeImport: (() => void) | undefined;
   function syncImport() {
     removeImport?.();

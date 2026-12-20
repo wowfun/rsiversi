@@ -23,6 +23,7 @@ pub(super) struct Bridge {
     pub failed: AtomicBool,
     pub tasks: TaskTracker,
     pub exports: Arc<crate::save::Exports>,
+    selection: crate::save::SaveAs,
     runtime: tokio::runtime::Handle,
     close: Mutex<CloseState>,
     slots: tokio::sync::Semaphore,
@@ -39,6 +40,7 @@ impl Drop for FlagGuard<'_> {
 #[derive(Default)]
 struct CloseState {
     ready: bool,
+    recovering: bool,
     next: u64,
     active: Option<(u64, CancellationToken)>,
 }
@@ -52,11 +54,12 @@ impl CloseState {
         self.active = Some(attempt.clone());
         Some(attempt)
     }
-    fn ready(&mut self) -> Option<u64> {
+    fn ready(&mut self) -> (bool, Option<u64>) {
         if std::mem::replace(&mut self.ready, true) {
-            return None;
+            return (false, None);
         }
-        self.active.as_ref().map(|(attempt, _)| *attempt)
+        let reopen = std::mem::take(&mut self.recovering);
+        (reopen, self.active.as_ref().map(|(attempt, _)| *attempt))
     }
     fn acknowledge(&mut self, attempt: u64) -> Result<(), String> {
         if self.active.as_ref().is_none_or(|value| value.0 != attempt) {
@@ -78,19 +81,66 @@ impl Bridge {
             failed: AtomicBool::new(false),
             tasks: TaskTracker::new(),
             exports: Arc::new(crate::save::Exports::default()),
+            selection: crate::save::SaveAs::default(),
             runtime,
             close: Mutex::default(),
             slots: tokio::sync::Semaphore::new(8),
             directory_picker_busy: AtomicBool::new(false),
         }
     }
-    pub fn token_hex(&self) -> String {
-        hex::encode(self.token)
+    pub fn initialization_script(&self) -> String {
+        format!(
+            r"
+            if (window === window.top && location.origin === '{}') {{
+                const invoke = window.__TAURI_INTERNALS__.invoke;
+                const encoder = new TextEncoder();
+                const options = {{ headers: {{ 'x-rsi-bridge': '{}' }} }};
+                Object.defineProperty(window, '__RSI_DESKTOP__', {{ value: true }});
+                Object.defineProperty(window, '__RSI_DESKTOP_INVOKE__', {{
+                    value(payload, file) {{
+                        const json = encoder.encode(payload);
+                        if (file === undefined) return invoke('rsi_bridge', json, options);
+                        const body = new Uint8Array(json.length + file.byteLength);
+                        body.set(json);
+                        body.set(file, json.length);
+                        return invoke('rsi_bridge', body, {{
+                            headers: {{ ...options.headers, 'x-rsi-head-bytes': String(json.length) }}
+                        }});
+                    }}
+                }});
+            }}
+        ",
+            self.origin.origin().ascii_serialization(),
+            hex::encode(self.token)
+        )
     }
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn begin_recovery(&self) -> bool {
+        rsi_counters::observe!(Locking);
+        let mut state = self.close.lock().expect("close state");
+        if self.stop.is_cancelled() || state.active.is_some() || state.recovering {
+            self.stop.cancel();
+            return false;
+        }
+        state.recovering = true;
+        state.ready = false;
+        true
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn in_recovery(&self) -> bool {
+        rsi_counters::observe!(Locking);
+        self.close.lock().expect("close state").recovering
+    }
+
     pub fn request_close(self: &Arc<Self>, app: &AppHandle) {
         rsi_counters::observe!(Locking);
         let mut close = self.close.lock().expect("close state");
         if self.stop.is_cancelled() {
+            return;
+        }
+        if close.recovering {
+            self.stop.cancel();
             return;
         }
         let Some((attempt, cancelled)) = close.begin() else {
@@ -130,6 +180,16 @@ impl Bridge {
             &self.runtime,
         );
     }
+    fn write_file(&self, write: impl FnOnce() -> std::io::Result<()>) -> Result<(), String> {
+        let _writing = self.tasks.token();
+        if self.stop.is_cancelled() {
+            return Err("Desktop is closing".into());
+        }
+        // The Tauri request owns the file bytes for this call. Borrow them
+        // on the multithread runtime without another full-size allocation.
+        tokio::task::block_in_place(write).map_err(crate::error)
+    }
+
     pub async fn drain(&self) {
         {
             rsi_counters::observe!(Locking);
@@ -141,12 +201,10 @@ impl Bridge {
     }
 }
 pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
-    actual.origin() == expected.origin()
-        && actual.username().is_empty()
-        && actual.password().is_none()
-        && !matches!(
+    admits_navigation(expected, actual)
+        && matches!(
             actual.path(),
-            "/preview-local.html" | "/preview-online.html" | "/plugin-sandbox.html"
+            "/" | "/index.html" | "/document/" | "/document/index.html" | "/document/view"
         )
 }
 
@@ -172,116 +230,26 @@ pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
         && actual.password().is_none()
 }
 
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) -> bool {
-    if actual.as_str() == "about:blank" {
-        return true;
-    }
     matches!(actual.scheme(), "http" | "https")
-        && actual.origin() != expected.origin()
         && actual.username().is_empty()
         && actual.password().is_none()
+        && !is_host_endpoint(expected, actual)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-fn edit_labels(locale: &rsi_desktop_bridge::EditMenuLocale) -> [&'static str; 6] {
-    use rsi_desktop_bridge::EditMenuLocale;
-    match locale {
-        EditMenuLocale::English => ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"],
-        EditMenuLocale::Chinese => ["撤销", "重做", "剪切", "复制", "粘贴", "全选"],
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn is_host_endpoint(expected: &Url, actual: &Url) -> bool {
+    if expected.port_or_known_default() != actual.port_or_known_default() {
+        return false;
     }
-}
-
-#[cfg(target_os = "linux")]
-async fn show_edit_menu(
-    webview: &Webview,
-    x: u16,
-    y: u16,
-    locale: rsi_desktop_bridge::EditMenuLocale,
-) -> Result<(), String> {
-    use gtk::{gdk, prelude::*};
-    use webkit2gtk::WebViewExt as _;
-
-    let (done, closed) = oneshot::channel();
-    webview
-        .with_webview(move |platform| {
-            let view = platform.inner();
-            let Some(window) = view.window() else {
-                return;
-            };
-            let scale = view.scale_factor();
-            let anchor = gdk::Rectangle::new(i32::from(x) / scale, i32::from(y) / scale, 1, 1);
-            // Tauri's predefined GTK items omit undo/redo and synthesize X11
-            // keys. Bind the native choice directly to this WebKit view.
-            let menu = gtk::Menu::builder().attach_widget(&view).build();
-            let commands = ["Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"];
-            for (label, command) in edit_labels(&locale).into_iter().zip(commands) {
-                if matches!(command, "Cut" | "SelectAll") {
-                    menu.append(&gtk::SeparatorMenuItem::new());
-                }
-                let item = gtk::MenuItem::with_label(label);
-                let editor = view.clone();
-                item.connect_activate(move |_| editor.execute_editing_command(command));
-                menu.append(&item);
-            }
-            let done = std::cell::Cell::new(Some(done));
-            menu.connect_selection_done(move |menu| {
-                menu.detach();
-                if let Some(sender) = done.take() {
-                    let _ = sender.send(());
-                }
-            });
-            menu.show_all();
-            // The DOM click or keystroke has finished by the time IPC arrives.
-            // Give GTK the seat for its grab without dispatching another input.
-            let pointer = window
-                .display()
-                .default_seat()
-                .and_then(|seat| seat.pointer());
-            let mut trigger = gdk::Event::new(gdk::EventType::ButtonPress);
-            trigger.set_device(pointer.as_ref());
-            menu.popup_at_rect(
-                &window,
-                &anchor,
-                gdk::Gravity::NorthWest,
-                gdk::Gravity::NorthWest,
-                Some(&trigger),
-            );
-        })
-        .map_err(crate::error)?;
-    closed.await.map_err(crate::error)
-}
-
-#[cfg(windows)]
-async fn show_edit_menu(
-    webview: &Webview,
-    x: u16,
-    y: u16,
-    locale: rsi_desktop_bridge::EditMenuLocale,
-) -> Result<(), String> {
-    use tauri::{PhysicalPosition, menu::MenuBuilder};
-
-    let window = webview.window();
-    let (done, closed) = oneshot::channel();
-    webview
-        .run_on_main_thread(move || {
-            let [undo, redo, cut, copy, paste, select_all] = edit_labels(&locale);
-            let point = PhysicalPosition::new(i32::from(x), i32::from(y));
-            let result = MenuBuilder::new(&window)
-                .undo_with_text(undo)
-                .redo_with_text(redo)
-                .separator()
-                .cut_with_text(cut)
-                .copy_with_text(copy)
-                .paste_with_text(paste)
-                .separator()
-                .select_all_with_text(select_all)
-                .build()
-                .and_then(|menu| window.popup_menu_at(&menu, point));
-            let _ = done.send(result);
-        })
-        .map_err(crate::error)?;
-    closed.await.map_err(crate::error)?.map_err(crate::error)
+    let host = actual.host_str().unwrap_or_default().trim_end_matches('.');
+    host == expected.host_str().unwrap_or_default()
+        || matches!(
+            host,
+            "localhost" | "127.0.0.1" | "[::1]" | "[::ffff:7f00:1]"
+        )
+        || host.ends_with(".localhost")
 }
 
 #[tauri::command]
@@ -290,8 +258,7 @@ async fn show_edit_menu(
     reason = "Dispatches the closed desktop bridge operation table after one top-frame origin and CSPRNG token gate."
 )]
 pub(super) async fn rsi_bridge(
-    token: String,
-    payload: String,
+    request: tauri::ipc::Request<'_>,
     webview: Webview,
     owner: tauri::State<'_, Arc<Bridge>>,
 ) -> Result<serde_json::Value, String> {
@@ -300,11 +267,29 @@ pub(super) async fn rsi_bridge(
     // and further fenced by the top-frame CSPRNG bridge token verified before decoding.
     if webview.label() != "main"
         || !admits_root(&owner.origin, &webview.url().map_err(crate::error)?)
-        || !verify_bridge_token(&owner.token, &token)
+        || !request
+            .headers()
+            .get("x-rsi-bridge")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|token| verify_bridge_token(&owner.token, token))
     {
         return Err("Desktop bridge is restricted to the current main document".into());
     }
-    let operation = rsi_desktop_bridge::decode(&payload).map_err(str::to_owned)?;
+    let tauri::ipc::InvokeBody::Raw(payload) = request.body() else {
+        return Err("Desktop bridge requires raw request bytes".into());
+    };
+    let head = request
+        .headers()
+        .get("x-rsi-head-bytes")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or("Invalid Desktop attachment")
+        })
+        .transpose()?;
+    let (operation, file) = rsi_desktop_bridge::decode(payload, head).map_err(str::to_owned)?;
     let _slot = owner
         .slots
         .try_acquire()
@@ -316,13 +301,68 @@ pub(super) async fn rsi_bridge(
     match operation {
         Operation::Hello {} => {
             rsi_counters::observe!(Locking);
-            let mut close = owner.close.lock().expect("close state");
-            if let Some(attempt) = close.ready() {
+            let (reopen, attempt) = owner.close.lock().expect("close state").ready();
+            if let Some(attempt) = attempt {
                 owner.deliver_close(app, attempt);
             }
-            return Ok(serde_json::json!({}));
+            return Ok(serde_json::json!({"reopen": reopen}));
+        }
+        Operation::Browser { tab, action } => {
+            #[cfg(any(target_os = "linux", windows))]
+            crate::webview_browser::dispatch(&webview, &owner.origin, tab, action).await?;
+            #[cfg(not(any(target_os = "linux", windows)))]
+            {
+                let _ = (tab, action);
+                return Err("Native browser is unavailable".into());
+            }
+        }
+        Operation::FileSave {
+            name,
+            mode: rsi_desktop_bridge::FileSaveMode::SaveAs,
+        } => {
+            return owner.selection.pick(app, &name, &owner.stop).await;
+        }
+        Operation::FileSave {
+            name,
+            mode: rsi_desktop_bridge::FileSaveMode::Download,
+        } => {
+            let directory = app.path().download_dir();
+            #[cfg(target_os = "linux")]
+            let directory =
+                directory.or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
+            let directory = directory.map_err(crate::error)?;
+            owner.write_file(|| {
+                crate::save::download(&directory, &name, file.expect("download bytes"))
+            })?;
+        }
+        Operation::FileSaveFinish { token } => {
+            let path = owner.selection.take(&token)?;
+            if let Some(file) = file {
+                owner.write_file(|| crate::save::replace(&path, file))?;
+            }
+        }
+        Operation::FileDragOut { name } => {
+            return crate::drag_out::start(&owner, &webview, &name, file.expect("drag bytes"))
+                .await;
+        }
+        Operation::DeviceInfo {} => {
+            return Ok(serde_json::Value::String(crate::device_info::read()));
         }
         Operation::RequestClose {} => owner.request_close(app),
+        Operation::CloseWindow {} => webview.window().close().map_err(crate::error)?,
+        Operation::Minimize {} => webview.window().minimize().map_err(crate::error)?,
+        Operation::SetTray { enabled, locale } => crate::tray::set(app, enabled, locale).await?,
+        Operation::SetTheme { theme } => {
+            use rsi_desktop_bridge::WindowTheme;
+            webview
+                .window()
+                .set_theme(match theme {
+                    WindowTheme::System => None,
+                    WindowTheme::Light => Some(tauri::Theme::Light),
+                    WindowTheme::Dark => Some(tauri::Theme::Dark),
+                })
+                .map_err(crate::error)?;
+        }
         Operation::Clipboard { text } => app.clipboard().write_text(text).map_err(crate::error)?,
         Operation::ExportOpen { event } => return owner.exports.open(app.clone(), event).await,
         Operation::ExportWrite { token, event } => owner.exports.write(&token, event).await?,
@@ -411,9 +451,22 @@ pub(super) async fn rsi_bridge(
             return Ok(result);
         }
         #[cfg(any(windows, target_os = "linux"))]
-        Operation::EditMenu { x, y, locale } => show_edit_menu(&webview, x, y, locale).await?,
+        Operation::Menu { menu, x, y, locale } => {
+            let choice = crate::menu::show(&webview, menu, x, y, locale).await?;
+            match choice {
+                Some("quit") => owner.request_close(app),
+                Some("paste") => {
+                    let text = app.clipboard().read_text().map_err(crate::error)?;
+                    if text.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
+                        return Err("Clipboard text exceeds 16 MiB".into());
+                    }
+                    return Ok(serde_json::json!({"paste":text}));
+                }
+                _ => return Ok(serde_json::json!(choice)),
+            }
+        }
         #[cfg(not(any(windows, target_os = "linux")))]
-        Operation::EditMenu { .. } => return Err("The Edit menu requires Linux or Windows".into()),
+        Operation::Menu { .. } => return Err("Native menus require Linux or Windows".into()),
         Operation::StartWindowDrag {} => {
             webview.window().start_dragging().map_err(crate::error)?;
             return Ok(serde_json::json!({ "ok": true }));
@@ -595,6 +648,8 @@ mod tests {
             "http://127.0.0.1:1234/preview-local.html",
             "http://127.0.0.1:1234/preview-online.html",
             "http://127.0.0.1:1234/plugin-sandbox.html",
+            "http://127.0.0.1:1234/document/modules/example/vendor/page.html",
+            "http://127.0.0.1:1234/api/v2/document",
             "http://user@127.0.0.1:1234/",
             "https://127.0.0.1:1234/",
         ] {
@@ -635,7 +690,6 @@ mod tests {
     fn sidebar_browser_child_navigation_admits_only_non_app_http_and_https_without_credentials() {
         let root = Url::parse("http://127.0.0.1:1234/").unwrap();
         for url in [
-            "about:blank",
             "http://127.0.0.1:5173/",
             "http://localhost:8080/docs",
             "https://example.com/path?q=1",
@@ -648,6 +702,11 @@ mod tests {
         for url in [
             "http://127.0.0.1:1234/",
             "http://127.0.0.1:1234/document/",
+            "http://127.1:1234/",
+            "https://LOCALHOST.:1234/",
+            "http://foo.localhost:1234/",
+            "http://[::1]:1234/",
+            "about:blank",
             "https://user:pass@example.com/",
             "http://user@127.0.0.1:5173/",
             "file:///etc/passwd",
@@ -665,11 +724,21 @@ mod tests {
         let mut state = CloseState::default();
         let attempt = state.begin().unwrap();
         assert!(!state.ready);
-        assert_eq!(state.ready(), Some(attempt.0));
-        assert_eq!(state.ready(), None);
+        assert_eq!(state.ready(), (false, Some(attempt.0)));
+        assert_eq!(state.ready(), (false, None));
         assert!(!attempt.1.is_cancelled());
         state.acknowledge(attempt.0).unwrap();
         assert!(attempt.1.is_cancelled());
+    }
+    #[test]
+    fn reopen_requests_one_same_origin_cookie_check() {
+        let mut state = CloseState {
+            recovering: true,
+            ..CloseState::default()
+        };
+        assert_eq!(state.ready(), (true, None));
+        assert_eq!(state.ready(), (false, None));
+        assert!(!state.recovering);
     }
     #[test]
     fn cancelled_close_does_not_authorize_a_later_attempt() {

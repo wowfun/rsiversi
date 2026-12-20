@@ -178,6 +178,10 @@ type Item = ShortcutSpec & {
   keys: ParsedBinding | null;
 };
 
+function guestCommand(item:Item): item is Item & {keys:ParsedBinding; handler:NonNullable<Item["handler"]>} {
+  return item.group === "application" && !item.target && Boolean(item.allowInInput && item.handler && item.keys);
+}
+
 export type ShortcutCommand = Readonly<
   Pick<Item, "id" | "label" | "alias" | "combo" | "binding" | "keys" | "fixed" | "fixedKeys" | "group" | "order">
 >;
@@ -285,6 +289,36 @@ export class ShortcutRegistry {
     if (this.#held && (!event || event.code === this.#held.code || /^(Alt|Shift|Control|Meta)/.test(event.code))) this.#held = undefined;
   };
   onBindingsChanged?: () => void;
+  #guests?: Set<(bindings: string[]) => void>;
+
+  guestBindings(): string[] {
+    const names: string[] = [];
+    for (const item of this.#items.values()) {
+      if (!guestCommand(item)) continue;
+      names.push(item.binding);
+      if (item.fixed === "also-shifted") names.push("Shift+" + item.binding);
+    }
+    return names;
+  }
+
+  watchGuestBindings(listener: (bindings: string[]) => void) {
+    (this.#guests ??= new Set()).add(listener);
+    return () => this.#guests?.delete(listener);
+  }
+
+  guestShortcut(binding: string): boolean {
+    for (const item of this.#items.values()) {
+      if (!guestCommand(item)) continue;
+      if (binding !== item.binding && !(item.fixed === "also-shifted" && binding === "Shift+" + item.binding)) continue;
+      const {code,ctrl,alt,meta,shift} = item.keys;
+      const event = new KeyboardEvent("keydown", {code, ctrlKey:ctrl, altKey:alt, metaKey:meta,
+        shiftKey:shift || binding !== item.binding});
+      if (item.available && !item.available(event)) return false;
+      item.handler(event);
+      return true;
+    }
+    return false;
+  }
 
   constructor(options?: { runtime?: ShortcutRuntime; platform?: ShortcutPlatform }) {
     this.#runtime = options?.runtime ?? "web";
@@ -371,6 +405,10 @@ export class ShortcutRegistry {
     this.#overrides = values;
     this.#ready = true;
     for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#platform);
+    if (this.#guests?.size) {
+      const bindings = this.guestBindings();
+      for (const listener of this.#guests) listener(bindings);
+    }
   }
 
   async #snapshot() {
@@ -408,7 +446,8 @@ export class ShortcutRegistry {
     const open = () => {
       if (!signal.aborted && !pending && !this.#ready) void refresh(true);
     };
-    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(open, {timeout:250});
+    if (this.#runtime === "desktop") open();
+    else if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(open, {timeout:250});
     else window.requestAnimationFrame(open);
   }
 

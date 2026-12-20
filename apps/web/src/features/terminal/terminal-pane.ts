@@ -3,7 +3,7 @@
 
 import { showConfirmation } from "../composer/confirmation.ts";
 import { icon } from "../../primitives/icon.ts";
-import { t } from "../../kernel/i18n.ts";
+import { localeStore, t } from "../../kernel/i18n.ts";
 import {
   MAX_TERMINAL_TABS,
   type SandboxMode,
@@ -175,6 +175,40 @@ export function mountTerminalPane(
       void controller.resizeTerminal(cols, rows);
     },
   });
+
+  const desktop = controller.desktopBridge;
+  if (desktop) {
+    const popup = async (x:number, y:number) => {
+      const current = controller.getActiveTerminalScreen();
+      if (!current) return;
+      try {
+        const action = await desktop.invoke({kind:"menu", menu:"terminal", x, y, locale:localeStore.getSnapshot()});
+        if (!root.isConnected || current !== controller.getActiveTerminalScreen()) return;
+        if (action === "select_all") viewport.selectAll();
+        if (action === "copy") {
+          const selection = doc.getSelection();
+          if (selection?.anchorNode && viewport.element.contains(selection.anchorNode) && !selection.isCollapsed) {
+            await desktop.copyText(selection.toString());
+          }
+        }
+        if (action && typeof action === "object" && "paste" in action && typeof action.paste === "string") {
+          viewport.paste(action.paste);
+        }
+      } catch {
+        noticeEl.textContent = t("desktop.menuFailed");
+        noticeEl.hidden = false;
+      }
+    };
+    viewport.element.addEventListener("contextmenu", event => {
+      if (!(event.target instanceof Element && event.target.closest(".rsi-terminal-view"))) return;
+      event.preventDefault();
+      void popup(Math.round(event.clientX * window.devicePixelRatio), Math.round(event.clientY * window.devicePixelRatio));
+    });
+    viewport.element.addEventListener("rsi-terminal-menu", event => {
+      const {x,y} = (event as CustomEvent).detail;
+      void popup(x,y);
+    });
+  }
 
   let search: HTMLElement | undefined;
   let searchedTab: string | null;

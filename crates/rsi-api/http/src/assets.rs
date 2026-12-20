@@ -125,10 +125,10 @@ impl DocumentPolicy {
         {
             return Err(ApiError::Invalid("invalid document origin".into()));
         }
-        self.for_origin(origin)
+        self.for_origin(origin, false)
     }
 
-    fn for_origin(&self, origin: &str) -> Result<String> {
+    fn for_origin(&self, origin: &str, webview: bool) -> Result<String> {
         match self {
             Self::Application {
                 frame_paths,
@@ -158,8 +158,9 @@ impl DocumentPolicy {
                 {
                     return Err(ApiError::Invalid("invalid framed asset paths".into()));
                 }
+                let remote_frames = *remote_frames && !webview;
                 let frames = if frame_paths.is_empty() {
-                    if *remote_frames {
+                    if remote_frames {
                         "http: https:".into()
                     } else {
                         "'none'".into()
@@ -170,7 +171,7 @@ impl DocumentPolicy {
                         .map(|path| format!("{origin}{path}"))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    if *remote_frames {
+                    if remote_frames {
                         list.push_str(" http: https:");
                     }
                     list
@@ -178,6 +179,11 @@ impl DocumentPolicy {
                 let socket = origin
                     .strip_prefix("http://")
                     .map_or_else(String::new, |authority| format!(" ws://{authority}"));
+                let ipc = match (webview, cfg!(windows)) {
+                    (true, true) => " http://ipc.localhost",
+                    (true, false) => " ipc://localhost",
+                    (false, _) => "",
+                };
                 let images = if *remote_images { " http: https:" } else { "" };
                 let styles = if matches!(self, Self::TrustedExtensionApplication { .. }) {
                     "style-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'"
@@ -185,7 +191,7 @@ impl DocumentPolicy {
                     "style-src 'self'"
                 };
                 Ok(format!(
-                    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; {styles}; connect-src 'self'{socket}; worker-src 'self'; img-src 'self' blob:{images}; font-src 'self'; frame-src {frames}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
+                    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; {styles}; connect-src 'self'{socket}{ipc}; worker-src 'self'; img-src 'self' blob:{images}; font-src 'self'; frame-src {frames}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
                 ))
             }
             Self::SandboxLocal | Self::SandboxLocalPreview | Self::SandboxHttps => {
@@ -217,16 +223,21 @@ impl DocumentPolicy {
 pub struct AssetOrigin {
     origin: String,
     static_csp: HeaderValue,
+    webview: bool,
 }
 
 impl AssetOrigin {
-    pub(crate) fn admitted(origin: String) -> Self {
+    pub(crate) fn admitted(origin: String, webview: bool) -> Self {
         let static_csp = DocumentPolicy::default()
-            .for_origin(&origin)
+            .for_origin(&origin, webview)
             .expect("default asset policy has no frame paths")
             .parse()
             .expect("listener has a valid authority");
-        Self { origin, static_csp }
+        Self {
+            origin,
+            static_csp,
+            webview,
+        }
     }
 
     /// The configured canonical scheme and authority.
@@ -239,7 +250,7 @@ impl AssetOrigin {
             return Ok(self.static_csp.clone());
         }
         policy
-            .for_origin(self.as_str())?
+            .for_origin(self.as_str(), self.webview)?
             .parse()
             .map_err(|_| ApiError::Invalid("invalid document policy".into()))
     }
@@ -315,7 +326,7 @@ mod tests {
     use super::*;
     #[test]
     fn static_policy_is_shared_per_origin_without_replacing_document_rules() {
-        let origin = AssetOrigin::admitted("http://127.0.0.1:8787".into());
+        let origin = AssetOrigin::admitted("http://127.0.0.1:8787".into(), false);
         let a = origin.csp(&DocumentPolicy::default()).unwrap();
         let b = origin.csp(&DocumentPolicy::default()).unwrap();
         assert_eq!(a.as_bytes().as_ptr(), b.as_bytes().as_ptr());
@@ -328,6 +339,41 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors http://127.0.0.1:8787")
         );
+    }
+
+    #[test]
+    fn only_embedded_applications_can_connect_to_local_ipc_and_cannot_frame_remote_pages() {
+        let webview = AssetOrigin::admitted("http://127.0.0.1:8787".into(), true);
+        let app = DocumentPolicy::TrustedExtensionApplication {
+            frame_paths: vec!["/preview-local.html".into()],
+            remote_images: false,
+            remote_frames: true,
+        };
+        let embedded = webview.csp(&app).unwrap();
+        let policy = embedded.to_str().unwrap();
+        assert!(policy.contains(if cfg!(windows) {
+            " http://ipc.localhost;"
+        } else {
+            " ipc://localhost;"
+        }));
+        assert!(policy.contains("frame-src http://127.0.0.1:8787/preview-local.html;"));
+        let browser = app.content_security_policy(webview.as_str()).unwrap();
+        assert!(!browser.contains("ipc"));
+        assert!(browser.contains("/preview-local.html http: https:;"));
+        for sandbox in [
+            DocumentPolicy::SandboxLocal,
+            DocumentPolicy::SandboxLocalPreview,
+            DocumentPolicy::SandboxHttps,
+        ] {
+            assert!(
+                !webview
+                    .csp(&sandbox)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("ipc")
+            );
+        }
     }
 
     #[test]

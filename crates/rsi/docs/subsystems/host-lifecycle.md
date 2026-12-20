@@ -23,6 +23,12 @@ Source/identity errors still reject the complete program. Agent admission still
 requires the Session capability and every selected required startup owner to be
 Active; those typed dependencies also gate security and persistence providers.
 
+A resident Host coordinates a single [Desktop window](../../../../apps/desktop/README.md)
+per selected home and epoch using the existing Desktop control connection.
+A repeated invocation wakes that window. Hiding a window keeps its
+connection. Quitting Desktop releases the connection and its listener.
+Only an explicit Host stop ends the shared Service.
+
 Closing an ordinary application releases its attachment. It does not stop the
 Host or other attachments. Reset and import require stopped home owners; core
 upgrade coordinates an explicit stop, verified replacement and start. Their

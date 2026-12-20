@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-files-protocol = { path = "../../rsi-files/protocol" }
 rsi-session-protocol = { path = "../session-protocol" }
 serde.workspace = true
 serde_json.workspace = true

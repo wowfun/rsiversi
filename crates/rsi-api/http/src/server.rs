@@ -182,7 +182,7 @@ impl HttpServer {
     pub(crate) fn browser(
         execution: Execution,
         listener: TcpListener,
-        frontend: Option<&crate::LoopbackBrowserOrigin>,
+        frontend: Option<&crate::LoopbackFrontend>,
         services: HttpServices,
         bootstrap: Arc<dyn crate::BrowserBootstrap>,
     ) -> Result<Self> {
@@ -998,7 +998,7 @@ impl ListenerConfig {
     }
 
     fn policy(&self) -> Policy {
-        Policy::new(self.authority.as_str(), self.tls.is_some())
+        Policy::new(self.authority.as_str(), self.tls.is_some(), false)
     }
 }
 

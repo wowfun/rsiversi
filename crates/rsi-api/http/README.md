@@ -12,11 +12,16 @@ types. Their URL authority and retained-byte limits are unchanged.
 Origin for a caller-owned local proxy. The supplying application must establish
 and retain that proxy's socket ownership before constructing the listener.
 `LocalBrowserHttpFactory` retains only the requested port during preparation.
-Without an explicit frontend it derives its Origin from the selected loopback
-socket, omitting the default HTTP port. The listener captures its actual
-address once and exposes it through `HttpServer::local_addr`.
-Both modes keep the same exact Host/Origin, device cookie and CSRF checks;
-forwarded headers cannot select or override the admitted Origin.
+Only `LoopbackFrontend::Proxy` supplies a separate Origin. Other listeners
+derive it from the selected loopback socket, omitting the default HTTP port.
+The listener captures its actual address once and exposes it through
+`HttpServer::local_addr`. All modes keep the same exact Host/Origin, device
+cookie and CSRF checks. Forwarded headers cannot override the admitted Origin.
+
+A dedicated `LoopbackFrontend::WebView` listener permits the platform's
+local IPC endpoint in the application document's connect policy and disables
+remote frames. The desktop shell hosts external pages separately. Neither
+ordinary browser listeners nor sandbox documents permit that IPC endpoint.
 
 Malformed Content-Type and any Content-Encoding are rejected before API lane
 admission. After admission the registered operation still checks its exact JSON

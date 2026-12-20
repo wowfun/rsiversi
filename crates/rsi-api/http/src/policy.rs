@@ -27,6 +27,15 @@ impl LoopbackBrowserOrigin {
     }
 }
 
+/// Optional local frontend owned for the lifetime of the listener.
+#[derive(Clone, Debug)]
+pub enum LoopbackFrontend {
+    /// An application-owned proxy with its own exact Origin.
+    Proxy(LoopbackBrowserOrigin),
+    /// An embedded application using the platform's local IPC endpoint.
+    WebView,
+}
+
 /// Explicit PEM assets for production TLS; configuration contains paths, never keys.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -139,7 +148,9 @@ fn browser_authority_uses_the_bound_socket_or_the_validated_frontend() {
         assert_eq!(Policy::loopback(address, None).origin.as_str(), expected);
         let frontend = LoopbackBrowserOrigin::new("http://[::1]:8888".into()).unwrap();
         assert_eq!(
-            Policy::loopback(address, Some(&frontend)).origin.as_str(),
+            Policy::loopback(address, Some(&LoopbackFrontend::Proxy(frontend.clone())))
+                .origin
+                .as_str(),
             frontend.as_str()
         );
     }
@@ -154,21 +165,25 @@ fn browser_authority_uses_the_bound_socket_or_the_validated_frontend() {
 }
 
 impl Policy {
-    pub(crate) fn loopback(address: SocketAddr, frontend: Option<&LoopbackBrowserOrigin>) -> Self {
-        if let Some(origin) = frontend {
-            return Self::new(&origin.as_str()["http://".len()..], false);
+    pub(crate) fn loopback(address: SocketAddr, frontend: Option<&LoopbackFrontend>) -> Self {
+        if let Some(LoopbackFrontend::Proxy(origin)) = frontend {
+            return Self::new(&origin.as_str()["http://".len()..], false, false);
         }
         let authority = address.to_string();
-        Self::new(authority.strip_suffix(":80").unwrap_or(&authority), false)
+        Self::new(
+            authority.strip_suffix(":80").unwrap_or(&authority),
+            false,
+            matches!(frontend, Some(LoopbackFrontend::WebView)),
+        )
     }
 
-    pub(crate) fn new(authority: &str, secure: bool) -> Self {
+    pub(crate) fn new(authority: &str, secure: bool, webview: bool) -> Self {
         use sha2::{Digest, Sha256};
         Self {
-            origin: std::sync::Arc::new(crate::AssetOrigin::admitted(format!(
-                "{}://{authority}",
-                if secure { "https" } else { "http" }
-            ))),
+            origin: std::sync::Arc::new(crate::AssetOrigin::admitted(
+                format!("{}://{authority}", if secure { "https" } else { "http" }),
+                webview,
+            )),
             authority: authority.into(),
             secure,
             cookie_name: format!(

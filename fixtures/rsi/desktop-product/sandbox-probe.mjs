@@ -13,9 +13,8 @@ export async function probe({ protocol, operations }) {
       return;
     }
     try {
-      const call = invoke('rsi_bridge', {
-        token: '0'.repeat(64), payload: JSON.stringify({ protocol, operation: { kind } }),
-      });
+      const body = new TextEncoder().encode(JSON.stringify({ protocol, operation: { kind } }));
+      const call = invoke('rsi_bridge', body, { headers: { 'x-rsi-bridge': '0'.repeat(64) } });
       raw[kind] = await Promise.race([
         call.then(() => 'accepted'),
         new Promise(resolve => setTimeout(() => resolve('unanswered'), 1500)),

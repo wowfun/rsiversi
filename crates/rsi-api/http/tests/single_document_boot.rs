@@ -83,7 +83,7 @@ fn manifest() -> serde_json::Value {
         "core_sha256": "d".repeat(64),
         "reload_required": false,
         "trusted_inline_styles": false,
-        "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 11 },
+        "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 12 },
         "modules": []
     })
 }

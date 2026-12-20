@@ -28,9 +28,10 @@ into `document/` (and packaged as the `workbench` `web_assets` export in
 `build.mjs web`). It does not build a native core, spawn a Dedicated Worker, or
 require `wasm-bindgen`. The package manifest declares the exact Host wire
 versions addressed by the launcher and shipped workbench. Installed products
-check these versions during package admission. The launcher embeds the
-[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v11 descriptor
-from its owning wire declaration.
+check these versions during package admission. The build checks the root document against the owning
+[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) declaration.
+The launcher reads that document's meta tag. The workbench imports the
+same wire declaration at build time.
 
 The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
 (`500`) webfonts alongside the Montserrat font license and third-party notices.
@@ -71,7 +72,11 @@ On a 401, the launcher explains how to get a fresh link. An authenticated root
 already carries the session, so the launcher focuses one explicit Continue
 action, visually separated from the invitation form.
 With a public root, Reconnect checks for a cookie only when requested, including
-one acquired in another tab. A rejected cookie ends that attempt. The mux
+one acquired in another tab. Desktop's recovery page makes the same
+request via Reopen. A cross-site navigation from its local document may
+omit the Strict cookie from the initial GET. The [native greeting](../../../crates/rsi/desktop-bridge/README.md)
+then asks the admitted launcher to reconnect from its own origin.
+A rejected cookie ends that attempt. The mux
 authenticates the current cookie independently on connection.
 When no `#rsi-launch=` ticket is present and `GET /` delivered an authenticated inline
 `<script id="rsi-authenticated-bootstrap" type="application/json">` payload,
@@ -646,6 +651,10 @@ retract a Host publication that already completed.
 The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.
+Desktop creates a [native guest](../../desktop/README.md) on the
+first navigation and withdraws it when covered. Closing the panel,
+changing workspaces or leaving the document releases native guests.
+Address checkpoints grant no access to the previous workspace's data.
 
 Only expanding a Shared task requests its [description](../../../crates/rsi/session-api/README.md).
 The activity panel ties the response to the Session, task ID and task revision.

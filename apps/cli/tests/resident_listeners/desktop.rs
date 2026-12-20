@@ -23,7 +23,7 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
     };
     // An interrupted first publication leaves only this bounded private staging name.
     std::fs::write(state.join("desktop-port.pending"), [12]).unwrap();
-    let (first, reply) = open().await.unwrap();
+    let (mut first, reply) = open().await.unwrap();
     let Reply::Ready { address, .. } = reply else {
         panic!("Desktop readiness");
     };
@@ -33,9 +33,43 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
         address.port().to_be_bytes()
     );
     assert!(!state.join("desktop-port.pending").exists());
+    use tokio::io::AsyncReadExt as _;
+    let mut previous = rsi_desktop_bridge::protocol_descriptor();
+    previous.version -= 1;
+    for (assets, desktop_bridge) in [
+        (Assets::default(), previous),
+        (
+            Assets::Directory {
+                path: state.clone(),
+            },
+            rsi_desktop_bridge::protocol_descriptor(),
+        ),
+    ] {
+        assert!(
+            rsi_serve::request_listener(
+                &owner(),
+                WebCommand::Desktop {
+                    assets,
+                    desktop_bridge,
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
     assert!(
-        open().await.is_err(),
-        "a second Desktop cannot change Origin"
+        tokio::time::timeout(std::time::Duration::from_millis(50), first.read_u8())
+            .await
+            .is_err()
+    );
+    let (_, focus) = open().await.unwrap();
+    assert!(matches!(focus, Reply::WakeRequested {}));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), first.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        rsi_web_control::DESKTOP_WAKE
     );
     drop(first);
     retired(address).await;

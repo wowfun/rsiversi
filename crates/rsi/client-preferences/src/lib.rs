@@ -119,6 +119,9 @@ pub struct Preferences<Family = String> {
     /// Explicit workbench language. An absent value follows this device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locale: Option<Locale>,
+    /// Enables a tray entry and window hiding when a native tray host is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_tray: Option<bool>,
     /// Web document composer behavior.
     pub web: Composer,
     /// Shared visual presentation.
@@ -138,6 +141,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             locale: None,
+            desktop_tray: None,
             web: Composer {
                 submit_key: SubmitKey::Enter,
                 busy_submit: BusySubmit::Queue,
@@ -215,7 +219,7 @@ impl PluginFactory for ClientPreferencesFactory {
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
             base: json!({}),
             metadata: rsi_settings_protocol::SettingsMetadata {
-                schema: json!({"type":"object","properties":{"locale":{"enum":[null,"en","zh-CN"]},"web":composer,"appearance":appearance},"required":["web","appearance"],"additionalProperties":false}),
+                schema: json!({"type":"object","properties":{"locale":{"enum":[null,"en","zh-CN"]},"desktop_tray":{"type":"boolean"},"web":composer,"appearance":appearance},"required":["web","appearance"],"additionalProperties":false}),
                 applies: rsi_settings_protocol::SettingsApply::Live,
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],

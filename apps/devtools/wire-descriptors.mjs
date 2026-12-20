@@ -22,3 +22,14 @@ export function wireDescriptor(path, expectedName) {
     || (expectedName && name !== expectedName)) throw new Error('Invalid wire declaration');
   return Object.freeze({name, version});
 }
+
+// Keep the unbundled launcher usable from the same checked-in document in Vite.
+export function verifyDesktopDocument(html) {
+  const declaration = new URL('../../crates/rsi/desktop-bridge/wire-contract.json', import.meta.url);
+  const {name,version} = wireDescriptor(declaration, 'rsi.desktop.bridge');
+  const marker = 'name="rsi-desktop-bridge"';
+  if (!html.includes(`<meta ${marker} content="${name}/${version}">`)
+    || html.indexOf(marker) !== html.lastIndexOf(marker)) {
+    throw new Error(`The workbench document must declare ${name}/${version} once`);
+  }
+}

@@ -138,7 +138,9 @@ itself negotiates the service connection.
   is scrubbed before a deliberate claim. Two
   claimants compete for one offer. The winner compares its number, waits
   for an explicit owner decision and receives only the browser cookie.
-  A paired session cannot approve another browser. The owner can cancel a
+  The paired session has no native IPC and cannot approve another browser,
+  reveal a directory, launch an application or open Host Settings.
+  The owner can cancel a
   pending request and revoke a completed registration. Evidence excludes
   live invitation numbers, QR images, recovery keys and credentials.
 

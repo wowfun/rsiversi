@@ -6549,6 +6549,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gtk",
  "hex",
+ "libloading 0.8.9",
  "rsi-counters",
  "rsi-desktop-bridge",
  "rsi-files-native-fs",
@@ -6559,6 +6560,7 @@ dependencies = [
  "rsi-session-protocol",
  "rsi-web-control",
  "serde_json",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -6567,6 +6569,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "webkit2gtk",
+ "webview2-com",
+ "windows",
+ "windows-version",
 ]
 
 [[package]]
@@ -6575,6 +6580,7 @@ version = "0.0.1"
 dependencies = [
  "rsi-api-contract-build",
  "rsi-api-protocol",
+ "rsi-files-protocol",
  "rsi-session-protocol",
  "serde",
  "serde_json",

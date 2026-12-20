@@ -145,10 +145,9 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
 
         # 4. The draggable region must leave the Application button interactive.
         click('.rsi-window-bar[data-rsi-drag-region="deep"] [data-action="application-menu"]')
-        menu_open = 'return Boolean(document.querySelector(\'.rsi-window-bar [role="menu"]:popover-open\'))'
-        until(lambda: script(menu_open), 10)
-        chord('\ue00c')
-        until(lambda: not script(menu_open), 10)
+        until(lambda: keys.find_window(None), 10)
+        keys.chord('Escape')
+        until(lambda: script("""return document.querySelector('[data-action="application-menu"]').ariaExpanded === 'false'"""))
 
         # WebKit only reveals the row actions for keyboard focus in an active window.
         workspace_id = script("""
@@ -240,7 +239,7 @@ def seed_windows_clipboard_image():
 
 def choose_windows_dialog(pid, kind, destination=None):
     """Cancel or choose a path in one native dialog owned by the fixture window."""
-    title = {'folder': 'Select workspace folder', 'export': 'Export session', 'edit': None}[kind]
+    title = {'folder': 'Select workspace folder', 'export': 'Export session', 'edit': None, 'application': None, 'terminal': None}[kind]
     user = C.windll.user32
     enum_callback = C.WINFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)
     WM_COMMAND, WM_SETTEXT, WM_GETTEXT = 0x0111, 0x000C, 0x000D
@@ -264,7 +263,7 @@ def choose_windows_dialog(pid, kind, destination=None):
         def visit(hwnd, _):
             if not owned(hwnd):
                 return True
-            if kind == 'edit':
+            if title is None:
                 if class_name(hwnd) == '#32768':
                     matches.append(hwnd)
             elif class_name(hwnd) == '#32770':
@@ -304,15 +303,16 @@ def choose_windows_dialog(pid, kind, destination=None):
         raise TimeoutError(reason)
 
     dialog = wait(matching_dialog, 'Native dialog did not open')
-    if kind == 'edit':
+    if title is None:
         # Limit both inspection and dismissal to this fixture process's menu.
         MN_GETHMENU, WM_KEYDOWN, VK_ESCAPE = 0x01E1, 0x0100, 0x1B
         menu = user.SendMessageW(dialog, MN_GETHMENU, 0, 0)
         count = user.GetMenuItemCount(menu)
         if not user.PostMessageW(dialog, WM_KEYDOWN, VK_ESCAPE, 0):
-            raise RuntimeError('Failed to dismiss native Edit menu')
-        wait(lambda: not owned(dialog), 'Native Edit menu remained open')
-        assert count == 8, f'Expected six editing items and two separators, got {count} items'
+            raise RuntimeError('Failed to dismiss native menu')
+        wait(lambda: not owned(dialog), 'Native menu remained open')
+        expected = {'edit': 9, 'application': 5, 'terminal': 3}[kind]
+        assert count == expected, f'Expected {expected} {kind} menu entries, got {count}'
         return
     if destination:
         field = wait(name_field, 'No unique visible name field in the native dialog')

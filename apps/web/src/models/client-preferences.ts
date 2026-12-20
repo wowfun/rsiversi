@@ -24,7 +24,7 @@ export interface DisplayPreferences {
   performance_usage: PerformanceUsageMode;
 }
 type Sections = {web: ComposerKeys; appearance: Appearance};
-type Values = Sections & {locale?: LocaleCode | null};
+type Values = Sections & {locale?: LocaleCode | null; desktop_tray?: boolean};
 type Profile = Values & {version: SettingsVersionWire | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
@@ -111,7 +111,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     const previous = accepted.version;
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
     if (previous && previous.scope_id !== snapshot.scope_id) pending = {};
-    accepted = {web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
+    accepted = {web, ...(snapshot.value.desktop_tray && {desktop_tray:true}), appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}};
     publish();
   }
@@ -177,6 +177,10 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   function save<S extends keyof Sections, K extends Exclude<keyof Sections[S], "theme">>(section: S, key: K, value: Sections[S][K]) {
     return edit(section, current => current[section][key] === value ? undefined : {[key]:value});
   }
+  function setDesktopTray(enabled: boolean) {
+    return edit(undefined, current => (current.desktop_tray === true) === enabled
+      ? undefined : enabled ? {desktop_tray:true} : "desktop_tray");
+  }
   function saveLocale(locale: LocaleCode) {
     return preview("locale", {locale});
   }
@@ -190,7 +194,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       return fields;
     });
   }
-  function edit(section: keyof Sections | undefined, changes: (current: Values) => Record<string,unknown> | undefined) {
+  function edit(section: keyof Sections | undefined, changes: (current: Values) => Record<string,unknown> | "desktop_tray" | undefined) {
     const scope = accepted.version?.scope_id;
     return lastSave = lastSave.then(async () => {
       const {version} = accepted;
@@ -198,8 +202,10 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       const fields = changes(accepted);
       if (!fields) return;
       try {
-        const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
-          namespace, expected:version, parent:section, fields,
+        const operation = typeof fields === "string" ? "reset_field/1" : "set_fields/2";
+        const request = typeof fields === "string" ? {field:fields} : {parent:section, fields};
+        const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/${operation}/mutation`, {
+          namespace, expected:version, ...request,
         });
         if (accepted.version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
       } catch (error) {
@@ -209,5 +215,5 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   if (boot) adopt(boot);
-  return {store, displayStore, connect, disconnect, setTheme, save, saveLocale, setDisplay, adjustFontSizes};
+  return {store, displayStore, connect, disconnect, setTheme, save, saveLocale, setDesktopTray, setDisplay, adjustFontSizes};
 }

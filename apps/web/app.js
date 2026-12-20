@@ -106,11 +106,13 @@ const launcherLocale = detectLauncherLocale();
 const copy = LAUNCHER_COPY[launcherLocale];
 document.documentElement.lang = launcherLocale;
 
+let desktopHello;
 if (
   (window.top === undefined || window === window.top) &&
   typeof window.__RSI_DESKTOP_INVOKE__ === "function"
 ) {
-  const protocol = { name: "rsi.desktop.bridge", version: 11 };
+  const [name, version] = document.querySelector('meta[name="rsi-desktop-bridge"]').content.split("/");
+  const protocol = { name, version: Number(version) };
   const call = operation =>
     window
       .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
@@ -120,7 +122,7 @@ if (
       call({ kind: "close", attempt: ev.detail, ready: true });
     }
   });
-  call({ kind: "hello" });
+  desktopHello = call({ kind: "hello" });
 }
 
 function takeFragment() {
@@ -374,7 +376,8 @@ continueBtn?.addEventListener("click", () => {
   void enterWorkbench(inlineBootstrap);
 });
 
-reconnectBtn?.addEventListener("click", async () => {
+reconnectBtn?.addEventListener("click", reconnect);
+async function reconnect() {
   showError("");
   showStatus(copy.checkingSession);
   try {
@@ -401,7 +404,7 @@ reconnectBtn?.addEventListener("click", async () => {
   } catch (err) {
     revealLogin(copy.signIn, String(err?.message ?? err));
   }
-});
+}
 
 loginForm?.addEventListener("submit", async ev => {
   ev.preventDefault();
@@ -479,6 +482,8 @@ try {
     }
   } else if (inlineBootstrap) {
     await enterWorkbench(inlineBootstrap);
+  } else if (desktopHello && (await desktopHello)?.reopen) {
+    await reconnect();
   } else {
     revealLogin(copy.connectPrompt);
   }

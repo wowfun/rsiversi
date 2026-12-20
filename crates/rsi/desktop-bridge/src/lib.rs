@@ -45,9 +45,33 @@ pub struct Request {
     pub operation: Operation,
 }
 
-/// Available captions for the native editing commands.
+/// Theme selection for native window chrome.
 #[derive(Debug, Deserialize, Serialize)]
-pub enum EditMenuLocale {
+#[serde(rename_all = "snake_case")]
+pub enum WindowTheme {
+    /// Follow the operating system.
+    System,
+    /// Light appearance.
+    Light,
+    /// Dark appearance.
+    Dark,
+}
+
+/// Fixed native menu definitions.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuKind {
+    /// Workbench navigation and Desktop quit.
+    Application,
+    /// Native text selection and editing.
+    Edit,
+    /// Terminal selection and clipboard without synthetic control keys.
+    Terminal,
+}
+
+/// Locale for native menus.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub enum MenuLocale {
     /// English.
     #[serde(rename = "en")]
     English,
@@ -56,13 +80,119 @@ pub enum EditMenuLocale {
     Chinese,
 }
 
+/// Selection of the destination authority for an original file.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileSaveMode {
+    /// Reserve a fresh name in the user's Downloads directory.
+    Download,
+    /// Pick the destination before requesting the source file.
+    SaveAs,
+}
+
+/// Physical bounds in the workbench's client area.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserBounds {
+    /// Horizontal offset.
+    pub x: u16,
+    /// Vertical offset.
+    pub y: u16,
+    /// Visible width.
+    pub width: u16,
+    /// Visible height.
+    pub height: u16,
+}
+
+/// Workbench-owned navigation and positioning of one native browser tab.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowserAction {
+    /// Load a URL, creating the guest on demand.
+    Open {
+        /// Opaque data partition identity, never a native path.
+        workspace: Option<String>,
+        /// Destination subject to the same policy as later navigations.
+        url: String,
+        /// Absent while obscured.
+        bounds: Option<BrowserBounds>,
+        /// Active application bindings from the main document.
+        shortcuts: Vec<String>,
+    },
+    /// Replace accelerators for the open guest.
+    Shortcuts {
+        /// Current physical key bindings.
+        bindings: Vec<String>,
+    },
+    /// Reposition the child, or hide it while the viewport is covered.
+    Layout {
+        /// Absent while obscured.
+        bounds: Option<BrowserBounds>,
+    },
+    /// Return to the previous native history entry.
+    Back {},
+    /// Advance to the next native history entry.
+    Forward {},
+    /// Reload the current page.
+    Reload {},
+    /// Open a reviewed address in the system browser.
+    External {
+        /// HTTP(S) destination.
+        url: String,
+    },
+    /// Release the guest without running a site-controlled close prompt.
+    Close {},
+}
+
 /// No variant accepts a native destination path.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     /// Checks compatibility before native document actions.
     Hello {},
-    /// Begins the same draft-draining close path as the window manager.
+    /// Control a native child browser.
+    Browser {
+        /// Document-local tab identity.
+        tab: u32,
+        /// Requested native action.
+        action: BrowserAction,
+    },
+    /// Applies a change to tray visibility or menu language.
+    SetTray {
+        /// Whether the user wants a tray entry.
+        enabled: bool,
+        /// Language for the Show and Quit actions.
+        locale: MenuLocale,
+    },
+    /// Updates native chrome without committing another preference.
+    SetTheme {
+        /// Accepted workbench theme.
+        theme: WindowTheme,
+    },
+    /// Download the attached bytes or ask for an opaque destination selection.
+    FileSave {
+        /// A single workspace file name.
+        name: String,
+        /// Where the native shell should save the file.
+        mode: FileSaveMode,
+    },
+    /// Consume a prior Save As selection. An absent attachment cancels it.
+    FileSaveFinish {
+        /// Opaque chooser result.
+        token: String,
+    },
+    /// Offer a temporary copy of the attached bytes to a native drop target.
+    FileDragOut {
+        /// A single workspace file name.
+        name: String,
+    },
+    /// Obtain system details for an editable feedback note.
+    DeviceInfo {},
+    /// Minimize the main window.
+    Minimize {},
+    /// Use the main window close policy including optional tray hiding.
+    CloseWindow {},
+    /// Quit Desktop, draining native work even when the tray is enabled.
     RequestClose {},
     /// Writes bounded UTF-8 text; never reads the clipboard.
     Clipboard {
@@ -102,14 +232,16 @@ pub enum Operation {
     PickDirectory {},
     /// Reads bounded clipboard image data on a non-main blocking thread as PNG.
     ReadClipboardImage {},
-    /// Displays the native Edit menu on Linux and Windows without accepting an item selection.
-    EditMenu {
+    /// Displays a native menu on Linux and Windows without accepting an item selection.
+    Menu {
+        /// Which fixed set of menu items to offer.
+        menu: MenuKind,
         /// Horizontal anchor in physical client pixels.
         x: u16,
         /// Vertical anchor in physical client pixels.
         y: u16,
         /// User interface language.
-        locale: EditMenuLocale,
+        locale: MenuLocale,
     },
     /// Initiates native window dragging from a non-interactive titlebar region.
     StartWindowDrag {},
@@ -121,26 +253,66 @@ pub enum Operation {
 ///
 /// # Errors
 /// Returns a non-secret categorical validation failure.
-pub fn decode(source: &str) -> Result<Operation, &'static str> {
+pub fn decode(
+    source: &[u8],
+    head: Option<usize>,
+) -> Result<(Operation, Option<&[u8]>), &'static str> {
+    let (source, file) = if let Some(length) = head {
+        let (json, bytes) = source
+            .split_at_checked(length)
+            .ok_or("Truncated Desktop envelope")?;
+        if bytes.len() > rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES {
+            return Err("Desktop file exceeds its bound");
+        }
+        (json, Some(bytes))
+    } else {
+        (source, None)
+    };
     if source.len() > MAX_REQUEST {
         return Err("Desktop request exceeds its bound");
     }
-    let request: Request = serde_json::from_str(source).map_err(|_| "Invalid Desktop request")?;
+    let request: Request = serde_json::from_slice(source).map_err(|_| "Invalid Desktop request")?;
     if request.protocol != protocol_descriptor() {
         return Err("Desktop bridge interface mismatch");
+    }
+    match &request.operation {
+        Operation::FileDragOut { name } | Operation::FileSave { name, .. } => {
+            if name.is_empty()
+                || name.len() > rsi_files_protocol::MAXIMUM_FILE_PATH_BYTES
+                || (cfg!(windows) && name.contains(':'))
+                || name.contains(['/', '\\', '\0'])
+                || matches!(name.as_str(), "." | "..")
+            {
+                return Err("Invalid Desktop file name");
+            }
+            let needs_file = !matches!(
+                request.operation,
+                Operation::FileSave {
+                    mode: FileSaveMode::SaveAs,
+                    ..
+                }
+            );
+            if needs_file != file.is_some() {
+                return Err("Expected Desktop file payload does not match request");
+            }
+        }
+        Operation::FileSaveFinish { .. } => {}
+        _ if file.is_some() => return Err("Unexpected Desktop file attachment"),
+        _ => {}
     }
     match &request.operation {
         Operation::Clipboard { text } if text.len() > MAX_CLIPBOARD => {
             Err("Clipboard text exceeds 16 MiB")
         }
-        Operation::ExportWrite { token, .. }
+        Operation::FileSaveFinish { token }
+        | Operation::ExportWrite { token, .. }
         | Operation::ExportFinish { token }
         | Operation::ExportCancel { token }
             if token.len() != 64 || !token.bytes().all(|c| c.is_ascii_hexdigit()) =>
         {
-            Err("Invalid native export token")
+            Err("Invalid native file token")
         }
-        _ => Ok(request.operation),
+        _ => Ok((request.operation, file)),
     }
 }
 
@@ -153,14 +325,21 @@ mod tests {
             serde_json::from_str(include_str!("../conformance.json")).unwrap();
         for case in cases {
             let source = serde_json::json!({"protocol":protocol_descriptor(), "operation":case["operation"]}).to_string();
-            let decoded = decode(&source);
+            let mut payload = source.into_bytes();
+            let head = case["file"].as_str().map(|text| {
+                let size = payload.len();
+                payload.extend_from_slice(text.as_bytes());
+                size
+            });
+            let decoded = decode(&payload, head);
             assert_eq!(
                 decoded.is_ok(),
                 case["valid"].as_bool().unwrap(),
                 "{}",
                 case["name"]
             );
-            if let Ok(operation) = decoded {
+            if let Ok((operation, file)) = decoded {
+                assert_eq!(file, case["file"].as_str().map(str::as_bytes));
                 assert_eq!(serde_json::to_value(operation).unwrap(), case["operation"]);
             }
         }
@@ -183,10 +362,10 @@ mod tests {
         })
         .unwrap();
         request["operation"]["extra"] = true.into();
-        assert!(decode(&request.to_string()).is_err());
+        assert!(decode(request.to_string().as_bytes(), None).is_err());
         request["operation"] = serde_json::json!({"kind":"hello"});
         request["protocol"]["version"] = 999.into();
-        assert!(decode(&request.to_string()).is_err());
-        assert!(decode(&" ".repeat(MAX_REQUEST + 1)).is_err());
+        assert!(decode(request.to_string().as_bytes(), None).is_err());
+        assert!(decode(&vec![b' '; MAX_REQUEST + 1], None).is_err());
     }
 }

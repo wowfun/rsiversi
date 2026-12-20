@@ -8,6 +8,10 @@ An ordinary Settings contribution owns the closed `rsi.client` namespace with
 (10–16, default 11), `terminal_font_size` (10–20, default 13) and the
 `text_font_family`, `code_font_family` and `terminal_font_family` lists.
 An empty list selects the built-in fonts on the displaying device.
+Optional `desktop_tray` enables a tray icon and close-to-tray on supported
+Desktop systems. Absence means off. Restoring the default removes this
+field. Desktop applies the current accepted preference, including changes
+made in another window. Only the native window can hide or quit.
 An explicit `locale` (`en` or `zh-CN`) selects the workbench language on
 every device. With no selection, each device uses its first supported language.
 Automatic language detection never writes the Profile.

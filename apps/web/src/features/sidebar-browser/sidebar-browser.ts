@@ -2,6 +2,9 @@
 import { t } from "../../kernel/i18n.ts";
 import type { BrowserTarget } from "../../kernel/dockkit.ts";
 import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
+import type { DesktopBridgeClient } from "../../kernel/desktop-bridge.ts";
+import type { ShortcutRegistry } from "../../kernel/shortcuts.ts";
+import { nativeBrowser } from "./native-browser.ts";
 import { BrowserNavigation } from "./navigation.ts";
 import { parseBrowserAddress, type BrowserAddressFailure } from "./url.ts";
 
@@ -14,6 +17,9 @@ export const SIDEBAR_BROWSER_FRAME_NAME_PREFIX = "rsi-sidebar-browser-";
 export interface SidebarBrowserPaneOptions {
   readonly container: HTMLElement;
   readonly tabId: string;
+  readonly desktop?: DesktopBridgeClient;
+  readonly shortcuts?: ShortcutRegistry;
+  readonly workspace?: string | null;
   readonly restoreCheckpoint?: BrowserTarget;
   readonly applicationOrigin?: string;
   readonly onNavigate: (target: BrowserTarget) => void;
@@ -21,6 +27,7 @@ export interface SidebarBrowserPaneOptions {
 
 export interface SidebarBrowserPaneHandle {
   focusAddress: () => void;
+  reload: () => void;
   dispose: () => void;
 }
 
@@ -33,6 +40,10 @@ export function mountSidebarBrowserPane(
     options.applicationOrigin ?? (typeof location !== "undefined" ? location.origin : undefined);
 
   const nav = new BrowserNavigation();
+  let page: BrowserTarget | undefined;
+  let canBack = false;
+  let canForward = false;
+  let busy = false;
   let restoreTarget: BrowserTarget | undefined = options.restoreCheckpoint;
   let sandboxed = true;
   let addressFailure: BrowserAddressFailure | undefined;
@@ -122,6 +133,24 @@ export function mountSidebarBrowserPane(
   root.append(toolbar, sandboxWarning, failureBanner, content, guidanceBar);
   container.replaceChildren(root);
 
+  const native = options.desktop && nativeBrowser(options.desktop, options.workspace ?? null, viewport, options.shortcuts, state => {
+    const parsed = state.url && parseBrowserAddress(state.url, applicationOrigin);
+    if (parsed && parsed.ok && parsed.target.url !== page?.url) {
+      page = parsed.target;
+      if (doc.activeElement !== addressInput) addressInput.value = page.url;
+      onNavigate(page);
+    }
+    canBack = state.back;
+    canForward = state.forward;
+    busy = state.busy;
+    loadFailed = state.failed;
+    syncUi();
+  }, () => {
+    loadFailed = true;
+    syncUi();
+  });
+  if (native) sandboxBtn.remove();
+
   if (restoreTarget) {
     const card = doc.createElement("section");
     card.className = "rsi-browser-restore";
@@ -170,9 +199,9 @@ export function mountSidebarBrowserPane(
     const snap = nav.snapshot;
     const status = snap.navigation.status;
     const unknown = status === "unknown";
-    const target = BrowserNavigation.current(snap);
-    backBtn.disabled = !nav.canGoBack;
-    forwardBtn.disabled = !nav.canGoForward;
+    const target = page ?? BrowserNavigation.current(snap);
+    backBtn.disabled = !(native ? canBack : nav.canGoBack);
+    forwardBtn.disabled = !(native ? canForward : nav.canGoForward);
     reloadBtn.disabled = !target && !restoreTarget;
     externalBtn.disabled = unknown || reloadBtn.disabled;
 
@@ -197,9 +226,9 @@ export function mountSidebarBrowserPane(
       failureBanner.textContent = "";
     }
 
-    content.setAttribute("aria-busy", String(status === "loading" && !loadFailed));
+    content.setAttribute("aria-busy", String((busy || status === "loading") && !loadFailed));
 
-    guidanceBar.hidden = !target;
+    guidanceBar.hidden = !!native || !target;
     guidanceBar.textContent = unknown ? t("browser.addressUnknownHint") : t("browser.embedHint");
   }
 
@@ -222,12 +251,31 @@ export function mountSidebarBrowserPane(
       syncUi();
       return;
     }
+    if (native) {
+      overlay.remove();
+      restoreTarget = undefined;
+      addressFailure = undefined;
+      loadFailed = false;
+      busy = true;
+      page = parsed.target;
+      addressInput.value = page.url;
+      onNavigate(page);
+      native.open(page.url);
+      syncUi();
+      return;
+    }
     const current = BrowserNavigation.current(nav.snapshot);
     const req = current?.url === parsed.target.url ? nav.reload() : nav.navigate(parsed.target);
     executeRequest(req);
   }
 
   function reload() {
+    if (native) {
+      if (restoreTarget) loadUrl(restoreTarget.url);
+      else if (loadFailed && page) loadUrl(page.url);
+      else native.history("reload");
+      return;
+    }
     executeRequest(restoreTarget ? nav.navigate(restoreTarget) : nav.reload());
   }
 
@@ -235,11 +283,12 @@ export function mountSidebarBrowserPane(
     event.preventDefault();
     loadUrl(addressInput.value);
   });
-  backBtn.addEventListener("click", () => executeRequest(nav.back()));
-  forwardBtn.addEventListener("click", () => executeRequest(nav.forward()));
+  backBtn.addEventListener("click", () => native ? native.history("back") : executeRequest(nav.back()));
+  forwardBtn.addEventListener("click", () => native ? native.history("forward") : executeRequest(nav.forward()));
   reloadBtn.addEventListener("click", reload);
   externalBtn.addEventListener("click", () => {
-    const target = BrowserNavigation.current(nav.snapshot) ?? restoreTarget;
+    const target = page ?? BrowserNavigation.current(nav.snapshot) ?? restoreTarget;
+    if (native && target) return native.external(target.url);
     if (target) doc.defaultView?.open(target.url, "_blank", "noopener,noreferrer");
   });
   sandboxBtn.addEventListener("click", () => {
@@ -251,11 +300,13 @@ export function mountSidebarBrowserPane(
   syncUi();
 
   return {
+    reload() { if (!reloadBtn.disabled) reload(); },
     focusAddress() {
       addressInput.focus();
       addressInput.select();
     },
     dispose() {
+      native?.dispose();
       viewport.replaceChildren();
     },
   };

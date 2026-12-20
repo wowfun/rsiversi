@@ -106,6 +106,12 @@ class XDisplay:
                 raise RuntimeError('Unexpected fixture display window count')
             for index in range(count.value):
                 window = children[index]
+                if title is None:
+                    attributes = WindowAttributes()
+                    if (self.x.XGetWindowAttributes(self.display, window, C.byref(attributes))
+                            and attributes.map_state == 2 and attributes.override_redirect and attributes.height > 64):
+                        return window
+                    continue
                 name = C.c_void_p()
                 if not self.x.XFetchName(self.display, window, C.byref(name)) or not name:
                     continue

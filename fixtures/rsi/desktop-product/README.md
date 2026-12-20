@@ -78,8 +78,25 @@ that derived socket path and uploads those roots after failures.
 The driver uses the public workbench controls. Real WebDriver key events enter
 the message and activate the application shortcuts. It waits for the expected
 rendered state after asynchronous actions and captures the painted document.
+The Linux `--peer-run` scenario holds a separate headless client's model
+reply on the borrowed Host until Desktop reports a clean exit. It releases
+the stream only then, checking the completed answer, process exit and
+unchanged Host epoch.
+
 The restart scenario dismisses the filtered shortcut reference with one Escape
 before closing the application.
+Both drivers accept `--native-browser` with the isolated scripted provider.
+Application and Edit menus are native. The desktop fixtures drive their
+keyboard dismissal through platform input, wait for the matching expanded
+state and check focus restoration.
+
+The Browser scenario opens a fixture page with `X-Frame-Options: DENY` in native browser tabs, checks
+the main bridge and mismatched protocol, tests direct Host and alias
+refusal, and observes the guest's own account of its scripting environment
+and private workspace storage. No external site or live key is used.
+On Linux the composed Xvfb screenshot uses Pillow with XCB support.
+XTest focuses the actual guest and checks Settings and address keyboard
+shortcuts. A plain key must stay inside the guest.
 The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the

@@ -77,6 +77,10 @@ selects the focused tab so browsing the strip cannot start a terminal or
 load a comparison. Opening a tab menu also leaves selection unchanged.
 More actions and the tab strip show the same tab list. Browser availability
 controls creation and restoration. Disabling it clears those tabs.
+On Desktop the Browser tab positions a separate native guest over its
+viewport. It withdraws the guest while a workbench dialog is covering the
+panel. A normal browser uses its sandboxed frame. The address field and
+navigation commands belong to the workbench in both environments.
 More actions groups the inspector choices together. An extension can
 present the choices or a single entry, or add actions to the group.
 Choosing a destination dismisses the popover. The tab context menu
@@ -146,6 +150,10 @@ the clipboard accepts image items. Save As asks for the destination
 before reading. Cancellation is silent. Errors appear in the Files pane,
 including when the navigator is closed. The menu disables New File,
 New Folder, Rename and Delete for read-only or SSH sessions.
+Desktop offers both save actions through the native file chooser and Downloads.
+Drag a file's icon to copy it to another application. Dragging the row text
+keeps the same in-workbench reference gesture. Session feedback on Desktop
+can insert local system details into the editable note on explicit request.
 The pane supports gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
 preview invalidation, and multi-format
 previews inside opaque-origin `/preview-local.html`: PDF (canvas + selectable text
@@ -188,9 +196,11 @@ defaults to `Mod+T` on Desktop, `Mod+Alt+T` on Windows/macOS Web, and unbound on
 Linux Web. Its address parser accepts `http:` and `https:` URLs (bare hostnames
 default to `https://`) and rejects `file:`, `javascript:`, `data:`, `blob:`,
 embedded credentials, and the application's own `location.origin`. Each tab provides
-Back, Forward, Reload, Go, Open in system browser, a temporary non-persisted per-tab
-sandbox toggle with a neutral amber warning, site-refused-embedding / unknown-address
-guidance, and [explicit restoration of saved pages](runtime.md). Narrow
+Back, Forward, Reload, Go, Open in system browser and
+[explicit restoration of saved pages](runtime.md). Web frames have a
+temporary per-tab sandbox toggle, an amber warning and guidance for sites
+that refuse embedding or change address. The Desktop child uses native
+navigation history and always retains its isolation. Narrow
 panes give the address its own row when navigation buttons leave too little
 typing space. Touch controls in the browser toolbar and tab strip have a
 44 px target. The tab strip reveals the selected tab after navigation.
@@ -1658,12 +1668,14 @@ its keyboard focus. Settings, the shortcut reference and preset dialogs keep
 this row visible but inert. Their backdrops start below it. Wide Settings panels leave
 20 pixels of clearance beyond the row and the same total inset below. On
 narrow windows Settings uses the full space below the row.
-Application offers New Session, Settings, Keyboard Shortcuts and Quit.
+Application opens a native menu with New Session, Settings, Keyboard
+Shortcuts and Quit. Edit in a focused terminal and the terminal's
+context menu use Copy, Paste and Select All for that terminal.
 Edit preserves the active text selection on pointer activation or when focus
 moves from an editor into the bar by keyboard. It opens the system editing menu.
 Arrow keys move between the menu headings and through the application items.
 Escape dismisses a popup. Only the unoccupied background is draggable.
-The system title bar remains responsible for window controls.
+The trailing buttons minimize, toggle maximization and close the window.
 
 Keyboard shortcuts resolve against six explicit `(desktop|web):(macos|windows|linux)`
 profiles, using Command on Apple devices and Control elsewhere. Windows displays

@@ -77,7 +77,7 @@ export function mountWorkspaceFiles(
   const lifetime = new AbortController();
   const listeners = {signal: lifetime.signal};
   const contextMenu = createContextMenu(doc);
-  const {mux} = controller;
+  const {mux, desktopBridge} = controller;
   const files = workspaceFiles(mux, target);
 
   function mutationBlock() {
@@ -456,7 +456,14 @@ export function mountWorkspaceFiles(
     downloadUrl = undefined;
   }
 
+  async function transferBytes(entry: TreeEntry) {
+    const {bytes} = await fileBytes(entry.path);
+    lifetime.signal.throwIfAborted();
+    return bytes;
+  }
+
   async function download(entry: TreeEntry) {
+    if (desktopBridge) return desktopBridge.saveFile(entry.name, "download", () => transferBytes(entry));
     const {mime, bytes} = await fileBytes(entry.path);
     lifetime.signal.throwIfAborted();
     releaseDownload();
@@ -491,13 +498,12 @@ export function mountWorkspaceFiles(
         onSelect: () => transfer(download(entry)),
       });
       const pick = saveFilePicker(doc);
-      if (pick) {
+      if (desktopBridge || pick) {
         const save = async () => {
-          const handle = await pick({suggestedName: entry.name});
+          if (desktopBridge) return desktopBridge.saveFile(entry.name, "save_as", () => transferBytes(entry));
+          const handle = await pick!({suggestedName: entry.name});
           if (!handle || lifetime.signal.aborted) return;
-          const {bytes} = await fileBytes(entry.path);
-          lifetime.signal.throwIfAborted();
-          await saveFile(handle, bytes);
+          await saveFile(handle, await transferBytes(entry));
         };
         items.push({
           id: "save-as",
@@ -644,6 +650,14 @@ export function mountWorkspaceFiles(
 
   tree.addEventListener("dragstart", event => {
     const file = event.target;
+    if (desktopBridge && file instanceof HTMLElement && file.classList.contains("rsi-file-native-drag")) {
+      event.preventDefault();
+      const entry = rowEntries.get(file.closest(".rsi-file-row")!)!;
+      void transfer(transferBytes(entry).then(async bytes => {
+        await desktopBridge.invoke({kind: "file_drag_out", name: entry.name}, bytes);
+      }));
+      return;
+    }
     if (!(file instanceof HTMLButtonElement) || !event.dataTransfer) return;
     const entry = rowEntries.get(file.parentElement!);
     if (!entry) return;
@@ -817,7 +831,15 @@ export function mountWorkspaceFiles(
         selected.button = main;
         main.setAttribute("aria-current", "true");
       }
-      main.append(createFileTypeIcon(doc, {path: name, size: 16}));
+      const glyph = createFileTypeIcon(doc, {path: name, size: 16});
+      if (desktopBridge) {
+        const drag = doc.createElement("span");
+        drag.className = "rsi-file-native-drag";
+        drag.title = t("files.dragOut");
+        drag.draggable = true;
+        drag.append(glyph);
+        main.append(drag);
+      } else main.append(glyph);
     }
     const label = doc.createElement("span");
     if (query) {

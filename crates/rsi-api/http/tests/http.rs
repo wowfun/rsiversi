@@ -2060,8 +2060,9 @@ async fn local_browser_factory_admits_only_the_owned_frontend_origin_and_never_r
         let ticket = Arc::new(Bootstrap(std::sync::atomic::AtomicBool::new(false)));
         let mut factory = LocalBrowserHttpFactory::new(ticket.clone());
         if proxied {
-            factory = factory
-                .with_frontend_origin(LoopbackBrowserOrigin::new(frontend_origin.clone()).unwrap());
+            factory = factory.with_frontend(rsi_api_http::LoopbackFrontend::Proxy(
+                LoopbackBrowserOrigin::new(frontend_origin.clone()).unwrap(),
+            ));
         }
         let http = runtime
             .root()

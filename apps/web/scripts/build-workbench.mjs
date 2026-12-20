@@ -105,7 +105,13 @@ async function buildWithNativeStrip(srcRoot) {
     outputFiles.set(relative(webDir, file.path).split("\\").join("/"), file.contents);
   }
   for (const [rel, tsSource] of rawModules) {
-    const js = stripTypeScriptTypes(tsSource, { mode: "strip" });
+    // Keep the inspectable module graph while embedding the native descriptor.
+    const js = rel === "kernel/desktop-bridge.ts"
+      ? (await build({
+          entryPoints:[join(srcRoot, rel)], format:"esm", bundle:true,
+          external:["*.ts"], write:false,
+        })).outputFiles[0].text
+      : stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
     const rewritten = js.replace(
       /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,

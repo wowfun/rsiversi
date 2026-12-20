@@ -1,7 +1,11 @@
 //! Linux workbench `WebKit` configuration.
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use crate::{native_bridge::Bridge, recovery};
+use std::{
+    ffi::{CStr, c_char, c_int, c_uint, c_void},
+    sync::Arc,
+};
 use webkit2gtk::{
     CacheModel, InputMethodContextExt as _, NavigationPolicyDecision,
     NavigationPolicyDecisionExt as _, PolicyDecisionExt as _, PolicyDecisionType,
@@ -10,8 +14,6 @@ use webkit2gtk::{
     ffi::WebKitSettings,
     glib::{Cast as _, object::ObjectType as _},
 };
-
-const SIDEBAR_BROWSER_FRAME_PREFIX: &str = "rsi-sidebar-browser-";
 
 // SAFETY: These signatures match WebKitFeature.h and WebKitSettings.h in the
 // same webkit2gtk-4.1 library that owns the WebView. List and feature pointers
@@ -29,13 +31,13 @@ unsafe extern "C" {
     fn webkit_feature_list_unref(list: *mut c_void);
 }
 
-fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
+fn install_navigation_policy(view: &WebView, owner: Arc<Bridge>) {
     view.connect_decide_policy(move |_view, decision, kind| match kind {
         PolicyDecisionType::NavigationAction => {
             let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
                 return false;
             };
-            let Some(mut action) = policy.navigation_action() else {
+            let Some(action) = policy.navigation_action() else {
                 decision.ignore();
                 return true;
             };
@@ -43,19 +45,8 @@ fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
                 decision.ignore();
                 return true;
             };
-            let is_browser_child = action
-                .frame_name()
-                .is_some_and(|name| name.as_str().starts_with(SIDEBAR_BROWSER_FRAME_PREFIX));
-            let allowed = tauri::Url::parse(uri.as_str()).is_ok_and(|parsed| {
-                if is_browser_child {
-                    crate::native_bridge::admits_sidebar_browser_navigation(
-                        &expected_origin,
-                        &parsed,
-                    )
-                } else {
-                    crate::native_bridge::admits_navigation(&expected_origin, &parsed)
-                }
-            });
+            let allowed = tauri::Url::parse(uri.as_str())
+                .is_ok_and(|parsed| recovery::navigate(&owner, &parsed));
             if allowed {
                 decision.use_();
             } else {
@@ -74,9 +65,7 @@ fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
                 .request()
                 .and_then(|request| request.uri())
                 .and_then(|uri| tauri::Url::parse(uri.as_str()).ok())
-                .is_some_and(|parsed| {
-                    crate::native_bridge::admits_navigation(&expected_origin, &parsed)
-                });
+                .is_some_and(|parsed| recovery::navigate(&owner, &parsed));
             if !allowed {
                 decision.ignore();
                 return true;
@@ -87,8 +76,9 @@ fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
     });
 }
 
-pub fn configure(view: &WebView, expected_origin: tauri::Url) {
-    install_navigation_policy(view, expected_origin);
+pub fn configure(view: &WebView, owner: Arc<Bridge>) {
+    recovery::install(view, owner.clone());
+    install_navigation_policy(view, owner);
     // Wry disables inline preedit, which leaves the editor blank while IBus composes.
     if let Some(input) = view.input_method_context() {
         input.set_enable_preedit(true);

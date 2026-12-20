@@ -3076,3 +3076,25 @@ test("a delayed approval receipt never saves to a newly selected Session", async
   assert.equal(writes[0].input.arguments.rule.allow,true);
   assert.deepEqual(writes[0].input.arguments.rule.scope.coordinates,{location:{kind:"local"},path:"/repo"});
 });
+
+test("the Desktop tray sends only changed values and resets to the inherited default", async () => {
+  let settings = {web:{submit_key:"enter",busy_submit:"queue"}};
+  const snapshot = revision => ({scope_id:"device",revision,value:settings});
+  const calls = [];
+  const prefs = clientPreferences({async call(path, req) {
+    calls.push([path.split("/settings/")[1], req.expected.revision, req.fields ?? req.field]);
+    if (req.fields) settings = {...settings, ...req.fields};
+    else { settings = {...settings}; delete settings[req.field]; }
+    return snapshot(req.expected.revision + 1);
+  }}, assert.fail, snapshot(0));
+  await prefs.setDesktopTray(false);
+  await prefs.setDesktopTray(true);
+  assert.equal(prefs.store.getSnapshot().desktop_tray, true);
+  await prefs.setDesktopTray(true);
+  await prefs.setDesktopTray(false);
+  assert.equal(prefs.store.getSnapshot().desktop_tray, undefined);
+  assert.deepEqual(calls, [
+    ["set_fields/2/mutation",0,{desktop_tray:true}],
+    ["reset_field/1/mutation",1,"desktop_tray"],
+  ]);
+});

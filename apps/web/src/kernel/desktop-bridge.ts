@@ -1,14 +1,10 @@
 import { decodeBase64Strict } from "./base64.ts";
 
-/**
- * Native Desktop bridge client (`rsi.desktop.bridge`).
- */
-export const DESKTOP_BRIDGE_PROTOCOL = {
-  name: "rsi.desktop.bridge",
-  version: 11,
-} as const;
+import descriptor from "../../../../crates/rsi/desktop-bridge/wire-contract.json" with { type: "json" };
 
-const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
+export const DESKTOP_BRIDGE_PROTOCOL = Object.freeze(descriptor);
+
+const NATIVE_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
 
 const INTERACTIVE_TITLEBAR_TAGS = new Set([
   "A",
@@ -57,7 +53,7 @@ export interface NativeFileDropDetail {
 
 declare global {
   interface Window {
-    __RSI_DESKTOP_INVOKE__?: (payload: string) => Promise<unknown>;
+    __RSI_DESKTOP_INVOKE__?: (payload: string, file?: Uint8Array) => Promise<unknown>;
   }
 }
 
@@ -153,14 +149,53 @@ export class DesktopBridgeClient {
     };
   }
 
-  async invoke(operation: Record<string, unknown>): Promise<unknown> {
+  async invoke(operation: Record<string, unknown>, file?: Uint8Array): Promise<unknown> {
     if (!this.isDesktop || typeof window === "undefined") return null;
     if (typeof window.__RSI_DESKTOP_INVOKE__ !== "function") return null;
     const payload = JSON.stringify({
       protocol: DESKTOP_BRIDGE_PROTOCOL,
       operation,
     });
-    return window.__RSI_DESKTOP_INVOKE__(payload);
+    return window.__RSI_DESKTOP_INVOKE__(payload, file);
+  }
+
+  async saveFile(name: string, mode: "download" | "save_as", read: () => Promise<Uint8Array>) {
+    const operation = {kind: "file_save", name, mode};
+    if (mode === "download") {
+      await this.invoke(operation, await read());
+      return;
+    }
+    const token = await this.invoke(operation);
+    if (token === null) return;
+    if (typeof token !== "string" || !NATIVE_TOKEN_RE.test(token)) throw new Error("Invalid file selection");
+    const finish = {kind: "file_save_finish", token};
+    let bytes: Uint8Array;
+    try {
+      bytes = await read();
+    } catch (error) {
+      await this.invoke(finish).catch(() => {});
+      throw error;
+    }
+    await this.invoke(finish, bytes);
+  }
+
+  #theme?: string;
+  #trayLocale?: string | null;
+  #trayChange = Promise.resolve();
+  syncPresentation(theme: "system" | "light" | "dark", tray: boolean, locale: string, failed: (key:string)=>void) {
+    if (!this.isDesktop) return;
+    if (this.#theme !== theme) {
+      this.#theme = theme;
+      void this.invoke({kind:"set_theme", theme}).catch(() => failed("desktop.themeFailed"));
+    }
+    const next = tray ? locale : null;
+    if (this.#trayLocale !== next) {
+      this.#trayLocale = next;
+      this.#trayChange = this.#trayChange.then(async () => {
+        if (this.#trayLocale === next) await this.invoke({kind:"set_tray", enabled:tray, locale});
+      }).catch(() => failed("desktop.trayUnavailable"));
+    }
+    return this.#trayChange;
   }
 
   async pickDirectory(): Promise<string | null> {
@@ -240,7 +275,7 @@ export class DesktopBridgeClient {
   async exportOpen(event: Record<string, unknown>): Promise<{ token: string }> {
     const res = (await this.invoke({ kind: "export_open", event })) as { token?: unknown } | null;
     const token = typeof res?.token === "string" ? res.token : "";
-    if (!EXPORT_TOKEN_RE.test(token)) {
+    if (!NATIVE_TOKEN_RE.test(token)) {
       throw new Error("Invalid native export reservation token");
     }
     return { token };

@@ -18,10 +18,17 @@ the last default removes the file. The workbench never reads or modifies
 per-command keys in browser storage. Desktop records simultaneous keys as
 two distinct physical codes in ascending order after the modifiers, joined
 with `+`. Only a completed, changed binding modifies the file. Partial
-input, held keys and the Escape sequence stay in memory.
+input, held keys and the Escape sequence stay in memory. The
+[Desktop guest](../../../crates/rsi/desktop-bridge/README.md) receives
+only application bindings, scoped to the open view. It writes no copy.
+On Linux and Windows, Ctrl+L focuses a browser address and Ctrl+R reloads
+its page. Ctrl+W closes the active browser or document tab, falling back
+to the window's close action when neither is open.
 
-The first lookup runs at browser idle with a short deadline, or on the
-next frame where idle delivery is unavailable. A closed workbench or an
+Web defers the first lookup to browser idle with a short deadline, or to
+the next frame where idle delivery is unavailable. Desktop starts the same
+asynchronous lookup when it connects keyboard input. The first native
+accelerator can arrive before the window's first idle callback. A closed workbench or an
 earlier update skips the pending probe. A fresh workbench creates no file
 or presence flag. Resuming a cached page and receiving a peer notification
 refresh immediately. These reads take no Web Lock. A newer read supersedes

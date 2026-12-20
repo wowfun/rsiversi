@@ -79,8 +79,8 @@ new key.
 The product launcher connects to the already selected local Host. Its ordinary
 `rsi.service.web` plugin owns browser listeners and per-connection Serve/Desktop
 listeners. Control frames are bounded, native-peer authenticated and fenced by
-Host epoch plus the `rsi.web.control` v5 descriptor (including the pre-ready
-[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v11 equality
+Host epoch plus the `rsi.web.control` v6 descriptor (including the pre-ready
+[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v12 equality
 fence for `Command::Desktop`). Applications do not create an additional Store or
 rotate credentials when attaching. Invalid Web/Serve arguments are rejected
 before activation. Serve and Web keep one application diagnostic per owner,
@@ -112,6 +112,11 @@ selected package closure using `O(1)` metadata validation under the shared
 thirty-second Web control readiness deadline. An invocation's `--assets` and
 configured assets are mutually exclusive. Port and browser-opening options
 remain invocation-owned.
+
+The [Desktop control connection](../../crates/rsi/web-control/README.md)
+owns the live window for this Host. A matching second launch requests
+focus through that stream. The Host mints no second ticket. An incompatible
+bridge or a different bundle selection fails before sending a wake.
 
 Ordinary Desktop retains its loopback port in `state/desktop-port`, so the exact
 Origin and WebView state survive both window and Host restarts. The first

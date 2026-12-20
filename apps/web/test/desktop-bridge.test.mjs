@@ -1,4 +1,6 @@
 import test from "node:test";
+import {readFile} from "node:fs/promises";
+import {verifyDesktopDocument} from "../../devtools/wire-descriptors.mjs";
 import assert from "node:assert/strict";
 import {
   DESKTOP_BRIDGE_PROTOCOL,
@@ -8,8 +10,13 @@ import {
 
 import descriptor from "../../../crates/rsi/desktop-bridge/wire-contract.json" with { type: "json" };
 
-test("the native client declares the shared bridge version", () => {
+test("the launcher and workbench agree with the native client before packaging", async () => {
   assert.deepEqual(DESKTOP_BRIDGE_PROTOCOL, descriptor);
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  verifyDesktopDocument(html);
+  const tag = `${descriptor.name}/${descriptor.version}`;
+  assert.throws(() => verifyDesktopDocument(html.replace(tag, `${descriptor.name}/${descriptor.version - 1}`)));
+  assert.throws(() => verifyDesktopDocument(html + html));
 });
 
 test("copying requires an actual clipboard write", async ctx => {
@@ -86,6 +93,24 @@ test("DesktopBridgeClient supports pickDirectory, readClipboardImage, window dra
 
     assert.equal(await bridge.startWindowDrag(), true);
     assert.equal(await bridge.toggleMaximize(), true);
+    const beforeSync = invoked.length;
+    await bridge.syncPresentation("dark", true, "en", assert.fail);
+    await bridge.syncPresentation("dark", true, "en", assert.fail);
+    await bridge.syncPresentation("dark", true, "zh-CN", assert.fail);
+    await bridge.syncPresentation("system", false, "zh-CN", assert.fail);
+    assert.deepEqual(invoked.slice(beforeSync), [
+      {kind:"set_theme", theme:"dark"},
+      {kind:"set_tray", enabled:true, locale:"en"},
+      {kind:"set_tray", enabled:true, locale:"zh-CN"},
+      {kind:"set_theme", theme:"system"},
+      {kind:"set_tray", enabled:false, locale:"zh-CN"},
+    ]);
+
+    const beforeSwitch = invoked.length;
+    const opening = bridge.syncPresentation("system", true, "en", assert.fail);
+    const closing = bridge.syncPresentation("system", false, "en", assert.fail);
+    await Promise.all([opening, closing]);
+    assert.deepEqual(invoked.slice(beforeSwitch), [{kind:"set_tray", enabled:false, locale:"en"}]);
 
     const drops = [];
     const unsub = bridge.onNativeFileDrop(detail => drops.push(detail));
@@ -146,4 +171,46 @@ test("shouldInitiateTitlebarDrag accepts empty drag region and avoids interactiv
   assert.equal(shouldInitiateTitlebarDrag(disabledRegion), false);
   assert.equal(shouldInitiateTitlebarDrag(directOnly), true);
   assert.equal(shouldInitiateTitlebarDrag(directChild), false);
+});
+
+test("the v12 client transmits the host's valid operations with exact file bytes", async t => {
+  const examples = JSON.parse(await readFile(new URL("../../../crates/rsi/desktop-bridge/conformance.json", import.meta.url)));
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  let sent;
+  globalThis.window = {__RSI_DESKTOP_INVOKE__: async (header, body) => {
+    sent = {header:JSON.parse(header), body};
+  }};
+  const bridge = new DesktopBridgeClient();
+  for (const {name, operation, file, valid} of examples) {
+    if (!valid) continue;
+    const body = file === undefined ? undefined : new TextEncoder().encode(file);
+    await bridge.invoke(operation, body);
+    assert.deepEqual(sent, {header:{protocol:descriptor, operation}, body}, name);
+  }
+});
+
+test("Save As asks before reading, releases failed reads and distinguishes cancellation from an empty file", async t => {
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  const calls = [];
+  let selection = null;
+  globalThis.window = {__RSI_DESKTOP_INVOKE__: async (header, body) => {
+    calls.push([JSON.parse(header).operation, body]);
+    return selection;
+  }};
+  const bridge = new DesktopBridgeClient();
+  const name = "表.txt";
+  const select = [{kind:"file_save", name, mode:"save_as"}, undefined];
+  await bridge.saveFile(name, "save_as", assert.fail);
+  assert.deepEqual(calls.splice(0), [select]);
+  selection = "f".repeat(64);
+  const finish = {kind:"file_save_finish", token:selection};
+  await assert.rejects(bridge.saveFile(name, "save_as", async () => {throw new Error("read failed");}), /read failed/);
+  assert.deepEqual(calls.splice(0), [select, [finish,undefined]]);
+  await bridge.saveFile(name, "save_as", async () => new Uint8Array());
+  assert.deepEqual(calls.splice(0), [select, [finish,new Uint8Array()]]);
+  const file = Uint8Array.of(0,255,0);
+  await bridge.saveFile(name, "download", async () => file);
+  assert.deepEqual(calls, [[{kind:"file_save", name, mode:"download"},file]]);
 });

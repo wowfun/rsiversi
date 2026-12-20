@@ -1,0 +1,332 @@
+//! An ephemeral `WebKit` context shared by open tabs of one workspace.
+#![allow(unsafe_code)]
+
+use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, admits_sidebar_browser_navigation};
+use crate::error;
+use gtk::{gio, glib, prelude::*};
+use std::{cell::Cell, ptr, rc::Weak};
+use webkit2gtk::{
+    AuthenticationRequestExt as _, CacheModel, DownloadExt as _, FileChooserRequestExt as _,
+    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt as _,
+    PolicyDecisionExt as _, PolicyDecisionType, URIRequestExt as _, WebContext, WebContextExt as _,
+    WebView, WebViewExt as _, ffi,
+};
+
+pub(super) type Profile = WebContext;
+
+pub(super) fn profile(_: u32) -> Profile {
+    let context = WebContext::new_ephemeral();
+    context.set_cache_model(CacheModel::DocumentViewer);
+    context.connect_download_started(|_, download| download.cancel());
+    context
+}
+
+pub(super) fn external(url: &Url) -> Result<(), String> {
+    gio::AppInfo::launch_default_for_uri(url.as_str(), None::<&gio::AppLaunchContext>)
+        .map_err(error)
+}
+
+pub(super) struct View(WebView);
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.0.stop_loading();
+        if let Some(parent) = self
+            .0
+            .parent()
+            .and_then(|p| p.downcast::<gtk::Overlay>().ok())
+        {
+            parent.remove(&self.0);
+        }
+    }
+}
+
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Same interface as WebView2, whose layout and navigation calls can fail."
+)]
+impl View {
+    pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
+        let view = &self.0;
+        let Some(bounds) = bounds else {
+            view.hide();
+            return Ok(());
+        };
+        let scale = view.scale_factor();
+        view.set_margin_start(i32::from(bounds.x) / scale);
+        view.set_margin_top(i32::from(bounds.y) / scale);
+        view.set_size_request(
+            i32::from(bounds.width) / scale,
+            i32::from(bounds.height) / scale,
+        );
+        view.show();
+        Ok(())
+    }
+
+    pub(super) fn navigate(&self, url: &Url) -> Result<(), String> {
+        self.0.load_uri(url.as_str());
+        Ok(())
+    }
+
+    pub(super) fn history(&self, action: &BrowserAction) -> Result<(), String> {
+        match action {
+            BrowserAction::Back {} => self.0.go_back(),
+            BrowserAction::Forward {} => self.0.go_forward(),
+            BrowserAction::Reload {} => self.0.reload(),
+            _ => return Err("Unsupported browser action".into()),
+        }
+        Ok(())
+    }
+}
+
+fn overlay(main: &WebView) -> Result<gtk::Overlay, String> {
+    let parent = main.parent().ok_or("No workbench container")?;
+    if let Ok(overlay) = parent.clone().downcast::<gtk::Overlay>() {
+        return Ok(overlay);
+    }
+    let container = parent
+        .downcast::<gtk::Box>()
+        .map_err(|_| "Missing workbench layout")?;
+    let overlay = gtk::Overlay::new();
+    container.remove(main);
+    overlay.add(main);
+    container.pack_start(&overlay, true, true, 0);
+    overlay.show();
+    Ok(overlay)
+}
+
+fn shortcuts(view: &WebView, tab: &Rc<Tab>) {
+    use gtk::gdk::{ModifierType as Gdk, keys::constants};
+    use tao::keyboard::ModifiersState as Mods;
+    let target = Rc::downgrade(tab);
+    view.connect_key_press_event(move |_, event| {
+        let Some(tab) = target.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let state = event.state();
+        if event.is_modifier()
+            || state.contains(Gdk::MOD5_MASK)
+            || (constants::dead_grave..=constants::dead_greek).contains(&event.keyval())
+        {
+            tab.keys.borrow_mut().reset();
+            return glib::Propagation::Proceed;
+        }
+        let mut modifiers = Mods::empty();
+        modifiers.set(Mods::SHIFT, state.contains(Gdk::SHIFT_MASK));
+        modifiers.set(Mods::CONTROL, state.contains(Gdk::CONTROL_MASK));
+        modifiers.set(Mods::ALT, state.contains(Gdk::MOD1_MASK));
+        modifiers.set(
+            Mods::SUPER,
+            state.intersects(Gdk::SUPER_MASK | Gdk::MOD4_MASK),
+        );
+        tab.key_down(u32::from(event.hardware_keycode()), modifiers)
+            .into()
+    });
+    let target = Rc::downgrade(tab);
+    view.connect_key_release_event(move |_, event| {
+        target
+            .upgrade()
+            .is_some_and(|tab| {
+                tab.keys
+                    .borrow_mut()
+                    .release(u32::from(event.hardware_keycode()))
+            })
+            .into()
+    });
+    let target = Rc::downgrade(tab);
+    view.connect_focus_out_event(move |_, _| {
+        if let Some(tab) = target.upgrade() {
+            tab.keys.borrow_mut().reset();
+        }
+        glib::Propagation::Proceed
+    });
+}
+
+fn secure(view: &WebView, tab: &Rc<Tab>) {
+    shortcuts(view, tab);
+    let origin = tab.origin.clone();
+    view.connect_decide_policy(move |_, decision, kind| {
+        match kind {
+            PolicyDecisionType::NewWindowAction => {}
+            PolicyDecisionType::NavigationAction => {
+                let allowed = decision
+                    .dynamic_cast_ref::<NavigationPolicyDecision>()
+                    .and_then(NavigationPolicyDecisionExt::navigation_action)
+                    .and_then(|action| action.request())
+                    .and_then(|request| request.uri())
+                    .and_then(|uri| Url::parse(&uri).ok())
+                    .is_some_and(|url| admits_sidebar_browser_navigation(&origin, &url));
+                if allowed {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        decision.ignore();
+        true
+    });
+    view.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+    view.connect_authenticate(|_, request| {
+        request.cancel();
+        true
+    });
+    view.connect_run_file_chooser(|_, request| {
+        request.cancel();
+        true
+    });
+    view.connect_script_dialog(|_, _| true);
+    view.connect_enter_fullscreen(|_| true);
+
+    let failed = Rc::new(Cell::new(false));
+    let load_failure = failed.clone();
+    view.connect_load_failed(move |_, _, _, _| {
+        load_failure.set(true);
+        true
+    });
+    let current = Rc::downgrade(tab);
+    view.connect_load_changed(move |view, event| {
+        if let Some(tab) = current.upgrade() {
+            if event == LoadEvent::Started {
+                failed.set(false);
+            }
+            if matches!(event, LoadEvent::Started | LoadEvent::Finished) {
+                tab.notify(
+                    view.uri().as_deref(),
+                    view.can_go_back(),
+                    view.can_go_forward(),
+                    if event == LoadEvent::Started {
+                        Load::Started
+                    } else if failed.get() {
+                        Load::Failed
+                    } else {
+                        Load::Finished
+                    },
+                );
+            }
+        }
+    });
+    let current = Rc::downgrade(tab);
+    view.connect_web_process_terminated(move |_, _| {
+        if let Some(tab) = current.upgrade() {
+            tab.failed();
+        }
+    });
+}
+
+// WebKit's navigation policy does not see subresource requests. Install a
+// network content rule before the first load, including for Fetch and XHR.
+fn host_rules(port: u16) -> glib::Bytes {
+    let rules = [
+        r"127\.0\.0\.1",
+        r"localhost\.?",
+        r"[^/]*\.localhost\.?",
+        r"\[::1\]",
+        r"\[::ffff:7f00:1\]",
+    ]
+    .map(|host| {
+        serde_json::json!({
+            "trigger":{"url-filter":format!(r"^[a-z]+://([^/]*@)?{host}:{port}/")},
+            "action":{"type":"block"}
+        })
+    });
+    glib::Bytes::from_owned(serde_json::to_vec(&rules).expect("content rules"))
+}
+
+struct Loading {
+    tab: Weak<Tab>,
+    parent: WebView,
+    _store: tempfile::TempDir,
+}
+
+pub(super) fn create(
+    platform: &tauri::webview::PlatformWebview,
+    tab: &Rc<Tab>,
+) -> Result<(), String> {
+    use glib::translate::ToGlibPtr as _;
+    let store = tempfile::tempdir().map_err(error)?;
+    let path =
+        std::ffi::CString::new(store.path().as_os_str().as_encoded_bytes()).map_err(error)?;
+    let rules = host_rules(
+        tab.origin
+            .port_or_known_default()
+            .ok_or("Host port unavailable")?,
+    );
+    let loading = Box::new(Loading {
+        tab: Rc::downgrade(tab),
+        parent: platform.inner(),
+        _store: store,
+    });
+    // SAFETY: The store takes a NUL-terminated directory path. Its async save
+    // retains the store and immutable bytes until its one completion callback
+    // on this GTK context. That callback owns the boxed state from this point.
+    unsafe {
+        let store = ffi::webkit_user_content_filter_store_new(path.as_ptr());
+        ffi::webkit_user_content_filter_store_save(
+            store,
+            c"rsi".as_ptr(),
+            rules.to_glib_none().0,
+            ptr::null_mut(),
+            Some(filtered),
+            Box::into_raw(loading).cast(),
+        );
+        glib::gobject_ffi::g_object_unref(store.cast());
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn filtered(
+    source: *mut glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    data: glib::ffi::gpointer,
+) {
+    // SAFETY: save invokes this callback once with the same store, completed
+    // GAsyncResult and unique Box pointer. Errors are indicated by a null filter.
+    let (loading, filter) = unsafe {
+        (
+            Box::from_raw(data.cast::<Loading>()),
+            ffi::webkit_user_content_filter_store_save_finish(
+                source.cast(),
+                result,
+                ptr::null_mut(),
+            ),
+        )
+    };
+    if filter.is_null() {
+        if let Some(tab) = loading.tab.upgrade() {
+            tab.failed();
+        }
+        return;
+    }
+    let manager = webkit2gtk::UserContentManager::new();
+    // SAFETY: The fresh manager is live on this thread and retains its own
+    // reference. Release the one owned reference from save_finish.
+    unsafe {
+        ffi::webkit_user_content_manager_add_filter(manager.as_ptr(), filter);
+        ffi::webkit_user_content_filter_unref(filter);
+    }
+    if let Some(tab) = loading.tab.upgrade()
+        && attach(&loading.parent, &tab, &manager).is_err()
+    {
+        tab.failed();
+    }
+}
+
+fn attach(
+    parent: &WebView,
+    tab: &Rc<Tab>,
+    manager: &webkit2gtk::UserContentManager,
+) -> Result<(), String> {
+    let view = WebView::builder()
+        .web_context(tab.profile.as_ref())
+        .user_content_manager(manager)
+        .build();
+    secure(&view, tab);
+    view.set_halign(gtk::Align::Start);
+    view.set_valign(gtk::Align::Start);
+    view.set_no_show_all(true);
+    overlay(parent)?.add_overlay(&view);
+    tab.ready(View(view))
+}

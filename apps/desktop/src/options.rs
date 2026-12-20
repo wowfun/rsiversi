@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-pub(super) const HELP: &str = "RSIversi Desktop\nLaunch with rsi desktop. Internal invocation:\nrsi-desktop --config-home DIR --data-home DIR --state-home DIR --cache-home DIR --tmp-home DIR [--assets DIR]\nAll directories must be absolute; the selected Host must already be running.";
+pub(super) const HELP: &str = "RSIversi Desktop\nLaunch with rsi desktop. Internal invocation:\nrsi-desktop --config-home DIR --data-home DIR --state-home DIR --cache-home DIR --tmp-home DIR [--assets DIR] [rsi://open]\nAll directories must be absolute; the selected Host must already be running.";
 pub(super) struct Options {
     pub frontend: bool,
     pub paths: rsi_host::HostPaths,
@@ -19,9 +19,14 @@ pub(super) fn parse(
     let mut export = None;
     let mut digest = None;
     let mut frontend = false;
+    let mut open = false;
     let mut args = args.into_iter();
     while let Some(key) = args.next() {
         let key = key.into_string().map_err(|_| "Invalid Desktop option")?;
+        if matches!(key.as_str(), "rsi://open" | "rsi://open/") && !open {
+            open = true;
+            continue;
+        }
         if key == "--frontend" {
             if frontend {
                 return Err("Duplicate frontend mode".into());
@@ -173,6 +178,27 @@ mod tests {
             })
             .collect();
         let options = parse(arguments.clone()).unwrap().unwrap();
+        let linked = |uri: &str| parse(arguments.iter().cloned().chain([OsString::from(uri)]));
+        for uri in ["rsi://open", "rsi://open/"] {
+            assert!(linked(uri).unwrap().is_some());
+        }
+        for uri in [
+            "rsi://open?command=run",
+            "rsi://open/files",
+            "rsi://other",
+            "rsi://open#token",
+        ] {
+            assert!(linked(uri).is_err());
+        }
+        assert!(
+            parse(
+                arguments
+                    .iter()
+                    .cloned()
+                    .chain(["rsi://open".into(), "rsi://open/".into()])
+            )
+            .is_err()
+        );
         for (name, path) in names.into_iter().zip([
             options.paths.config(),
             options.paths.data(),

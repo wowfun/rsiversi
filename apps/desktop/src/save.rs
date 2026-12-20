@@ -53,8 +53,9 @@ impl Exports {
             });
             let owner = self.clone();
             self.tasks.spawn(async move {
-                let path = match choose(app, &filename, &stop).await {
-                    Ok(path) => path,
+                let path = match choose(app, "Export session", &filename, &stop).await {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return owner.settle(opened, Err("Export cancelled".into())),
                     Err(error) => return owner.settle(opened, Err(error)),
                 };
                 let result = if opened.send(Ok(())).is_ok() {
@@ -144,9 +145,10 @@ impl Exports {
 
 async fn choose(
     app: tauri::AppHandle,
+    title: &str,
     filename: &str,
     stop: &CancellationToken,
-) -> Result<PathBuf, String> {
+) -> Result<Option<PathBuf>, String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Native window is closed")?;
@@ -154,7 +156,7 @@ async fn choose(
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title("Export session")
+        .set_title(title)
         .set_file_name(filename)
         .save_file(move |path| {
             let _ = selected.send(path);
@@ -163,9 +165,8 @@ async fn choose(
     // a callback from a window that is being destroyed.
     await_selection(selection, stop)
         .await?
-        .ok_or("Export cancelled")?
-        .into_path()
-        .map_err(crate::error)
+        .map(|value| value.into_path().map_err(crate::error))
+        .transpose()
 }
 
 async fn save(
@@ -203,9 +204,120 @@ async fn await_selection<T>(
     }
 }
 
+#[derive(Default)]
+pub(super) struct SaveAs(Mutex<Option<(String, PathBuf)>>);
+
+impl SaveAs {
+    pub async fn pick(
+        &self,
+        app: &tauri::AppHandle,
+        name: &str,
+        stop: &CancellationToken,
+    ) -> Result<serde_json::Value, String> {
+        let Some(path) = choose(app.clone(), "Save As", name, stop).await? else {
+            return Ok(serde_json::Value::Null);
+        };
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random).map_err(crate::error)?;
+        let token = hex::encode(random);
+        rsi_counters::observe!(Locking);
+        *self.0.lock().expect("file selection") = Some((token.clone(), path));
+        Ok(serde_json::Value::String(token))
+    }
+
+    pub fn take(&self, token: &str) -> Result<PathBuf, String> {
+        rsi_counters::observe!(Locking);
+        self.0
+            .lock()
+            .expect("file selection")
+            .take_if(|(current, _)| current == token)
+            .map(|(_, path)| path)
+            .ok_or_else(|| "No matching Save As selection".into())
+    }
+}
+
+fn stage(directory: &std::path::Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(bytes)?;
+    Ok(file)
+}
+
+pub(super) fn replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let file = stage(parent, bytes)?;
+    file.as_file().sync_data()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub(super) fn download(
+    directory: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::path::Path;
+    std::fs::create_dir_all(directory)?;
+    let mut file = stage(directory, bytes)?;
+    let source = Path::new(name);
+    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let extension = &name[stem.len()..];
+    let mut path = directory.join(name);
+    let mut n = 1u64;
+    loop {
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                file = error.file;
+                path.set_file_name(format!("{stem} ({n}){extension}"));
+                n += 1;
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_keep_collisions_and_save_as_replaces_only_a_consumed_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("说明.txt");
+        std::fs::write(&path, b"original").unwrap();
+        download(dir.path(), "说明.txt", b"first").unwrap();
+        download(dir.path(), "说明.txt", b"").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(
+            std::fs::read(dir.path().join("说明 (1).txt")).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join("说明 (2).txt"))
+                .unwrap()
+                .len(),
+            0
+        );
+        let selected = SaveAs(Mutex::new(Some(("current".into(), path.clone()))));
+        assert!(selected.take("stale").is_err());
+        replace(&selected.take("current").unwrap(), b"updated").unwrap();
+        assert!(selected.take("current").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn download_reserves_a_distinct_name_when_destination_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"original").unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(".env")).unwrap();
+        download(dir.path(), ".env", b"copy").unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        assert_eq!(std::fs::read(dir.path().join(".env (1)")).unwrap(), b"copy");
+    }
 
     #[tokio::test]
     async fn completion_retires_the_writer_even_if_its_document_has_gone() {

@@ -1443,8 +1443,10 @@ const bridge = {
   async invoke(operation) {
     const field = document.activeElement;
     window.__DesktopMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
+    if (operation.kind === "menu") return window.__DesktopChoice;
     return {};
   },
+  syncPresentation() {},
   bindLifecycle: () => () => {},
   onBeforeClose: () => () => {},
   copyText: async value => { window.__E2E__.copied = value; },
@@ -17028,7 +17030,10 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     const bar = page.getByRole('menubar');
     const application = bar.getByRole('menuitem',{name:en?'Application':'应用',exact:true});
     const edit = bar.getByRole('menuitem',{name:en?'Edit':'编辑',exact:true});
-    const menu = page.locator('.rsi-application-menu');
+    const choose = async choice => {
+      await page.evaluate(value => {window.__DesktopChoice = value;}, choice);
+      await application.click();
+    };
     await application.waitFor({timeout:3000});
     const toggle = page.locator('[data-action=toggle-navigation]:visible');
     assert.equal(await toggle.count(),1);
@@ -17127,12 +17132,10 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     assert(await edit.evaluate(el => el === document.activeElement));
     await edit.press('ArrowLeft');
     await page.keyboard.press('ArrowDown');
-    await menu.waitFor();
-    assert.equal(await menu.getByRole('menuitem').count(),4);
-    await page.keyboard.press('End');
-    assert(await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).evaluate(el => el === document.activeElement));
-    await page.keyboard.press('Escape');
-    await menu.waitFor({state:'hidden'});
+    const trigger = await application.boundingBox();
+    assert.deepEqual(await page.evaluate(() => window.__DesktopMenuTest.operation),
+      {kind:'menu',menu:'application',x:Math.round(trigger.x),y:Math.round(trigger.y+trigger.height),locale});
+    assert.equal(await application.getAttribute('aria-expanded'),'false');
     assert(await application.evaluate(el => el === document.activeElement));
     const input = page.locator('textarea[name=prompt]');
     await input.fill('abc def');
@@ -17140,7 +17143,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await edit.click();
     const editRect = await edit.boundingBox();
     const result = await page.evaluate(() => window.__DesktopMenuTest);
-    assert.deepEqual(result, {operation:{kind:'edit_menu',x:Math.round(editRect.x),
+    assert.deepEqual(result, {operation:{kind:'menu',menu:'edit',x:Math.round(editRect.x),
       y:Math.round(editRect.y + editRect.height),locale}, editor:'prompt',selection:[1,5]});
     await input.evaluate(el => el.setSelectionRange(2,6));
     await application.focus();
@@ -17148,16 +17151,8 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.keyboard.press('Enter');
     assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__DesktopMenuTest.selection]),
       ['prompt',2,6]);
-    await application.click();
-    await emulateTheme(page, 'dark');
-    const rect = await menu.boundingBox(), trigger = await application.boundingBox();
-    assert(Math.abs(rect.x - trigger.x) <= 1 && rect.x + rect.width <= 390);
-    assert(rect.y >= trigger.y + trigger.height && rect.y < 44 && rect.height > 120);
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-dark-'+locale+'.png')});
-    await emulateTheme(page, 'light');
     await page.setViewportSize({width:1440,height:900});
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-'+locale+'.png')});
-    await menu.getByRole('menuitem',{name:en?'Settings':'设置',exact:true}).click();
+    await choose("settings");
     const settings = page.locator('.rsi-modal[open]');
     await settings.waitFor({timeout:3000});
     const box = await settings.boundingBox();
@@ -17179,15 +17174,13 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.keyboard.press('Escape');
     await page.locator('.rsi-modal[open]').waitFor({state:'hidden'});
     assert(await application.evaluate(el => el === document.activeElement));
-    await application.click();
-    await menu.getByRole('menuitem',{name:en?'Keyboard shortcuts':'快捷键',exact:true}).click();
+    await choose("shortcuts");
     const shortcuts = page.locator('.rsi-shortcuts[open]');
     assert.equal(await shortcuts.evaluate(el => getComputedStyle(el,'::backdrop').top),'40px');
     await page.keyboard.press('Escape');
     await shortcuts.waitFor({state:'hidden'});
-    await application.click();
-    await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).click();
-    assert.deepEqual(await page.evaluate(() => window.__DesktopMenuTest.operation),{kind:'request_close'});
+    await choose(null);
+    assert.equal(await application.getAttribute('aria-expanded'),'false');
     assert.equal(await input.inputValue(),'abc def');
     await start.press('Enter');
     await page.waitForFunction(() => window.__E2E__.rpcLog.some(call => call.path.includes('/session/create/')),null,{timeout:3000});

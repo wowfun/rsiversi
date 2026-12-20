@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 
+from browser_guest import serve_guest
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
@@ -53,6 +54,7 @@ parser.add_argument('--presentation', action='store_true')
 parser.add_argument('--ui-alignment', action='store_true')
 scenario.add_argument('--ibus-pinyin', action='store_true')
 scenario.add_argument('--queue', action='store_true')
+scenario.add_argument('--peer-run', action='store_true')
 parser.add_argument('--system-theme', choices=('light', 'dark'))
 scenario.add_argument('--external', action='store_true')
 parser.add_argument('--profiles', action='store_true')
@@ -63,6 +65,7 @@ scenario.add_argument('--language', type=Path)
 scenario.add_argument('--attention', action='store_true')
 scenario.add_argument('--typed-results', action='store_true')
 parser.add_argument('--file-previews', action='store_true')
+parser.add_argument('--native-browser', action='store_true')
 parser.add_argument('--sandbox-slice', action='store_true')
 parser.add_argument('--export', action='store_true')
 parser.add_argument('--action-cards', action='store_true')
@@ -74,11 +77,13 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if args.live_env_file and any((args.cold_workflow, args.active_memory, args.queue, args.plan_review, args.typed_results, args.attention,
-                               args.workflows, args.tasks, args.external, args.workspace_review, args.language, args.ibus_pinyin)):
+if args.live_env_file and any((args.cold_workflow, args.active_memory, args.queue, args.peer_run, args.plan_review, args.typed_results, args.attention,
+                               args.workflows, args.tasks, args.native_browser, args.external, args.workspace_review, args.language, args.ibus_pinyin)):
     parser.error('live mode has its own prompt and cannot run a scripted scenario')
 if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
+if args.peer_run and args.host_loss:
+    parser.error('The peer task needs the same running Host through Desktop shutdown')
 if args.host_loss and not args.restart:
     parser.error('--host-loss requires --restart')
 if args.close_timeout and (args.restart or args.close_veto or args.live_env_file or args.refresh_during_click):
@@ -88,6 +93,7 @@ secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
 limits = live_limits() if args.live_env_file else None
 args.report.mkdir(parents=True, exist_ok=False)
 requests = []
+peer = None
 active_workspace = ActiveWorkspace() if args.active_memory or args.cold_workflow else None
 if args.tasks:
     from tasks import FILE, ProviderControl, check_reminder, verify as verify_tasks
@@ -95,6 +101,8 @@ if args.tasks:
 
 
 class Provider(BaseHTTPRequestHandler):
+    do_GET = serve_guest
+
     def log_message(self, *_):
         pass
 
@@ -530,6 +538,48 @@ try:
     )
     assert hello.get('ok') is True, hello
 
+    if args.native_browser:
+        from PIL import ImageGrab
+        phase = 'native-browser'
+        chord('\ue009', 't')
+        element('.rsi-browser-address')
+        inspect_guest = Path(__file__).with_name('browser-guest.mjs').read_text().removeprefix('export ')
+        result = async_script(inspect_guest + """
+            const [options, done] = arguments;
+            inspectBrowser(options).then(done, error => done({error:String(error)}));
+        """, [{'protocol': BRIDGE_PROTOCOL, 'port': provider.server_port}])
+        assert 'error' not in result, result
+        until(lambda: script('return document.querySelector(".rsi-browser-content").ariaBusy === "false"'))
+        painted()
+        ImageGrab.grab(xdisplay=env['DISPLAY']).save(args.report / 'browser-guest.png')
+        from contextlib import closing
+        from native_window import XDisplay
+        from native_pointer import drag
+        x, y = script("""
+            window.guestKeys = [];
+            addEventListener('rsi-browser-shortcut', e => window.guestKeys.push(e.detail.binding));
+            const rect = document.querySelector('.rsi-browser-viewport').getBoundingClientRect();
+            return [screenX + rect.x + rect.width/2, screenY + outerHeight - innerHeight + rect.y + rect.height/2];
+        """)
+        with closing(XDisplay()) as keys:
+            assert keys.focus(b'RSIversi')
+            drag(x, y, 0, 0)
+            keys.chord('m')
+            keys.chord('Control_L', 'comma')
+            until(lambda: script("return Boolean(document.querySelector('dialog[open]'))"), 5)
+            painted()
+            ImageGrab.grab(xdisplay=env['DISPLAY']).save(args.report / 'guest-settings.png')
+            keys.chord('Escape')
+            until(lambda: script("return !document.querySelector('dialog[open]')"), 5)
+            painted()
+            drag(x, y, 0, 0)
+            keys.chord('Control_L', 'l')
+            until(lambda: script("return document.activeElement.matches('.rsi-browser-address') && document.hasFocus()"), 5)
+        result['shortcuts'] = script("return window.guestKeys")
+        assert result['shortcuts'] == ['Mod+Comma', 'Mod+KeyL'], result
+        (args.report / 'browser-guest.json').write_text(json.dumps(result, indent=2))
+        click('[data-action="close-inspector"]')
+
     # Verify retired legacy Worker routes remain rejected at the authenticated HTTP boundary.
     admission = async_script(
         """
@@ -910,6 +960,17 @@ try:
         enter('.rsi-shortcuts [role="searchbox"]', 'unmatched')
         chord('\ue00c')
         until(lambda: script("return !document.querySelector('.rsi-shortcuts')"))
+    if args.peer_run:
+        phase = 'headless-peer'
+        active_workspace = ActiveWorkspace()
+        peer = subprocess.Popen([str(companion), *homes, 'headless', active_workspace.case['prompt'],
+                                 '--cwd', str(workspace.resolve())], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        until(lambda: active_workspace.turns or peer.poll() is not None, 25)
+        if peer.poll() is not None:
+            raise RuntimeError(f'Peer exited before Desktop shutdown with status {peer.returncode}: '
+                               + peer.stderr.read(512).decode(errors='replace'))
+        assert active_workspace.turns == [active_workspace.case['prompt']]
     if args.host_loss:
         phase = 'desktop-host-loss'
         unsent = 'UNSENT_BEFORE_HOST_LOSS'
@@ -935,6 +996,17 @@ try:
     initial_status = 1 if args.host_loss else 0
     until(lambda: f'desktop: cleanup completed with status {initial_status}' in (args.report / 'webdriver.log').read_text(), 45)
 
+    if peer:
+        assert peer.poll() is None
+        assert daemon_ready() == daemon_metadata
+        active_workspace.release.set()
+        reply, _ = peer.communicate(timeout=30)
+        assert peer.returncode == 0 and active_workspace.case['released'].encode() in reply
+        assert active_workspace.turns == [active_workspace.case['prompt']]
+        (args.report / 'peer-run.json').write_text(json.dumps({
+            'desktopExit':initial_status, 'peerExit':peer.returncode, 'releasedAfterExit':True,
+            'sameEpoch':daemon_ready() == daemon_metadata, 'requests':len(active_workspace.turns)
+        }, indent=2))
     if args.restart:
         phase = 'desktop-restart'
         call('DELETE', root)
@@ -1054,6 +1126,9 @@ finally:
                 raise
     if active_workspace:
         active_workspace.release.set()
+    if peer and peer.poll() is None:
+        peer.kill()
+        peer.wait(timeout=10)
     if args.tasks:
         task_provider.close()
     run_cleanup(

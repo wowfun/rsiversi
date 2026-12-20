@@ -1,3 +1,4 @@
+import { icon } from "../primitives/icon.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 
@@ -7,11 +8,6 @@ export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, na
   root.className = "rsi-window-bar";
   const headings = doc.createElement("div");
   headings.setAttribute("role", "menubar");
-  const choices = doc.createElement("div");
-  choices.popover = "auto";
-  choices.className = "rsi-application-menu";
-  choices.setAttribute("role", "menu");
-
   function item(parent: HTMLElement) {
     const button = doc.createElement("button");
     button.type = "button";
@@ -25,44 +21,35 @@ export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, na
   const edit = item(headings);
   application.dataset.action = "application-menu";
   application.tabIndex = 0;
-  application.popoverTargetElement = choices;
   for (const heading of [application, edit]) {
     heading.setAttribute("aria-haspopup", "menu");
     heading.setAttribute("aria-expanded", "false");
   }
 
-  function command(run: () => void) {
-    const button = item(choices);
-    button.onclick = () => {
-      choices.hidePopover();
-      application.focus();
-      run();
-    };
-    return button;
-  }
-  const create = command(start);
-  const configure = command(settings);
-  const keys = command(shortcuts);
-  const quit = command(() => void bridge.invoke({kind:"request_close"}).catch(failed));
-  const items = [create, configure, keys, quit];
-  create.autofocus = true;
-  choices.onbeforetoggle = event => {
-    application.setAttribute("aria-expanded", String(event.newState === "open"));
-  };
-  choices.onkeydown = event => {
-    const current = items.findIndex(el => el === event.target);
-    let next;
-    switch (event.key) {
-      case "ArrowDown": next = (current + 1) % items.length; break;
-      case "ArrowUp": next = (current + items.length - 1) % items.length; break;
-      case "Home": next = 0; break;
-      case "End": next = items.length - 1; break;
-      case "Tab": choices.hidePopover(); return;
-      default: return;
+  async function showMenu(heading: HTMLButtonElement, menu:"edit"|"application") {
+    const rect = heading.getBoundingClientRect();
+    const scale = window.devicePixelRatio;
+    heading.setAttribute("aria-expanded", "true");
+    try {
+      const x = Math.round(rect.left * scale), y = Math.round(rect.bottom * scale);
+      const terminal = menu === "edit" && doc.activeElement?.closest(".rsi-terminal-view");
+      if (terminal) {
+        terminal.dispatchEvent(new CustomEvent("rsi-terminal-menu", {bubbles:true, detail:{x,y}}));
+        return;
+      }
+      const choice = await bridge.invoke({kind:"menu", menu, locale:localeStore.getSnapshot(), x, y});
+      if (menu !== "application" || !heading.isConnected) return;
+      heading.focus({preventScroll:true});
+      if (choice === "new") start();
+      if (choice === "settings") settings();
+      if (choice === "shortcuts") shortcuts();
+    } catch {
+      failed();
+    } finally {
+      heading.setAttribute("aria-expanded", "false");
     }
-    event.preventDefault();
-    items[next]!.focus();
-  };
+  }
+  application.onclick = () => void showMenu(application, "application");
 
   // Mouse activation must leave the selection in its editor. When the user
   // enters the bar by keyboard, give focus back before opening the native menu.
@@ -70,29 +57,18 @@ export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, na
   root.addEventListener("focusin", event => {
     const from = event.relatedTarget;
     if (from instanceof Node && root.contains(from)) return;
-    editor = from instanceof HTMLElement && from.matches("textarea, input, [contenteditable=true]") ? from : undefined;
+    editor = from instanceof HTMLElement && from.matches("textarea, input, [contenteditable=true], .rsi-terminal-view") ? from : undefined;
   });
   edit.onmousedown = event => event.preventDefault();
-  edit.onclick = async () => {
+  edit.onclick = () => {
     if (root.contains(doc.activeElement)) editor?.focus({preventScroll:true});
-    const rect = edit.getBoundingClientRect();
-    const scale = window.devicePixelRatio;
-    edit.setAttribute("aria-expanded", "true");
-    try {
-      await bridge.invoke({kind:"edit_menu", locale:localeStore.getSnapshot(),
-        x:Math.round(rect.left * scale), y:Math.round(rect.bottom * scale)});
-    } catch {
-      failed();
-    } finally {
-      edit.setAttribute("aria-expanded", "false");
-    }
+    void showMenu(edit, "edit");
   };
   headings.onkeydown = event => {
     const current = event.target === application ? application : edit;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       current.click();
-      if (current === application && event.key === "ArrowUp") quit.focus();
     } else if (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === "Home" || event.key === "End") {
       event.preventDefault();
       const next = event.key === "Home" || (event.key !== "End" && current === edit) ? application : edit;
@@ -102,19 +78,36 @@ export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, na
     }
   };
 
+  const controls = doc.createElement("div");
+  controls.className = "rsi-window-controls";
+  const commands = [
+    ["minimize", "minimize"],
+    ["maximize", "toggle_maximize"],
+    ["close", "close_window"],
+  ] as const;
+  const buttons = commands.map(([name, kind]) => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn-ghost";
+    button.dataset.action = "window-" + name;
+    button.append(icon(doc, name));
+    button.onclick = () => void bridge.invoke({kind}).catch(failed);
+    controls.append(button);
+    return button;
+  });
+
   function localize() {
+    buttons.forEach((button, i) => {
+      button.title = t("desktop." + commands[i]![0]);
+      button.setAttribute("aria-label", button.title);
+    });
     navigation.title = t("nav.toggle");
     navigation.setAttribute("aria-label", navigation.title);
     headings.setAttribute("aria-label", t("app.title"));
     application.textContent = t("desktop.application");
-    choices.setAttribute("aria-label", application.textContent);
     edit.textContent = t("desktop.edit");
-    create.textContent = t("nav.newSession");
-    configure.textContent = t("nav.settings");
-    keys.textContent = t("shortcuts.title");
-    quit.textContent = t("desktop.quit");
   }
   localize();
-  root.append(navigation, headings, choices);
+  root.append(navigation, headings, controls);
   return {root, navigation, localize};
 }

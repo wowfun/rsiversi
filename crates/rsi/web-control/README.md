@@ -27,8 +27,15 @@ mint independent tickets without rotating its device credential. A different
 explicit port or source conflicts with the live listener. Stop affects this
 browser listener only. Serve and Desktop listeners belong to their individual
 control connections and retire when those connections close. In `rsi.web.control`
-v5, `Desktop` carries the client's required `desktop_bridge` descriptor and the
-Host verifies both client and bundle bridge compatibility before returning `Ready`.
+v6, `Desktop` carries the client's required `desktop_bridge` descriptor.
+The Host verifies both client and bundle bridge compatibility before
+returning `Ready`. While that connection owns Desktop, a second request
+for the same asset authority and compatible bridge returns `WakeRequested`.
+It receives no launch ticket, device credential or listener. The original
+stream carries the byte `1` for a focus request. An outstanding notification
+can satisfy concurrent wake requests. The Host rejects a different asset
+authority until the existing window has quit. No wake state survives an
+epoch change.
 
 `Serve` carries optional asset authority alongside its HTTP policy. Absence means
 API-only; a supplied package export or absolute directory is admitted by the same

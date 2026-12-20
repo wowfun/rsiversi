@@ -50,6 +50,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     let frozen = Preferences::load(access.as_ref()).await.unwrap();
     let before = access.read(NAMESPACE).await.unwrap();
     assert!(before.value.get("locale").is_none());
+    assert!(before.value.get("desktop_tray").is_none());
     let description = access.describe(NAMESPACE).await.unwrap();
     assert_eq!(description.metadata.applies, SettingsApply::Live);
     assert!(description.metadata.description.contains("apply live"));
@@ -70,6 +71,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         json!({"appearance":{"terminal_font_size":9}}),
         json!({"appearance":{"text_font_family":["serif"]}}),
         json!({"locale":"unavailable"}),
+        json!({"desktop_tray":"yes"}),
         json!({"tui":{"enter_submit":true}}),
     ] {
         assert!(matches!(
@@ -91,7 +93,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         .replace(
             NAMESPACE,
             &smallest.version(),
-            json!({"locale":"zh-CN","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
+            json!({"locale":"zh-CN","desktop_tray":true,"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
                 "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
                 "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
         )
@@ -110,6 +112,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         next.web.submit_key,
         rsi_client_preferences::SubmitKey::ModEnter
     );
+    assert_eq!(next.desktop_tray, Some(true));
     assert_eq!(next.appearance.theme, rsi_client_preferences::Theme::Dark);
     assert_eq!(next.appearance.content_font_size, 22);
     assert_eq!(next.appearance.code_font_size, 16);

@@ -1,5 +1,6 @@
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from "./scripts/build-workbench.mjs";
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { verifyDesktopDocument } from "../devtools/wire-descriptors.mjs";
+import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,7 +21,9 @@ if ((await readdir(output)).length) {
   throw new Error("Output directory must be empty");
 }
 
-await copyFile(join(source, "index.html"), join(output, "index.html"));
+const document = await readFile(join(source, "index.html"), "utf8");
+verifyDesktopDocument(document);
+await writeFile(join(output, "index.html"), document);
 await copyFile(join(source, "plugin-sandbox.html"), join(output, "plugin-sandbox.html"));
 await writeFile(join(output, "preview-local.html"), await localPreviewDocument());
 await copyFile(join(source, "app.js"), join(output, "app.js"));

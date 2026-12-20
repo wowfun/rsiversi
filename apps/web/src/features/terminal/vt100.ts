@@ -1384,6 +1384,8 @@ export interface TerminalViewport {
   readonly element: HTMLDivElement;
   focus(): void;
   setScreen(next: Vt100Screen | null, readOnly: boolean): void;
+  paste(text:string): void;
+  selectAll(): void;
   schedulePaint(): void;
   measure(): { cols: number; rows: number } | undefined;
   dispose(): void;
@@ -1503,9 +1505,14 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     const text = ev.clipboardData?.getData("text/plain");
     if (!text) return;
     ev.preventDefault();
+    paste(text);
+  };
+
+  function paste(text:string) {
+    if (readOnly || !text || disposed) return;
     const payload = screen?.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text;
     emitInput(sharedEncoder.encode(payload));
-  };
+  }
 
   const onCompositionEnd = (ev: CompositionEvent) => {
     input.value = "";
@@ -1549,6 +1556,10 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
 
   return {
     element: wrapper,
+    paste,
+    selectAll() {
+      doc.getSelection()?.selectAllChildren(rowsHost);
+    },
     focus: () => root.focus({preventScroll:true}),
     setScreen(next, nextReadOnly) {
       if (screen === next && readOnly === nextReadOnly) return;

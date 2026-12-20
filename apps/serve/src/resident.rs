@@ -15,7 +15,7 @@ use rsi_service_host::{LocalServiceListener, LocalStream, ServiceOwnerContract};
 use rsi_web_assets::{SharedAssetPool, SharedAssetPoolContract, WebAssetControlContract};
 use rsi_web_control::{Assets, Command, Reply, Request, decode_frame, encode_frame};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 
 /// Interface offers of the linked native product, including its optional UI transport.
@@ -138,7 +138,7 @@ impl PluginFactory for ManagerFactory {
                 .clone(),
             browser: tokio::sync::Mutex::new(None),
             creation: tokio::sync::Mutex::new(()),
-            desktop_creation: tokio::sync::Mutex::new(()),
+            desktop: tokio::sync::Mutex::default(),
             generation: std::sync::atomic::AtomicU64::new(0),
             assets: std::sync::Mutex::new(Vec::new()),
             shared_assets: SharedAssetPool::new(),
@@ -195,12 +195,17 @@ struct Manager {
     epoch: rsi_api_protocol::HostEpoch,
     browser: tokio::sync::Mutex<Option<Listener>>,
     creation: tokio::sync::Mutex<()>,
-    desktop_creation: tokio::sync::Mutex<()>,
+    desktop: tokio::sync::Mutex<std::sync::Weak<DesktopWindow>>,
     generation: std::sync::atomic::AtomicU64,
     administration: Arc<dyn LocalBrowserAdministration>,
     authentication: Arc<dyn DeviceAuthentication>,
 }
+struct DesktopWindow {
+    source: Assets,
+    wake: tokio::sync::Notify,
+}
 struct Listener {
+    desktop: Option<Arc<DesktopWindow>>,
     assets: Option<Arc<ListenerAssets>>,
     fiber: FiberHandle,
     http: Arc<dyn HttpListener>,
@@ -225,7 +230,26 @@ impl Listener {
                 .and_then(|assets| assets.control.desktop_bridge().ok().flatten()),
         }
     }
+    async fn wait_for_peer(&self, stream: &mut dyn LocalStream) {
+        let mut byte = [0];
+        let Some(window) = &self.desktop else {
+            let _ = stream.read(&mut byte).await;
+            return;
+        };
+        loop {
+            tokio::select! {
+                biased;
+                _ = stream.read(&mut byte) => break,
+                () = window.wake.notified() => {
+                    if stream.write_u8(rsi_web_control::DESKTOP_WAKE).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     async fn close(self) -> rsi_meta::Result<()> {
+        drop(self.desktop);
         if let Some(tickets) = &self.tickets {
             tickets.clear();
         }
@@ -242,8 +266,6 @@ impl Listener {
 }
 impl Manager {
     async fn desktop(&self, assets: Assets) -> rsi_meta::Result<Listener> {
-        rsi_counters::observe!(Locking);
-        let _creation = self.desktop_creation.lock().await;
         let state = self.paths.state().to_owned();
         let identity =
             tokio::task::spawn_blocking(move || crate::desktop_port::DesktopPort::load(&state))
@@ -252,7 +274,7 @@ impl Manager {
                 .map_err(|error| failure(format!("Desktop port identity: {error}")))?;
         let port = identity.port.map_or(0, std::num::NonZeroU16::get);
         let listener = self
-            .start(Some(assets), Some(port), None, None)
+            .start(Some(assets), Some(port), None, Some(rsi_api_http::LoopbackFrontend::WebView))
             .await
             .map_err(|error| {
                 failure(format!(
@@ -489,7 +511,7 @@ impl Manager {
         source: Option<Assets>,
         port: Option<u16>,
         config: Option<rsi_api_http::HttpConfig>,
-        frontend_origin: Option<rsi_api_http::LoopbackBrowserOrigin>,
+        frontend: Option<rsi_api_http::LoopbackFrontend>,
     ) -> rsi_meta::Result<Listener> {
         if let Some(config) = &config {
             config.validate().map_err(failure)?;
@@ -614,8 +636,8 @@ impl Manager {
         });
         let http: Arc<dyn PluginFactory> = if let Some(tickets) = &tickets {
             let mut factory = crate::local_http(tickets.clone(), upstream, session_bootstrap);
-            if let Some(origin) = frontend_origin {
-                factory = factory.with_frontend_origin(origin);
+            if let Some(frontend) = frontend {
+                factory = factory.with_frontend(frontend);
             }
             Arc::new(factory)
         } else {
@@ -665,6 +687,7 @@ impl Manager {
             })
             .transpose()?;
         Ok(Listener {
+            desktop: None,
             assets,
             fiber,
             http,
@@ -677,7 +700,7 @@ impl Manager {
         &self,
         assets: Assets,
         desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
-    ) -> rsi_meta::Result<(Listener, Reply)> {
+    ) -> rsi_meta::Result<(Option<Listener>, Reply)> {
         let expected_bridge = rsi_desktop_bridge::protocol_descriptor();
         if desktop_bridge != expected_bridge {
             return Err(failure(format!(
@@ -688,18 +711,32 @@ impl Manager {
                 expected_bridge.version,
             )));
         }
-        let listener = self.desktop(assets).await?;
-        let actual_bridge = listener
-            .assets
-            .as_ref()
-            .and_then(|a| a.control.desktop_bridge().ok().flatten());
-        if let Err(bridge_err) = rsi_desktop_bridge::admit_frontend(actual_bridge.as_ref()) {
-            let _ = listener.close().await;
-            return Err(failure(bridge_err));
+        let mut current = rsi_counters::observe!(Locking, self.desktop.lock().await);
+        if let Some(window) = current.upgrade() {
+            if window.source != assets {
+                return Err(failure(
+                    "Quit the current Desktop before switching Web bundles",
+                ));
+            }
+            window.wake.notify_one();
+            return Ok((None, Reply::WakeRequested {}));
         }
-        let ticket = self.ticket(&listener).await?;
+        let mut listener = self.desktop(assets.clone()).await?;
+        let ticket = match self.ticket(&listener).await {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let _ = listener.close().await;
+                return Err(error);
+            }
+        };
+        let window = Arc::new(DesktopWindow {
+            source: assets,
+            wake: tokio::sync::Notify::new(),
+        });
+        *current = Arc::downgrade(&window);
+        listener.desktop = Some(window);
         let reply = listener.ready(Some(ticket));
-        Ok((listener, reply))
+        Ok((Some(listener), reply))
     }
 
     async fn serve(&self, mut stream: Box<dyn LocalStream>, stop: CancellationToken) {
@@ -758,7 +795,7 @@ impl Manager {
                     desktop_bridge,
                 } => match self.attach_desktop(assets, desktop_bridge).await {
                     Ok((listener, reply)) => {
-                        attachment = Some(listener);
+                        attachment = listener;
                         Ok(reply)
                     }
                     Err(error) => Err(error),
@@ -768,7 +805,14 @@ impl Manager {
                     frontend_origin,
                 } => match rsi_api_http::LoopbackBrowserOrigin::new(frontend_origin) {
                     Err(error) => Err(failure(error)),
-                    Ok(origin) => match self.start(Some(assets), Some(0), None, Some(origin)).await
+                    Ok(origin) => match self
+                        .start(
+                            Some(assets),
+                            Some(0),
+                            None,
+                            Some(rsi_api_http::LoopbackFrontend::Proxy(origin)),
+                        )
+                        .await
                     {
                         Ok(listener) => {
                             let reply = self
@@ -790,8 +834,11 @@ impl Manager {
             tokio::time::timeout(Duration::from_secs(3), encode_frame(&mut stream, &reply)).await;
         if let Some(listener) = attachment {
             if matches!(sent, Ok(Ok(()))) && matches!(reply, Reply::Ready { .. }) {
-                let mut byte = [0];
-                tokio::select! { () = stop.cancelled() => {}, _ = stream.read(&mut byte) => {}, _ = listener.http.stopped() => {} }
+                tokio::select! {
+                    () = stop.cancelled() => {},
+                    () = listener.wait_for_peer(&mut *stream) => {},
+                    _ = listener.http.stopped() => {},
+                }
             }
             let _ = listener.close().await;
         }

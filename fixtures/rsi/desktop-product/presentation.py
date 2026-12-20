@@ -66,13 +66,18 @@ def appearance(script, click, enter, chord, until, theme, size=None):
 
 def verify(script, click, enter, chord, until, screenshot, report, system_theme):
     application = '[data-action="application-menu"]'
-    script('document.querySelector(arguments[0]).focus()', [application])
-    chord('\ue015')
-    until(lambda: script('return document.activeElement.closest(".rsi-application-menu:popover-open") !== null'))
-    chord('\ue010')
-    assert script('return document.activeElement.matches(".rsi-application-menu button:last-child")')
-    chord('\ue00c')
-    until(lambda: script('return document.activeElement.matches(arguments[0]) && !document.querySelector(".rsi-application-menu:popover-open")', [application]))
+    from native_window import XDisplay
+    keys = XDisplay()
+    try:
+        until(lambda: keys.focus(b'RSIversi'))
+        script('document.querySelector(arguments[0]).focus()', [application])
+        chord('\ue015')
+        until(lambda: keys.find_window(None))
+        keys.chord('End')
+        keys.chord('Escape')
+        until(lambda: script("return document.activeElement.matches(arguments[0]) && document.activeElement.ariaExpanded === 'false'", [application]))
+    finally:
+        keys.close()
 
     results = []
     for theme, size in [('dark', 17), ('light', 12), ('system', 14)]:

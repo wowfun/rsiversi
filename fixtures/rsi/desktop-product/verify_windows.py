@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+from browser_guest import serve_guest
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
@@ -70,12 +71,15 @@ def main():
     scenario.add_argument('--idle-memory', action='store_true')
     scenario.add_argument('--active-memory', action='store_true')
     scenario.add_argument('--cold-workflow', action='store_true')
+    parser.add_argument('--native-browser', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
     parser.add_argument('--export', action='store_true')
     parser.add_argument('--clipboard', action='store_true',
                         help='Replace the system clipboard with a test image on an isolated Windows session')
     args = parser.parse_args()
 
+    if args.live_env_file and args.native_browser:
+        parser.error('--native-browser needs the scripted provider')
     if bool(args.live_env_file) != bool(args.live_model):
         parser.error('live mode requires both --live-env-file and --live-model')
 
@@ -100,6 +104,8 @@ def main():
     active_workspace = ActiveWorkspace() if args.active_memory or args.cold_workflow else None
 
     class Provider(BaseHTTPRequestHandler):
+        do_GET = serve_guest
+
         def log_message(self, *_):
             pass
 
@@ -245,6 +251,7 @@ def main():
                 'browserPid': desktop_proc.pid,
                 'python': sys.executable,
                 'hostPid': daemon.pid,
+                'nativeBrowser': provider.server_port if args.native_browser and mode == 'first' else None,
                 'export': args.export and mode == 'first',
                 'clipboard': args.clipboard and mode == 'first',
                 **({'activeCase': active_workspace.case, 'releaseUrl': f'http://127.0.0.1:{provider.server_port}/fixture/release'}

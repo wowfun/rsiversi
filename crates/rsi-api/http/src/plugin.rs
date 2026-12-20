@@ -152,7 +152,7 @@ async fn activate(
     mut plan: ActivationPlan,
     assets: Option<Arc<dyn crate::HttpAssets>>,
     bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
-    frontend_origin: Option<&crate::LoopbackBrowserOrigin>,
+    frontend: Option<&crate::LoopbackFrontend>,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
     session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 ) -> rsi_meta::Result<()> {
@@ -171,13 +171,7 @@ async fn activate(
                 "Cannot listen on {bind}; use --port to select another port: {error}",
             ))
         })?;
-        HttpServer::browser(
-            execution.clone(),
-            listener,
-            frontend_origin,
-            services,
-            bootstrap,
-        )
+        HttpServer::browser(execution.clone(), listener, frontend, services, bootstrap)
     } else {
         HttpServer::bind_admitted(
             execution.clone(),
@@ -253,7 +247,7 @@ pub struct LocalBrowserHttpFactory {
     /// Application-owned launch authority; ordinary HTTP listeners never receive it.
     bootstrap: Arc<dyn crate::BrowserBootstrap>,
     diagnostic: std::sync::Mutex<Option<String>>,
-    frontend_origin: Option<crate::LoopbackBrowserOrigin>,
+    frontend: Option<crate::LoopbackFrontend>,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
     session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 }
@@ -263,7 +257,7 @@ impl LocalBrowserHttpFactory {
         Self {
             bootstrap,
             diagnostic: std::sync::Mutex::new(None),
-            frontend_origin: None,
+            frontend: None,
             upstream: None,
             session_bootstrap: None,
         }
@@ -283,11 +277,10 @@ impl LocalBrowserHttpFactory {
         self.session_bootstrap = Some(provider);
         self
     }
-    /// Supplies the exact Origin of a frontend whose socket the caller owns.
-    /// The caller must retain that ownership until this listener is retired.
+    /// Couples this listener to its owning frontend for the listener's lifetime.
     #[must_use]
-    pub fn with_frontend_origin(mut self, origin: crate::LoopbackBrowserOrigin) -> Self {
-        self.frontend_origin = Some(origin);
+    pub fn with_frontend(mut self, frontend: crate::LoopbackFrontend) -> Self {
+        self.frontend = Some(frontend);
         self
     }
     /// Takes a startup diagnostic without exposing credentials.
@@ -319,7 +312,7 @@ impl PluginFactory for LocalBrowserHttpFactory {
             plan,
             Some(assets),
             Some(self.bootstrap.clone()),
-            self.frontend_origin.as_ref(),
+            self.frontend.as_ref(),
             self.upstream.clone(),
             self.session_bootstrap.clone(),
         )

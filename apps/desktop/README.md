@@ -3,8 +3,7 @@
 Desktop is an optional executable package. `rsi desktop` starts or attaches to
 the selected product Host, pins the installed executable and launches it in the
 caller’s display environment. Desktop bounds its Tokio multi-thread runtime to
-at most two worker threads by default when `TOKIO_WORKER_THREADS` is unset
-(matching `apps/cli`), and does not compose a Service, open an Agent
+at most two worker threads, and does not compose a Service, open an Agent
 Store, run a native GUI model, or locate a companion executable.
 
 With an explicit frontend source recipe, the invoking Application owns Vite and
@@ -22,7 +21,12 @@ explicit local Web bundle; otherwise the Host resolves the installed `web`
 export. Direct invocation requires all five absolute roots and an existing
 Host. The Host validates its native peer and Web control descriptor, then owns a
 loopback listener for the lifetime of this Desktop connection. Closing the
-window releases that listener and leaves the shared Host running.
+application releases that listener and leaves the shared Host running.
+A repeated launch through the same home and Host epoch restores and
+focuses the first window over its [control connection](../../crates/rsi/web-control/README.md).
+This also handles `rsi://open` and `rsi://open/`. No URI carries arguments,
+paths, actions or authentication material. The supervised frontend keeps
+its separate launch lease.
 An installed executable also retains its own package lease. Its launcher's
 control input closes when that Application attachment retires or disappears;
 Desktop then uses the same document close path as a window close.
@@ -42,23 +46,25 @@ The focused editor displays the pending text without submitting a turn.
 The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of
-the application transport. Tauri grants only its single product command, to the main
-window and the loopback Origin chosen for this attachment. Main-frame navigation
-remains strictly pinned to `admits_navigation(&origin, &url)` (same-Origin application
-paths and query parameters without embedded URL credentials) on every platform, while
-named right-dock Browser child frames (`name="rsi-sidebar-browser-*"`) admit
-non-application-origin `http:` and `https:` targets without embedded credentials
-(`admits_sidebar_browser_navigation`). On Linux `WebKitGTK`, a two-layer safe
-`connect_decide_policy` gate enforces `NavigationPolicyDecisionExt::frame_name` on
-`NavigationAction` and verifies `ResponsePolicyDecisionExt::is_main_frame_main_resource`
-on `Response` so renaming the top-level window can never bypass main-frame Origin
-pinning. Tauri
-capabilities apply to the Origin, not a document path, and `withGlobalTauri` is
-disabled (`false`). Desktop injects a per-document 256-bit CSPRNG `bridge_token`
-closure strictly inside `if (window === window.top)` (`window.__RSI_DESKTOP_INVOKE__`)
-and verifies that token in `native_bridge::rsi_bridge` before decoding `payload`, so
-neither preview/sandbox frames nor right-dock Browser child frames receive bridge or
-Tauri capability access.
+the application transport. Tauri grants its single product command
+to the main WebView at the attachment's loopback Origin. Workbench
+navigation stays on that Origin and excludes URLs with credentials.
+The top document receives `__RSI_DESKTOP_INVOKE__` in a private closure.
+Rust checks the `main` WebView label, current root URL, 256-bit random
+token and declared interface at every call. Tauri's global API is disabled.
+
+The external Browser uses a separate WebKitGTK or WebView2 child only
+while the Browser panel is active. Its data partition belongs to its
+workspace. Closing the panel destroys the view. External documents
+receive no Desktop bridge. Requests to the Host Origin, including
+loopback aliases, are blocked independently of workbench navigation.
+The [browser presentation](../web/docs/presentation.md) belongs to the
+workbench. Dialogs and menus can hide the child without navigating it.
+Open tabs in one workspace share a private browsing context. Closing
+its last tab releases that context. No cookies or browser profile from
+the workbench are used. Permission prompts, downloads and popup windows
+are disabled. The system browser opens only from a workbench action.
+
 Preview and sandbox documents (`/preview-local.html`, `/preview-online.html`, and
 `/plugin-sandbox.html`) have an opaque Origin enforced by their HTTP sandbox CSP
 and are explicitly excluded from `admits_root` native bridge admission.
@@ -73,6 +79,13 @@ At most eight native requests run concurrently; excess requests fail with a busy
 diagnostic before admission, including export chunks.
 Dialog and clipboard plugins grant no document-accessible plugin commands.
 
+Workspace Download and Save As use the [native file bridge](../../crates/rsi/desktop-bridge/README.md).
+Both stage in the target directory. Download publishes without replacing
+a name, adding a numeric suffix on collision. On a Linux desktop with
+no configured Downloads location, it uses `Downloads` under the user's home.
+Save As flushes the staged data before replacing only the chosen destination. Drag offers a private copy using GTK or Windows OLE.
+System details can be added to a feedback note for review before submission.
+
 Native export consumes bounded export chunks from the workbench bridge. Rust owns
 the save dialog and destination; JavaScript never supplies an output path.
 The shared [atomic sink](../../crates/rsi/session-export/README.md) verifies
@@ -85,21 +98,42 @@ selection or a finished write, so the next selection can start immediately.
 Application shutdown releases the callback waiter before
 destroying its owning window; a late selection is ignored and cannot start a write.
 
+With the optional [tray preference](../../crates/rsi/client-preferences/README.md)
+enabled, the window close button hides the main window after the tray
+is available. Linux requires an AppIndicator runtime and a registered
+StatusNotifier host. Window close checks for this process's visible entry
+before hiding. Turning the tray off restores a hidden window. The tray
+can show the window or quit Desktop. If no tray can
+be created, window close still quits. Quitting, losing the connection
+and explicitly closing from the document always drain pending native work.
 A close requested before the document registers its listener is retained and
 delivered when its authenticated bridge Hello arrives, under the original
 watchdog deadline.
-Window-manager close, Host listener loss, and the document’s Close action settle
+Those exit paths settle
 active workbench requests, then acknowledge native close. A failed document can acknowledge once cleanup settles; an unresponsive
 document reports a timeout and drains native work before exit.
 Clipboard text authority is write-only, with a 16 MiB UTF-8 bound matching the native bridge request limit.
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) confines
 native operations to the admitted top frame. The folder picker, window commands
-and Edit menu target the window hosting that same WebView. Linux and Windows retain
-system window controls. Their workbench menus open the
-[native Edit menu](../../crates/rsi/desktop-bridge/README.md) on the main thread. The document receives no clipboard content or
-menu selection from this operation. Quit uses the same draft-draining
-request as closing the window. The window plugin remains unavailable to
-the document.
+and Edit menu target the window hosting that same WebView.
+Linux and Windows use workbench title-bar controls and a synchronized
+native theme. WebView2 runs without extensions, page prerendering or
+a back-forward page cache. Its HTTP cache target is 16 MiB. The
+workbench uses a single document and keeps browser state in its own
+workspace partitions.
+The application, editing and terminal menus route commands to the focused
+surface. Main-document shortcuts use the workbench registry. WebView2's
+browser accelerators are disabled so they cannot preempt the workbench.
+A focused external view gets native shortcut arbitration. Only matches
+from the current application bindings reach the main document. Ordinary
+guest input, IME composition and editing stay in the guest. After a renderer failure, the native shell drops external guests
+and loads a script-free, local recovery page. It has no bridge authority.
+Reopen navigates to the ticket-free root and requests one check of the
+existing session cookie. A missing or revoked cookie leaves the sign-in
+screen available. Quit Desktop also works without a running renderer.
+An outstanding quit completes even if the document can no longer reply.
+The native shell stores neither a crash report nor a copy of the conversation.
+The window plugin remains unavailable to the document.
 Native OS file drag-and-drop events (`tauri::WindowEvent::DragDrop` on `"main"`) are verified against `admits_root` and forwarded only to the top-level document as bounded `rsi-native-file-drop` `CustomEvent` metadata (`<= 64` entries, `{ phase, position, entries }`) without reading file bytes or exposing child `iframe`s.
 
 The native build embeds `icons/icon.ico`; `icons/icon.png` contains the same

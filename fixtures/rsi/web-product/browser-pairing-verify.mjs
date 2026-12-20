@@ -267,6 +267,21 @@ async function exercise(locale, width, height, colorScheme) {
     assert.equal(picker.body.allowed,false);
     const listing = await rsiApi(accepted, protocols.picker, 'directory-picker', 'list', 2, 'read', {location,request:{path:null}});
     assert.equal(listing.status,401);
+    assert(await accepted.evaluate(() => !window.__RSI_DESKTOP_INVOKE__ && !window.__TAURI_INTERNALS__ &&
+      !document.querySelector('[data-window-action]')));
+    const desktop = async (operation, request = null, effect = 'mutation') =>
+      rsiApi(accepted, protocols.picker, 'directory-picker', operation, 1, effect, request);
+    const catalog = await desktop('apps', null, 'read');
+    assert.equal(catalog.status,200);
+    assert.deepEqual(catalog.body, []);
+    const nativeDenials = {};
+    for (const [operation, request] of [
+      ['open-settings', null], ['reveal', service.workspace], ['open-app', {app_id:'file-manager', path:service.workspace}],
+    ]) {
+      const {status} = await desktop(operation, request);
+      assert.equal(status,401,operation);
+      nativeDenials[operation] = status;
+    }
     const guestPanel = await remotePanel(accepted);
     await guestPanel.getByText(/host computer|在主机上打开设置/).waitFor();
     assert(!await guestPanel.locator('form').isVisible());
@@ -314,7 +329,7 @@ async function exercise(locale, width, height, colorScheme) {
     results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, invitationCopies:2, clipboardFallback:true,
       copyAfterClose:true, noLinkWhilePending:true, explicitClaims:claims.length, approvals:1,
-      pendingFocusRetained:true, guestManagement:denied.status, guestImport:attempted.status, reloaded:true, revoked:true});
+      pendingFocusRetained:true, guestManagement:denied.status, nativeDenials, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     await service.close();

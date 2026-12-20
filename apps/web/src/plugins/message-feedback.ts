@@ -63,6 +63,30 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
   fields.append(categories,label);
   const status = doc.createElement("div");
   status.setAttribute("role","status");
+  const bridge = controller.desktopBridge;
+  if (bridge && !answer) {
+    const device = doc.createElement("button");
+    device.type = "button";
+    device.className = "rsi-btn-ghost";
+    device.textContent = t("feedback.deviceInfo");
+    device.onclick = async () => {
+      busy(true);
+      status.textContent = "";
+      try {
+        const details = await bridge.invoke({kind:"device_info"});
+        if (typeof details !== "string") throw new Error();
+        note.value += (note.value ? "\n" : "") + details;
+        send = undefined;
+        device.remove();
+      } catch {
+        status.textContent = t("feedback.deviceError");
+      } finally {
+        busy(false);
+        note.focus();
+      }
+    };
+    fields.append(device);
+  }
   const footer = doc.createElement("footer");
   const cancel = doc.createElement("button");
   cancel.type = "button";

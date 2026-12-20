@@ -67,7 +67,7 @@ pub enum Command {
     Desktop {
         /// Selected immutable Web bundle.
         assets: Assets,
-        /// Exact Desktop bridge protocol required by this Desktop client (`rsi.desktop.bridge` v6).
+        /// Exact bridge interface required by this Desktop client.
         desktop_bridge: ProtocolDescriptor,
     },
     /// Start a connection-owned Web listener behind a supervised frontend.
@@ -91,6 +91,9 @@ pub struct Request {
     pub command: Command,
 }
 
+/// Host-to-window focus notification on an admitted Desktop connection.
+pub const DESKTOP_WAKE: u8 = 1;
+
 /// One bounded reply. Tickets intentionally have no Debug representation.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -109,6 +112,8 @@ pub enum Reply {
         /// Desktop bridge declared by the listener's retained Web generation.
         desktop_bridge: Option<ProtocolDescriptor>,
     },
+    /// The existing Desktop owns this home and has a pending focus request.
+    WakeRequested {},
     /// No persistent browser listener remains.
     Stopped {},
     /// Bounded categorical action failure.
@@ -124,6 +129,7 @@ impl std::fmt::Debug for Reply {
                 f.debug_tuple("Refreshed").field(restart_required).finish()
             }
             Self::Ready { address, .. } => f.debug_tuple("Ready").field(address).finish(),
+            Self::WakeRequested {} => f.write_str("WakeRequested"),
             Self::Stopped {} => f.write_str("Stopped"),
             Self::Error { message } => f.debug_tuple("Error").field(message).finish(),
         }

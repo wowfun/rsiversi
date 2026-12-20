@@ -1,9 +1,18 @@
 mod data;
+mod device_info;
+mod drag_out;
+#[cfg(any(target_os = "linux", windows))]
+mod menu;
 mod native_bridge;
 mod options;
+#[cfg(any(target_os = "linux", windows))]
+mod recovery;
 mod save;
+mod tray;
 #[cfg(target_os = "linux")]
 mod webkit;
+#[cfg(any(target_os = "linux", windows))]
+mod webview_browser;
 
 use native_bridge::Bridge;
 use std::{
@@ -36,13 +45,13 @@ fn run() -> Result<i32, String> {
     let _package = options.pin_package()?;
     let managed = options.managed();
     let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
-    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
-        let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
-        runtime_builder.worker_threads(workers);
-    }
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
+    runtime_builder.worker_threads(workers);
     let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
-    let (stream, launch) = prepare_launch(&options, &runtime)?;
+    let Some((stream, launch)) = prepare_launch(&options, &runtime)? else {
+        return Ok(0);
+    };
     let mut root = launch.clone();
     root.set_fragment(None);
     let data = data::prepare(options.paths.state())?;
@@ -72,7 +81,7 @@ fn run() -> Result<i32, String> {
             ..
         } if label == "main" && !events.finished.is_cancelled() => {
             api.prevent_close();
-            events.request_close(app);
+            tray::close_window(app, &events);
         }
         tauri::RunEvent::ExitRequested { api, .. } if !events.finished.is_cancelled() => {
             api.prevent_exit();
@@ -114,7 +123,7 @@ async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<L
         if let Some(mut stream) = listener {
             tokio::select! { biased;
                 () = owner.stop.cancelled() => {},
-                () = wait_for_listener_end(&mut stream) => {
+                () = watch_listener(&mut stream, || show_main(&app)) => {
                     eprintln!("desktop: Host listener connection closed");
                     owner.failed.store(true, Ordering::Release);
                     owner.request_close(&app);
@@ -137,8 +146,8 @@ async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<L
 fn prepare_launch(
     options: &options::Options,
     runtime: &tokio::runtime::Runtime,
-) -> Result<(Option<Listener>, tauri::Url), String> {
-    let result = if options.frontend {
+) -> Result<Option<(Option<Listener>, tauri::Url)>, String> {
+    if options.frontend {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let input = std::thread::spawn(move || {
             let _ = sender.send(rsi_web_control::DesktopLaunch::read(
@@ -153,57 +162,64 @@ fn prepare_launch(
             .join()
             .map_err(|_| "Desktop launch input worker failed")?;
         rsi_desktop_bridge::admit_frontend(Some(&launch.desktop_bridge))?;
-        (None, tauri::Url::parse(&launch.url).map_err(error)?)
-    } else {
-        runtime.block_on(async {
-            let paths = rsi_service_host::ServiceHostPaths::from_host_paths(&options.paths)
-                .map_err(error)?;
-            let owner = paths
-                .read_metadata()
-                .map_err(error)?
-                .ok_or("No active Host; start Desktop through rsi desktop")?;
-            let mut stream = rsi_service_host::connect_local_service(&owner, "web")
-                .await
-                .map_err(error)?;
-            rsi_web_control::encode_frame(
-                &mut stream,
-                &rsi_web_control::Request {
-                    epoch: owner.host_epoch.clone(),
-                    protocol: rsi_web_control::protocol_descriptor(),
-                    command: rsi_web_control::Command::Desktop {
-                        assets: options.assets.clone(),
-                        desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
-                    },
-                },
-            )
-            .await
-            .map_err(error)?;
-            let reply = tokio::time::timeout(
-                Duration::from_secs(30),
-                rsi_web_control::decode_frame::<rsi_web_control::Reply>(&mut stream),
-            )
-            .await
+        return Ok(Some((None, tauri::Url::parse(&launch.url).map_err(error)?)));
+    }
+    runtime.block_on(async {
+        let paths =
+            rsi_service_host::ServiceHostPaths::from_host_paths(&options.paths).map_err(error)?;
+        let owner = paths
+            .read_metadata()
             .map_err(error)?
+            .ok_or("No active Host; start Desktop through rsi desktop")?;
+        let mut stream = rsi_service_host::connect_local_service(&owner, "web")
+            .await
             .map_err(error)?;
-            match reply {
-                rsi_web_control::Reply::Ready {
-                    address,
-                    ticket: Some(ticket),
-                    desktop_bridge,
-                } if address.ip().is_loopback() => {
-                    rsi_desktop_bridge::admit_frontend(desktop_bridge.as_ref())?;
-                    Ok((
-                        Some(stream),
-                        tauri::Url::parse(&format!("http://{address}/#rsi-launch={ticket}"))
-                            .map_err(error)?,
-                    ))
-                }
-                rsi_web_control::Reply::Error { message } => Err(message),
-                _ => Err("Host did not publish a Desktop listener".into()),
+        rsi_web_control::encode_frame(
+            &mut stream,
+            &rsi_web_control::Request {
+                epoch: owner.host_epoch.clone(),
+                protocol: rsi_web_control::protocol_descriptor(),
+                command: rsi_web_control::Command::Desktop {
+                    assets: options.assets.clone(),
+                    desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
+                },
+            },
+        )
+        .await
+        .map_err(error)?;
+        let reply = tokio::time::timeout(
+            Duration::from_secs(30),
+            rsi_web_control::decode_frame::<rsi_web_control::Reply>(&mut stream),
+        )
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+        match reply {
+            rsi_web_control::Reply::Ready {
+                address,
+                ticket: Some(ticket),
+                desktop_bridge,
+            } if address.ip().is_loopback() => {
+                rsi_desktop_bridge::admit_frontend(desktop_bridge.as_ref())?;
+                Ok(Some((
+                    Some(stream),
+                    tauri::Url::parse(&format!("http://{address}/#rsi-launch={ticket}"))
+                        .map_err(error)?,
+                )))
             }
-        })?
-    };
-    Ok(result)
+            rsi_web_control::Reply::WakeRequested {} => Ok(None),
+            rsi_web_control::Reply::Error { message } => Err(message),
+            _ => Err("Host did not publish a Desktop listener".into()),
+        }
+    })
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 fn create_window(
@@ -217,66 +233,129 @@ fn create_window(
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(owner)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            #[cfg(windows)]
+            if id == "rsi-edit-delete" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval("document.execCommand('delete')");
+                }
+                return;
+            }
+            tray::menu_event(app, id);
+        })
         .invoke_handler(tauri::generate_handler![native_bridge::rsi_bridge])
         .setup(move |app| {
             // Capabilities admit the Origin; mandatory preview CSP isolates child frames.
-            app.add_capability(serde_json::json!({
-                "identifier":"desktop-main-document", "local":false,
-                "remote":{"urls":[root.as_str()]}, "windows":["main"],
-                "permissions":["allow-rsi-bridge"]
-            }).to_string())?;
-            rsi_counters::observe!(Serialization);
-            let token_json = serde_json::to_string(&setup_owner.token_hex())
-                .expect("hex bridge token serializes cleanly");
-            let init_script = format!(
-                "if(window===window.top){{(function(t){{Object.defineProperty(window,'__RSI_DESKTOP__',{{value:true}});Object.defineProperty(window,'__RSI_DESKTOP_INVOKE__',{{value:function(payload){{const fn=window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke;if(typeof fn!=='function')return Promise.resolve(null);return fn('rsi_bridge',{{token:t,payload:payload}});}}}});}})({token_json});}}"
+            app.add_capability(
+                serde_json::json!({
+                    "identifier":"desktop-main-document", "local":false,
+                    "remote":{"urls":[root.as_str()]}, "windows":["main"],
+                    "permissions":["allow-rsi-bridge"]
+                })
+                .to_string(),
+            )?;
+            let builder =
+                tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(launch))
+                    .initialization_script(setup_owner.initialization_script())
+                    .on_page_load(|_, event| {
+                        #[cfg(any(target_os = "linux", windows))]
+                        if event.event() == tauri::webview::PageLoadEvent::Started {
+                            webview_browser::release_all();
+                        }
+                    })
+                    .title("RSIversi")
+                    .inner_size(1440.0, 980.0)
+                    .data_directory(data);
+            #[cfg(any(windows, target_os = "linux"))]
+            let builder = builder.decorations(false);
+            #[cfg(windows)]
+            let builder = builder.additional_browser_args(
+                "--disable-extensions --disable-background-networking --disk-cache-size=16777216 \
+                 --disable-features=msWebOOUI,msPdfOOUI,Prerender2,BackForwardCache",
             );
-            let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(launch))
-                .initialization_script(&init_script)
-                .title("RSIversi")
-                .inner_size(1440.0, 980.0)
-                .data_directory(data);
-            #[cfg(not(target_os = "linux"))]
-            builder.on_navigation(move |url| {
-                native_bridge::admits_navigation(&setup_owner.origin, url)
-            }).build()?;
+            #[cfg(windows)]
+            {
+                let navigation = setup_owner.clone();
+                builder
+                    .on_navigation(move |url| recovery::navigate(&navigation, url))
+                    .build()?
+                    .with_webview(move |view| {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                        use windows::core::Interface as _;
+                        // SAFETY: The controller is live on this UI apartment.
+                        // All acquired COM interfaces are released before returning.
+                        #[allow(unsafe_code)]
+                        let shortcuts = unsafe {
+                            view.controller()
+                                .CoreWebView2()
+                                .and_then(|web| web.Settings())
+                                .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+                                .and_then(|settings| {
+                                    settings.SetAreBrowserAcceleratorKeysEnabled(false)
+                                })
+                        };
+                        if let Err(error) = shortcuts {
+                            eprintln!("desktop: cannot disable browser accelerators: {error}");
+                        }
+                        if let Err(error) = recovery::install(&view, setup_owner) {
+                            eprintln!("desktop: cannot set up renderer recovery: {error}");
+                        }
+                    })?;
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
+            builder
+                .on_navigation(move |url| {
+                    native_bridge::admits_navigation(&setup_owner.origin, url)
+                })
+                .build()?;
             #[cfg(target_os = "linux")]
             {
-                let nav_origin = setup_owner.origin.clone();
-                builder.build()?.with_webview(move |view| webkit::configure(&view.inner(), nav_origin))?;
+                builder
+                    .build()?
+                    .with_webview(move |view| webkit::configure(&view.inner(), setup_owner))?;
             }
             Ok(())
-        }).build(tauri::generate_context!()).map_err(error)
+        })
+        .build(tauri::generate_context!())
+        .map_err(error)
 }
 
-// Lease traffic carries no product messages after readiness. Only EOF or an I/O
-// failure retires the attachment; unexpected bytes cannot bypass document drain.
-async fn wait_for_listener_end(stream: &mut (impl tokio::io::AsyncRead + Unpin)) {
+async fn watch_listener(stream: &mut (impl tokio::io::AsyncRead + Unpin), mut wake: impl FnMut()) {
     let mut bytes = [0; 256];
-    loop {
-        match stream.read(&mut bytes).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+    while let Ok(count) = stream.read(&mut bytes).await {
+        if count == 0 {
+            break;
+        }
+        if bytes[..count].contains(&rsi_web_control::DESKTOP_WAKE) {
+            wake();
         }
     }
 }
 #[cfg(test)]
 mod listener_tests {
     #[tokio::test]
-    async fn listener_noise_does_not_signal_loss_but_eof_does() {
+    async fn only_a_focus_notification_wakes_the_window_and_eof_ends_the_lease() {
         use tokio::io::AsyncWriteExt as _;
         let (mut reader, mut writer) = tokio::io::duplex(16);
         writer.write_all(b"noise").await.unwrap();
-        let wait = super::wait_for_listener_end(&mut reader);
+        let count = std::cell::Cell::new(0_u8);
+        let wait = super::watch_listener(&mut reader, || count.set(count.get() + 1));
         tokio::pin!(wait);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), &mut wait)
                 .await
                 .is_err()
         );
+        assert_eq!(count.get(), 0);
+        writer
+            .write_all(&[rsi_web_control::DESKTOP_WAKE])
+            .await
+            .unwrap();
         drop(writer);
         tokio::time::timeout(std::time::Duration::from_secs(1), wait)
             .await
             .unwrap();
+        assert_eq!(count.get(), 1);
     }
 }

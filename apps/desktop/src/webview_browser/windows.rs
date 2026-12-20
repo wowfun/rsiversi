@@ -1,0 +1,389 @@
+//! An InPrivate WebView2 profile scoped to a group of open workspace tabs.
+//! The child is a raw controller. It never installs Wry's initialization scripts.
+#![allow(unsafe_code)]
+
+use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, admits_sidebar_browser_navigation};
+use crate::{error, native_bridge::is_host_endpoint};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, DownloadStartingEventHandler,
+    FocusChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr,
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, RECT},
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+    core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, Result as ComResult, w},
+};
+
+pub(super) type Profile = HSTRING;
+
+pub(super) fn profile(id: u32) -> Profile {
+    HSTRING::from(format!("RSI-Guest-{id}"))
+}
+
+pub(super) fn external(url: &Url) -> Result<(), String> {
+    // SAFETY: The sole target is an admitted HTTP(S) URL. All UTF-16 strings
+    // live through this call. There are no shell arguments or working directory.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url.as_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err("Cannot open the system browser".into())
+    }
+}
+
+pub(super) struct View {
+    controller: ICoreWebView2Controller,
+    web: ICoreWebView2,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        // SAFETY: The tab is owned and destroyed on the controller's UI apartment.
+        // Close unregisters all event callbacks and removes the native child.
+        unsafe {
+            let _ = self.controller.Close();
+        }
+    }
+}
+
+impl View {
+    pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
+        // SAFETY: The controller remains live on its creating UI thread. The
+        // client coordinates and sums of two u16 values fit in RECT.
+        unsafe {
+            if let Some(rect) = bounds {
+                let left = i32::from(rect.x);
+                let top = i32::from(rect.y);
+                self.controller
+                    .SetBounds(RECT {
+                        left,
+                        top,
+                        right: left + i32::from(rect.width),
+                        bottom: top + i32::from(rect.height),
+                    })
+                    .map_err(error)?;
+            }
+            self.controller
+                .SetIsVisible(bounds.is_some())
+                .map_err(error)
+        }
+    }
+
+    pub(super) fn navigate(&self, url: &Url) -> Result<(), String> {
+        // SAFETY: Navigate consumes the live UTF-16 address on this UI thread.
+        unsafe {
+            self.web
+                .Navigate(&HSTRING::from(url.as_str()))
+                .map_err(error)
+        }
+    }
+
+    pub(super) fn history(&self, action: &BrowserAction) -> Result<(), String> {
+        // SAFETY: All actions use this tab's live UI-apartment COM reference.
+        unsafe {
+            match action {
+                BrowserAction::Back {} => self.web.GoBack(),
+                BrowserAction::Forward {} => self.web.GoForward(),
+                BrowserAction::Reload {} => self.web.Reload(),
+                _ => return Err("Unsupported browser action".into()),
+            }
+            .map_err(error)
+        }
+    }
+}
+
+pub(super) fn create(
+    platform: &tauri::webview::PlatformWebview,
+    tab: &Rc<Tab>,
+) -> Result<(), String> {
+    let environment = platform.environment();
+    let factory: ICoreWebView2Environment10 = environment.cast().map_err(error)?;
+    let weak = Rc::downgrade(tab);
+    let completed = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |result, controller| {
+            let Some(tab) = weak.upgrade() else {
+                if let Some(controller) = controller {
+                    // SAFETY: The tab closed before its UI-thread completion.
+                    unsafe {
+                        controller.Close()?;
+                    }
+                }
+                return Ok(());
+            };
+            if let (Ok(()), Some(controller)) = (result, controller) {
+                if let Ok(view) = configure(&tab, &environment, controller) {
+                    if tab.ready(view).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            tab.failed();
+            Ok(())
+        },
+    ));
+    // SAFETY: The platform controller and factory belong to this UI apartment.
+    // Its HWND stays owned by Wry. Options and the callback are COM references
+    // retained by WebView2 during creation. The callback holds only a weak tab.
+    unsafe {
+        let mut hwnd = HWND::default();
+        platform
+            .controller()
+            .ParentWindow(&mut hwnd)
+            .map_err(error)?;
+        let options = factory
+            .CreateCoreWebView2ControllerOptions()
+            .map_err(error)?;
+        options
+            .SetProfileName(tab.profile.as_ref())
+            .map_err(error)?;
+        options.SetIsInPrivateModeEnabled(true).map_err(error)?;
+        factory
+            .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &completed)
+            .map_err(error)
+    }
+}
+
+fn configure(
+    tab: &Rc<Tab>,
+    env: &ICoreWebView2Environment,
+    controller: ICoreWebView2Controller,
+) -> ComResult<View> {
+    // SAFETY: A successful controller completion hands out a live WebView2
+    // reference. All calls and retained handlers run on its UI apartment.
+    // Output arguments are initialized locals and COM owns registered handlers
+    // until controller.Close. Event arguments are used only in their callback.
+    unsafe {
+        let web = controller.CoreWebView2()?;
+        let view = View { controller, web };
+        let web = &view.web;
+        let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetIsPasswordAutosaveEnabled(false)?;
+        settings.SetIsGeneralAutofillEnabled(false)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        shortcuts(&view.controller, tab)?;
+        let mut token = 0;
+        web.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(a) = args {
+                    a.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(a) = args {
+                    a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(a) = args {
+                    a.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.cast::<ICoreWebView2_10>()?
+            .add_BasicAuthenticationRequested(
+                &BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
+                    if let Some(a) = args {
+                        a.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        let current = Rc::downgrade(tab);
+        web.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                if let Some(tab) = current.upgrade() {
+                    tab.failed();
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        guard_requests(web, env, &tab.origin)?;
+        observe(web, tab)?;
+        Ok(view)
+    }
+}
+
+fn shortcuts(controller: &ICoreWebView2Controller, tab: &Rc<Tab>) -> ComResult<()> {
+    use tao::keyboard::ModifiersState as Mods;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RMENU, VK_RWIN,
+        VK_SHIFT,
+    };
+
+    let mut token = 0;
+    let target = Rc::downgrade(tab);
+    // SAFETY: Handlers are registered on the controller's UI apartment with
+    // valid local out parameters. The synchronous key-state read belongs to
+    // the same input queue. No callback retains the borrowed event arguments.
+    unsafe {
+        controller.add_LostFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if let Some(tab) = target.upgrade() {
+                    tab.keys.borrow_mut().reset();
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let target = Rc::downgrade(tab);
+        controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let (Some(tab), Some(args)) = (target.upgrade(), args) else {
+                    return Ok(());
+                };
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut status)?;
+                let code = if status.IsExtendedKey.as_bool() {
+                    status.ScanCode | 0xE000
+                } else {
+                    status.ScanCode
+                };
+                if status.IsKeyReleased.as_bool() {
+                    return args.SetHandled(tab.keys.borrow_mut().release(code));
+                }
+                let mut key = 0;
+                args.VirtualKey(&mut key)?;
+                let down = |k: VIRTUAL_KEY| GetKeyState(i32::from(k.0)) < 0;
+                if key == u32::from(VK_PROCESSKEY.0) || down(VK_RMENU) && down(VK_CONTROL) {
+                    tab.keys.borrow_mut().reset();
+                    return Ok(());
+                }
+                let mut modifiers = Mods::empty();
+                modifiers.set(Mods::CONTROL, down(VK_CONTROL));
+                modifiers.set(Mods::SHIFT, down(VK_SHIFT));
+                modifiers.set(Mods::ALT, down(VK_MENU));
+                modifiers.set(Mods::SUPER, down(VK_LWIN) || down(VK_RWIN));
+                args.SetHandled(tab.key_down(code, modifiers))
+            })),
+            &mut token,
+        )
+    }
+}
+
+fn guard_requests(
+    web: &ICoreWebView2,
+    env: &ICoreWebView2Environment,
+    origin: &Url,
+) -> ComResult<()> {
+    let origin = origin.clone();
+    let env = env.clone();
+    let pattern = HSTRING::from(format!(
+        "*:{}/*",
+        origin.port_or_known_default().expect("Host port")
+    ));
+    // SAFETY: The UI thread owns the interfaces and WebView2 retains the
+    // registration. Each PWSTR is a WebView2-allocated result consumed once by
+    // take_pwstr. A blocked response has no stream and copies both literals.
+    unsafe {
+        web.cast::<ICoreWebView2_22>()?
+            .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &pattern,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        let mut token = 0;
+        web.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let value = take_pwstr(uri);
+                    if Url::parse(&value).is_ok_and(|url| is_host_endpoint(&origin, &url)) {
+                        let response =
+                            env.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!(""))?;
+                        args.SetResponse(&response)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
+fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
+    let mut token = 0;
+    let origin = tab.origin.clone();
+    let current = Rc::downgrade(tab);
+    // SAFETY: Event arguments and sender interfaces are used only on the
+    // owning apartment. The out parameters have exact types. Each returned
+    // PWSTR is freed once by take_pwstr before returning to WebView2.
+    unsafe {
+        web.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let value = take_pwstr(uri);
+                    let allowed = Url::parse(&value)
+                        .is_ok_and(|url| admits_sidebar_browser_navigation(&origin, &url));
+                    if !allowed {
+                        args.SetCancel(true)?;
+                    } else if let Some(tab) = current.upgrade() {
+                        tab.notify(Some(&value), false, false, Load::Started);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let current = Rc::downgrade(tab);
+        web.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |web, args| {
+                if let (Some(tab), Some(web), Some(args)) = (current.upgrade(), web, args) {
+                    let (mut back, mut forward, mut ok) =
+                        (BOOL::default(), BOOL::default(), BOOL::default());
+                    web.CanGoBack(&mut back)?;
+                    web.CanGoForward(&mut forward)?;
+                    args.IsSuccess(&mut ok)?;
+                    let mut uri = PWSTR::null();
+                    web.Source(&mut uri)?;
+                    tab.notify(
+                        Some(&take_pwstr(uri)),
+                        back.as_bool(),
+                        forward.as_bool(),
+                        if ok.as_bool() {
+                            Load::Finished
+                        } else {
+                            Load::Failed
+                        },
+                    );
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}

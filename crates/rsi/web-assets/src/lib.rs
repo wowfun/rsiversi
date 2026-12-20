@@ -374,7 +374,18 @@ fn load(
         files.insert(path, asset);
     }
     let desktop_bridge = match receipt {
-        Some(receipt) => Some(pairing::verify(receipt, &files)?),
+        Some(receipt) => {
+            let bridge = pairing::verify(receipt, &files)?;
+            if let Some(declared) = parse_desktop_bridge_meta(files.get("/index.html"))?
+                && declared != bridge
+            {
+                return Err(AssetError::Invalid(format!(
+                    "Web launcher declares {} v{} but receipt declares {} v{}",
+                    declared.name, declared.version, bridge.name, bridge.version
+                )));
+            }
+            Some(bridge)
+        }
         None if config.pairing.is_some() => parse_desktop_bridge_meta(files.get("/index.html"))?,
         None => None,
     };

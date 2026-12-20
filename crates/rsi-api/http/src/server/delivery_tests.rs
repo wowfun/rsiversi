@@ -148,7 +148,7 @@ async fn verify() {
         endpoint,
         epoch,
         access: Access::Remote {
-            policy: Policy::new("127.0.0.1", false),
+            policy: Policy::new("127.0.0.1", false, false),
             authentication: Arc::new(Auth),
         },
         execution,

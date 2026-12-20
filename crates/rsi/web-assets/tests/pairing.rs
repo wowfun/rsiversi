@@ -389,6 +389,34 @@ async fn bootstrap_only_receipt_cannot_enable_inline_styles() {
 }
 
 #[tokio::test]
+async fn a_valid_receipt_cannot_override_the_launchers_declared_interface() {
+    let root = bundle();
+    std::fs::write(
+        root.path().join("index.html"),
+        r#"<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/11">"#,
+    )
+    .unwrap();
+    let receipt = pairing_receipt(
+        root.path(),
+        FAMILY,
+        rsi_api_protocol::ProtocolDescriptor {
+            name: "rsi.desktop.bridge".into(),
+            version: 12,
+        },
+    )
+    .unwrap();
+    std::fs::write(root.path().join("rsi-build.json"), receipt).unwrap();
+    let started = verified_host()
+        .start(Profile::new(vec![ProfileEntry::new(
+            "assets",
+            "assets",
+            serde_json::json!({"directory":root.path()}),
+        )]))
+        .await;
+    assert_assets_unavailable(started).await;
+}
+
+#[tokio::test]
 async fn receiptless_localized_launcher_retains_its_bridge_descriptor() {
     let root = tempfile::tempdir().unwrap();
     let html = format!(

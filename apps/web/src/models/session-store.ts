@@ -1129,6 +1129,10 @@ export class WorkbenchController {
     }
   }
 
+  get desktopBridge() {
+    return this.#bridge?.isDesktop ? this.#bridge : undefined;
+  }
+
   attachDesktopBridge(bridge: DesktopBridgeClient): void {
     this.#unsubBridgeClose?.();
     this.#bridge = bridge;

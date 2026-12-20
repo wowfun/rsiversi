@@ -4,6 +4,7 @@ import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { inspectBrowser } from './browser-guest.mjs';
 import { probe } from './sandbox-probe.mjs';
 import { acknowledgeDurableTurn } from '../parity-bench/cold-turn.mjs';
 import { join } from 'node:path';
@@ -194,6 +195,14 @@ async function verifySession(page) {
   }, protocol);
   if (!hello.ok) throw new Error(`Desktop bridge hello failed: ${JSON.stringify(hello)}`);
 
+  if (opts.nativeBrowser) {
+    await page.keyboard.press("Control+t");
+    await page.locator(".rsi-browser-address").waitFor();
+    const observed = await page.evaluate(inspectBrowser, {protocol, port:opts.nativeBrowser});
+    await writeFile(join(reportDir,'browser-guest.json'), JSON.stringify(observed, null, 2));
+    await page.screenshot({path:join(reportDir,'browser-workbench.png')});
+    await page.locator('[data-action="close-inspector"]').click();
+  }
   const rawHello = (await page.evaluate(probe, helloProbe)).raw.hello;
   if (rawHello !== 'restricted') throw new Error('Expected native document capability refusal, got ' + rawHello);
   const iframeRefusal = await Promise.all(['/preview-local.html', '/plugin-sandbox.html'].map(
@@ -609,12 +618,8 @@ async function verifySession(page) {
       const bar = page.locator('.rsi-window-bar[data-rsi-drag-region="deep"]');
       const zh = await page.evaluate(() => document.documentElement.lang.startsWith('zh'));
       const application = bar.getByRole('menuitem', {name:zh ? '应用' : 'Application', exact:true});
-      await application.press('Enter');
-      const menu = bar.getByRole('menu');
-      await menu.getByRole('menuitem', {name:zh ? '退出' : 'Quit', exact:true}).waitFor();
-      await page.screenshot({ path: join(reportDir, 'application-menu.png') });
-      await page.keyboard.press('Escape');
-      await menu.waitFor({state:'hidden'});
+      await Promise.all([dialog('application'), application.press('Enter')]);
+      await page.waitForFunction(() => document.querySelector('[data-action="application-menu"][aria-expanded="false"]'));
       assert(await application.evaluate(b => document.activeElement === b));
       const input = page.locator('textarea[name="prompt"]');
       await input.fill('Native edit selection');

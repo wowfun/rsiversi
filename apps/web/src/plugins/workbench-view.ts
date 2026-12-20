@@ -1280,7 +1280,7 @@ export function mountWorkbenchApp(
   shortcutButton.className = "rsi-btn";
   const removeWorkflowRun = registerWorkflowRun(slots, controller, childChat.open);
   const localLauncher = createLocalLauncher(root, controller.mux);
-  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher);
+  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop);
   let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
@@ -2207,8 +2207,7 @@ export function mountWorkbenchApp(
         browserFeatureEnabled = !browserFeatureEnabled;
         writeWebSidebarBrowserEnabled(browserFeatureEnabled);
         if (!browserFeatureEnabled) {
-          for (const entry of mountedBrowsers.values()) entry.handle.dispose();
-          mountedBrowsers.clear();
+          releaseBrowsers();
         }
         dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
       });
@@ -2248,8 +2247,16 @@ export function mountWorkbenchApp(
     stopBtn.hidden = !busy;
     updateComposer();
   };
+  const syncDesktop = () => {
+    if (!bridge.isDesktop) return;
+    const {version, desktop_tray, appearance} = controller.preferences.store.getSnapshot();
+    if (version) bridge.syncPresentation(appearance.theme, desktop_tray === true, localeStore.getSnapshot(),
+      key => controller.store.setState(s => ({...s, lastError:t(key)})));
+  };
+  syncDesktop();
   const unsubComposer = controller.preferences.store.subscribe(() => {
     syncLocale();
+    syncDesktop();
     renderSubmission();
   });
   const unsubDisplay = controller.preferences.displayStore.subscribe(() => {
@@ -3602,6 +3609,10 @@ export function mountWorkbenchApp(
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: () => void;
   } | undefined;
   let syncSecondaryFiles: (() => void) | undefined;
+  function releaseBrowsers() {
+    for (const entry of mountedBrowsers.values()) entry.handle.dispose();
+    mountedBrowsers.clear();
+  }
   function closeAndForgetBrowserTab(id: string) {
     const entry = mountedBrowsers.get(id);
     if (entry) {
@@ -3967,6 +3978,7 @@ export function mountWorkbenchApp(
     renderDrawerScrim();
     releaseRightDock();
     if (rightAside.hidden) {
+      if (bridge.isDesktop && !dockState.rightOpen) releaseBrowsers();
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
@@ -4067,6 +4079,9 @@ export function mountWorkbenchApp(
           tabId,
           restoreCheckpoint: meta?.target,
           applicationOrigin: browserOrigin,
+          desktop: controller.desktopBridge,
+          shortcuts,
+          workspace: state.activeWorkspaceId,
           onNavigate: target => {
             if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
           },
@@ -4511,7 +4526,9 @@ export function mountWorkbenchApp(
         if (button.dataset.turnId === before || button.dataset.turnId === after) updateTurnComparison(button, next);
       }
     }
-    if (sessionChanged) {
+    const workspaceChanged = bridge.isDesktop && next.activeWorkspaceId !== prevModel.activeWorkspaceId;
+    if (workspaceChanged) releaseBrowsers();
+    if (sessionChanged || workspaceChanged) {
       renderRightDock();
     } else if (tab === "review" && reviewChanged && !rightAside.hidden) {
       renderReviewPane(rightAside.querySelector(".rsi-dock-body")!,
@@ -4700,6 +4717,33 @@ export function mountWorkbenchApp(
       "web:windows": webCombo,
     });
     if (bridge.isDesktop) {
+      if (shortcuts.platform !== "macos") {
+        const activeBrowser = () => {
+          const {rightOpen, rightTab} = dock.store.getSnapshot();
+          if (rightOpen && panelArea.hidden && rightTab.kind === "browser") return mountedBrowsers.get(rightTab.id)?.handle;
+        };
+        shortcuts.register({
+          id:"close-page", label:() => t("shortcuts.close-page"), combo:"Mod+KeyW", allowInInput:true,
+          handler:() => {
+            const {rightOpen, rightTab} = dock.store.getSnapshot();
+            if (rightOpen && panelArea.hidden) {
+              if (rightTab.kind === "browser") return closeAndForgetBrowserTab(rightTab.id);
+              if (rightTab.kind === "document") return dock.closeDocument(rightTab.id);
+            }
+            void bridge.invoke({kind:"close_window"});
+          },
+        });
+        for (const [id, combo, method] of [
+          ["focus-browser-address", "Mod+KeyL", "focusAddress"],
+          ["reload-browser-page", "Mod+KeyR", "reload"],
+        ] as const) {
+          shortcuts.register({
+            id, combo, label:() => t("shortcuts." + id), allowInInput:true,
+            available:() => Boolean(activeBrowser()),
+            handler:() => activeBrowser()?.[method](),
+          });
+        }
+      }
       const canAdjust = (event: KeyboardEvent) => controller.setup.store.getSnapshot().allowed &&
         Boolean(controller.preferences.store.getSnapshot().version) &&
         !(event.target instanceof Element && event.target.closest("[data-terminal-pane]"));
@@ -5124,8 +5168,7 @@ export function mountWorkbenchApp(
       statistics.dispose();
       localLauncher.dispose();
       releaseRightDock();
-      for (const entry of mountedBrowsers.values()) entry.handle.dispose();
-      mountedBrowsers.clear();
+      releaseBrowsers();
       fileTransfers.cancel();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
