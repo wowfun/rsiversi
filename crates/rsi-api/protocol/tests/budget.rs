@@ -216,7 +216,7 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
     let many_small: Vec<u8> = (0..95).collect();
     let many_bytes = budget.encode(&many_small, 300).unwrap();
     assert_eq!(many_bytes.len(), 276);
-    assert_eq!(budget.used(), 300);
+    assert!(budget.used() <= 300);
     assert_eq!(budget.used(), many_bytes.allocation_weight());
     drop(many_bytes);
     assert_eq!(budget.used(), 0);
@@ -336,14 +336,26 @@ fn failed_transfer_releases_source_but_preserves_existing_destination_owners() {
 }
 
 #[test]
-fn pre_reserved_encoding_keeps_small_slack_charged() {
+fn pre_reserved_encoding_charges_actual_retained_capacity() {
     let budget = ByteBudget::new(128).unwrap();
     let reserved = budget.reserve(128).unwrap();
     let encoded = reserved.encode(&true).unwrap();
     assert_eq!(encoded.as_bytes(), b"true");
-    assert_eq!(budget.used(), 128);
+    assert_eq!(budget.used(), encoded.allocation_weight());
+    assert_eq!(budget.used(), 4);
     drop(encoded);
     assert_eq!(budget.used(), 0);
+
+    // Above the 4 KiB stack buffer, small geometric slack stays charged until dropped.
+    let big = ByteBudget::new(8192).unwrap();
+    let reserved = big.reserve(8192).unwrap();
+    let payload = "x".repeat(5000);
+    let encoded = reserved.encode(&payload).unwrap();
+    assert_eq!(encoded.len(), 5002);
+    assert_eq!(big.used(), encoded.allocation_weight());
+    assert!(big.used() >= 5002 && big.used() <= 8192);
+    drop(encoded);
+    assert_eq!(big.used(), 0);
 }
 
 #[test]

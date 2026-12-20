@@ -41,11 +41,20 @@ pub(super) struct Cache {
     inner: Arc<Mutex<Option<LeasedCache>>>,
 }
 pub(super) fn key(scope: &Scope) -> String {
-    rsi_counters::observe!(Hashing);
-    let mut hasher = Sha256::new();
-    rsi_counters::observe!(Serialization);
-    serde_json::to_writer(&mut hasher, scope).expect("typed scope");
-    hex::encode(hasher.finalize())
+    let (tag, id) = match &scope.conversation {
+        rsi_history_api::ConversationIdentity::Native(id) => ('n', id.as_str()),
+        rsi_history_api::ConversationIdentity::External(id) => ('e', id.as_str()),
+    };
+    let workspace = scope.workspace.as_str();
+    let mut encoded = String::with_capacity(1 + workspace.len() + id.len() * 2);
+    encoded.push(tag);
+    encoded.push_str(workspace);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in id.as_bytes() {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
 }
 fn sql(error: rusqlite::Error) -> ApiError {
     match &error {
@@ -265,7 +274,7 @@ fn open(path: &Path) -> Result<Connection> {
         .map_err(sql)?;
     Ok(connection)
 }
-const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=6;";
+const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=7;";
 
 fn schema(connection: &Connection) -> Result<CacheMeta> {
     rsi_counters::observe!(Locking);
@@ -306,7 +315,7 @@ fn valid(connection: &Connection) -> Result<CacheMeta> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    if version != 6 {
+    if version != 7 {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
@@ -1533,7 +1542,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(
             visible_cols, 7,
             "history.sqlite3 must have 7 table/virtual columns (state=2 + documents FTS5=5)"

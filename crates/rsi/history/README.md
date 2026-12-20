@@ -48,7 +48,7 @@ The index has a 1 GiB page ceiling and bounded SQLite VM work. Its single
 connection requests a 2 MiB SQLite page cache. It uses DELETE
 journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
-`documents` FTS5 table, `user_version = 6`, 20 total SQLite columns including
+`documents` FTS5 table, `user_version = 7`, 20 total SQLite columns including
 FTS5 hidden and shadow tables); no second writer or database is permitted in its
 dedicated directory.
 The index stores each field once in the FTS body. Each row binds the source

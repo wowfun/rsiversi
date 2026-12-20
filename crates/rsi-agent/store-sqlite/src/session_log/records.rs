@@ -112,11 +112,17 @@ pub(super) struct FrameRecord<'a> {
 fn field_number(input: &mut &[u8]) -> Option<u64> {
     let comma = memchr::memchr(b',', &input[..input.len().min(21)])?;
     let digits = &input[..comma];
-    if !digits.first()?.is_ascii_digit() || (digits.len() > 1 && digits[0] == b'0') {
+    let (&first, rest) = digits.split_first()?;
+    if !first.is_ascii_digit() || (!rest.is_empty() && first == b'0') {
         return None;
     }
-    rsi_counters::observe!(Encoding);
-    let value = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let mut value = u64::from(first - b'0');
+    for &byte in rest {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+    }
     *input = &input[comma + 1..];
     Some(value)
 }
@@ -259,7 +265,7 @@ mod tests {
         #[cfg(feature = "parity-counters")]
         {
             let [_, _, hashes, codecs, encodings, checks, _, _] = rsi_counters::snapshot(false);
-            assert!(hashes >= 1 && codecs >= 2 && encodings >= 4 && checks >= 2);
+            assert!(hashes >= 1 && codecs >= 2 && encodings >= 2 && checks >= 2);
         }
         println!(
             "parity-bytes {} {} {} {}",

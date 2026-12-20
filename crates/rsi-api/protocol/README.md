@@ -76,8 +76,10 @@ unauthorized; they do not disclose a different authentication outcome.
 A byte budget rejects excess retention before copying or encoding. A reservation
 may be transferred to immutable bytes, which retain that charge through clones
 and slices until the last owner drops. Encoding writes a serde value in a single
-pass under incremental `ByteAccumulator` admission, enforcing the admitted bound
-without a dry-run counting pass. Pure JSON measurement stops at its supplied
+pass, buffering up to 4 KiB on the stack before copying directly into exact
+admitted storage or spilling incrementally into `ByteAccumulator` admission,
+enforcing the admitted bound without a dry-run counting pass. Pure JSON
+measurement stops at its supplied
 maximum without allocating an encoded payload, so domain validators can enforce
 their own smaller limits before copying.
 A buffer from an owner cannot release its charge while a slice still references

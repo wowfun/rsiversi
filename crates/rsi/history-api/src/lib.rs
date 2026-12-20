@@ -120,6 +120,16 @@ fn hex_identity(text: &str, length: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+fn source_cursor(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 67
+        && bytes.len() <= 321
+        && matches!(bytes[0], b'n' | b'e')
+        && (bytes.len() - 65).is_multiple_of(2)
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
 /// Candidate source coordinate and full original digest; never authoritative text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -315,7 +325,7 @@ impl Request {
             }
             Self::Reset { scope, after } => {
                 if !matches!(scope, QueryScope::Workspace { .. })
-                    || after.as_ref().is_some_and(|s| !hex_identity(s, 64))
+                    || after.as_ref().is_some_and(|s| !source_cursor(s))
                 {
                     return Err(invalid(
                         "reset requires a Workspace and valid source cursor",
@@ -323,7 +333,7 @@ impl Request {
                 }
             }
             Self::Progress { after, .. } => {
-                if after.as_ref().is_some_and(|s| !hex_identity(s, 64)) {
+                if after.as_ref().is_some_and(|s| !source_cursor(s)) {
                     return Err(invalid("invalid progress cursor"));
                 }
             }
@@ -599,7 +609,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
         ) => {
             validate_progress(progress)?;
             if sources.len() > 64
-                || next.as_ref().is_some_and(|s| !hex_identity(s, 64))
+                || next.as_ref().is_some_and(|s| !source_cursor(s))
                 || encoded_json_len(reply)? > 256 * 1024
             {
                 return Err(invalid("history progress exceeds limit"));

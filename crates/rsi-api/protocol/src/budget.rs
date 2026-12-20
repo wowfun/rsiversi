@@ -77,8 +77,20 @@ impl ByteBudget {
         value: &T,
         maximum: usize,
     ) -> Result<RetainedBytes> {
+        rsi_counters::observe!(Budgets);
+        if maximum > MAXIMUM_API_BYTES {
+            return Err(ApiError::Invalid(
+                "API accumulator maximum exceeds 64 MiB".into(),
+            ));
+        }
         let mut writer = AccumulatorWriter {
-            accumulator: ByteAccumulator::new(self, maximum)?,
+            budget: self,
+            maximum,
+            pool_limit: self.limit(),
+            stack: [0u8; ENCODE_STACK_BUFFER_BYTES],
+            buffered: 0,
+            written: 0,
+            accumulator: None,
             error: None,
         };
         rsi_counters::observe!(Serialization);
@@ -88,7 +100,7 @@ impl ByteBudget {
                 .take()
                 .unwrap_or_else(|| ApiError::Invalid(err.to_string())));
         }
-        writer.accumulator.finish_compact()
+        writer.finish()
     }
 }
 
@@ -237,7 +249,9 @@ impl ByteReservation {
     }
     /// Copies within the admitted limit and transfers ownership to immutable bytes.
     pub fn copy(mut self, source: &[u8]) -> Result<RetainedBytes> {
-        self.shrink(source.len())?;
+        if source.len() != self.bytes {
+            self.shrink(source.len())?;
+        }
         let data = source.to_vec();
         let capacity = data.capacity();
         Ok(RetainedBytes(
@@ -267,15 +281,22 @@ impl ByteReservation {
     }
     /// Encodes in a single pass under the original reservation and retains the allocated capacity.
     pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
+        rsi_counters::observe!(Budgets);
         let mut writer = Encoder {
+            stack: [0u8; ENCODE_STACK_BUFFER_BYTES],
+            buffered: 0,
             bytes: Vec::new(),
             maximum: self.bytes,
         };
         rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut writer, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
-        compact(&mut writer.bytes);
-        self.retain_vec(writer.bytes)
+        let bytes = writer.finish();
+        if bytes.capacity() <= self.bytes {
+            self.retain_vec(bytes)
+        } else {
+            self.copy(&bytes)
+        }
     }
 }
 
@@ -360,7 +381,8 @@ impl ByteAccumulator {
                 return Err(ApiError::Capacity);
             }
         }
-        receiver.append(chunk)
+        receiver.data.extend_from_slice(chunk);
+        Ok(())
     }
     /// Compacts completed storage and transfers it under destination admission.
     pub fn finish_into(self, destination: &ByteBudget) -> Result<RetainedBytes> {
@@ -570,16 +592,97 @@ impl Write for Counter {
         Ok(())
     }
 }
-struct AccumulatorWriter {
-    accumulator: ByteAccumulator,
+const ENCODE_STACK_BUFFER_BYTES: usize = 4096;
+
+struct AccumulatorWriter<'a> {
+    budget: &'a ByteBudget,
+    maximum: usize,
+    pool_limit: usize,
+    stack: [u8; ENCODE_STACK_BUFFER_BYTES],
+    buffered: usize,
+    written: usize,
+    accumulator: Option<ByteAccumulator>,
     error: Option<ApiError>,
 }
-impl Write for AccumulatorWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Err(err) = self.accumulator.append(bytes) {
+impl AccumulatorWriter<'_> {
+    fn flush_stack(&mut self) -> io::Result<()> {
+        if self.buffered == 0 {
+            return Ok(());
+        }
+        let acc = match &mut self.accumulator {
+            Some(acc) => acc,
+            None => match ByteAccumulator::new(self.budget, self.maximum) {
+                Ok(acc) => self.accumulator.insert(acc),
+                Err(err) => {
+                    self.error = Some(err);
+                    return Err(io::Error::other("API payload encoding failed"));
+                }
+            },
+        };
+        if let Err(err) = acc.append(&self.stack[..self.buffered]) {
             self.error = Some(err);
             return Err(io::Error::other("API payload encoding failed"));
         }
+        self.buffered = 0;
+        Ok(())
+    }
+    fn finish(mut self) -> Result<RetainedBytes> {
+        if let Some(mut acc) = self.accumulator.take() {
+            if self.buffered > 0 {
+                acc.append(&self.stack[..self.buffered])?;
+            }
+            acc.finish_compact()
+        } else {
+            self.budget.copy(&self.stack[..self.buffered])
+        }
+    }
+}
+impl Write for AccumulatorWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(next) = self.written.checked_add(bytes.len()) else {
+            self.error = Some(ApiError::Invalid(
+                "received API payload exceeds its maximum".into(),
+            ));
+            return Err(io::Error::other("API payload encoding failed"));
+        };
+        if next > self.maximum {
+            self.error = Some(ApiError::Invalid(
+                "received API payload exceeds its maximum".into(),
+            ));
+            return Err(io::Error::other("API payload encoding failed"));
+        }
+        if next > self.pool_limit {
+            self.error = Some(ApiError::Capacity);
+            return Err(io::Error::other("API payload encoding failed"));
+        }
+        if self.buffered + bytes.len() <= ENCODE_STACK_BUFFER_BYTES {
+            self.stack[self.buffered..self.buffered + bytes.len()].copy_from_slice(bytes);
+            self.buffered += bytes.len();
+            self.written = next;
+            return Ok(bytes.len());
+        }
+        self.flush_stack()?;
+        if bytes.len() <= ENCODE_STACK_BUFFER_BYTES {
+            self.stack[..bytes.len()].copy_from_slice(bytes);
+            self.buffered = bytes.len();
+            self.written = next;
+            return Ok(bytes.len());
+        }
+        let acc = match &mut self.accumulator {
+            Some(acc) => acc,
+            None => match ByteAccumulator::new(self.budget, self.maximum) {
+                Ok(acc) => self.accumulator.insert(acc),
+                Err(err) => {
+                    self.error = Some(err);
+                    return Err(io::Error::other("API payload encoding failed"));
+                }
+            },
+        };
+        if let Err(err) = acc.append(bytes) {
+            self.error = Some(err);
+            return Err(io::Error::other("API payload encoding failed"));
+        }
+        self.written = next;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -587,20 +690,16 @@ impl Write for AccumulatorWriter {
     }
 }
 struct Encoder {
+    stack: [u8; ENCODE_STACK_BUFFER_BYTES],
+    buffered: usize,
     bytes: Vec<u8>,
     maximum: usize,
 }
-impl Write for Encoder {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        rsi_counters::observe!(Budgets);
-        if bytes.len() > self.maximum.saturating_sub(self.bytes.len()) {
-            return Err(io::Error::other(
-                "encoded API payload exceeds its reservation",
-            ));
-        }
+impl Encoder {
+    fn push_vec(&mut self, chunk: &[u8]) {
         let spare = self.bytes.capacity() - self.bytes.len();
-        if spare < bytes.len() {
-            let needed = self.bytes.len() + bytes.len();
+        if spare < chunk.len() {
+            let needed = self.bytes.len() + chunk.len();
             let target_cap = self
                 .bytes
                 .capacity()
@@ -610,8 +709,49 @@ impl Write for Encoder {
                 .min(self.maximum);
             self.bytes.reserve_exact(target_cap - self.bytes.len());
         }
-        self.bytes.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(chunk);
         debug_assert!(self.bytes.capacity() <= self.maximum);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.bytes.is_empty() {
+            let mut exact = Vec::new();
+            exact.reserve_exact(self.buffered);
+            exact.extend_from_slice(&self.stack[..self.buffered]);
+            return exact;
+        }
+        if self.buffered > 0 {
+            let chunk = self.stack;
+            self.push_vec(&chunk[..self.buffered]);
+        }
+        compact(&mut self.bytes);
+        self.bytes
+    }
+}
+impl Write for Encoder {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let used = self.bytes.len() + self.buffered;
+        if bytes.len() > self.maximum.saturating_sub(used) {
+            return Err(io::Error::other(
+                "encoded API payload exceeds its reservation",
+            ));
+        }
+        if self.buffered + bytes.len() <= ENCODE_STACK_BUFFER_BYTES {
+            self.stack[self.buffered..self.buffered + bytes.len()].copy_from_slice(bytes);
+            self.buffered += bytes.len();
+            return Ok(bytes.len());
+        }
+        if self.buffered > 0 {
+            let chunk = self.stack;
+            let len = self.buffered;
+            self.buffered = 0;
+            self.push_vec(&chunk[..len]);
+        }
+        if bytes.len() <= ENCODE_STACK_BUFFER_BYTES {
+            self.stack[..bytes.len()].copy_from_slice(bytes);
+            self.buffered = bytes.len();
+        } else {
+            self.push_vec(bytes);
+        }
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
