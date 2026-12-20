@@ -4,12 +4,18 @@ import { t } from "../../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../../kernel/mux-client.ts";
 import { DIRECTORY_PICKER_API } from "../../models/session-store.ts";
 
-export type LocalAppCategory = "file_manager" | "editor" | "terminal";
+export type LocalAppCategory = "system_default" | "file_manager" | "editor" | "terminal";
 
 export interface LocalApp {
   id: string;
   label: string;
   category: LocalAppCategory;
+  has_icon?: boolean;
+}
+
+export interface AppIconWire {
+  content_type: "image/png" | "image/svg+xml";
+  data_base64: string;
 }
 
 export const OPEN_IN_APP_CHOICE_KEY = "rsi.open-in-app.choice";
@@ -20,7 +26,8 @@ function isValidLocalApp(value: unknown): value is LocalApp {
   return (
     typeof row.id === "string" && row.id.length > 0 &&
     typeof row.label === "string" && row.label.length > 0 &&
-    (row.category === "file_manager" || row.category === "editor" || row.category === "terminal")
+    (row.category === "system_default" || row.category === "file_manager" ||
+      row.category === "editor" || row.category === "terminal")
   );
 }
 
@@ -45,8 +52,18 @@ function saveAppChoice(appId: string, storage?: Pick<Storage, "setItem"> | null)
 
 /** One catalog and one in-flight Host handoff for every entry point in a workbench. */
 function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "setItem"> | null) {
-  const state = createStore({apps: [] as LocalApp[], settingsDocument: false, choice: loadSavedAppChoice(storage), busy: false});
+  const state = createStore({
+    apps: [] as LocalApp[],
+    settingsDocument: false,
+    choice: loadSavedAppChoice(storage),
+    busy: false,
+    iconRevision: 0,
+  });
   let loading: Promise<void> | undefined;
+  const iconUrls = new Map<string, string | null>();
+  const iconFlights = new Set<string>();
+  const fileAppsCache = new Map<string, LocalApp[]>();
+  const fileAppsFlights = new Map<string, Promise<LocalApp[]>>();
 
   function load() {
     loading ??= mux.call<unknown>(`${DIRECTORY_PICKER_API}/apps/1/read`, null).then(
@@ -56,6 +73,64 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
       () => { loading = undefined; },
     );
     return loading;
+  }
+
+  function loadFileApps(path: string): Promise<LocalApp[]> {
+    const cached = fileAppsCache.get(path);
+    if (cached) return Promise.resolve(cached);
+    let flight = fileAppsFlights.get(path);
+    if (!flight) {
+      flight = mux.call<unknown>(`${DIRECTORY_PICKER_API}/file-apps/1/read`, path).then(
+        reply => {
+          fileAppsFlights.delete(path);
+          const list = Array.isArray(reply) ? reply.filter(isValidLocalApp) : [];
+          if (list.length > 0) {
+            if (fileAppsCache.size >= 64) {
+              const oldest = fileAppsCache.keys().next().value;
+              if (oldest !== undefined) fileAppsCache.delete(oldest);
+            }
+            fileAppsCache.set(path, list);
+            state.setState(s => ({...s, iconRevision: s.iconRevision + 1}));
+          }
+          return list;
+        },
+        () => {
+          fileAppsFlights.delete(path);
+          return [];
+        },
+      );
+      fileAppsFlights.set(path, flight);
+    }
+    return flight;
+  }
+
+  function iconUrl(app: LocalApp): string | null {
+    if (!app.has_icon) return null;
+    if (iconUrls.has(app.id)) return iconUrls.get(app.id) ?? null;
+    if (!iconFlights.has(app.id)) {
+      iconFlights.add(app.id);
+      void mux.call<AppIconWire | null>(`${DIRECTORY_PICKER_API}/app-icon/1/read`, app.id).then(
+        reply => {
+          iconFlights.delete(app.id);
+          const url = reply &&
+              (reply.content_type === "image/png" || reply.content_type === "image/svg+xml") &&
+              typeof reply.data_base64 === "string" && reply.data_base64.length > 0
+            ? `data:${reply.content_type};base64,${reply.data_base64}`
+            : null;
+          iconUrls.set(app.id, url);
+          if (url) state.setState(s => ({...s, iconRevision: s.iconRevision + 1}));
+        },
+        () => {
+          iconFlights.delete(app.id);
+          iconUrls.set(app.id, null);
+        },
+      );
+    }
+    return null;
+  }
+
+  function cachedFileApps(path: string): LocalApp[] | undefined {
+    return fileAppsCache.get(path);
   }
 
   let checking: Promise<void> | undefined;
@@ -101,7 +176,7 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
   }
 
   return {
-    state, load, loadSettings,
+    state, load, loadFileApps, cachedFileApps, iconUrl, loadSettings,
     launch: (path: string, app?: LocalApp, remember?: boolean) => handoff(path, app, remember),
     openSettings: () => handoff(null),
   };
@@ -180,8 +255,10 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     primary.type = "button";
     primary.className = "rsi-btn rsi-open-in-primary";
     primary.dataset.action = "open-in-app";
+    let primaryGlyph: Element = icon(doc, "open-external");
+    let primaryGlyphUrl: string | null = null;
     const caption = doc.createElement("span");
-    primary.append(icon(doc, "open-external"), caption);
+    primary.append(primaryGlyph, caption);
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "rsi-btn rsi-open-in-caret";
@@ -190,6 +267,24 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     toggle.setAttribute("aria-expanded", "false");
     toggle.append(icon(doc, "chevron-down"));
     let chosen: LocalApp | undefined;
+
+    function makeIconImg(url: string) {
+      const img = doc.createElement("img");
+      img.className = "rsi-open-in-icon";
+      img.src = url;
+      img.alt = "";
+      img.setAttribute("aria-hidden", "true");
+      return img;
+    }
+
+    function appsForTarget(path: string | null): LocalApp[] {
+      const {apps} = launcher.state.getSnapshot();
+      if (!fileName || !path) return apps;
+      const specific = launcher.cachedFileApps(path);
+      if (specific && specific.length > 0) return specific;
+      const filtered = apps.filter(app => app.category !== "terminal");
+      return filtered.length > 0 ? filtered : apps;
+    }
 
     function target() {
       return !disposed && host.contains(root) && updates.has(root) ? getTargetPath() : null;
@@ -203,11 +298,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       if (notice && path === target()) onStatus?.(t(notice));
     }
 
-    function showMenu(last = false) {
-      const {apps, busy} = launcher.state.getSnapshot();
-      const path = target();
-      if (!path || busy || toggle.hidden || anchor?.toggle === toggle) return;
-      closeMenu();
+    function renderMenuItems(path: string, apps: LocalApp[], focusLast?: boolean) {
       const items = apps.map(app => {
         const item = doc.createElement("button");
         item.type = "button";
@@ -216,7 +307,14 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         item.setAttribute("role", "menuitemradio");
         item.setAttribute("aria-checked", String(app === chosen));
         item.dataset.openAppId = app.id;
-        item.textContent = app.label;
+        const url = launcher.iconUrl(app);
+        if (url) {
+          const span = doc.createElement("span");
+          span.textContent = app.label;
+          item.append(makeIconImg(url), span);
+        } else {
+          item.textContent = app.label;
+        }
         item.addEventListener("click", () => {
           if (item.parentNode !== menu || target() !== path) return;
           closeMenu();
@@ -225,16 +323,32 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         });
         return item;
       });
+      menu.replaceChildren(...items);
+      if (focusLast !== undefined) items.at(focusLast ? -1 : 0)?.focus();
+    }
+
+    function showMenu(last = false) {
+      const {busy} = launcher.state.getSnapshot();
+      const path = target();
+      if (!path || busy || toggle.hidden || anchor?.toggle === toggle) return;
+      if (fileName && !launcher.cachedFileApps(path)) {
+        void launcher.loadFileApps(path).then(loaded => {
+          if (loaded.length > 0 && anchor?.toggle === toggle && anchor.path === path) {
+            renderMenuItems(path, loaded);
+          }
+        });
+      }
+      const apps = appsForTarget(path);
+      closeMenu();
       anchor = {toggle, path};
       menu.setAttribute("aria-label", toggle.title);
-      menu.replaceChildren(...items);
+      renderMenuItems(path, apps, last);
       root.append(menu);
       const bounds = root.getBoundingClientRect();
       menu.dataset.above = String(bounds.top > (doc.defaultView?.innerHeight ?? 0) - bounds.bottom);
       toggle.setAttribute("aria-expanded", "true");
       doc.addEventListener("pointerdown", outside);
       doc.addEventListener("focusin", outside);
-      items.at(last ? -1 : 0)?.focus();
     }
 
     const openSelected = () => void launch(chosen, false);
@@ -249,7 +363,8 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     function update() {
       const path = getTargetPath();
       if (path) void launcher.load();
-      const {apps, choice, busy} = launcher.state.getSnapshot();
+      const {choice, busy} = launcher.state.getSnapshot();
+      const apps = appsForTarget(path);
       chosen = apps.find(app => app.id === choice) ?? apps[0];
       if (anchor?.toggle === toggle && (busy || anchor.path !== path || !host.contains(root))) closeMenu();
       root.hidden = !path || !chosen;
@@ -258,6 +373,13 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         return;
       }
       if (!primary.parentNode) root.append(primary, toggle);
+      const nextUrl = launcher.iconUrl(chosen);
+      if (nextUrl !== primaryGlyphUrl) {
+        const replacement: Element = nextUrl ? makeIconImg(nextUrl) : icon(doc, "open-external");
+        primary.replaceChildren(replacement, caption);
+        primaryGlyph = replacement;
+        primaryGlyphUrl = nextUrl;
+      }
       const label = t("openIn.prefix") + " " + chosen.label;
       const suffix = fileName ? " · " + fileName : "";
       if (caption.textContent !== label) {
@@ -267,7 +389,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       primary.title = label + "\n" + path;
       toggle.title = t("openIn.choose") + suffix;
       toggle.setAttribute("aria-label", toggle.title);
-      toggle.hidden = apps.length <= 1;
+      toggle.hidden = fileName && !launcher.cachedFileApps(path) ? false : apps.length <= 1;
       for (const control of [primary, toggle]) {
         if (busy) control.setAttribute("aria-disabled", "true");
         else control.removeAttribute("aria-disabled");

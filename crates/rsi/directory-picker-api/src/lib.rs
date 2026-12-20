@@ -81,12 +81,42 @@ pub type Result<T> = std::result::Result<T, Failure>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalAppCategory {
+    /// Operating system default handler for a file type.
+    SystemDefault,
     /// Platform file manager.
     FileManager,
     /// Code editor or IDE.
     Editor,
     /// Standalone terminal emulator.
     Terminal,
+}
+/// Bounded launcher icon bytes encoded for authenticated browser/desktop display.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppIcon {
+    /// Verified image media type (`image/png` or `image/svg+xml`).
+    pub content_type: String,
+    /// Standard base64-encoded icon bytes (max 128 KiB raw).
+    pub data_base64: String,
+}
+impl AppIcon {
+    /// Maximum encoded base64 length for a 128 KiB icon payload.
+    pub const MAXIMUM_BASE64_BYTES: usize = 180 * 1024;
+    /// Validates icon media type and bounded base64 payload before client exposure.
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.content_type.as_str(), "image/png" | "image/svg+xml")
+            || self.data_base64.is_empty()
+            || self.data_base64.len() > Self::MAXIMUM_BASE64_BYTES
+            || !self
+                .data_base64
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            Err(Failure::Invalid)
+        } else {
+            Ok(())
+        }
+    }
 }
 /// One verified local desktop application available on the serving Host.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,6 +128,9 @@ pub struct LocalApp {
     pub label: String,
     /// Launcher category.
     pub category: LocalAppCategory,
+    /// Whether the serving Host can serve a cached icon via `app-icon/1/read`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_icon: bool,
 }
 /// Explicit request to open an existing local path in a verified local application.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -138,6 +171,9 @@ pub struct Status {
     pub supported: bool,
     /// The authenticated origin currently has a configuration grant.
     pub allowed: bool,
+    /// The Host desktop can open an OS native folder picker for this local credential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_pick: bool,
 }
 /// One explicit list request; no cursor is accepted.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -324,8 +360,14 @@ pub enum Operation {
     Reveal,
     /// Discover verified local desktop applications for this credential.
     Apps,
+    /// Discover verified file-capable local applications for an existing local file.
+    FileApps,
+    /// Read a cached bounded icon for a verified local application.
+    AppIcon,
     /// Open an existing local directory or file in a verified local desktop application.
     OpenApp,
+    /// Invoke the Host's native OS folder picker for this local credential.
+    PickNative,
     /// Does this local credential have an editable Host document?
     SettingsDocument,
     /// Open the active Settings provider's document using the Host desktop.
@@ -350,7 +392,10 @@ impl Operation {
                 match self {
                     Self::Reveal => "reveal",
                     Self::Apps => "apps",
+                    Self::FileApps => "file-apps",
+                    Self::AppIcon => "app-icon",
                     Self::OpenApp => "open-app",
+                    Self::PickNative => "pick-native",
                     Self::SettingsDocument => "settings-document",
                     Self::OpenSettings => "open-settings",
                     Self::Status => "status",
@@ -366,24 +411,46 @@ impl Operation {
             access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: match self {
-                Self::Create | Self::Reveal | Self::OpenApp | Self::OpenSettings => {
-                    OperationEffect::Mutation
-                }
+                Self::Create
+                | Self::Reveal
+                | Self::OpenApp
+                | Self::PickNative
+                | Self::OpenSettings => OperationEffect::Mutation,
                 _ => OperationEffect::Read,
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Apps | Self::SettingsDocument | Self::OpenSettings => 16,
-                Self::OpenApp => 32 * 1024,
+                Self::Apps | Self::PickNative | Self::SettingsDocument | Self::OpenSettings => 16,
+                Self::AppIcon => 256,
+                Self::FileApps | Self::OpenApp => 32 * 1024,
                 _ => 128 * 1024,
             },
             maximum_response_bytes: match self {
                 Self::Reveal | Self::OpenApp | Self::SettingsDocument | Self::OpenSettings => 4096,
-                Self::Apps => 64 * 1024,
+                Self::PickNative => 32 * 1024,
+                Self::Apps | Self::FileApps => 64 * 1024,
+                Self::AppIcon => 256 * 1024,
                 _ => MAXIMUM_REPLY,
             },
         }
     }
+}
+fn validate_apps(result: &Result<Vec<LocalApp>>) -> rsi_api_protocol::Result<()> {
+    if let Ok(apps) = result {
+        if apps.len() > 64 {
+            return Err(ApiError::Invalid("Oversized local app catalog".into()));
+        }
+        for app in apps {
+            if validate_app_id(&app.id).is_err()
+                || app.label.is_empty()
+                || app.label.len() > 128
+                || app.label.chars().any(char::is_control)
+            {
+                return Err(ApiError::Invalid("Invalid local app entry".into()));
+            }
+        }
+    }
+    Ok(())
 }
 /// One transport-independent client used by native and Worker applications.
 #[derive(Clone, Debug)]
@@ -417,19 +484,38 @@ impl Client {
     /// Lists verified local desktop applications available to the calling credential.
     pub async fn apps(&self) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
         let result: Result<Vec<LocalApp>> = self.call(Operation::Apps, &()).await?;
-        if let Ok(apps) = &result {
-            if apps.len() > 64 {
-                return Err(ApiError::Invalid("Oversized local app catalog".into()));
-            }
-            for app in apps {
-                if validate_app_id(&app.id).is_err()
-                    || app.label.is_empty()
-                    || app.label.len() > 128
-                    || app.label.chars().any(char::is_control)
-                {
-                    return Err(ApiError::Invalid("Invalid local app entry".into()));
-                }
-            }
+        validate_apps(&result)?;
+        Ok(result)
+    }
+    /// Lists verified file-capable local desktop applications for an existing local file.
+    pub async fn file_apps(&self, path: &str) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
+        if let Err(error) = validate_path(path) {
+            return Ok(Err(error));
+        }
+        let result: Result<Vec<LocalApp>> = self.call(Operation::FileApps, &path).await?;
+        validate_apps(&result)?;
+        Ok(result)
+    }
+    /// Reads a cached bounded icon for a verified local application ID.
+    pub async fn app_icon(&self, app_id: &str) -> rsi_api_protocol::Result<Result<Option<AppIcon>>> {
+        if let Err(error) = validate_app_id(app_id) {
+            return Ok(Err(error));
+        }
+        let result: Result<Option<AppIcon>> = self.call(Operation::AppIcon, &app_id).await?;
+        if let Ok(Some(icon)) = &result
+            && icon.validate().is_err()
+        {
+            return Err(ApiError::Invalid("Invalid local app icon".into()));
+        }
+        Ok(result)
+    }
+    /// Invokes the Host's native OS folder picker and validates any chosen physical path.
+    pub async fn pick_native(&self) -> rsi_api_protocol::Result<Result<Option<String>>> {
+        let result: Result<Option<String>> = self.call(Operation::PickNative, &()).await?;
+        if let Ok(Some(path)) = &result
+            && validate_physical(path).is_err()
+        {
+            return Err(ApiError::Invalid("Invalid native picker path".into()));
         }
         Ok(result)
     }

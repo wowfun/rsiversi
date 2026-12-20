@@ -1356,7 +1356,13 @@ For Local sessions where the caller holds Host desktop authority and the Host
 exposes verified installed applications (`directory-picker/apps/1/read`), the
 Session Header, file preview and presented files offer an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
-terminals). The file toolbar and narrow conversation headers use a compact
+terminals). File targets query `directory-picker/file-apps/1/read` (offering the
+OS default opener, verified editors and file manager while omitting
+directory-only terminals). Launcher controls lazily fetch verified icons via
+`directory-picker/app-icon/1/read` once per app ID and fall back to built-in
+glyphs when unavailable. Local Web sessions whose Host reports `native_pick`
+also offer the native OS folder picker (`directory-picker/pick-native/1/mutation`)
+inside the workspace directory dialog. The file toolbar and narrow conversation headers use a compact
 icon split button. Narrow headers use the same quiet treatment as the
 neighboring view controls, highlighting the two actions separately on
 hover and keyboard focus. Both halves stay aligned, and the launch button retains

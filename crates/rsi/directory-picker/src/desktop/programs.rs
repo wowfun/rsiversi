@@ -289,6 +289,7 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                 id: "file-manager".into(),
                 label: label.into(),
                 category: LocalAppCategory::FileManager,
+                has_icon: super::has_platform_icon("file-manager"),
             },
             kind: AppLaunchKind::FileManager,
         });
@@ -321,6 +322,7 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                     } else {
                         LocalAppCategory::Editor
                     },
+                    has_icon: super::has_platform_icon(spec.id),
                 },
                 kind: AppLaunchKind::Direct {
                     program,

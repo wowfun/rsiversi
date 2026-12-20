@@ -245,7 +245,11 @@ export function openWorkspacePicker(
     target.oninput = path.oninput = resetBrowse;
 
     let releaseNative: (() => void) | undefined;
-    function mountNative(actions: HTMLElement, onPicked: (path: string) => void) {
+    function mountNative(
+      actions: HTMLElement,
+      onPicked: (path: string) => void,
+      pick: (signal: AbortSignal) => Promise<string | null>,
+    ) {
       const label = t("workspace.pickNative");
       const nativePick = button("");
       nativePick.setAttribute("aria-label", label);
@@ -259,7 +263,7 @@ export function openWorkspacePicker(
           nativePick.disabled = true;
           status.textContent = "";
           try {
-            const picked = await bridge.pickDirectory();
+            const picked = await pick(signal);
             if (valid() && !signal.aborted && picked !== null) onPicked(picked);
           } catch (error) {
             if (valid() && !signal.aborted && live()) status.textContent = error instanceof Error ? error.message : String(error);
@@ -353,7 +357,23 @@ export function openWorkspacePicker(
         const back = button(t("workspace.back"));
         const actions = doc.createElement("div");
         actions.className = "rsi-inline-row";
-        if (bridge.isDesktop && location.value === "local") releaseNative = mountNative(actions, onPicked);
+        if (location.value === "local") {
+          if (bridge.isDesktop) {
+            releaseNative = mountNative(actions, onPicked, () => bridge.pickDirectory());
+          } else {
+            const probe = new AbortController();
+            releaseNative = () => probe.abort();
+            void controller.directoryPickerStatus({ kind: "local" }, probe.signal).then(
+              info => {
+                if (probe.signal.aborted || !valid() || !live() || location.value !== "local") return;
+                if (info?.native_pick === true) {
+                  releaseNative = mountNative(actions, onPicked, sig => controller.pickNativeDirectory(sig));
+                }
+              },
+              () => {},
+            );
+          }
+        }
         const filter = doc.createElement("input");
         filter.type = "search";
         filter.className = "rsi-input";

@@ -566,7 +566,7 @@ export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
-export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/9/directory-picker";
+export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/10/directory-picker";
 const REVIEW_API = "rsi-workspace-review-api/8";
 
 const utf8Encoder = new TextEncoder();
@@ -1458,6 +1458,18 @@ export class WorkbenchController {
   createDirectory(location: WorkspaceLocation, parent: string, name: string) {
     return this.mux.call<CreatedDirectory>(
       `${DIRECTORY_PICKER_API}/create/2/mutation`, {location, request:{parent, name}},
+    );
+  }
+
+  directoryPickerStatus(location: WorkspaceLocation, signal?: AbortSignal) {
+    return this.mux.call<{ supported: boolean; allowed: boolean; native_pick?: boolean }>(
+      `${DIRECTORY_PICKER_API}/status/2/read`, { location, request: null }, signal,
+    );
+  }
+
+  pickNativeDirectory(signal?: AbortSignal) {
+    return this.mux.call<string | null>(
+      `${DIRECTORY_PICKER_API}/pick-native/1/mutation`, null, signal,
     );
   }
 

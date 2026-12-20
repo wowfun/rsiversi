@@ -1,7 +1,10 @@
 #[cfg(any(unix, windows))]
-use rsi_directory_picker_api::{Failure, LocalApp, LocalAppCategory, OpenAppRequest, Result};
+use rsi_directory_picker_api::{
+    AppIcon, Failure, LocalApp, LocalAppCategory, OpenAppRequest, Result,
+};
 #[cfg(any(unix, windows))]
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -184,6 +187,7 @@ fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                 id: "file-manager".into(),
                 label: "Finder".into(),
                 category: LocalAppCategory::FileManager,
+                has_icon: false,
             },
             kind: AppLaunchKind::FileManager,
         });
@@ -316,6 +320,7 @@ fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                     id: id.into(),
                     label: label.into(),
                     category,
+                    has_icon: false,
                 },
                 kind: AppLaunchKind::Direct {
                     program: PathBuf::from("/usr/bin/open"),
@@ -333,13 +338,16 @@ pub(super) type Apps = Arc<Vec<DiscoveredApp>>;
 
 #[cfg(any(unix, windows))]
 #[derive(Debug, Default)]
-pub(super) struct Catalog(OnceLock<Mutex<Apps>>);
+pub(super) struct Catalog {
+    apps: OnceLock<Mutex<Apps>>,
+    icons: OnceLock<Mutex<HashMap<String, Option<AppIcon>>>>,
+}
 
 #[cfg(any(unix, windows))]
 impl Catalog {
     fn entries(&self) -> std::sync::MutexGuard<'_, Apps> {
         rsi_counters::observe!(Locking);
-        self.0
+        self.apps
             .get_or_init(|| Mutex::new(Arc::new(discover_apps(None))))
             .lock()
             .expect("local app catalog poisoned")
@@ -353,11 +361,83 @@ impl Catalog {
         self: &Arc<Self>,
         work: &super::Work,
     ) -> rsi_api_protocol::Result<Result<Apps>> {
-        if self.0.get().is_some() {
+        if self.apps.get().is_some() {
             return Ok(Ok(self.snapshot()));
         }
         let catalog = self.clone();
         work.run((), false, move |_| Ok(catalog.snapshot())).await
+    }
+
+    pub(super) async fn file_apps(
+        self: &Arc<Self>,
+        work: &super::Work,
+        path: String,
+    ) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
+        if let Err(failure) = rsi_directory_picker_api::validate_path(&path) {
+            return Ok(Err(failure));
+        }
+        let catalog = self.clone();
+        work.run((), false, move |stop| {
+            let (_target, is_dir) = super::native::desktop_target(&path, &stop)?;
+            if is_dir {
+                return Err(Failure::Invalid);
+            }
+            Ok(catalog.file_launchers())
+        })
+        .await
+    }
+
+    fn file_launchers(&self) -> Vec<LocalApp> {
+        let mut out = vec![LocalApp {
+            id: "system-default".into(),
+            label: "Default App".into(),
+            category: LocalAppCategory::SystemDefault,
+            has_icon: false,
+        }];
+        for entry in self.snapshot().iter() {
+            if !entry.kind.is_directory_only() {
+                out.push(entry.public.clone());
+            }
+        }
+        out
+    }
+
+    pub(super) async fn icon(
+        self: &Arc<Self>,
+        work: &super::Work,
+        app_id: String,
+    ) -> rsi_api_protocol::Result<Result<Option<AppIcon>>> {
+        if let Err(failure) = rsi_directory_picker_api::validate_app_id(&app_id) {
+            return Ok(Err(failure));
+        }
+        if let Some(cached) = self.cached_icon(&app_id) {
+            return Ok(Ok(cached));
+        }
+        let catalog = self.clone();
+        work.run((), false, move |_| Ok(catalog.resolve_icon(&app_id)))
+            .await
+    }
+
+    fn cached_icon(&self, app_id: &str) -> Option<Option<AppIcon>> {
+        let cache = self.icons.get()?;
+        rsi_counters::observe!(Locking);
+        cache
+            .lock()
+            .expect("local app icon cache poisoned")
+            .get(app_id)
+            .cloned()
+    }
+
+    fn resolve_icon(&self, app_id: &str) -> Option<AppIcon> {
+        let icon = load_platform_icon(app_id);
+        rsi_counters::observe!(Locking);
+        let mut cache = self
+            .icons
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("local app icon cache poisoned");
+        cache.insert(app_id.to_owned(), icon.clone());
+        icon
     }
 
     fn refresh(&self, id: &str, missing: &OsStr) -> Result<Apps> {
@@ -386,6 +466,9 @@ impl Catalog {
 
 #[cfg(any(unix, windows))]
 impl AppLaunchKind {
+    fn is_directory_only(&self) -> bool {
+        matches!(self, Self::Direct { directory_only: true, .. })
+    }
     fn program(&self) -> Option<&OsStr> {
         match self {
             Self::FileManager => None,
@@ -498,6 +581,10 @@ enum Launch {
 impl Catalog {
     fn launch(&self, request: OpenAppRequest, stop: &CancellationToken) -> Result<Launch> {
         let OpenAppRequest { app_id, path } = request;
+        if app_id == "system-default" {
+            let (target, _is_dir) = super::native::desktop_target(&path, stop)?;
+            return Ok(Launch::Native(target, Intent::Open));
+        }
         let apps = self.snapshot();
         let entry = apps
             .iter()
@@ -558,6 +645,301 @@ pub(super) async fn open_app(
         },
         () = tokio::time::sleep(Duration::from_millis(150)) => Ok(()),
     }
+}
+
+#[cfg(any(unix, windows))]
+const MAX_ICON_RAW_BYTES: usize = 128 * 1024;
+
+#[cfg(any(unix, windows))]
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(any(unix, windows))]
+fn decode_icon_file(path: &Path) -> Option<AppIcon> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_RAW_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_ICON_RAW_BYTES {
+        return None;
+    }
+    let content_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if std::str::from_utf8(&bytes).is_ok_and(|text| {
+        let trimmed = text.trim_start();
+        trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
+    }) {
+        "image/svg+xml"
+    } else {
+        return None;
+    };
+    Some(AppIcon {
+        content_type: content_type.into(),
+        data_base64: encode_base64(&bytes),
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_desktop_ids(app_id: &str) -> &'static [&'static str] {
+    match app_id {
+        "vscode" => &["code.desktop", "visual-studio-code.desktop"],
+        "vscode-insiders" => &["code-insiders.desktop"],
+        "cursor" => &["cursor.desktop"],
+        "zed" => &["dev.zed.Zed.desktop", "zed.desktop"],
+        "windsurf" => &["windsurf.desktop"],
+        "intellij" => &["jetbrains-idea.desktop", "jetbrains-idea-ce.desktop"],
+        "rustrover" => &["jetbrains-rustrover.desktop"],
+        "webstorm" => &["jetbrains-webstorm.desktop"],
+        "pycharm" => &["jetbrains-pycharm.desktop", "jetbrains-pycharm-ce.desktop"],
+        "goland" => &["jetbrains-goland.desktop"],
+        "ghostty" => &["com.mitchellh.ghostty.desktop", "ghostty.desktop"],
+        "wezterm" => &["org.wezfurlong.wezterm.desktop"],
+        "kitty" => &["kitty.desktop"],
+        "alacritty" => &["Alacritty.desktop"],
+        "gnome-terminal" => &["org.gnome.Terminal.desktop"],
+        "konsole" => &["org.kde.konsole.desktop"],
+        "xfce4-terminal" => &["xfce4-terminal.desktop"],
+        "file-manager" => &[
+            "org.gnome.Nautilus.desktop",
+            "org.kde.dolphin.desktop",
+            "thunar.desktop",
+            "nemo.desktop",
+        ],
+        _ => &[],
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home_data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(home_data));
+    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(home).join(".local/share"));
+    }
+    if let Some(raw) = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()) {
+        dirs.extend(std::env::split_paths(&raw));
+    } else {
+        dirs.push(PathBuf::from("/usr/local/share"));
+        dirs.push(PathBuf::from("/usr/share"));
+    }
+    dirs
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn resolve_linux_icon_in_dirs(app_id: &str, data_dirs: &[PathBuf]) -> Option<AppIcon> {
+    let desktop_ids = linux_desktop_ids(app_id);
+    if desktop_ids.is_empty() {
+        return None;
+    }
+    let mut icon_key = None;
+    'outer: for desktop_id in desktop_ids {
+        for base in data_dirs {
+            let desktop_path = base.join("applications").join(desktop_id);
+            let Ok(text) = std::fs::read_to_string(&desktop_path) else {
+                continue;
+            };
+            let mut in_entry = false;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') {
+                    in_entry = trimmed == "[Desktop Entry]";
+                    continue;
+                }
+                if in_entry && let Some(rest) = trimmed.strip_prefix("Icon=") {
+                    let value = rest.trim();
+                    if !value.is_empty() {
+                        icon_key = Some(value.to_owned());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    let icon_key = icon_key?;
+    let direct = Path::new(&icon_key);
+    if direct.is_absolute() {
+        return decode_icon_file(direct);
+    }
+    if icon_key.contains(['/', '\\', '\0']) || matches!(icon_key.as_str(), "." | "..") {
+        return None;
+    }
+    let subdirs = [
+        "icons/hicolor/scalable/apps",
+        "icons/hicolor/128x128/apps",
+        "icons/hicolor/64x64/apps",
+        "icons/hicolor/48x48/apps",
+        "icons/hicolor/32x32/apps",
+        "pixmaps",
+    ];
+    for base in data_dirs {
+        for sub in subdirs {
+            let dir = base.join(sub);
+            for ext in ["svg", "png"] {
+                let candidate = dir.join(format!("{icon_key}.{ext}"));
+                if let Some(icon) = decode_icon_file(&candidate) {
+                    return Some(icon);
+                }
+            }
+            if let Some(icon) = decode_icon_file(&dir.join(&icon_key)) {
+                return Some(icon);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(unix, windows))]
+pub(super) fn has_platform_icon(app_id: &str) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let desktop_ids = linux_desktop_ids(app_id);
+        if desktop_ids.is_empty() {
+            return false;
+        }
+        let dirs = xdg_data_dirs();
+        desktop_ids
+            .iter()
+            .any(|id| dirs.iter().any(|base| base.join("applications").join(id).is_file()))
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = app_id;
+        false
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn load_platform_icon(app_id: &str) -> Option<AppIcon> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        resolve_linux_icon_in_dirs(app_id, &xdg_data_dirs())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = app_id;
+        None
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_linux_folder_picker() -> Option<(PathBuf, &'static [&'static str])> {
+    let path_var = std::env::var_os("PATH")?;
+    for (bin, args) in [
+        ("zenity", &["--file-selection", "--directory"][..]),
+        ("kdialog", &["--getexistingdirectory"][..]),
+    ] {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some((candidate, args));
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn can_pick_native() -> bool {
+    if !available() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        !wsl() && find_linux_folder_picker().is_some()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+#[cfg(any(unix, windows))]
+pub(super) async fn pick_native(stop: CancellationToken) -> Result<Option<String>> {
+    if !can_pick_native() {
+        return Err(Failure::DesktopUnavailable);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let Some((program, args)) = find_linux_folder_picker() else {
+            return Err(Failure::DesktopUnavailable);
+        };
+        let mut c = command(program);
+        c.args(args).stdout(Stdio::piped());
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = command("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
+        ])
+        .stdout(Stdio::piped());
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = command("/usr/bin/osascript");
+        c.args(["-e", "POSIX path of (choose folder)"])
+            .stdout(Stdio::piped());
+        c
+    };
+    let output = tokio::select! {biased;
+        () = stop.cancelled() => return Err(Failure::Cancelled),
+        out = cmd.output() => out.map_err(|_| Failure::DesktopUnavailable)?,
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let raw = std::str::from_utf8(&output.stdout)
+        .map_err(|_| Failure::Invalid)?
+        .trim_end_matches(['\r', '\n']);
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let selected = raw.to_owned();
+    let checking = stop.clone();
+    let physical = tokio::task::spawn_blocking(move || {
+        super::native::desktop_directory(&selected, &checking)
+    })
+    .await
+    .map_err(|_| Failure::DesktopUnavailable)??;
+    Ok(Some(
+        physical.to_str().ok_or(Failure::Invalid)?.to_owned(),
+    ))
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -729,5 +1111,94 @@ mod tests {
         assert!(file_path.is_file());
         let missing = root.path().join("does-not-exist");
         assert!(super::super::native::desktop_target(missing.to_str().unwrap(), &stop).is_err());
+    }
+
+    #[test]
+    fn base64_and_icon_validation_enforce_format_and_size_bounds() {
+        assert_eq!(encode_base64(b"Man"), "TWFu");
+        assert_eq!(encode_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_base64(b"M"), "TQ==");
+        let root = tempfile::tempdir().unwrap();
+        let png = root.path().join("ok.png");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&[0u8; 16]);
+        std::fs::write(&png, &bytes).unwrap();
+        let decoded = decode_icon_file(&png).unwrap();
+        assert_eq!(decoded.content_type, "image/png");
+        assert!(decoded.validate().is_ok());
+
+        let svg = root.path().join("ok.svg");
+        std::fs::write(&svg, b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        let decoded_svg = decode_icon_file(&svg).unwrap();
+        assert_eq!(decoded_svg.content_type, "image/svg+xml");
+        assert!(decoded_svg.validate().is_ok());
+
+        let bad = root.path().join("bad.png");
+        std::fs::write(&bad, b"not-an-image").unwrap();
+        assert!(decode_icon_file(&bad).is_none());
+
+        let huge = root.path().join("huge.png");
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(MAX_ICON_RAW_BYTES + 1, 0);
+        std::fs::write(&huge, &big).unwrap();
+        assert!(decode_icon_file(&huge).is_none());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_desktop_icon_resolution_reads_xdg_entry_and_file_launchers_skip_terminals() {
+        let root = tempfile::tempdir().unwrap();
+        let apps_dir = root.path().join("applications");
+        let icons_dir = root.path().join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps_dir).unwrap();
+        std::fs::create_dir_all(&icons_dir).unwrap();
+        std::fs::write(
+            apps_dir.join("code.desktop"),
+            "[Desktop Entry]\nName=VS Code\nIcon=vscode-custom\n",
+        )
+        .unwrap();
+        std::fs::write(
+            icons_dir.join("vscode-custom.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        let resolved = resolve_linux_icon_in_dirs("vscode", &[root.path().to_path_buf()]).unwrap();
+        assert_eq!(resolved.content_type, "image/svg+xml");
+        assert!(resolve_linux_icon_in_dirs("unknown-app", &[root.path().to_path_buf()]).is_none());
+
+        let catalog = Catalog::default();
+        let _ = catalog.apps.set(Mutex::new(Arc::new(vec![
+            DiscoveredApp {
+                public: LocalApp {
+                    id: "vscode".into(),
+                    label: "VS Code".into(),
+                    category: LocalAppCategory::Editor,
+                    has_icon: true,
+                },
+                kind: AppLaunchKind::Direct {
+                    program: PathBuf::from("/usr/bin/code"),
+                    pre_args: &[],
+                    directory_only: false,
+                },
+            },
+            DiscoveredApp {
+                public: LocalApp {
+                    id: "alacritty".into(),
+                    label: "Alacritty".into(),
+                    category: LocalAppCategory::Terminal,
+                    has_icon: false,
+                },
+                kind: AppLaunchKind::Direct {
+                    program: PathBuf::from("/usr/bin/alacritty"),
+                    pre_args: &["--working-directory"],
+                    directory_only: true,
+                },
+            },
+        ])));
+        let file_apps = catalog.file_launchers();
+        assert_eq!(
+            file_apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["system-default", "vscode"]
+        );
     }
 }

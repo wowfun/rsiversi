@@ -919,6 +919,62 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
   launcher.dispose();
 });
 
+test("open-in-app loads file-capable launchers and lazily caches verified app icons", async () => {
+  const doc = createMockDocument();
+  doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
+  const calls = [];
+  const mux = {
+    call: async (path, payload) => {
+      calls.push({ path, payload });
+      if (path === `${DIRECTORY_PICKER_API}/apps/1/read`) {
+        return [
+          { id: "vscode", label: "VS Code", category: "editor", has_icon: true },
+          { id: "alacritty", label: "Alacritty", category: "terminal", has_icon: false },
+        ];
+      }
+      if (path === `${DIRECTORY_PICKER_API}/file-apps/1/read`) {
+        return [
+          { id: "system-default", label: "Default App", category: "system_default", has_icon: false },
+          { id: "vscode", label: "VS Code", category: "editor", has_icon: true },
+        ];
+      }
+      if (path === `${DIRECTORY_PICKER_API}/app-icon/1/read`) {
+        assert.equal(payload, "vscode");
+        return { content_type: "image/svg+xml", data_base64: "PHN2Zy8+" };
+      }
+      return null;
+    },
+  };
+  const launcher = createLocalLauncher(doc.body, mux, null);
+  const fileBtn = launcher.button({
+    getTargetPath: () => "/work/repo/notes.md",
+    fileName: "notes.md",
+  });
+  doc.body.append(fileBtn.element);
+  await launcher.load();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Primary button filters out directory-only terminals and renders fetched SVG icon once.
+  const img = fileBtn.element.find(el => el.tagName === "IMG");
+  assert.ok(img);
+  assert.equal(img.src, "data:image/svg+xml;base64,PHN2Zy8+");
+  assert.equal(calls.filter(c => c.path.endsWith("/app-icon/1/read")).length, 1);
+
+  // Opening file menu queries file-apps/1/read once and exposes system-default without terminals.
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(c => c.path.endsWith("/file-apps/1/read")).length, 1);
+  // Re-open menu to view cached file-apps list.
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  assert.ok(fileBtn.element.find(el => el.dataset.openAppId === "system-default"));
+  assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "alacritty"), null);
+  assert.equal(calls.filter(c => c.path.endsWith("/app-icon/1/read")).length, 1);
+
+  fileBtn.dispose();
+  launcher.dispose();
+});
+
 test("WorkbenchController terminal skips redundant resize RPCs and serializes concurrent resize and input sequences", async () => {
   const ops = [];
   let inFlight = false;

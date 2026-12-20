@@ -283,17 +283,23 @@ impl Owner {
         origin: &CallOrigin,
         location: &ExecutionLocation,
     ) -> rsi_api_protocol::Result<rsi_directory_picker_api::Result<Status>> {
-        let (supported, allowed) = match location {
+        let (supported, allowed, native_pick) = match location {
             ExecutionLocation::Local => (
                 cfg!(any(unix, windows)),
                 access_allowed(self.access.admit(origin))?,
+                self.can_discover(origin)? && desktop::can_pick_native(),
             ),
             ExecutionLocation::Ssh { .. } => (
                 cfg!(target_os = "linux"),
                 access_allowed(self.execution.admit(origin, location))?,
+                false,
             ),
         };
-        Ok(Ok(Status { supported, allowed }))
+        Ok(Ok(Status {
+            supported,
+            allowed,
+            native_pick,
+        }))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -389,10 +395,13 @@ impl Owner {
     fn register(
         self: &Arc<Self>,
         registrar: &dyn ApiRegistrar,
-    ) -> rsi_api_protocol::Result<[ApiRegistration; 8]> {
+    ) -> rsi_api_protocol::Result<[ApiRegistration; 11]> {
         let register = |op: Operation, handler| registrar.register(op.spec(), handler);
         let reveal = self.clone();
         let apps = self.clone();
+        let file_apps = self.clone();
+        let app_icon = self.clone();
+        let pick_native = self.clone();
         let document = self.clone();
         let settings = self.clone();
         let open = self.clone();
@@ -424,6 +433,78 @@ impl Owner {
                         Ok(Ok::<_, Failure>(
                             Vec::<rsi_directory_picker_api::LocalApp>::new(),
                         ))
+                    }
+                }),
+            )?,
+            register(
+                Operation::FileApps,
+                json_handler(move |context, path: String| {
+                    let owner = file_apps.clone();
+                    async move {
+                        #[cfg(any(unix, windows))]
+                        {
+                            if owner.can_discover(&context.origin)? {
+                                return owner.catalog.file_apps(&owner.work, path).await;
+                            }
+                            Ok(Ok(Vec::new()))
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        {
+                            let _ = path;
+                            Ok(Ok::<_, Failure>(
+                                Vec::<rsi_directory_picker_api::LocalApp>::new(),
+                            ))
+                        }
+                    }
+                }),
+            )?,
+            register(
+                Operation::AppIcon,
+                json_handler(move |context, app_id: String| {
+                    let owner = app_icon.clone();
+                    async move {
+                        #[cfg(any(unix, windows))]
+                        {
+                            if owner.can_discover(&context.origin)? {
+                                return owner.catalog.icon(&owner.work, app_id).await;
+                            }
+                            Ok(Ok(None))
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        {
+                            let _ = app_id;
+                            Ok(Ok::<_, Failure>(None::<rsi_directory_picker_api::AppIcon>))
+                        }
+                    }
+                }),
+            )?,
+            register(
+                Operation::PickNative,
+                json_handler(move |context, (): ()| {
+                    let owner = pick_native.clone();
+                    async move {
+                        if !owner
+                            .devices
+                            .owns_managed_slot(owner.browser_slot, &context.origin)?
+                        {
+                            return Err(ApiError::Unauthorized);
+                        }
+                        #[cfg(any(unix, windows))]
+                        {
+                            if !desktop::can_pick_native() {
+                                return Ok(Err(Failure::DesktopUnavailable));
+                            }
+                            let stop = owner.work.stop.child_token();
+                            let result = tokio::time::timeout(
+                                Duration::from_secs(300),
+                                desktop::pick_native(stop.clone()),
+                            )
+                            .await;
+                            stop.cancel();
+                            Ok(result.unwrap_or(Err(Failure::TimedOut)))
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        Ok(Err::<Option<String>, Failure>(Failure::DesktopUnavailable))
                     }
                 }),
             )?,

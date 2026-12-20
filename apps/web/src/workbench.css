@@ -3808,7 +3808,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-topbar .rsi-open-in-caret { justify-items: start; padding-inline-start: 6px; }
 }
 @container (min-width: 560px) {
-  .rsi-topbar .rsi-open-in-primary > .rsi-icon { display: none; }
+  .rsi-topbar .rsi-open-in-primary > :is(.rsi-icon, .rsi-open-in-icon) { display: none; }
   .rsi-topbar .rsi-open-in-primary > span {
     display: block;
     max-width: 16em;
@@ -3843,7 +3843,19 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-open-in-menu[data-above="true"] { inset-block: auto calc(100% + 4px); }
 .rsi-open-in-menu { max-height: 40dvh; overflow-y: auto; }
-.rsi-open-in-menu > button { flex-shrink: 0; }
+.rsi-open-in-menu > button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.rsi-open-in-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  object-fit: contain;
+  border-radius: 3px;
+}
 
 .rsi-md-table {
   max-width: 100%;

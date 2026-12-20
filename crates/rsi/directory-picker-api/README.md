@@ -2,20 +2,29 @@
 
 The Host desktop operations use the actual authenticated credential. The local
 operator and the Host's managed local-web credential can query verified local
-launchers (`apps` v1 Read), open an existing local workspace directory or file
-in a verified launcher (`open-app` v1 Mutation), reveal an existing local
-directory (`reveal` v1 Mutation) or ask the Host to open its editable Settings
-file (`open-settings` v1 Mutation). The separate `settings-document` v1
+launchers (`apps` v1 Read), query file-capable launchers for an existing local
+file (`file-apps` v1 Read, including the OS default opener and verified editors
+while omitting directory-only terminals), read a bounded cached launcher icon
+(`app-icon` v1 Read, resolved in-process from XDG desktop/icon files on Linux
+without subprocesses and capped at 128 KiB), open an existing local workspace
+directory or file in a verified launcher (`open-app` v1 Mutation, including
+`system-default`), reveal an existing local directory (`reveal` v1 Mutation),
+invoke the Host's native OS folder picker when available (`pick-native` v1
+Mutation, returning an optional validated physical directory path or `null` on
+cancellation) or ask the Host to open its editable Settings file
+(`open-settings` v1 Mutation). The separate `settings-document` v1
 Read returns a boolean. It never discovers applications. Both reads and the
 Settings handoff take JSON null. The handoff returns null on acceptance. It takes no
 path and exposes no file contents. Acceptance says nothing about a later
 edit or a live configuration change. An uncertain handoff is never retried.
 
 An ordinary paired device keeps browsing under the picker grants below.
-It receives an empty catalog, a false document flag and `ApiError::Unauthorized`
-on all desktop mutations. When the Host's inherited launch environment carries
-a non-empty `SSH_CONNECTION` or `SSH_TTY`, reads likewise return an empty list
-and false. Mutations return `DesktopUnavailable`.
+It receives an empty catalog (for both `apps` and `file-apps`), `null` for
+`app-icon`, a false `settings-document` and `native_pick` flag and
+`ApiError::Unauthorized` on all desktop mutations including `pick-native`. When
+the Host's inherited launch environment carries a non-empty `SSH_CONNECTION` or
+`SSH_TTY`, reads likewise return an empty list, `null` or false. Mutations
+return `DesktopUnavailable`.
 Clients offer workspace reveal when the catalog contains a file manager.
 Installed applications (file managers, VS Code, Cursor, Zed, JetBrains IDEs, and
 system terminals) are resolved lazily in-process via filesystem and `PATH` stat
