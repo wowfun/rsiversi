@@ -2,6 +2,7 @@
 .references/
 .agents/skills/
 target/
+/target
 *.db
 *.db-shm
 *.db-wal
