@@ -38,14 +38,14 @@ def dictionary():
     return zstd.ZstdDict(path.read_bytes(), is_raw=True)
 
 
-def log_records(source, zstd_dict):
+def log_records(source, zstd_dict, *, tail=False):
     from compression import zstd
     with zstd.open(source, zstd_dict=zstd_dict) as stream:
         # A native log segment holds at most one maximum fact plus its envelope.
-        limit = 36 * 1024 * 1024 + 64 * 1024
+        limit = 512 * 1024 if tail else 36 * 1024 * 1024 + 64 * 1024
         while line := stream.readline(limit + 1):
-            if len(line) > limit:
-                raise ValueError("oversize session log record")
+            if len(line) > limit or (tail and stream.tell() >= limit):
+                raise ValueError("oversize session log record or tail")
             yield json.loads(line)
 
 
@@ -80,7 +80,7 @@ def catalog(db, nested, log_fields):
             if len(blob) < 4 + tail:
                 raise ValueError("incomplete session tail")
             if tail:
-                records = log_records(io.BytesIO(blob[4:4 + tail]), dictionary())
+                records = log_records(io.BytesIO(blob[4:4 + tail]), dictionary(), tail=True)
                 count += observe_records(log_fields, records)
             if len(blob) > 4 + tail:
                 nested.update(paths(decode_index(blob[4 + tail:], dictionary()), ("index",), index=True))

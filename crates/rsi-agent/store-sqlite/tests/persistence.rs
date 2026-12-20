@@ -21,6 +21,8 @@ mod domains;
 mod execution;
 #[path = "common/log_tamper.rs"]
 mod log_tamper;
+#[path = "persistence/open_tail.rs"]
+mod open_tail;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +226,7 @@ async fn capture_current_writer() {
         "domains",
         "generations",
         "model-tools",
+        "open-tail",
         "program",
         "queue",
     ] {
@@ -276,6 +279,9 @@ async fn capture_current_writer() {
                 .await;
             }
             "model-tools" => execution::capture(&store, &path).await,
+            "open-tail" => {
+                open_tail::capture(&store).await;
+            }
             "program" => {
                 rsi_agent_testkit::assert_program_store_contract(
                     &store,

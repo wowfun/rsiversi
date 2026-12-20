@@ -1,3 +1,4 @@
+import io
 import json
 import sqlite3
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from process_family import allocation, measured_disks, temporary_home
-from storage_fields import dictionary, paths
+from storage_fields import dictionary, log_records, paths
 from session_storage import RECOVERY_PHASES, column_count, shared_blank_delta, snapshot, storage_report
 
 
@@ -195,7 +196,16 @@ class StorageSchemaTest(unittest.TestCase):
             line = b'{"k":"f","d":{"text":"private"}}\n'
             frame = zstd.compress(line * 200, zstd_dict=dictionary())
             (logs / "one.log.zst").write_bytes(zstd.compress(b'{"header":1}\n') + frame)
-            tail = zstd.compress(b'{"k":"c","d":{"flag":true}}\n')
+            # One UTF-8 character straddles a complete block and the short suffix.
+            record = '{"k":"c","d":{"flag":"中"}}\n'.encode()
+            split = 192 * 1024
+            record = record.rjust(split + len(record) - record.index("中".encode()) - 1)
+            tail = zstd.compress(record[:split], zstd_dict=dictionary()) + zstd.compress(record[split:])
+            full = zstd.compress(b' ' * (512 * 1024 - 3) + b'{}\n')
+            with self.assertRaisesRegex(ValueError, "oversize"):
+                list(log_records(io.BytesIO(full), dictionary(), tail=True))
+            with self.assertRaises(EOFError):
+                list(log_records(io.BytesIO(tail[:-1]), dictionary(), tail=True))
             raw = b'{"controls":[[1,2]]}'
             index = len(raw).to_bytes(4, "little") + zstd.compress(raw)
             blob = len(tail).to_bytes(4, "little") + tail + index

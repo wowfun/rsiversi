@@ -23,11 +23,69 @@ fn active_batch(id: &str, seq: u64) -> AppendBatch {
     }
 }
 
+fn multi_frame_batch() -> AppendBatch {
+    let mut batch = active_batch("active", 1);
+    for seq in 2..=9 {
+        let mut body = test_fact(seq).body().clone();
+        let SessionFactBody::TurnAccepted { text, .. } = &mut body else {
+            unreachable!()
+        };
+        *text = "x".repeat(28 * 1024);
+        batch
+            .facts
+            .push(SessionFact::new(seq, seq, body).unwrap().into());
+    }
+    batch
+}
+
+#[tokio::test]
+async fn crash_during_multi_frame_seal_recovers_the_committed_tail() {
+    const CHILD: &str = "RSI_TEST_CRASH_DURING_SEAL";
+    let id = SessionId::new("active").unwrap();
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = std::path::Path::new(&root);
+        let store = SqliteStore::open(root).unwrap();
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        let tx = writer.connection.as_mut().unwrap().transaction().unwrap();
+        let mut journal = session_log::LogRollbackJournal::new(root);
+        session_log::seal_open_tail_in_tx(&tx, root, &id, &mut journal).unwrap();
+        // Neither SQLite COMMIT nor the journal's rollback destructor runs.
+        std::process::exit(86);
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let batch = multi_frame_batch();
+    let expected = batch.facts.clone();
+    store.append(batch).await.unwrap();
+    drop(store);
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::admission::crash_during_multi_frame_seal_recovers_the_committed_tail",
+        ])
+        .env(CHILD, root.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(86));
+    let log = session_log::session_log_path(root.path(), &id);
+    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let page = store.read_facts(&id, 0, 64, 1 << 20).await.unwrap();
+    assert!(page.caught_up());
+    assert!(page.facts.iter().eq(expected.iter().map(AsRef::as_ref)));
+    assert!(!log.exists() || std::fs::metadata(log).unwrap().len() == 0);
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
 #[tokio::test]
 async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_session() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let first = active_batch("active", 1);
+    let first = multi_frame_batch();
+    let head = first.facts.last().unwrap().seq();
     let id = first.session_id.clone();
     store.append(first).await.unwrap();
     {
@@ -54,7 +112,10 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
              BEGIN INSERT INTO child VALUES(1); END;"
         ).unwrap();
     }
-    let failure = store.append(active_batch("active", 2)).await.unwrap_err();
+    let failure = store
+        .append(active_batch("active", head + 1))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&failure, StoreError::Io(message) if message.contains("FOREIGN KEY")),
         "{failure}"
@@ -70,10 +131,13 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
             session_log::load_live_session_log_state(connection, &id)
                 .unwrap()
                 .durable_seq,
-            1
+            head
         );
     }
-    store.append(active_batch("active", 2)).await.unwrap();
+    store
+        .append(active_batch("active", head + 1))
+        .await
+        .unwrap();
     store.append(active_batch("other", 1)).await.unwrap();
     {
         let mut writer = store.test_catalog().writer.lock().unwrap();

@@ -185,27 +185,29 @@ or seal drops the old buffers. A staged replacement becomes available only
 after SQLite commits. Readers, recovery and offline verification always use
 durable bytes. No cache state is persisted.
 
-On a miss, an append that fits the open tail decodes into space for the
-committed bytes and the incoming batch together. The committed length chooses the
-dictionary and must match the decoded bytes exactly before appending. The
-additional capacity does not admit extra bytes from storage. A tail is already
-one unfinished chunk. Sealing checks its record framing, Fact and control
-coordinates and counts against the index before reusing its decoded bytes and
-metadata. Only incoming records need splitting. An individual record at or
-above the isolation threshold cannot be part of that open tail.
-Intra-turn appends stage small records in a
-crash-safe compressed `tail_frame` packed ahead of `session_index` in
-`sessions.log_blob` (`[u32_le tail_len][tail_frame][session_index]`, empty `X''`
-when both are absent). The writer compresses each frame directly after its
-length prefix in the final catalog blob. Hot indexes and immutable index pages
-share the length framing and admission limits. Sealing writes multi-record
-checksummed Zstandard frames
-(`~512 KiB` uncompressed, using plain level `1` Zstandard below `4 KiB` raw,
-level `3` with the crate's static UTF-8 protocol/tool-schema dictionary
-`session_log_dict.txt` for hot live `tail_frame`/`session_index` blobs `>= 4 KiB`
-raw, and level `4` with `session_log_dict.txt` for cold sealed `.log.zst` frames
-`>= 4 KiB` raw) into `.log.zst`, sharing an LZ77 window across repeated
-protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
+Intra-turn appends store the open tail ahead of the Session index in
+`sessions.log_blob` (`[u32_le compressed_tail_len][tail][session_index]`,
+empty `X''` when both are absent). The index describes one logical byte
+stream of records. Its offsets ignore Zstandard frame boundaries, which
+may fall inside a record or UTF-8 sequence. The writer divides this stream
+into 192 KiB blocks and one optional shorter suffix, up to three checksummed
+frames in total. The tail remains below 512 KiB raw and at most 512 KiB
+compressed. Hot indexes and immutable index pages share their existing
+length framing and admission limits.
+
+On a cache hit the writer keeps the complete compressed blocks in the
+catalog buffer and replaces only the suffix and index. On a miss it
+decodes the entire bounded stream into space for both the committed bytes
+and the incoming batch. The decoded length must match the index before
+appending. Sealing checks record framing, Fact and control coordinates
+and counts against the index. It coalesces the decoded records into a
+single `.log.zst` frame of about 512 KiB. Records of 36 KiB or more own
+dedicated sealed frames.
+
+All frames use Zstandard with a checksum. Frames below 4 KiB raw use
+level 1. Larger frames use the static `session_log_dict.txt` dictionary
+with level 3 for the mutable suffix and indexes, level 4 for complete
+blocks and sealed frames. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
 directory entries before their byte offsets or checkpoint generations commit in
 SQLite. On Unix, creation and update both use the retained shard directory.

@@ -757,19 +757,44 @@ pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8])
     Ok(())
 }
 
-fn encode_tail(raw: &[u8], mut blob: Vec<u8>) -> Result<Vec<u8>> {
-    blob.clear();
-    blob.reserve(4 + rsi_counters::observe!(Budgets, zstd::compress_bound(raw.len())));
-    blob.extend_from_slice(&[0; 4]);
-    compress_into(raw, false, &mut blob)?;
-    let compressed_len = blob.len() - 4;
-    rsi_counters::observe!(Budgets);
-    if compressed_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES {
-        return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
+const TAIL_BLOCK: usize = 192 * 1024;
+
+#[derive(Debug, Default)]
+struct TailBuffers {
+    raw: Vec<u8>,
+    log: Vec<u8>,
+    // End of the last complete compressed block, including the four-byte header.
+    prefix_end: usize,
+}
+
+impl TailBuffers {
+    fn encode(&mut self, existing: usize) -> Result<()> {
+        self.log.truncate(self.prefix_end);
+        let start = if self.prefix_end == 0 {
+            0
+        } else {
+            existing / TAIL_BLOCK * TAIL_BLOCK
+        };
+        for block in self.raw[start..].chunks(TAIL_BLOCK) {
+            self.log
+                .reserve(4 + rsi_counters::observe!(Budgets, zstd::compress_bound(block.len())));
+            if self.log.is_empty() {
+                self.log.extend_from_slice(&[0; 4]);
+            }
+            let full = block.len() == TAIL_BLOCK;
+            compress_into(block, full, &mut self.log)?;
+            if full {
+                self.prefix_end = self.log.len();
+            }
+        }
+        let compressed = self.log.len() - 4;
+        if rsi_counters::observe!(Budgets, compressed > MAXIMUM_TAIL_FRAME_BLOB_BYTES) {
+            return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
+        }
+        let len = u32::try_from(compressed).expect("bounded tail frame");
+        self.log[..4].copy_from_slice(&len.to_le_bytes());
+        Ok(())
     }
-    let len = u32::try_from(compressed_len).expect("bounded tail frame");
-    blob[..4].copy_from_slice(&len.to_le_bytes());
-    Ok(blob)
 }
 
 pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
@@ -1431,23 +1456,21 @@ const ACTIVE_TAIL_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug)]
 pub(super) struct ActiveTail {
     session_id: SessionId,
-    log: Vec<u8>,
-    raw: Vec<u8>,
+    buffers: TailBuffers,
 }
 
 impl ActiveTail {
-    fn retain(session_id: &SessionId, log: Vec<u8>, raw: Vec<u8>) -> Option<Self> {
+    fn retain(session_id: &SessionId, buffers: TailBuffers) -> Option<Self> {
         // Charge the largest SmolStr backing allocation, including Arc counters.
         const FIXED: usize = size_of::<Option<ActiveTail>>()
             + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES
             + 2 * size_of::<usize>();
-        (!raw.is_empty() && log.capacity() + raw.capacity() <= ACTIVE_TAIL_BYTES - FIXED).then(
-            || Self {
+        (!buffers.raw.is_empty()
+            && buffers.log.capacity() + buffers.raw.capacity() <= ACTIVE_TAIL_BYTES - FIXED)
+            .then(|| Self {
                 session_id: session_id.clone(),
-                log,
-                raw,
-            },
-        )
+                buffers,
+            })
     }
 }
 
@@ -1532,7 +1555,7 @@ pub(super) fn query_session_log_state(
     let index = decode_session_index(index_slice)?;
     validate_tail_meta(&index.tail, tail_slice)?;
     let tail_frame = tail_slice.map(|frame| match active {
-        Some(tail) if tail.session_id == *session_id && tail.log == log_blob => {
+        Some(tail) if tail.session_id == *session_id && tail.buffers.log == log_blob => {
             TailFrame::Active(tail)
         }
         _ => TailFrame::Stored(frame.to_vec()),
@@ -1898,10 +1921,9 @@ fn append_records_to_state(
     state: &mut SessionLogState,
     records: Vec<RawLogRecord>,
     force_seal: bool,
-) -> Result<(Option<PendingLogWrite>, Vec<u8>, Vec<u8>)> {
+) -> Result<(Option<PendingLogWrite>, TailBuffers)> {
     let index = &mut state.index;
-    let mut log = Vec::new();
-    let mut open = Vec::new();
+    let mut open = TailBuffers::default();
     let mut next_fact = index.fact_count()? + 1;
     let mut next_control = index.control_count()? + 1;
     let mut records = records.into_iter();
@@ -1914,31 +1936,34 @@ fn append_records_to_state(
         let isolated = existing == 0 && count == 0;
         let count = if isolated { 1 } else { count };
         let seal = force_seal || isolated || count < records.len();
-        let mut raw = if let Some(frame) = state.tail_frame.take() {
-            let raw = match frame {
-                TailFrame::Stored(bytes) => decode_frame(&bytes, existing, added)?,
+        let mut tail = if let Some(frame) = state.tail_frame.take() {
+            let buffers = match frame {
+                TailFrame::Stored(bytes) => TailBuffers {
+                    raw: decode_frame(&bytes, existing, added)?,
+                    ..TailBuffers::default()
+                },
                 TailFrame::Active(mut tail) => {
-                    if !seal {
-                        log = tail.log;
-                    }
-                    tail.raw.reserve(added);
-                    tail.raw
+                    tail.buffers.raw.reserve(added);
+                    tail.buffers
                 }
             };
             if seal {
-                check_tail_records(&raw, &meta)?;
+                check_tail_records(&buffers.raw, &meta)?;
             }
-            raw
+            buffers
         } else {
             meta.first_fact_seq = next_fact;
             meta.first_control_seq = next_control;
-            Vec::with_capacity(if count > 1 { added } else { 0 })
+            TailBuffers {
+                raw: Vec::with_capacity(if count > 1 { added } else { 0 }),
+                ..TailBuffers::default()
+            }
         };
         for record in records.by_ref().take(count) {
             if existing == 0 && count == 1 {
-                raw = record.line;
+                tail.raw = record.line;
             } else {
-                raw.extend_from_slice(&record.line);
+                tail.raw.extend_from_slice(&record.line);
             }
             match record.entry {
                 ChunkEntry::Fact(seq, entry) => {
@@ -1961,14 +1986,17 @@ fn append_records_to_state(
                 }
             }
         }
-        meta.raw_len = u32::try_from(raw.len()).expect("bounded session frame");
+        meta.raw_len = u32::try_from(tail.raw.len()).expect("bounded session frame");
         if !seal {
             index.tail = meta;
-            log = encode_tail(&raw, log)?;
-            open = raw;
+            tail.encode(existing)?;
+            open = tail;
             break;
         }
-        sealed.push(BuiltChunk { raw, meta });
+        sealed.push(BuiltChunk {
+            raw: tail.raw,
+            meta,
+        });
     }
     let pending = prepare_sealed_chunks_in_memory(
         connection,
@@ -1977,7 +2005,7 @@ fn append_records_to_state(
         &mut index.segments,
         sealed,
     )?;
-    Ok((pending, log, open))
+    Ok((pending, open))
 }
 
 pub(super) fn stage_session_log(
@@ -1988,9 +2016,15 @@ pub(super) fn stage_session_log(
     journal: Option<&mut LogRollbackJournal>,
     activity: u64,
 ) -> Result<Option<PendingLogWrite>> {
-    let (pending, mut log, raw) =
+    let (pending, mut open) =
         append_records_to_state(tx, session_id, &mut state, records, journal.is_none())?;
-    super::session_index_pages::append_session_index(tx, session_id, &mut state.index, &mut log)?;
+    super::session_index_pages::append_session_index(
+        tx,
+        session_id,
+        &mut state.index,
+        &mut open.log,
+    )?;
+    let log = &open.log;
     let meta = state.meta.encode()?;
     // Naming last_activity_ms in SET rewrites the activity indexes even if unchanged.
     if activity == 0 {
@@ -2011,7 +2045,7 @@ pub(super) fn stage_session_log(
         .map_err(sql_error)?;
     }
     if let Some(journal) = journal {
-        journal.active = ActiveTail::retain(session_id, log, raw);
+        journal.active = ActiveTail::retain(session_id, open);
     }
     Ok(pending)
 }
@@ -2141,7 +2175,7 @@ fn read_decompressed_segment<'a>(
                 TailFrame::Stored(bytes) => {
                     decompress_frame(bytes, state.index.tail.raw_len as usize).map(Cow::Owned)
                 }
-                TailFrame::Active(tail) => Ok(Cow::Borrowed(&tail.raw)),
+                TailFrame::Active(tail) => Ok(Cow::Borrowed(&tail.buffers.raw)),
             }
         }
         SegmentSource::Sealed(seg_idx) => {
@@ -2833,7 +2867,7 @@ impl<'a> ControlReader<'a> {
         let (_, owned, controls) = self.frame.as_ref().expect("frame loaded");
         let raw = match (owned, &state.tail_frame) {
             (Some(bytes), _) => bytes,
-            (None, Some(TailFrame::Active(tail))) => &tail.raw,
+            (None, Some(TailFrame::Active(tail))) => &tail.buffers.raw,
             _ => unreachable!("only the active tail can supply borrowed controls"),
         };
         let line = controls.get(seq)?;
@@ -3414,8 +3448,18 @@ mod frame_tests {
         let id = SessionId::new("budget").unwrap();
         let mut raw = Vec::with_capacity(ACTIVE_TAIL_BYTES / 2);
         raw.push(1);
-        assert!(ActiveTail::retain(&id, Vec::with_capacity(ACTIVE_TAIL_BYTES / 2), raw).is_none());
-        assert!(ActiveTail::retain(&id, vec![1], Vec::new()).is_none());
+        assert!(
+            ActiveTail::retain(
+                &id,
+                TailBuffers {
+                    log: Vec::with_capacity(ACTIVE_TAIL_BYTES / 2),
+                    raw,
+                    prefix_end: 0
+                }
+            )
+            .is_none()
+        );
+        assert!(ActiveTail::retain(&id, TailBuffers::default()).is_none());
     }
 
     #[cfg(unix)]
@@ -3456,6 +3500,15 @@ mod frame_tests {
         }
     }
 
+    fn encode_tail(raw: &[u8]) -> Result<Vec<u8>> {
+        let mut buffers = TailBuffers {
+            raw: raw.to_vec(),
+            ..TailBuffers::default()
+        };
+        buffers.encode(0)?;
+        Ok(buffers.log)
+    }
+
     #[test]
     fn catalog_frames_match_standalone_encoding_across_the_dictionary_threshold() {
         let threshold = SESSION_LOG_DICT_MIN_RAW_BYTES;
@@ -3470,7 +3523,7 @@ mod frame_tests {
             let mut log = if tail == 0 {
                 Vec::new()
             } else {
-                encode_tail(&raw, Vec::new()).unwrap()
+                encode_tail(&raw).unwrap()
             };
             append_log_index(&mut log, &json).unwrap();
             let (frame, hot) = crate::catalog_records::decode_log_blob(&log).unwrap();
@@ -3496,10 +3549,10 @@ mod frame_tests {
             chunk.copy_from_slice(&x.to_le_bytes());
         }
         assert!(matches!(
-            encode_tail(&bytes[..MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1], Vec::new()),
+            encode_tail(&bytes[..MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1]),
             Err(StoreError::Invalid(_))
         ));
-        let mut log = encode_tail(b"prefix", Vec::new()).unwrap();
+        let mut log = encode_tail(b"prefix").unwrap();
         assert!(matches!(
             append_log_index(&mut log, &bytes),
             Err(StoreError::Invalid(_))
@@ -3522,6 +3575,41 @@ mod frame_tests {
         let large = SESSION_LOG_ISOLATE_RECORD_BYTES;
         assert_eq!(tail_prefix(0, &[row(large - 1)]), (1, large - 1));
         assert_eq!(tail_prefix(0, &[row(1), row(large), row(2)]), (1, 1));
+    }
+
+    #[test]
+    fn open_tail_reuses_full_blocks_across_plain_and_dictionary_suffixes() {
+        let mut tail = TailBuffers::default();
+        for size in [
+            TAIL_BLOCK - 1,
+            TAIL_BLOCK,
+            TAIL_BLOCK + 1,
+            TAIL_BLOCK + SESSION_LOG_DICT_MIN_RAW_BYTES,
+            2 * TAIL_BLOCK,
+            2 * TAIL_BLOCK + 3,
+            SESSION_LOG_SEAL_BYTES - 1,
+        ] {
+            let existing = tail.raw.len();
+            let retained = tail.log[..tail.prefix_end].to_vec();
+            tail.raw.resize(size, b'x');
+            tail.encode(existing).unwrap();
+            if !retained.is_empty() {
+                assert!(tail.log[4..].starts_with(&retained[4..]));
+            }
+            let compressed = &tail.log[4..];
+            assert_eq!(decompress_frame(compressed, size).unwrap(), tail.raw);
+            let full = size / TAIL_BLOCK;
+            let expected = if full == 0 {
+                0
+            } else {
+                4 + full
+                    * compress_sealed_frame(&tail.raw[..TAIL_BLOCK])
+                        .unwrap()
+                        .len()
+            };
+            assert_eq!(tail.prefix_end, expected);
+            append_log_index(&mut tail.log, b"{}").unwrap();
+        }
     }
 
     #[test]

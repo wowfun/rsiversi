@@ -309,7 +309,9 @@ features. Missing samples and unsupported stores are unknown and fail their chec
   fixture startup configuration, credentials, lock files and executable caches.
 * Count Session log fields separately, including header and control records.
   Read the native [Session format](../../../crates/rsi-agent/store-sqlite/README.md)
-  and the reference JSON lines after decompression. Keep record counts alongside
+  and the reference JSON lines after decompression. Bound the entire open
+  tail and read across frame boundaries before parsing each record, including
+  records split within a UTF-8 sequence. Keep record counts alongside
   the distinct fields. Schema comparisons never substitute for byte measurements.
 * Before closing the settled browser, count local storage keys, persistent
   cookies, IndexedDB records and origin-private JSON files with their nested

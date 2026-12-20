@@ -739,6 +739,7 @@ The saved child binds its preset and permission ceiling at creation.
 
 ## Store schema version
 
-`AGENT_STORE_SCHEMA_VERSION` is `77`, matching the 5-table (`18`-column)
-compact SQLite catalog layout owned by `rsi-agent-store-sqlite`. Earlier
+`AGENT_STORE_SCHEMA_VERSION` is `78`. The [compact catalog](../store-sqlite/README.md)
+has five tables and 18 columns. An open tail may contain multiple Zstandard
+frames. Earlier
 schemas are refused during read-only preflight without automatic migration.
