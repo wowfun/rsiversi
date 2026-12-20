@@ -130,7 +130,7 @@ function questionCard(doc: Document, controller: WorkbenchController, session:st
     input.value = draft?.answers[i] ?? "";
     if (item.options.length) {
       const options = doc.createElement("div");
-      options.className = "rsi-composer-group";
+      options.className = "rsi-question-choices";
       const showChoice = () => {
         for (const button of options.children) {
           const pressed = String(button.textContent === input.value);
@@ -141,7 +141,7 @@ function questionCard(doc: Document, controller: WorkbenchController, session:st
       for (const text of item.options) {
         const button = doc.createElement("button");
         button.type = "button";
-        button.className = "rsi-btn";
+        button.className = "rsi-question-choice";
         button.textContent = text;
         button.addEventListener("click", () => {
           input.value = text;

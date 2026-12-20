@@ -459,7 +459,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (!selected || !ready || pending.has(selected.key)) return;
     const {key, entry} = selected;
     pending.add(key);
-    const showPending = setTimeout(() => { if (pending.has(key)) syncActions(); }, 60);
+    syncActions();
     try {
       if (action === "toggle") {
         const target = entry.group.position.session_id;
@@ -481,7 +481,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     } catch (error) {
       if (selected?.key === key) feedback.textContent = error instanceof Error ? error.message : String(error);
     } finally {
-      clearTimeout(showPending);
       pending.delete(key);
       if (selected?.key === key) syncActions();
     }

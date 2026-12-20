@@ -32,6 +32,15 @@ export interface SidebarBrowserPaneHandle {
   dispose: () => void;
 }
 
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 export function mountSidebarBrowserPane(
   options: SidebarBrowserPaneOptions,
 ): SidebarBrowserPaneHandle {
@@ -88,15 +97,7 @@ export function mountSidebarBrowserPane(
   changedBadge.textContent = t("browser.addressChanged");
   changedBadge.hidden = true;
 
-  const goBtn = doc.createElement("button");
-  goBtn.type = "submit";
-  goBtn.className = "rsi-btn-ghost rsi-browser-tool";
-  goBtn.dataset.browserAction = "go";
-  goBtn.textContent = t("browser.go");
-  goBtn.title = t("browser.go");
-  goBtn.setAttribute("aria-label", t("browser.go"));
-
-  addressBox.append(addressInput, changedBadge, goBtn);
+  addressBox.append(addressInput, changedBadge);
 
   const externalBtn = makeToolBtn(t("browser.openExternal"), "open-external", "external");
   const sandboxBtn = makeToolBtn(t("browser.sandboxDisable"), "shield", "sandbox");
@@ -241,7 +242,8 @@ export function mountSidebarBrowserPane(
 
     content.setAttribute("aria-busy", String((busy || status === "loading") && !loadFailed));
 
-    guidanceBar.hidden = !!native || !target;
+    const showGuidance = !native && Boolean(target) && (unknown || loadFailed || !isLoopbackUrl(target!.url));
+    guidanceBar.hidden = !showGuidance;
     guidanceBar.textContent = unknown ? t("browser.addressUnknownHint") : t("browser.embedHint");
   }
 

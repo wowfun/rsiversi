@@ -64,6 +64,7 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
   const iconFlights = new Set<string>();
   const fileAppsCache = new Map<string, LocalApp[]>();
   const fileAppsFlights = new Map<string, Promise<LocalApp[]>>();
+  let fileAppsUnavailable = false;
 
   function load() {
     loading ??= mux.call<unknown>(`${DIRECTORY_PICKER_API}/apps/1/read`, null).then(
@@ -76,6 +77,7 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
   }
 
   function loadFileApps(path: string): Promise<LocalApp[]> {
+    if (fileAppsUnavailable) return Promise.resolve([]);
     const cached = fileAppsCache.get(path);
     if (cached) return Promise.resolve(cached);
     let flight = fileAppsFlights.get(path);
@@ -83,13 +85,17 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
       flight = mux.call<unknown>(`${DIRECTORY_PICKER_API}/file-apps/1/read`, path).then(
         reply => {
           fileAppsFlights.delete(path);
-          const list = Array.isArray(reply) ? reply.filter(isValidLocalApp) : [];
+          if (!Array.isArray(reply)) {
+            fileAppsUnavailable = true;
+            return [];
+          }
+          const list = reply.filter(isValidLocalApp);
+          if (fileAppsCache.size >= 64) {
+            const oldest = fileAppsCache.keys().next().value;
+            if (oldest !== undefined) fileAppsCache.delete(oldest);
+          }
+          fileAppsCache.set(path, list);
           if (list.length > 0) {
-            if (fileAppsCache.size >= 64) {
-              const oldest = fileAppsCache.keys().next().value;
-              if (oldest !== undefined) fileAppsCache.delete(oldest);
-            }
-            fileAppsCache.set(path, list);
             state.setState(s => ({...s, iconRevision: s.iconRevision + 1}));
           }
           return list;
@@ -299,6 +305,10 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     }
 
     function renderMenuItems(path: string, apps: LocalApp[], focusLast?: boolean) {
+      const active = doc.activeElement as HTMLElement | null;
+      const focusedAppId = focusLast === undefined && active && menu.contains(active)
+        ? active.dataset.openAppId
+        : undefined;
       const items = apps.map(app => {
         const item = doc.createElement("button");
         item.type = "button";
@@ -324,7 +334,11 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         return item;
       });
       menu.replaceChildren(...items);
-      if (focusLast !== undefined) items.at(focusLast ? -1 : 0)?.focus();
+      if (focusLast !== undefined) {
+        items.at(focusLast ? -1 : 0)?.focus();
+      } else if (focusedAppId !== undefined) {
+        (items.find(el => el.dataset.openAppId === focusedAppId) ?? items[0])?.focus();
+      }
     }
 
     function showMenu(last = false) {
@@ -342,8 +356,8 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       closeMenu();
       anchor = {toggle, path};
       menu.setAttribute("aria-label", toggle.title);
-      renderMenuItems(path, apps, last);
       root.append(menu);
+      renderMenuItems(path, apps, last);
       const bounds = root.getBoundingClientRect();
       menu.dataset.above = String(bounds.top > (doc.defaultView?.innerHeight ?? 0) - bounds.bottom);
       toggle.setAttribute("aria-expanded", "true");

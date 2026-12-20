@@ -276,6 +276,11 @@ export function createTrajectoryView(
     setActive(active:boolean) {
       transcript.classList.toggle("rsi-actual-time", active && duration);
       transcript.classList.toggle("rsi-wrap-json", active && wrap);
+      if (active) {
+        if (toolbar.parentNode !== host) host.replaceChildren(toolbar, track.element);
+      } else {
+        host.replaceChildren();
+      }
     },
     dispose() {
       track.dispose();

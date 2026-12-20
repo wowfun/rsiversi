@@ -298,7 +298,7 @@ export function createSettingsDialogController(
 
       const addBtn = doc.createElement("button");
       addBtn.type = "button";
-      addBtn.className = "rsi-btn rsi-btn-primary";
+      addBtn.className = "rsi-btn";
       addBtn.dataset.action = "add-provider";
       addBtn.textContent = `+ ${t("settings.models.addProvider")}`;
       addBtn.disabled = Boolean(setupSnap.busyOperation);

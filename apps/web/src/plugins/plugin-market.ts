@@ -490,7 +490,7 @@ export function mountPackageMarket(
     }
   }
 
-  function failure(error: unknown, mutation = false) {
+  function failure(error: unknown, mutation = false, focus = true) {
     const rejection = error instanceof MuxCallError ? error : undefined;
     const detail = rejection?.detail as Record<string, string> | undefined;
     if (detail?.code === "unauthorized" || rejection?.kind === "unauthorized") {
@@ -505,7 +505,7 @@ export function mountPackageMarket(
     } else {
       notice.textContent = t(mutation ? "market.unknown" : "market.failed");
     }
-    notice.focus();
+    if (focus) notice.focus();
   }
 
   async function request(action: SelectionAction, body: object, initial = false) {
@@ -557,7 +557,7 @@ export function mountPackageMarket(
     } catch (error) {
       if (lifetime.signal.aborted) return;
       refresh.disabled = false;
-      failure(error, !read);
+      failure(error, !read, !initial);
     }
   }
 

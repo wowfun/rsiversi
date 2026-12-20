@@ -146,6 +146,7 @@ export function renderReviewLines(
   hunks: ParsedDiffHunk[],
   view: ReviewView,
   filePath?: string,
+  fileControls?: HTMLElement,
 ): void {
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
@@ -158,6 +159,7 @@ export function renderReviewLines(
 
   const tools = doc.createElement("div");
   tools.className = "rsi-diff-tools";
+  if (fileControls) tools.append(fileControls);
   const toolbar = doc.createElement("div");
   toolbar.className = "rsi-diff-toolbar";
   toolbar.setAttribute("role", "group");

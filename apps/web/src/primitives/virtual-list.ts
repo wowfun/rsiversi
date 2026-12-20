@@ -554,6 +554,7 @@ export function createVirtualList<T, M extends string = string>(
         if (frozen) frozenKeyCache.set(nextItems, {keys,keyToIndex});
       }
       // The previous last row can gain or lose a trailing gap.
+      const prevMode = mode;
       const start = mode === nextMode && gap === nextGap && heightsByMode.has(mode)
         ? Math.max(0, shared - 1) : 0;
       items = nextItems;
@@ -583,11 +584,31 @@ export function createVirtualList<T, M extends string = string>(
         pinnedToEnd = false;
         const anchorIdx = keyToIndex.get(opts.anchor.key);
         if (anchorIdx !== undefined) {
-          const target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
-          // Resolve against the new scroll range. ResizeObserver owns subsequent
-          // corrections for rows above the anchor, including their first measurement.
-          reconcile(true, computeWindow(false, Math.max(0, target)));
+          let target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
+          let anchorWindow = computeWindow(false, Math.max(0, target));
+          reconcile(true, anchorWindow);
+          if (!fixedHeight && mode === prevMode) {
+            const modeHeights = ensureModeHeights(mode);
+            for (let pass = 0; pass < 2; pass++) {
+              let firstChanged = items.length;
+              for (const [key, el] of mounted) {
+                const idx = keyToIndex.get(key);
+                if (idx === undefined) continue;
+                const measured = el.getBoundingClientRect().height;
+                if (measured <= 0 || Math.abs(measured - heights[idx]!) < 0.5) continue;
+                modeHeights.set(key, measured);
+                heights[idx] = measured;
+                firstChanged = Math.min(firstChanged, idx);
+              }
+              if (firstChanged === items.length) break;
+              recomputeLayout(firstChanged);
+              target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
+              anchorWindow = pass === 0 ? computeWindow(false, Math.max(0, target)) : anchorWindow;
+              reconcile(false, anchorWindow);
+            }
+          }
           scrollPort.scrollTop = Math.max(0, getHostTopOffset() + target);
+          if (!fixedHeight && mode === prevMode) restoreMountedAnchor(opts.anchor);
           return;
         }
       }

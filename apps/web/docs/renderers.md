@@ -720,8 +720,7 @@ and enforce the complete client composition contract:
   A clipped preview ends in an ellipsis without splitting a surrogate pair.
 - **Dynamic-height list virtualization & bounded dock preview pool**:
   - `createVirtualList` (`apps/web/src/primitives/virtual-list.ts`) activates
-    above `threshold = 160` items by default (with the conversation transcript
-    and flat Session lists setting `threshold = 48`),
+    above `threshold = 160` items (keeping `<= 160` items unvirtualized),
     supports per-mode overscan (`220 px` for compact Trajectory rows, `600 px`
     for Chat), and accounts for flex-column gaps via `sum(heights) + (k - 1) * gap`
     with `spacer.hidden = k <= 0` so zero-item spacers add zero extra gap.

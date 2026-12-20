@@ -916,6 +916,10 @@ export function mountWorkbenchApp(
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
     interactionZone);
   function syncStatistics() {
+    if (composerCard.hidden) {
+      statistics.dock.hidden = true;
+      return;
+    }
     const state = controller.store.getSnapshot();
     const session = !transcript.hidden && trajectory && !isBlank(state) ? state.activeSessionId : displayedChat;
     statistics.update(session, activeTelemetry,
@@ -3115,7 +3119,6 @@ export function mountWorkbenchApp(
       doc,
       scrollPort: transcript,
       host: root,
-      threshold: 48,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
         if (mode === "trajectory" || !("kind" in item)) return coarsePointer.matches ? 45 : 30;
@@ -3693,9 +3696,16 @@ export function mountWorkbenchApp(
     transcript.scrollTop = 0;
   });
 
+  function syncQuestionTakeover(state: WorkbenchModelState) {
+    const questionTakeover = Boolean(state.questions.length && !state.questions[0]?.review);
+    composerCard.hidden = questionTakeover;
+    if (questionTakeover) statistics.dock.hidden = true;
+    else syncStatistics();
+  }
   const interactions = createInteractionCards(interactionZone, controller, slots,
     composition.handles["conversation.approval.detail"], composition.handles["conversation.plan-review.actions"]);
   let interactionKey = interactions.render();
+  syncQuestionTakeover(controller.store.getSnapshot());
 
   let nativeRequest = false;
   function openNativeInspector(tab: BuiltinRightDockTab) {
@@ -3885,7 +3895,7 @@ export function mountWorkbenchApp(
     clearReviewHighlights();
   }
 
-  function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
+  function renderReviewResult(content: HTMLElement, state: WorkbenchModelState, fileControls?: HTMLElement) {
     reviewActions?.();
     reviewActions = undefined;
     const owner = composition.handles["deliverables.review.file.actions"];
@@ -3943,9 +3953,10 @@ export function mountWorkbenchApp(
       empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
-      renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined);
+      renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
       return;
     }
+    if (fileControls) content.prepend(fileControls);
     clearReviewHighlights();
   }
 
@@ -3954,6 +3965,7 @@ export function mountWorkbenchApp(
       ? (doc.activeElement as HTMLElement).dataset.reviewControl : undefined;
     content.replaceChildren();
     closeBtn.dataset.reviewControl = "close";
+    let fileControls: HTMLElement | undefined;
     if (state.reviewFiles.length > 0) {
       const controls = doc.createElement("div");
       controls.className = "rsi-review-files";
@@ -3990,10 +4002,10 @@ export function mountWorkbenchApp(
         more.onclick = () => void controller.loadDiffReview({kind: "page", direction});
         controls.append(more);
       }
-      content.append(controls);
+      fileControls = controls;
     }
 
-    renderReviewResult(content, state);
+    renderReviewResult(content, state, fileControls);
     if (focusedReview) {
       const control = focusedReview === "close" ? closeBtn :
         content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
@@ -4457,6 +4469,7 @@ export function mountWorkbenchApp(
     const previousInteraction = interactionKey;
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       interactionKey = interactions.render();
+      syncQuestionTakeover(next);
     }
     if (sessionChanged) {
       fileTransfers.cancel();

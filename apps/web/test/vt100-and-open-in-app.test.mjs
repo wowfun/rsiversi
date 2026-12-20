@@ -131,7 +131,9 @@ class MockElement {
     return false;
   }
   getBoundingClientRect() { return { width: 640, height: 432, top: 0, left: 0, right: 640, bottom: 432 }; }
-  focus() {}
+  focus() {
+    if (this.ownerDocument?.body.contains(this)) this.ownerDocument.activeElement = this;
+  }
   walkElements(out = []) {
     for (const child of this.childNodes) {
       if (child instanceof MockElement) {
@@ -167,6 +169,7 @@ function createMockDocument() {
     },
   };
   doc.body = new MockElement("body", doc);
+  doc.activeElement = doc.body;
   return doc;
 }
 
@@ -964,12 +967,47 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(c => c.path.endsWith("/file-apps/1/read")).length, 1);
-  // Re-open menu to view cached file-apps list.
+  // Re-open menu to view cached file-apps list and confirm focus lands on connected item.
   fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
   fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
   assert.ok(fileBtn.element.find(el => el.dataset.openAppId === "system-default"));
+  assert.equal(doc.activeElement?.dataset.openAppId, "system-default");
   assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "alacritty"), null);
   assert.equal(calls.filter(c => c.path.endsWith("/app-icon/1/read")).length, 1);
+
+  fileBtn.dispose();
+  launcher.dispose();
+});
+
+test("open-in-app stops querying file-apps/1/read when the host does not implement it", async () => {
+  const doc = createMockDocument();
+  doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
+  let fileAppCalls = 0;
+  const mux = {
+    call: async (path) => {
+      if (path === `${DIRECTORY_PICKER_API}/apps/1/read`) {
+        return [{ id: "vscode", label: "VS Code", category: "editor", has_icon: false }];
+      }
+      if (path === `${DIRECTORY_PICKER_API}/file-apps/1/read`) {
+        fileAppCalls += 1;
+        return undefined;
+      }
+      return null;
+    },
+  };
+  const launcher = createLocalLauncher(doc.body, mux, null);
+  let currentPath = "/work/a.txt";
+  const fileBtn = launcher.button({ getTargetPath: () => currentPath, fileName: "a.txt" });
+  doc.body.append(fileBtn.element);
+  await launcher.load();
+
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  await new Promise(resolve => setImmediate(resolve));
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  currentPath = "/work/b.pdf";
+  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fileAppCalls, 1);
 
   fileBtn.dispose();
   launcher.dispose();

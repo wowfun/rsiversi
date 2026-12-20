@@ -709,7 +709,7 @@ export function mountWorkspaceFiles(
     const {path, name} = file;
     if (!forceReload) selectedLine = file.line;
     const opener = doc.activeElement;
-    const needsReveal = !selected || viewer.hidden || layout.classList.contains("is-browsing");
+    const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     let revealed = false;
     const revealLayout = () => {
       if (revealed) return;
