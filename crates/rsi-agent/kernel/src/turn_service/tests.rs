@@ -52,6 +52,8 @@ fn live_limit_counts_each_busy_descendant_once_and_paths_only_use_siblings() {
     let limits = SubagentLimits {
         max_depth: 3,
         max_live: 2,
+        default_model: None,
+        allowed_models: None,
     };
     let mut session = status("root");
     session.has_open_turn = true;
@@ -101,4 +103,43 @@ async fn nested_admission_orders_shared_tree_and_sibling_keys_without_relocking(
     drop(lease);
     drop(competing.await.unwrap());
     assert!(admission.acquire_pair(&root, Some(&root)).await.is_ok());
+}
+
+#[test]
+fn subagent_allowed_models_controls_explicit_child_overrides() {
+    let allowed_route = rsi_ai_protocol::ModelRef::new("fixture", "fast").unwrap();
+    let other_route = rsi_ai_protocol::ModelRef::new("fixture", "slow").unwrap();
+
+    // Unset allowed_models leaves explicit model selection unrestricted.
+    assert!(
+        SubagentLimits::DURABLE
+            .authorize_explicit_model(Some(&other_route))
+            .is_ok()
+    );
+
+    // Explicit empty allowlist forbids explicit overrides while still allowing omitted model.
+    let forbid_all = SubagentLimits {
+        max_depth: 3,
+        max_live: 4,
+        default_model: Some(allowed_route.clone()),
+        allowed_models: Some(vec![]),
+    };
+    assert!(forbid_all.authorize_explicit_model(None).is_ok());
+    assert!(matches!(
+        forbid_all.authorize_explicit_model(Some(&allowed_route)),
+        Err(TurnError::Invalid(_))
+    ));
+
+    // Non-empty allowlist admits listed routes and rejects unlisted routes.
+    let restricted = SubagentLimits {
+        max_depth: 3,
+        max_live: 4,
+        default_model: None,
+        allowed_models: Some(vec![allowed_route.clone()]),
+    };
+    assert!(restricted.authorize_explicit_model(Some(&allowed_route)).is_ok());
+    assert!(matches!(
+        restricted.authorize_explicit_model(Some(&other_route)),
+        Err(TurnError::Invalid(_))
+    ));
 }

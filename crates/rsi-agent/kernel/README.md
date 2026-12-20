@@ -10,11 +10,17 @@ admission, sibling order and recovery state untouched.
 For a new `spawn_agent` delegation the Kernel reads the Host's optional
 `rsi.subagent` namespace. `max_depth` counts child edges from the main agent.
 Zero disables new delegation. `max_live` counts active descendants throughout
-the main agent's tree, excluding the main agent. A pending wake-up, open turn,
+the main agent's tree, excluding the main agent. Optional `default_model` sets
+the child model route (without inheriting parent reasoning effort) when a spawn
+omits an explicit model and its role supplies none; omission inherits the
+parent route. Optional `allowed_models` restricts explicit child `model`
+overrides to listed exact `{deployment, model}` routes (an empty list forbids
+explicit overrides; omission leaves model selection unrestricted). A pending wake-up, open turn,
 active activation or live program counts once for that child. Idle retained
 sessions still count toward the separate durable tree bound. Defaults are the
-protocol depth and maximum descendant count. Lowering either setting leaves
-existing work, idempotent retries and separately owned workflow steps intact.
+protocol depth and maximum descendant count. Lowering limits or tightening
+`allowed_models` leaves existing work, idempotent retries and separately owned
+workflow steps intact.
 Agent, plugin and Program children share the smallest free positive path
 segment and unique task name rules under their direct parent. Program and
 Agent spawns use the Store's validated tree snapshot once for sibling

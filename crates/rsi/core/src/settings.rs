@@ -98,14 +98,7 @@ impl PluginFactory for AgentSettingsFactory {
             ))
             .map_err(|error| settings_meta(&error))?;
         let subagent = settings
-            .register(limits(
-                "rsi.subagent",
-                "Maximum depth and number of live descendants for new delegations.",
-                [
-                    ("max_depth", 0, DEPTH as u64, DEPTH as u64),
-                    ("max_live", 1, (NODES - 1) as u64, (NODES - 1) as u64),
-                ],
-            ))
+            .register(subagent_settings())
             .map_err(|error| settings_meta(&error))?;
         let service = Service {
             scope: registration.scope.clone(),
@@ -173,6 +166,100 @@ fn limits(
             Ok(())
         })),
     }
+}
+
+fn subagent_settings() -> SettingsSpec {
+    let model_ref_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deployment", "model"],
+        "properties": {
+            "deployment": {"type": "string"},
+            "model": {"type": "string"}
+        }
+    });
+    SettingsSpec {
+        namespace: "rsi.subagent".into(),
+        defaults: json!({
+            "max_depth": DEPTH as u64,
+            "max_live": (NODES - 1) as u64,
+        }),
+        base: json!({}),
+        metadata: rsi_settings_protocol::SettingsMetadata {
+            applies: rsi_settings_protocol::SettingsApply::Live,
+            description: "Delegation depth, live descendant cap, optional default child model and optional child model allowlist for new delegations.".into(),
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["max_depth", "max_live"],
+                "properties": {
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": DEPTH as u64, "default": DEPTH as u64},
+                    "max_live": {"type": "integer", "minimum": 1, "maximum": (NODES - 1) as u64, "default": (NODES - 1) as u64},
+                    "default_model": model_ref_schema,
+                    "allowed_models": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": model_ref_schema
+                    }
+                }
+            }),
+            sensitive_fields: vec![],
+        },
+        validator: Arc::new(ValidateWith(validate_subagent_settings)),
+    }
+}
+
+fn validate_subagent_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
+    rsi_counters::observe!(Verification);
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SubagentConfig {
+        max_depth: u64,
+        max_live: u64,
+        #[serde(default)]
+        default_model: Option<rsi_ai_protocol::ModelRef>,
+        #[serde(default)]
+        allowed_models: Option<Vec<rsi_ai_protocol::ModelRef>>,
+    }
+    let config: SubagentConfig = serde::Deserialize::deserialize(value)
+        .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
+    if config.max_depth > DEPTH as u64 {
+        return Err(SettingsError::InvalidInput(format!(
+            "max_depth must be an integer in 0..={DEPTH}"
+        )));
+    }
+    if !(1..=(NODES - 1) as u64).contains(&config.max_live) {
+        return Err(SettingsError::InvalidInput(format!(
+            "max_live must be an integer in 1..={}",
+            NODES - 1
+        )));
+    }
+    if value.get("default_model").is_some() && config.default_model.is_none() {
+        return Err(SettingsError::InvalidInput(
+            "default_model must be absent or an exact deployment/model object".into(),
+        ));
+    }
+    if value.get("allowed_models").is_some() && config.allowed_models.is_none() {
+        return Err(SettingsError::InvalidInput(
+            "allowed_models must be absent or an array of deployment/model objects".into(),
+        ));
+    }
+    if let Some(allowed) = &config.allowed_models {
+        if allowed.len() > 64 {
+            return Err(SettingsError::InvalidInput(
+                "allowed_models accepts at most 64 entries".into(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for route in allowed {
+            if !seen.insert((route.deployment(), route.model())) {
+                return Err(SettingsError::InvalidInput(
+                    "allowed_models entries must be unique".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn metadata() -> rsi_settings_protocol::SettingsMetadata {
@@ -367,6 +454,41 @@ mod tests {
         assert!(child.replace(0, json!({"max_live":-1})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":9})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":0})).await.is_ok());
+        assert!(child.replace(1, json!({"default_model":null})).await.is_err());
+        assert!(child.replace(1, json!({"allowed_models":null})).await.is_err());
+        assert!(
+            child
+                .replace(
+                    1,
+                    json!({
+                        "allowed_models": [
+                            {"deployment": "fixture", "model": "fast"},
+                            {"deployment": "fixture", "model": "fast"}
+                        ]
+                    })
+                )
+                .await
+                .is_err()
+        );
+        let child_with_models = child
+            .replace(
+                1,
+                json!({
+                    "max_depth": 2,
+                    "default_model": {"deployment": "fixture", "model": "fast"},
+                    "allowed_models": [{"deployment": "fixture", "model": "fast"}]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(child_with_models.value["default_model"]["model"], "fast");
+        assert_eq!(child_with_models.value["allowed_models"][0]["model"], "fast");
+        assert!(
+            child
+                .replace(2, json!({"allowed_models": []}))
+                .await
+                .is_ok()
+        );
         assert_eq!(scope.get().unwrap().revision, 0);
         scope
             .replace(

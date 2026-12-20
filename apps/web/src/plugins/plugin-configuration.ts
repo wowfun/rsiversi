@@ -1,7 +1,7 @@
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
+import { CONFIG_API, MODELS_API, SETTINGS_API, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
 
 export interface HttpServer {
   id: string;
@@ -17,14 +17,60 @@ export interface HttpServer {
 }
 export type Configuration<T> = SettingsVersionWire & { value: T };
 
+export interface SettingsDescription<T = Record<string, unknown>> {
+  namespace: string;
+  version: SettingsVersionWire;
+  defaults: T;
+  overridden?: string[];
+  writable: boolean;
+}
+
 export function readSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
   return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, { namespace }, signal);
+}
+
+export function describeSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
+  return mux.call<SettingsDescription<T>>(`/api/v2/${SETTINGS_API}/settings/describe/2/read`, { namespace }, signal);
 }
 
 export function changeSettings<T>(mux: MuxClient, namespace: string,
     {scope_id, revision}: SettingsVersionWire, fields: Partial<T>, signal: AbortSignal) {
   return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
     {namespace, expected: {scope_id, revision}, fields}, signal);
+}
+
+export function resetSettingField<T>(mux: MuxClient, namespace: string,
+    {scope_id, revision}: SettingsVersionWire, field: string, signal: AbortSignal) {
+  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/reset_field/1/mutation`,
+    {namespace, expected: {scope_id, revision}, field}, signal);
+}
+
+export async function readModelRoutes(mux: MuxClient, signal: AbortSignal): Promise<ModelRefWire[]> {
+  const routes: ModelRefWire[] = [];
+  let after: ModelRefWire | null = null;
+  for (;;) {
+    const page: { models: ModelRefWire[]; has_more: boolean } = await mux.call(
+      `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 }, signal,
+    );
+    if (signal.aborted) return routes;
+    if (!Array.isArray(page?.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
+        (page.has_more && page.models.length !== 256)) {
+      throw new Error("Invalid model catalog page");
+    }
+    for (const route of page.models) {
+      if (typeof route?.deployment !== "string" || typeof route.model !== "string") {
+        throw new Error("Invalid model catalog route");
+      }
+      routes.push(route);
+    }
+    if (!page.has_more) return routes;
+    const next = page.models[page.models.length - 1]!;
+    if (after && (next.deployment < after.deployment ||
+        (next.deployment === after.deployment && next.model <= after.model))) {
+      throw new Error("Model catalog cursor did not advance");
+    }
+    after = next;
+  }
 }
 
 export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {

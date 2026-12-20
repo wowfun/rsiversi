@@ -2103,13 +2103,33 @@ impl AgentKernel {
 pub(super) struct SubagentLimits {
     max_depth: usize,
     max_live: usize,
+    #[serde(default)]
+    default_model: Option<rsi_ai_protocol::ModelRef>,
+    #[serde(default)]
+    allowed_models: Option<Vec<rsi_ai_protocol::ModelRef>>,
 }
 
 impl SubagentLimits {
     pub(super) const DURABLE: Self = Self {
         max_depth: rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH,
         max_live: MAXIMUM_DURABLE_AGENT_TREE_NODES - 1,
+        default_model: None,
+        allowed_models: None,
     };
+
+    pub(super) fn authorize_explicit_model(
+        &self,
+        requested: Option<&rsi_ai_protocol::ModelRef>,
+    ) -> TurnResult<()> {
+        if let (Some(model), Some(allowed)) = (requested, &self.allowed_models)
+            && !allowed.contains(model)
+        {
+            return Err(TurnError::Invalid(
+                "subagent model selection is not authorized for this route".into(),
+            ));
+        }
+        Ok(())
+    }
 
     fn read(scope: Option<&dyn rsi_settings_protocol::SettingsScope>) -> TurnResult<Self> {
         let Some(scope) = scope else {
@@ -2188,7 +2208,8 @@ impl AgentKernel {
             role.validate()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?;
         }
-        let selection = spawn_selection(&request)?;
+        let limits = SubagentLimits::read(self.inner.subagents.as_deref())?;
+        let selection = spawn_selection(&request, limits.default_model.as_ref())?;
         validate_identifier("subagent task name", &request.task_name)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         rsi_agent_session_protocol::validate_agent_message_text(&request.message)
@@ -2196,7 +2217,6 @@ impl AgentKernel {
         let parent_header = request.caller.header();
         let root_session_id = parent_header.agent_root_id();
         let parent_path = parent_header.agent_path();
-        let limits = SubagentLimits::read(self.inner.subagents.as_deref())?;
         let admission = &self.inner.submission_admission;
         let parent_session_id = parent_header.session_id();
         // A tighter live cap needs a shared key for spawns from different parents.
@@ -2221,6 +2241,7 @@ impl AgentKernel {
         if let Some(existing) = self.existing_spawn(&request, &selection).await? {
             return Ok(existing);
         }
+        limits.authorize_explicit_model(request.model.as_ref())?;
         if parent_path.depth() >= limits.max_depth {
             return Err(TurnError::Capacity);
         }
@@ -2650,6 +2671,7 @@ fn role_selection<'a>(
 
 fn spawn_selection(
     request: &SpawnAgentRequest,
+    default_model: Option<&rsi_ai_protocol::ModelRef>,
 ) -> TurnResult<rsi_agent_session_protocol::ModelSelection> {
     let source = request.caller.source_selection().ok_or_else(|| {
         TurnError::Invalid("spawn requires an authenticated Tool model origin".into())
@@ -2659,7 +2681,13 @@ fn spawn_selection(
             model: model.clone(),
             reasoning_effort: request.reasoning_effort.clone(),
         },
-        None if request.reasoning_effort.is_none() => source.clone(),
+        None if request.reasoning_effort.is_none() => match default_model {
+            Some(model) => rsi_agent_session_protocol::ModelSelection {
+                model: model.clone(),
+                reasoning_effort: None,
+            },
+            None => source.clone(),
+        },
         None => {
             return Err(TurnError::Invalid(
                 "child reasoning effort requires an explicit child model".into(),

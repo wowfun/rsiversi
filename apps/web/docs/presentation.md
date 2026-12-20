@@ -2108,8 +2108,20 @@ can select another entry from the same plugin. Removing the selected
 entry returns to the list and restores focus to the filter if focus was in
 the removed content. Closing the workspace retires its navigation callbacks.
 
-Numeric controls use their owners' ranges. Settings saves apply only edited fields under their original
-registration and revision. A stale draft stays available until reloaded.
+Numeric controls use their owners' ranges. Built-in plugin settings pages
+(Shell, Agent loop, Subagent and Web search and fetch) read `settings/describe/2`
+alongside `settings/read/1` to mark user-overridden fields with an Overridden
+badge and an explicit per-field Reset action (`settings/reset_field/1`) that
+restores the inherited value without rewriting unrelated overrides. Read-only
+settings providers disable editing and reset controls. Settings saves apply only
+edited fields under their original registration and revision. A stale draft
+stays available until reloaded.
+Subagent settings pair delegation limits with optional child model selection:
+a default child model selector (defaulting to Inherit parent model) and a
+child model-selection policy (Inherit unrestricted, Disallow explicit overrides,
+or Allow selected exact deployment/model routes grouped by deployment, keeping
+unavailable saved routes visible so they can be removed). Clearing either
+choice resets its field so unused optional keys stay absent from settings.
 Web Search keeps Exa key management separate from the two retrieval
 permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
