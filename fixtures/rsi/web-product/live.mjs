@@ -168,7 +168,7 @@ try {
   assert(fact, 'Selected answer must have a durable fact');
   await answer.getByRole('button', {name:'Helpful',exact:true}).click();
   const feedbackDialog = page.locator('dialog.rsi-feedback');
-  await feedbackDialog.getByRole('combobox').selectOption('task-result');
+  await feedbackDialog.locator('button[value="task-result"]').click();
   const feedbackNote = '  Verified the file contents.  ';
   await feedbackDialog.getByRole('textbox').fill(feedbackNote);
   await feedbackDialog.locator('button[type="submit"]').click();
