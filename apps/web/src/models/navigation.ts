@@ -14,7 +14,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-export const NAVIGATION_API = "rsi-navigation-api/22";
+export const NAVIGATION_API = "rsi-navigation-api/23";
 const api = `/api/v2/${NAVIGATION_API}/navigation/`;
 
 export function searchRow(entry: Entry) {
@@ -72,6 +72,68 @@ export async function changeArchive(mux: MuxClient, session: string, action: Arc
           item?.kind === "turn" || (["job", "subagent"].includes(item?.kind) && Array.isArray(item.items)))) return error.detail;
     throw error;
   }
+}
+
+export type ArchiveWorkspaceConflict = { session: string; activity: ArchiveActivity[] };
+
+export async function archiveWorkspaceSessions(
+  mux: MuxClient,
+  workspace: string,
+  stopActivity = false,
+): Promise<{ archivedCount: number } | { conflicts: ArchiveWorkspaceConflict[] }> {
+  try {
+    const receipt = await mux.call<{ revision: string; archived_count: number }>(
+      api + "archive-workspace/1/mutation",
+      { workspace, stop_activity: stopActivity },
+    );
+    if (typeof receipt?.archived_count !== "number") {
+      throw new MuxCallError("outcome_unknown", t("archive.verify"));
+    }
+    return { archivedCount: receipt.archived_count };
+  } catch (error) {
+    if (!stopActivity && error instanceof MuxCallError && error.kind === "domain" &&
+        Array.isArray(error.detail) && error.detail.length > 0 &&
+        error.detail.every(item => typeof item?.session === "string" && Array.isArray(item.activity))) {
+      return { conflicts: error.detail as ArchiveWorkspaceConflict[] };
+    }
+    throw error;
+  }
+}
+
+export async function reorderWorkspaceSession(
+  mux: MuxClient,
+  workspace: string,
+  session: string,
+  before: string | null,
+): Promise<"applied" | "unknown_workspace" | "invalid_member"> {
+  const outcome = await mux.call<string>(
+    api + "reorder-session/1/mutation",
+    { workspace, session, before },
+  );
+  if (outcome === "applied" || outcome === "unknown_workspace" || outcome === "invalid_member") {
+    return outcome;
+  }
+  throw new MuxCallError("outcome_unknown", t("nav.pinUnknown"));
+}
+
+export interface NavigationObserveFrame {
+  host_epoch: string;
+  metadata_revision: string;
+}
+
+export function observeNavigation(
+  mux: MuxClient,
+  onFrame: (frame: NavigationObserveFrame) => void,
+): () => void {
+  return mux.subscribe<NavigationObserveFrame>(api + "observe/1/stream", null, {
+    onItem(frame) {
+      if (frame && typeof frame.metadata_revision === "string" && typeof frame.host_epoch === "string") {
+        onFrame(frame);
+      }
+    },
+    onError() {},
+    onEnd() {},
+  });
 }
 
 export function conversationTitle(title: string | null, draftKind?: DraftKind): string {

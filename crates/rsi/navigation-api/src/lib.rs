@@ -296,6 +296,75 @@ pub enum PinOutcome {
     Archived,
 }
 
+/// Moves one durable Session inside its shared registered Workspace account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReorderSessionRequest {
+    /// Registered Workspace account owning the Sessions.
+    pub workspace: WorkspaceId,
+    /// Session to move.
+    pub session: SessionId,
+    /// Anchor Session to place `session` before, or `None` to move it to the end.
+    pub before: Option<SessionId>,
+}
+
+/// Outcome of a shared Workspace Session reorder request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReorderSessionOutcome {
+    /// The order is durable, including an unchanged move.
+    Applied,
+    /// The selected Workspace is not registered.
+    UnknownWorkspace,
+    /// The Session or anchor does not belong to this account.
+    InvalidMember,
+}
+
+/// Bulk-archives all active unarchived Sessions enrolled in one registered Workspace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveWorkspaceRequest {
+    /// Registered Workspace to bulk-archive.
+    pub workspace: WorkspaceId,
+    /// When true, commit the archive and stop any active work after confirmation.
+    #[serde(default)]
+    pub stop_activity: bool,
+}
+
+/// Atomic bulk workspace archive confirmation receipt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveWorkspaceReceipt {
+    /// Resulting global navigation metadata revision.
+    pub revision: String,
+    /// Number of newly archived Sessions committed by this operation.
+    pub archived_count: u32,
+}
+
+/// Active work on one Workspace member blocking an unconfirmed bulk archive.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveWorkspaceConflict {
+    /// Active Session in the Workspace.
+    pub session: SessionId,
+    /// Active work items running on that Session.
+    pub activity: Vec<ArchiveActivity>,
+}
+
+/// Either an applied workspace archive receipt or active work awaiting confirmation.
+pub type ArchiveWorkspaceResult =
+    std::result::Result<ArchiveWorkspaceReceipt, Vec<ArchiveWorkspaceConflict>>;
+
+/// Coalesced navigation revision update emitted by `navigation/observe/1`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationObserveFrame {
+    /// Current Host generation.
+    pub host_epoch: HostEpoch,
+    /// Latest committed navigation metadata revision.
+    pub metadata_revision: String,
+}
+
 /// Canonical exact revision parser shared by the endpoint owner and client.
 pub fn revision(text: &str) -> Result<u64> {
     rsi_api_protocol::parse_decimal_u64(text)
@@ -316,8 +385,14 @@ pub enum NavigationOperation {
     Rename,
     /// Apply an archive action to one Session's current metadata.
     Archive,
+    /// Bulk-archive all active Sessions enrolled in a registered Workspace.
+    ArchiveWorkspace,
     /// Apply a pin intent while retaining the other metadata.
     Pin,
+    /// Reorder a Session within its shared registered Workspace account.
+    ReorderSession,
+    /// Observe coalesced navigation metadata revision updates.
+    Observe,
 }
 impl NavigationOperation {
     /// Exact authenticated operation descriptor.
@@ -336,35 +411,60 @@ impl NavigationOperation {
                     Self::Replace => "replace",
                     Self::Rename => "rename",
                     Self::Archive => "archive",
+                    Self::ArchiveWorkspace => "archive-workspace",
                     Self::Pin => "pin",
+                    Self::ReorderSession => "reorder-session",
+                    Self::Observe => "observe",
                 },
                 match self {
                     Self::Query | Self::Summaries => 6,
-                    Self::Archive | Self::Pin | Self::Rename => 1,
+                    Self::Archive
+                    | Self::ArchiveWorkspace
+                    | Self::Pin
+                    | Self::Rename
+                    | Self::ReorderSession
+                    | Self::Observe => 1,
                     Self::OrderSeed | Self::Replace => 4,
                 },
             )
             .expect("static navigation operation"),
-            access: if matches!(self, Self::Archive) {
+            access: if matches!(self, Self::Archive | Self::ArchiveWorkspace) {
                 OperationAccess::Credential
             } else {
                 OperationAccess::Authenticated
             },
-            class: OperationClass::Data,
+            class: if matches!(self, Self::Observe) {
+                OperationClass::Subscription
+            } else {
+                OperationClass::Data
+            },
             effect: match self {
-                Self::Query | Self::OrderSeed | Self::Summaries => OperationEffect::Read,
-                Self::Replace | Self::Rename | Self::Archive | Self::Pin => {
-                    OperationEffect::Mutation
+                Self::Query | Self::OrderSeed | Self::Summaries | Self::Observe => {
+                    OperationEffect::Read
                 }
+                Self::Replace
+                | Self::Rename
+                | Self::Archive
+                | Self::ArchiveWorkspace
+                | Self::Pin
+                | Self::ReorderSession => OperationEffect::Mutation,
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Query | Self::Replace | Self::Rename | Self::Archive | Self::Pin => 4096,
+                Self::Observe => 16,
+                Self::Query
+                | Self::Replace
+                | Self::Rename
+                | Self::Archive
+                | Self::ArchiveWorkspace
+                | Self::Pin
+                | Self::ReorderSession => 4096,
                 Self::Summaries => 32 * 1024,
                 Self::OrderSeed => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Pin | Self::Rename => 128,
+                Self::Pin | Self::Rename | Self::ReorderSession => 128,
+                Self::Observe => 512,
                 // Two 16 KiB paths per row, including JSON control escapes.
                 Self::Query => rsi_api_protocol::MAXIMUM_API_BYTES, // 256 rows + 64 pins
                 Self::Summaries => 13 * 1024 * 1024,
@@ -521,6 +621,38 @@ impl NavigationClient {
             return Err(ApiError::OutcomeUnknown);
         }
         Ok(Ok(receipt))
+    }
+    /// Moves a durable Session inside its shared registered Workspace account.
+    pub async fn reorder_session(
+        &self,
+        request: ReorderSessionRequest,
+    ) -> Result<ReorderSessionOutcome> {
+        match call_json::<_, ReorderSessionOutcome, Never>(
+            self.api.as_ref(),
+            &NavigationOperation::ReorderSession.spec(),
+            &request,
+        )
+        .await?
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(never) => match never {},
+        }
+    }
+    /// Bulk-archives all active unarchived Sessions in one registered Workspace.
+    pub async fn archive_workspace(
+        &self,
+        request: ArchiveWorkspaceRequest,
+    ) -> Result<ArchiveWorkspaceResult> {
+        let result = call_json::<_, ArchiveWorkspaceReceipt, Vec<ArchiveWorkspaceConflict>>(
+            self.api.as_ref(),
+            &NavigationOperation::ArchiveWorkspace.spec(),
+            &request,
+        )
+        .await?;
+        if let Ok(receipt) = &result {
+            revision(&receipt.revision)?;
+        }
+        Ok(result)
     }
 }
 /// Shared title/path/identity search semantics at both sides of the wire.

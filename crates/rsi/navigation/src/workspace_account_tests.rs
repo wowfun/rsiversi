@@ -738,3 +738,155 @@ async fn closing_navigation_settles_all_queued_attaches() {
         assert_eq!(result, Err(ApiError::ShuttingDown));
     }
 }
+
+#[tokio::test]
+async fn archive_workspace_commits_all_enrolled_sessions_atomically_and_wakes_observers() {
+    let mut owner = owner().await;
+    let first_record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/unregistered",
+        )
+        .unwrap(),
+    );
+    let first_ws = first_record.id.clone();
+    let workspaces = Arc::new(Workspaces {
+        records: [(first_ws.clone(), first_record)].into(),
+        ..Default::default()
+    });
+    Arc::get_mut(&mut owner).unwrap().workspace = workspaces;
+    let s1 = SessionId::new("row-001").unwrap();
+    let s2 = SessionId::new("row-002").unwrap();
+    let s3 = SessionId::new("row-003").unwrap();
+    owner
+        .attach_workspace_session(CallOrigin::Local, first_ws.clone(), s1.clone())
+        .unwrap()
+        .await
+        .unwrap();
+    owner
+        .attach_workspace_session(CallOrigin::Local, first_ws.clone(), s2.clone())
+        .unwrap()
+        .await
+        .unwrap();
+    // Pin s1 and give it a title to verify bulk archive clears pin and preserves title.
+    let mut changes = owner.metadata_changes();
+    assert_eq!(
+        owner
+            .set_pin(CallOrigin::Local, s1.clone(), true)
+            .unwrap()
+            .await
+            .unwrap(),
+        rsi_navigation_api::PinOutcome::Applied
+    );
+    changes.changed().await.unwrap();
+    let shown_title = owner
+        .summaries(
+            &CallOrigin::Local,
+            SummaryRequest {
+                sessions: vec![s1.clone()],
+                metadata_revision: None,
+            },
+        )
+        .unwrap()
+        .await
+        .unwrap()
+        .entries[0]
+        .as_ref()
+        .unwrap()
+        .metadata
+        .title
+        .clone();
+    assert_eq!(
+        owner
+            .rename(
+                CallOrigin::Local,
+                rsi_navigation_api::RenameRequest {
+                    session: s1.clone(),
+                    expected_title: shown_title,
+                    title: "Kept Title".into(),
+                },
+            )
+            .unwrap()
+            .await
+            .unwrap(),
+        rsi_navigation_api::RenameOutcome::Applied
+    );
+    changes.changed().await.unwrap();
+
+    // Unauthorized ordinary device cannot bulk-archive.
+    let device = rsi_api_protocol::AuthenticatedDevice {
+        id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+        revoked: tokio_util::sync::CancellationToken::new(),
+    };
+    assert!(matches!(
+        owner.archive_workspace(
+            CallOrigin::Device(device),
+            rsi_navigation_api::ArchiveWorkspaceRequest {
+                workspace: first_ws.clone(),
+                stop_activity: false,
+            },
+        ),
+        Err(ApiError::Unauthorized)
+    ));
+
+    // Unconfirmed bulk archive detects active work and leaves metadata unchanged.
+    let before_rev = owner.document().revision;
+    let conflicts = owner
+        .archive_workspace(
+            CallOrigin::Local,
+            rsi_navigation_api::ArchiveWorkspaceRequest {
+                workspace: first_ws.clone(),
+                stop_activity: false,
+            },
+        )
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(conflicts.len(), 2);
+    assert_eq!(owner.document().revision, before_rev);
+
+    // Confirmed stop-and-archive commits both enrolled sessions in first_ws in one revision advance.
+    let receipt = owner
+        .archive_workspace(
+            CallOrigin::Local,
+            rsi_navigation_api::ArchiveWorkspaceRequest {
+                workspace: first_ws.clone(),
+                stop_activity: true,
+            },
+        )
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.archived_count, 2);
+    assert_eq!(receipt.revision, (before_rev + 1).to_string());
+    changes.changed().await.unwrap();
+
+    let doc = owner.document();
+    assert!(doc.records.get(&s1).unwrap().archived);
+    assert!(!doc.records.get(&s1).unwrap().pinned);
+    assert_eq!(
+        doc.records.get(&s1).unwrap().title.as_deref(),
+        Some("Kept Title")
+    );
+    assert!(doc.records.get(&s2).unwrap().archived);
+    assert!(!doc.records.get(&s3).is_some_and(|row| row.archived));
+
+    // Re-running on an already archived workspace is a no-op with zero revision bump.
+    let again = owner
+        .archive_workspace(
+            CallOrigin::Local,
+            rsi_navigation_api::ArchiveWorkspaceRequest {
+                workspace: first_ws,
+                stop_activity: false,
+            },
+        )
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.archived_count, 0);
+    assert_eq!(again.revision, receipt.revision);
+    owner.close().await;
+}

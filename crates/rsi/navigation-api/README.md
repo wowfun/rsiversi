@@ -68,6 +68,18 @@ title/archive record. Setting archive membership identifies the Session and the
 desired action. The Host returns the resulting metadata and revision, or the work
 that needs confirmation. Other Sessions' edits do not invalidate the action.
 Clients do not replay writes after unknown outcomes.
+`navigation/archive-workspace/1` bulk-archives all active, caller-visible
+unarchived Sessions in one registered Workspace in a single atomic metadata
+commit under the same archive-owner credential requirement; when any member has
+active work and `stop_activity` is false, it returns the active sessions and
+activities without mutating metadata.
+`navigation/reorder-session/1` moves a durable Session before an optional anchor
+Session inside its shared registered Workspace account, returning `applied`,
+`unknown_workspace`, or `invalid_member`.
+`navigation/observe/1` is an authenticated subscription that yields an initial
+`{host_epoch, metadata_revision}` frame followed by coalesced revision updates
+whenever durable navigation metadata or workspace ordering commits, disclosing
+no titles, paths, or membership.
 
 The archive filter is tri-state: false selects active conversations, true selects
 archived conversations, and null selects both. Default queries remain active-only;

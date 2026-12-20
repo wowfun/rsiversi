@@ -192,6 +192,57 @@ impl Document {
             orders: vec![],
         })
     }
+    pub(crate) fn project_archive_batch(
+        &self,
+        sessions: &[SessionId],
+    ) -> Result<Option<DocumentChange>> {
+        if sessions.is_empty() {
+            return Ok(None);
+        }
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
+        let mut counts = self.counts;
+        let mut new_records = 0usize;
+        let mut records = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let previous = self.records.get(session);
+            if previous.is_some_and(|row| row.archived) {
+                continue;
+            }
+            if previous.is_none() {
+                new_records += 1;
+            }
+            if previous.is_some_and(|row| row.pinned) {
+                counts.pins -= 1;
+            }
+            let mut metadata = previous
+                .map(|row| row.metadata.clone())
+                .unwrap_or_default();
+            metadata.archived = true;
+            metadata.pinned = false;
+            records.push((
+                session.clone(),
+                Some(StoredMetadata {
+                    partition_revision: Some(revision),
+                    metadata,
+                }),
+            ));
+        }
+        if records.is_empty() {
+            return Ok(None);
+        }
+        if self.records.len() + new_records > 8192 {
+            return Err(ApiError::Invalid("at most 8192 navigation records".into()));
+        }
+        Ok(Some(DocumentChange {
+            revision,
+            counts,
+            records,
+            orders: vec![],
+        }))
+    }
 }
 #[derive(Debug)]
 struct State {

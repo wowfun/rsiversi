@@ -146,6 +146,114 @@ impl Navigation {
         })
     }
 
+    pub(super) fn archive_workspace(
+        self: &Arc<Self>,
+        origin: CallOrigin,
+        request: rsi_navigation_api::ArchiveWorkspaceRequest,
+    ) -> Result<super::BoxFuture<'static, Result<rsi_navigation_api::ArchiveWorkspaceResult>>> {
+        self.require_archive_owner(&origin)?;
+        self.run_mutation(move |owner| {
+            Box::pin(async move {
+                let _permit = owner
+                    .writer
+                    .acquire()
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
+                let record = match owner.workspace.get(&request.workspace).await {
+                    Ok(record) => record,
+                    Err(rsi_workspace_protocol::WorkspaceError::Unknown(_)) => {
+                        return Err(ApiError::Invalid("unknown Workspace".into()));
+                    }
+                    Err(_) => return Err(ApiError::Unavailable),
+                };
+                let visibility = owner.resolver.visibility(&origin)?;
+                if !visibility
+                    .locations()
+                    .contains(record.coordinates.location())
+                {
+                    return Err(ApiError::Unauthorized);
+                }
+                let current = owner.document();
+                let members: Vec<SessionId> = current
+                    .workspace_orders
+                    .get(&request.workspace)
+                    .map(|account| {
+                        account
+                            .members
+                            .iter()
+                            .filter(|id| !current.records.get(*id).is_some_and(|row| row.archived))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut targets = Vec::with_capacity(members.len());
+                let mut admissions = Vec::with_capacity(members.len());
+                for session in members {
+                    let Some(header) = owner.metadata_header(&session).await? else {
+                        continue;
+                    };
+                    if header.coordinates() != &record.coordinates {
+                        continue;
+                    }
+                    match owner.admit_metadata(&header, &origin) {
+                        Ok(admission) => {
+                            admissions.push(admission);
+                            targets.push((session, header));
+                        }
+                        Err(ApiError::Unauthorized) => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                if targets.is_empty() {
+                    return Ok(Ok(rsi_navigation_api::ArchiveWorkspaceReceipt {
+                        revision: current.revision.to_string(),
+                        archived_count: 0,
+                    }));
+                }
+                if !request.stop_activity {
+                    let mut conflicts = Vec::new();
+                    for (session, header) in &targets {
+                        let activity = owner.archive_activity(header).await?;
+                        if !activity.is_empty() {
+                            conflicts.push(rsi_navigation_api::ArchiveWorkspaceConflict {
+                                session: session.clone(),
+                                activity,
+                            });
+                        }
+                    }
+                    if !conflicts.is_empty() {
+                        return Ok(Err(conflicts));
+                    }
+                }
+                let ids: Vec<SessionId> = targets.iter().map(|(id, _)| id.clone()).collect();
+                let Some(change) = current.project_archive_batch(&ids)? else {
+                    return Ok(Ok(rsi_navigation_api::ArchiveWorkspaceReceipt {
+                        revision: current.revision.to_string(),
+                        archived_count: 0,
+                    }));
+                };
+                let archived_count = u32::try_from(change.records.len()).unwrap_or(u32::MAX);
+                drop(current);
+                let document = owner.publish(change).await?;
+                drop(admissions);
+                if request.stop_activity {
+                    for (session, header) in &targets {
+                        if let Err(error) = owner.stop_background_jobs(header) {
+                            eprintln!("Session {session} archived; stopping background jobs failed: {error}");
+                        }
+                        if let Err(error) = owner.stop_session_work(origin.clone(), session).await {
+                            eprintln!("Session {session} archived; stopping Session activity failed: {error}");
+                        }
+                    }
+                }
+                Ok(Ok(rsi_navigation_api::ArchiveWorkspaceReceipt {
+                    revision: document.revision.to_string(),
+                    archived_count,
+                }))
+            })
+        })
+    }
+
     pub(super) async fn apply_archive(
         &self,
         origin: &CallOrigin,

@@ -64,7 +64,8 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
   archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry,
-  handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void) {
+  handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void,
+  archiveWorkspace?: (workspaceId: string, name: string) => void) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -506,7 +507,20 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         navigate();
         void controller.startNewSession(key);
       };
-      actions.append(add);
+      const archiveWs = archiveWorkspace ? button("archive-workspace", "") : undefined;
+      if (archiveWs) {
+        archiveWs.className = "rsi-btn-ghost";
+        archiveWs.dataset.workspaceId = key;
+        archiveWs.append(icon(doc, "archive"));
+        archiveWs.hidden = true;
+        archiveWs.onclick = () => {
+          const name = group.workspace?.name ?? key;
+          archiveWorkspace!(key, name);
+        };
+        actions.append(add, archiveWs);
+      } else {
+        actions.append(add);
+      }
       heading.append(actions);
 
       function nameAction(control: HTMLButtonElement, action: string, name: string) {
@@ -531,6 +545,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (active) select.setAttribute("aria-current", "true");
         else select.removeAttribute("aria-current");
         nameAction(add, t("nav.newSession"), ws.name);
+        if (archiveWs) {
+          const canBulkArchive = controller.store.getSnapshot().canArchive &&
+            group.rows.some(row => !row.draftKind && !row.archived);
+          archiveWs.hidden = !canBulkArchive;
+          if (canBulkArchive) nameAction(archiveWs, t("archive.workspace"), ws.name);
+        }
         if (currentDraft || controller.hasRetainedWorkspaceDraft(key)) {
           if (!draftRow) {
             draftRow = doc.createElement("li");

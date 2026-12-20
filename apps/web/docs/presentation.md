@@ -1009,7 +1009,15 @@ another page. Automatic paging continues as new pages arrive. A skipped
 read never retries itself while another request is pending.
 Both groupings offer the same Session actions. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
-Pinning is independent of permission to archive. A recycled row's labels,
+Pinning is independent of permission to archive. When the Host permits archiving
+and a registered workspace holds active conversations, its workspace header
+offers an **Archive workspace** action (`navigation/archive-workspace/1`) that
+archives all active conversations in that workspace together (prompting before
+stopping active work). In workspace grouping, saved conversations within the
+same workspace can be reordered manually via `navigation/reorder-session/1`
+(drag-and-drop or keyboard move actions). Live navigation metadata changes are
+observed via `navigation/observe/1` so sidebar revisions refresh across windows
+and devices without polling. A recycled row's labels,
 attention badge, selection and actions follow the displayed conversation.
 A pending pin change belongs to the row's original Session. Up and Down
 step between flat titles without opening a conversation. On fine pointers

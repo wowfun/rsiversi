@@ -1,7 +1,11 @@
 import type { FactoryRenderer, SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
-import { conversationTitle, type ArchiveActivity } from "../models/navigation.ts";
+import {
+  conversationTitle,
+  type ArchiveActivity,
+  type ArchiveWorkspaceConflict,
+} from "../models/navigation.ts";
 import type { ConversationLabel, WorkbenchController } from "../models/session-store.ts";
 
 function button(doc: Document, label: string) {
@@ -132,6 +136,68 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     root.append(dialog);
     dialog.showModal();
   }
+  function confirmWorkspace(workspaceId: string, name: string, conflicts: ArchiveWorkspaceConflict[]) {
+    const dialog = doc.createElement("dialog");
+    dialog.className = "rsi-modal-form rsi-archive-confirm";
+    const heading = doc.createElement("h2");
+    heading.id = "rsi-archive-ws-heading";
+    heading.textContent = t("archive.confirm");
+    dialog.setAttribute("aria-labelledby", heading.id);
+    const description = doc.createElement("p");
+    description.textContent = t("archive.workspaceRunning", { name });
+    const list = doc.createElement("ul");
+    for (const conflict of conflicts) {
+      for (const entry of conflict.activity) {
+        const row = doc.createElement("li");
+        row.textContent = entry.kind === "turn" ? t("archive.turn") :
+          t(entry.kind === "job" ? "archive.jobs" : "archive.agents", {
+            names: entry.items.map(item => item.label || item.id).join(", "),
+          });
+        list.append(row);
+      }
+    }
+    const error = doc.createElement("p");
+    error.setAttribute("role", "alert");
+    const actions = doc.createElement("div");
+    const cancel = button(doc, t("settings.cancel"));
+    cancel.autofocus = true;
+    cancel.onclick = () => dialog.close();
+    const apply = button(doc, t("archive.stop"));
+    apply.onclick = async () => {
+      apply.disabled = cancel.disabled = true;
+      try {
+        await controller.archiveWorkspace(workspaceId, true);
+        dialog.close();
+        recoverFocus();
+      } catch (cause) {
+        error.textContent = cause instanceof Error ? cause.message : String(cause);
+        cancel.disabled = false;
+        cancel.focus();
+      }
+    };
+    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+    dialog.onclose = () => { pending = false; dialog.remove(); };
+    actions.append(cancel, apply);
+    dialog.append(heading, description, list, error, actions);
+    root.append(dialog);
+    dialog.showModal();
+  }
+  async function runWorkspace(workspaceId: string, name: string) {
+    if (pending) return;
+    pending = true;
+    try {
+      const outcome = await controller.archiveWorkspace(workspaceId, false);
+      if (scope.disposed) return;
+      if ("conflicts" in outcome) {
+        confirmWorkspace(workspaceId, name, outcome.conflicts);
+        return;
+      }
+      if (!scope.disposed) recoverFocus();
+    } catch (cause) {
+      controller.store.setState(s => ({...s, lastError: cause instanceof Error ? cause.message : String(cause)}));
+    }
+    pending = false;
+  }
   async function run(target: ConversationLabel) {
     if (pending) return;
     pending = true;
@@ -145,5 +211,5 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     }
     pending = false;
   }
-  return {run, dismissNotice};
+  return {run, runWorkspace, dismissNotice};
 }

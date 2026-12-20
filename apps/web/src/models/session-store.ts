@@ -12,7 +12,20 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
-import { changeArchive, changePin, readConversations, readNavigationEntry, renameConversation, type ArchiveAction, type DraftKind, type RenameTarget } from "./navigation.ts";
+import {
+  archiveWorkspaceSessions,
+  changeArchive,
+  changePin,
+  observeNavigation,
+  readConversations,
+  readNavigationEntry,
+  renameConversation,
+  reorderWorkspaceSession,
+  type ArchiveAction,
+  type ArchiveWorkspaceConflict,
+  type DraftKind,
+  type RenameTarget,
+} from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { AttachmentRefused, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
@@ -1053,6 +1066,8 @@ export class WorkbenchController {
   #liveFrame?: number;
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
+  #stopNavigationObserve?: () => void;
+  #lastObservedNavRevision: string | null = null;
   #durableTurnRunning = false;
   #observedFactSeq = 0;
   #terminals: ActiveTerminalBinding[] = [];
@@ -1110,6 +1125,9 @@ export class WorkbenchController {
       this.hostOwner.setState(null);
       this.preferences.disconnect();
       this.attention.disconnect();
+      this.#stopNavigationObserve?.();
+      this.#stopNavigationObserve = undefined;
+      this.#lastObservedNavRevision = null;
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
       this.#stopWorkspacePlugins();
@@ -1618,6 +1636,7 @@ export class WorkbenchController {
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ?? s.activeSummary : undefined}));
+      this.#ensureNavigationObserver();
     } catch (error) {
       if (!read.signal.aborted) {
         this.#directoryRevision = undefined;
@@ -1714,6 +1733,48 @@ export class WorkbenchController {
     await this.refreshRecentSessions();
     if (uncertain) throw Error(t("archive.stopUnknown"));
     return null;
+  }
+
+  async archiveWorkspace(
+    workspaceId: string,
+    stopActivity = false,
+  ): Promise<{ archivedCount: number } | { conflicts: ArchiveWorkspaceConflict[] }> {
+    const result = await archiveWorkspaceSessions(this.mux, workspaceId, stopActivity);
+    if ("conflicts" in result) return result;
+    const state = this.store.getSnapshot();
+    if (state.activeSessionId && state.activeWorkspaceId === workspaceId) {
+      this.selectWorkspace(workspaceId, "blank");
+    }
+    await this.refreshRecentSessions();
+    return result;
+  }
+
+  async reorderSessionInWorkspace(
+    workspaceId: string,
+    sessionId: string,
+    beforeSessionId: string | null,
+  ): Promise<boolean> {
+    const outcome = await reorderWorkspaceSession(this.mux, workspaceId, sessionId, beforeSessionId);
+    if (outcome !== "applied") return false;
+    await this.refreshRecentSessions();
+    return true;
+  }
+
+  #ensureNavigationObserver() {
+    if (this.#stopNavigationObserve || !this.store.getSnapshot().connected) return;
+    this.#lastObservedNavRevision = null;
+    this.#stopNavigationObserve = observeNavigation(this.mux, frame => {
+      if (this.#lastObservedNavRevision === null) {
+        this.#lastObservedNavRevision = frame.metadata_revision;
+        return;
+      }
+      if (frame.metadata_revision !== this.#lastObservedNavRevision) {
+        this.#lastObservedNavRevision = frame.metadata_revision;
+        if (frame.metadata_revision !== this.#directoryRevision && !this.#recentRead) {
+          void this.refreshRecentSessions();
+        }
+      }
+    });
   }
 
   async startNewSession(workspaceId: string): Promise<void> {
@@ -4239,6 +4300,8 @@ export class WorkbenchController {
     this.#ownerRead?.abort();
     this.preferences.disconnect();
     this.attention.disconnect();
+    this.#stopNavigationObserve?.();
+    this.#stopNavigationObserve = undefined;
     this.#clearTerminals();
     this.#terminalScreenListeners.clear();
     this.#workflowListeners.clear();

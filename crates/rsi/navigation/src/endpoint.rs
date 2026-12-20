@@ -1,11 +1,65 @@
 use super::{
-    Arc, Deserialize, Navigation, NavigationCursor, NavigationFilter, Result, Serialize, SessionId,
-    SessionMetadata,
+    ApiError, Arc, Deserialize, Navigation, NavigationCursor, NavigationFilter, Result, Serialize,
+    SessionId, SessionMetadata, WorkspaceMoveOutcome,
 };
+use async_trait::async_trait;
 use rsi_api_protocol::{ApiRegistrar, ApiRegistration, json_handler};
-use rsi_navigation_api::{NavigationOperation, OrderScope, SummaryRequest};
+use rsi_navigation_api::{
+    ArchiveWorkspaceRequest, NavigationObserveFrame, NavigationOperation, OrderScope,
+    ReorderSessionOutcome, ReorderSessionRequest, SummaryRequest,
+};
 #[derive(Serialize)]
 enum Never {}
+#[derive(Debug)]
+struct ObserveHandler {
+    owner: Arc<Navigation>,
+}
+#[async_trait]
+impl rsi_api_protocol::ApiHandler for ObserveHandler {
+    async fn invoke(
+        &self,
+        context: rsi_api_protocol::ApiContext,
+        input: rsi_api_protocol::RetainedBytes,
+        output: rsi_api_protocol::ApiResponseCapacity,
+    ) -> Result<rsi_api_protocol::ApiOutput> {
+        use rsi_api_protocol::{ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream};
+        rsi_counters::observe!(Serialization);
+        serde_json::from_slice::<()>(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("invalid navigation observe subscription".into()))?;
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::Backend(
+                "navigation observe subscription admission required".into(),
+            ));
+        };
+        let owner = self.owner.clone();
+        let mut changes = owner.metadata_changes();
+        Ok(ApiOutput::Stream(ApiStream::new(
+            async_stream::try_stream! {
+                let mut last: Option<u64> = None;
+                loop {
+                    let rev = owner.document().revision;
+                    if last != Some(rev) {
+                        let frame = NavigationObserveFrame {
+                            host_epoch: owner.epoch.clone(),
+                            metadata_revision: rev.to_string(),
+                        };
+                        let json = budget.encode(&frame, maximum)?;
+                        last = Some(rev);
+                        yield ApiMessage { json, binary: None };
+                    }
+                    tokio::select! {
+                        () = context.retiring.cancelled() => break,
+                        result = changes.changed() => {
+                            if result.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            },
+        )))
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
@@ -112,6 +166,46 @@ pub(super) fn register(
             },
         ),
     )?;
+    let archive_workspace_owner = owner.clone();
+    let archive_workspace = registrar.register(
+        NavigationOperation::ArchiveWorkspace.spec(),
+        json_handler(
+            move |context, request: ArchiveWorkspaceRequest| {
+                let owner = archive_workspace_owner.clone();
+                async move { owner.archive_workspace(context.origin, request)?.await }
+            },
+        ),
+    )?;
+    let reorder_owner = owner.clone();
+    let reorder = registrar.register(
+        NavigationOperation::ReorderSession.spec(),
+        json_handler(move |context, request: ReorderSessionRequest| {
+            let owner = reorder_owner.clone();
+            async move {
+                let outcome = owner
+                    .insert_workspace_session_before(
+                        context.origin,
+                        request.workspace,
+                        request.session,
+                        request.before,
+                    )?
+                    .await?;
+                Ok::<_, ApiError>(Ok::<_, Never>(match outcome {
+                    WorkspaceMoveOutcome::Applied(_) => ReorderSessionOutcome::Applied,
+                    WorkspaceMoveOutcome::UnknownWorkspace => {
+                        ReorderSessionOutcome::UnknownWorkspace
+                    }
+                    WorkspaceMoveOutcome::InvalidMember => ReorderSessionOutcome::InvalidMember,
+                }))
+            }
+        }),
+    )?;
+    let observe = registrar.register(
+        NavigationOperation::Observe.spec(),
+        Arc::new(ObserveHandler {
+            owner: owner.clone(),
+        }),
+    )?;
     let replace = registrar.register(
         NavigationOperation::Replace.spec(),
         json_handler(move |context, input: Replace| {
@@ -131,5 +225,16 @@ pub(super) fn register(
             }
         }),
     )?;
-    Ok(vec![query, seed, summaries, replace, rename, archive, pin])
+    Ok(vec![
+        query,
+        seed,
+        summaries,
+        replace,
+        rename,
+        archive,
+        archive_workspace,
+        pin,
+        reorder,
+        observe,
+    ])
 }
