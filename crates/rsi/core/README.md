@@ -492,6 +492,12 @@ skills, delegation or scheduling.
 - Minimal offers the platform shell where available and output continuation.
   Commands can read and change files subject to the active access policy.
 
+The [Coding Tools preference](../client-preferences/README.md) controls
+whether the workbench offers the shipped Workflow and Minimal presets.
+The catalog still reports them, including their source. Configured and
+user presets retain their own behavior even when they share an ID.
+Hiding a choice cannot alter the tools or policy of a running Session.
+
 The shipped asset bundle also contains `acp-internal`, a private composition
 which includes the standard preset and disables its human-question contribution.
 The build embeds one content revision for the shipped names, profiles and

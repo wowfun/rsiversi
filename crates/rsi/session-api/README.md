@@ -65,7 +65,9 @@ request tool inspection through the attached Session evidence operation.
 `purge` v2 and `purge-status` v2 report independent Store, Navigation and Spill
 cleanup outcomes. `observe` v10 controls carry the committing append's Fact
 cursor, preserving historical generation-to-intent correlation.
-`projections` v3 exposes transient rebuild activity without changing its durable cursor.
+`projections` v4 exposes transient rebuild activity and the
+[published preset selection window](../../rsi-agent/session-protocol/README.md#derived-extension-snapshots)
+at the same cursor.
 It carries `read-summary` v1 and `recent` v11 summaries with the
 Header, activity time and Fact/control watermarks from each Store metadata snapshot.
 The fields are required; clients validate activity against Header creation under the
@@ -112,7 +114,7 @@ selected identities and uniqueness, without mirroring a per-target server count.
 `session/model-observe` v6 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v7 uses the same pure-JSON model update payload.
+`session/surface-observe` v8 uses the same pure-JSON model update payload.
 Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
 so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
@@ -222,7 +224,7 @@ They use the caller's scoped Session service and echo that ID. Read-message is v
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Interactions v3, questions v3, approvals v2
-and surface-observe v7 return each live item as `{request, deadline_ms}`.
+and surface-observe v8 return each live item as `{request, deadline_ms}`.
 The timestamp is null while held. Answer-question v2 still carries the exact
 closed-review binding. `session/hold-interaction/1/mutation` accepts a
 question ID or an approval ID and owning Session. Its boolean reply says
@@ -352,12 +354,13 @@ decoding; retained snapshots own the final bytes after transport delivery ends.
 Unavailable claims are not read from history, and no output or reporting operation
 is exposed by this status port.
 
-The authenticated `session/projections` version-3 Subscription returns complete retained
+The authenticated `session/projections` version-4 Subscription returns complete retained
 extension snapshots with a separate 5 MiB payload plus 64 KiB envelope limit.
 It includes transient generation rejection status without adding durable writes.
 The same snapshot on this subscription and on `session/surface-observe`
-carries the effective preset ID for display. A reader does not need a separate
-`preset-view` request. Editing still requires the revision and owner checks.
+carries the effective preset ID for display. A published selection uses the
+control sequence in that snapshot without a separate `preset-view` read.
+The Host checks the revision and owner again on mutation.
 The envelope addresses the Session ID and the snapshot binds the captured Header; the client also
 checks monotone draft or durable dual cursors. Changing a draft Header ends the old
 subscription. Each decoder reserves its bounded projection collection before

@@ -174,6 +174,7 @@ fn retained_length_matches_the_wire_at_the_value_and_producer_limits() {
             "a".repeat(64),
             "b".repeat(64),
             Some(AgentPresetId::new("standard").unwrap()),
+            false,
             ProjectionCursor::Draft { revision: u64::MAX },
             entries,
         )
@@ -188,4 +189,38 @@ fn retained_length_matches_the_wire_at_the_value_and_producer_limits() {
             );
         }
     }
+}
+
+#[test]
+fn preset_selection_is_only_reported_before_the_first_published_fact() {
+    let snapshot = SessionProjectionSnapshot::with_preset(
+        SessionId::new("prompt").unwrap(),
+        "a".repeat(64),
+        "b".repeat(64),
+        Some(rsi_agent_session_protocol::AgentPresetId::new("standard").unwrap()),
+        true,
+        ProjectionCursor::Durable {
+            fact_seq: 0,
+            control_seq: 1,
+        },
+        Vec::new(),
+    )
+    .unwrap();
+    let mut wire = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(wire["preset_selectable"], true);
+    assert_eq!(
+        serde_json::from_value::<SessionProjectionSnapshot>(wire.clone()).unwrap(),
+        snapshot
+    );
+    wire["cursor"]["fact_seq"] = json!(1);
+    assert!(serde_json::from_value::<SessionProjectionSnapshot>(wire.clone()).is_err());
+    wire.as_object_mut().unwrap().remove("preset_selectable");
+    let fixed = serde_json::from_value::<SessionProjectionSnapshot>(wire).unwrap();
+    assert!(!fixed.preset_selectable());
+    assert!(
+        serde_json::to_value(fixed)
+            .unwrap()
+            .get("preset_selectable")
+            .is_none()
+    );
 }

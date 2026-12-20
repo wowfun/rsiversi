@@ -25,7 +25,7 @@ export interface AssembledTurn {
   finalAssistantEntry: ConversationEntry | null;
   intermediateReplies?: ConversationEntry[];
   interleaved: boolean;
-  hasTool: boolean;
+  compare: boolean;
   presentedFiles?: readonly PresentedFile[];
   plan?: ReturnType<typeof writtenPlan>;
   edits?: Edits;
@@ -111,7 +111,7 @@ export function reasoningPreview(text: string, streaming = false): string {
   return compactSnippet(line.replaceAll("**", ""), 140);
 }
 
-const singleArrayCache = new WeakMap<EntryList, AssembledTurn[]>();
+const turnCache = new WeakMap<EntryList, {turns: AssembledTurn[]; coding: boolean; cards: boolean}>();
 
 function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: ConversationEntry) {
   if (entry.notice?.kind === "compact_command" || previous.body[0]?.notice?.kind === "compact_command") return true;
@@ -122,17 +122,20 @@ function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: Con
 export function assembleConversationTurns(
   entries: EntryList,
   previous?: EntryList,
+  coding = true,
+  cards = true,
 ): AssembledTurn[] {
-  const cached = singleArrayCache.get(entries);
-  if (cached) return cached;
+  const cached = turnCache.get(entries);
+  if (cached?.coding === coding && cached.cards === cards) return cached.turns;
 
   let turns: AssembledTurn[];
   let start = 0;
-  const prior = previous && singleArrayCache.get(previous);
+  const base = previous && turnCache.get(previous);
+  const prior = base?.coding === coding && base.cards === cards ? base.turns : undefined;
   const same = previous && prior?.length ? sharedEntryCount(previous, entries) : 0;
   if (same && previous && prior) {
     if (same === previous.length && same === entries.length) {
-      singleArrayCache.set(entries, prior);
+      turnCache.set(entries, base!);
       return prior;
     }
     // Walk back from the usual edit site at the end. A new entry may extend
@@ -161,7 +164,7 @@ export function assembleConversationTurns(
     let intermediateReplies: ConversationEntry[] | undefined;
     let card: ActionCard | undefined;
     let interleaved = false;
-    let hasTool = false;
+    let compare = false;
     let presented: Map<string, PresentedFile> | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
     let plan:AssembledTurn["plan"];
@@ -181,10 +184,10 @@ export function assembleConversationTurns(
         if (!preview) preview = reasoningPreview(item.reasoning);
       }
       if (item.role === "tool") {
-        hasTool = true;
+        compare = coding;
         if (item.toolName === "present") presented = collectPresentedFiles(item, presented);
         else if (item.toolName === "plan_write") plan = writtenPlan(item) ?? plan;
-        else if (item.toolName === "write" || item.toolName === "edit" || item.toolName === "apply_patch") {
+        else if (coding && (item.toolName === "write" || item.toolName === "edit" || item.toolName === "apply_patch")) {
           edits = collectEdits(item, edits);
         }
         if (item.subcall) {
@@ -199,7 +202,7 @@ export function assembleConversationTurns(
       } else if (item.role === "user") {
         interleaved = true;
       } else if (item.text || item.historicalSurface) {
-        card ??= proposedAction(item);
+        if (cards) card ??= proposedAction(item);
         if (finalAssistantEntry) (intermediateReplies ??= []).push(finalAssistantEntry);
         finalAssistantEntry = item;
       }
@@ -228,7 +231,7 @@ export function assembleConversationTurns(
       finalAssistantEntry,
       intermediateReplies,
       interleaved,
-      hasTool,
+      compare,
       presentedFiles: presented && Array.from(presented.values()),
       plan, edits, hasNotice,
       card,
@@ -250,7 +253,7 @@ export function assembleConversationTurns(
   }
   flush();
 
-  singleArrayCache.set(entries, turns);
+  turnCache.set(entries, {turns,coding,cards});
   return turns;
 }
 
@@ -428,9 +431,9 @@ export function projectFoldedChatItems(
       ? turn.finalAssistantEntry ?? turn.body.at(-1) ?? turn.userEntries.at(-1)
       : undefined;
     const seq = closing?.imported ? undefined : closing?.factSeq;
-    if (!tokens && !turn.hasTool && !seq) continue;
+    if (!tokens && !turn.compare && !turn.presentedFiles && !turn.plan && !seq) continue;
     const tail: TurnTail = {
-      turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.hasTool,
+      turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.compare,
       files:turn.presentedFiles, plan:turn.plan, edits:turn.edits, tokens,
     };
     if (seq) tail.seq = seq;

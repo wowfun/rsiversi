@@ -26,6 +26,7 @@ export interface SidebarBrowserPaneOptions {
 }
 
 export interface SidebarBrowserPaneHandle {
+  loadUrl: (url: string) => void;
   focusAddress: () => void;
   reload: () => void;
   dispose: () => void;
@@ -300,6 +301,7 @@ export function mountSidebarBrowserPane(
   syncUi();
 
   return {
+    loadUrl,
     reload() { if (!reloadBtn.disabled) reload(); },
     focusAddress() {
       addressInput.focus();

@@ -225,8 +225,10 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       views.set(id, {id, label, renderer, button});
     }
     add("chat", t("view.chat"));
-    add("trajectory", t("view.trajectory"));
+    const coding = controller.preferences.store.getSnapshot().coding_tools !== false;
+    if (coding) add("trajectory", t("view.trajectory"));
     for (const entry of entries) {
+      if (!coding && entry.id === "trajectory") continue;
       if (!views.get(entry.id)?.renderer) add(entry.id, entry.title ?? entry.id, entry);
     }
     if (extra && !views.has(extra)) extra = undefined;

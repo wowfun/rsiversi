@@ -146,6 +146,10 @@ impl SessionProjectionAdapter {
             context.header.fingerprint(),
             self.pin.source_digest(),
             Some(self.pin.preset_id().clone()),
+            matches!(
+                context.cursor,
+                ProjectionCursor::Durable { fact_seq: 0, .. }
+            ) && context.header.allows_unstarted_preset(),
             context.cursor,
             entries,
         )

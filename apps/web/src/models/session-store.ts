@@ -29,7 +29,7 @@ import { clientPreferences, type ClientPreferenceSnapshot, type Delivery } from 
 import {
   CONFIG_API,
   SetupController,
-  type AgentPresetRow,
+  type AgentPresetRow, requiresCodingTools,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
   type ModelRefWire,
@@ -561,7 +561,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/80";
+export const SESSION_API = "rsi-session-api/81";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -893,7 +893,7 @@ const inactiveDraftReminder = 64;
 class ComposerDraft {
   text = "";
   quotes: string[] = [];
-  preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
+  preset: Pick<AgentPresetRow, "id" | "name" | "source"> | null = null;
   readonly media = createStore<{files: DraftFile[]; uploading: number}>({files: [], uploading: 0});
   readonly references = createStore<DraftReference[]>([]);
   submitting = 0;
@@ -1148,6 +1148,14 @@ export class WorkbenchController {
   clearError(): void {
     this.store.getSnapshot().draft.error = null;
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
+  }
+
+  clearCodingPresets() {
+    const clear = (draft:ComposerDraft) => {
+      if (draft.preset && requiresCodingTools(draft.preset)) draft.preset = null;
+    };
+    clear(this.store.getSnapshot().draft);
+    for (const draft of this.#inactiveComposers.values()) clear(draft);
   }
 
   #workspaceDraft(id: string | null): ComposerDraft {

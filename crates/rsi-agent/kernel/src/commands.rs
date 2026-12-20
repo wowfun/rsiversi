@@ -95,10 +95,7 @@ impl SessionCommands for AgentKernel {
         let header = read_validated_header_bounded(&self.inner, id)
             .await
             .map_err(turn_store_error)?;
-        if header.execution_owner().is_some()
-            || header.history_origin().is_some()
-            || header.protection().is_some()
-        {
+        if !header.allows_unstarted_preset() {
             return Err(TurnError::Invalid(
                 "Only ordinary Sessions may select a new preset".into(),
             ));

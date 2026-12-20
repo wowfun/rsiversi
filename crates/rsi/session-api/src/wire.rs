@@ -430,11 +430,11 @@ impl Operation {
             Self::History | Self::Recent => 11,
             Self::InheritedHistory => 2,
             Self::ModelObserve => 6,
-            Self::SurfaceObserve => 7,
+            Self::SurfaceObserve => 8,
             Self::Interactions | Self::Questions => 3,
             Self::Cancel | Self::TerminalOutput => 5,
             Self::Terminal => 5,
-            Self::MessageStatus => 4,
+            Self::MessageStatus | Self::Projections => 4,
             Self::Create => 12,
             Self::ConversationHistory => 14,
             Self::ScheduledTasks | Self::ScheduledTasksObserve => 5,
@@ -442,7 +442,7 @@ impl Operation {
             Self::ListWorkflows => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
-            Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
+            Self::ExecuteCommand | Self::Jobs | Self::MutateQueue => 3,
             Self::Commands
             | Self::TerminalInput
             | Self::Purge
@@ -812,7 +812,8 @@ mod setup_tests {
     fn closed_review_operations_advertise_the_new_wire_version() {
         assert_eq!(Operation::ConversationHistory.spec().id.version(), 14);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
-        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 7);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 8);
+        assert_eq!(Operation::Projections.spec().id.version(), 4);
         assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
         assert_eq!(Operation::Interactions.spec().id.version(), 3);
         assert_eq!(Operation::Questions.spec().id.version(), 3);

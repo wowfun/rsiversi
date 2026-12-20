@@ -283,7 +283,9 @@ the Host owner may change its preset, including on a paired device's own
 unpublished draft. The selection stays editable until the first Turn starts. Saving
 a permission choice or queuing a message preserves that choice window. The
 first Turn uses the most recently accepted preset, including for messages
-already queued. Selection and Turn acceptance share Session admission, so a
+already queued. The [surface observation](../session-api/README.md)
+carries the published selection window even when queued input has
+replaced the blank screen. Selection and Turn acceptance share Session admission, so a
 selection that loses that race returns a locked result. The original Header
 and accepted message identities remain available for receipt lookup and
 lineage after a change of composition.

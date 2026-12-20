@@ -49,37 +49,6 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     let fiber = runtime.root().apply(factory(), Value::Null).await.unwrap();
     let frozen = Preferences::load(access.as_ref()).await.unwrap();
     let before = access.read(NAMESPACE).await.unwrap();
-    assert!(before.value.get("locale").is_none());
-    assert!(before.value.get("desktop_tray").is_none());
-    let description = access.describe(NAMESPACE).await.unwrap();
-    assert_eq!(description.metadata.applies, SettingsApply::Live);
-    assert!(description.metadata.description.contains("apply live"));
-    let size_schema =
-        &description.metadata.schema["properties"]["appearance"]["properties"]["content_font_size"];
-    assert_eq!(size_schema["minimum"], 10);
-    assert_eq!(size_schema["maximum"], 22);
-    for value in [
-        json!({"web":{"enter_submit":"yes"}}),
-        json!({"web":{"unknown":true}}),
-        json!({"other":false}),
-        json!({"appearance":{"theme":"automatic"}}),
-        json!({"appearance":{"content_font_size":9}}),
-        json!({"appearance":{"content_font_size":23}}),
-        json!({"appearance":{"content_font_size":14.5}}),
-        json!({"appearance":{"content_font_size":"14"}}),
-        json!({"appearance":{"code_font_size":17}}),
-        json!({"appearance":{"terminal_font_size":9}}),
-        json!({"appearance":{"text_font_family":["serif"]}}),
-        json!({"locale":"unavailable"}),
-        json!({"desktop_tray":"yes"}),
-        json!({"tui":{"enter_submit":true}}),
-    ] {
-        assert!(matches!(
-            access.replace(NAMESPACE, &before.version(), value).await,
-            Err(SettingsError::InvalidInput(_))
-        ));
-        assert_eq!(access.read(NAMESPACE).await.unwrap(), before);
-    }
     let smallest = access
         .replace(
             NAMESPACE,
@@ -93,7 +62,8 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         .replace(
             NAMESPACE,
             &smallest.version(),
-            json!({"locale":"zh-CN","desktop_tray":true,"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
+            json!({"locale":"zh-CN","desktop_tray":true,"coding_tools":false,
+                "action_cards_enabled":false,"link_opening":"new-tab","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
                 "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
                 "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
         )
@@ -113,6 +83,12 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         rsi_client_preferences::SubmitKey::ModEnter
     );
     assert_eq!(next.desktop_tray, Some(true));
+    assert_eq!(next.coding_tools, Some(false));
+    assert_eq!(next.action_cards_enabled, Some(false));
+    assert_eq!(
+        next.link_opening,
+        Some(rsi_client_preferences::LinkOpening::NewTab)
+    );
     assert_eq!(next.appearance.theme, rsi_client_preferences::Theme::Dark);
     assert_eq!(next.appearance.content_font_size, 22);
     assert_eq!(next.appearance.code_font_size, 16);
@@ -215,5 +191,58 @@ async fn registering_current_preferences_keeps_inherited_fields_out_of_storage()
         .lookup_local::<rsi_settings_protocol::SettingsProviderContract>()
         .unwrap();
     assert_eq!(*provider.load().await.unwrap()[NAMESPACE], sparse);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn optional_preferences_start_sparse_and_invalid_edits_leave_the_version_unchanged() {
+    let runtime = setup(json!({})).await;
+    runtime.root().apply(factory(), Value::Null).await.unwrap();
+    let access = runtime
+        .root()
+        .lookup_local::<SettingsAccessContract>()
+        .unwrap();
+    let before = access.read(NAMESPACE).await.unwrap();
+    for name in [
+        "locale",
+        "desktop_tray",
+        "coding_tools",
+        "action_cards_enabled",
+        "link_opening",
+    ] {
+        assert!(before.value.get(name).is_none());
+    }
+    let description = access.describe(NAMESPACE).await.unwrap();
+    assert_eq!(description.metadata.applies, SettingsApply::Live);
+    assert!(description.metadata.description.contains("apply live"));
+    let size_schema =
+        &description.metadata.schema["properties"]["appearance"]["properties"]["content_font_size"];
+    assert_eq!(size_schema["minimum"], 10);
+    assert_eq!(size_schema["maximum"], 22);
+    for value in [
+        json!({"web":{"enter_submit":"yes"}}),
+        json!({"web":{"unknown":true}}),
+        json!({"other":false}),
+        json!({"appearance":{"theme":"automatic"}}),
+        json!({"appearance":{"content_font_size":9}}),
+        json!({"appearance":{"content_font_size":23}}),
+        json!({"appearance":{"content_font_size":14.5}}),
+        json!({"appearance":{"content_font_size":"14"}}),
+        json!({"appearance":{"code_font_size":17}}),
+        json!({"appearance":{"terminal_font_size":9}}),
+        json!({"appearance":{"text_font_family":["serif"]}}),
+        json!({"locale":"unavailable"}),
+        json!({"desktop_tray":"yes"}),
+        json!({"coding_tools":42}),
+        json!({"action_cards_enabled":"on"}),
+        json!({"link_opening":"javascript:"}),
+        json!({"tui":{"enter_submit":true}}),
+    ] {
+        assert!(matches!(
+            access.replace(NAMESPACE, &before.version(), value).await,
+            Err(SettingsError::InvalidInput(_))
+        ));
+        assert_eq!(access.read(NAMESPACE).await.unwrap(), before);
+    }
     assert!(runtime.shutdown().await.is_clean());
 }

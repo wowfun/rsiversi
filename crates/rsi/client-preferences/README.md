@@ -12,6 +12,14 @@ Optional `desktop_tray` enables a tray icon and close-to-tray on supported
 Desktop systems. Absence means off. Restoring the default removes this
 field. Desktop applies the current accepted preference, including changes
 made in another window. Only the native window can hide or quit.
+The optional switches `coding_tools` and `action_cards_enabled` default to
+on. The first controls coding views and built-in preset choices. The second
+controls suggestions in assistant answers. Neither changes Agent authority.
+Optional `link_opening` selects `sidebar` (default) or `new-tab` for Web
+links in Chat. The [workbench](../../../apps/web/docs/presentation.md)
+applies the choices on every connected device. Choosing a default resets
+just that override. No connection status enters Settings.
+
 An explicit `locale` (`en` or `zh-CN`) selects the workbench language on
 every device. With no selection, each device uses its first supported language.
 Automatic language detection never writes the Profile.

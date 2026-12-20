@@ -176,6 +176,8 @@ export function mountWorkbenchApp(
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
   let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
+  let codingTools = controller.preferences.store.getSnapshot().coding_tools !== false;
+  let cardsEnabled = controller.preferences.store.getSnapshot().action_cards_enabled !== false;
   const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
   const fileTransfers = createFileTransferManager(doc.defaultView!);
 
@@ -1260,7 +1262,8 @@ export function mountWorkbenchApp(
   }
   const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
     workspaceBrowser.labels, chooseDraftDirectory);
-  const preset = agentPresetPicker(doc, controller, composition.handles["conversation.hero.agentPreset"]);
+  const preset = agentPresetPicker(doc, controller, composerCard, promptInput, composition.handles["conversation.hero.agentPreset"]);
+  permissionHost.after(preset.composer);
   const heroOptions = doc.createElement("div");
   const showHeroOptions = slotList<string>(heroOptions, slots, "conversation.hero.options",
     (item, host) => slots.mountContribution(item, host, `hero-option:${item.pluginId}:${item.id}`),
@@ -1280,12 +1283,12 @@ export function mountWorkbenchApp(
   shortcutButton.className = "rsi-btn";
   const removeWorkflowRun = registerWorkflowRun(slots, controller, childChat.open);
   const localLauncher = createLocalLauncher(root, controller.mux);
-  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop);
+  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop, () => browserFeatureEnabled);
   let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
     if (controller.setup.store.getSnapshot().allowed) {
-      removePresetSettings = registerPresetSettings(slots, controller.setup);
+      removePresetSettings = registerPresetSettings(slots, controller.setup, controller.preferences.store);
     } else {
       removePresetSettings?.();
       removePresetSettings = undefined;
@@ -1632,22 +1635,44 @@ export function mountWorkbenchApp(
   const brandBar = doc.createElement("div");
   brandBar.className = "rsi-brand-bar";
   let connectionNotice: HTMLElement | undefined;
+  let connectionDelay: ReturnType<typeof setTimeout> | undefined;
   function showConnection() {
+    clearTimeout(connectionDelay);
     const {connected, signInRequired} = controller.store.getSnapshot();
-    if (connected) {
+    if (signInRequired) {
       connectionNotice?.remove();
       connectionNotice = undefined;
       return;
     }
-    if (!connectionNotice) {
-      connectionNotice = doc.createElement("span");
-      connectionNotice.className = "rsi-status-dot";
-      connectionNotice.setAttribute("role", "status");
+    if (connected) {
+      if (!connectionNotice) return;
+      if (connectionNotice.contains(doc.activeElement)) promptInput.focus();
+      connectionNotice.textContent = t("status.connected");
+      connectionDelay = setTimeout(() => {
+        connectionNotice?.remove();
+        connectionNotice = undefined;
+      }, 1800);
+      return;
     }
-    connectionNotice.title = t(signInRequired ? "status.signInRequired" : "status.reconnecting");
-    connectionNotice.setAttribute("aria-label", connectionNotice.title);
-    brandBar.insertBefore(connectionNotice, sidebarToggle ?? null);
+    if (!connectionNotice) {
+      connectionNotice = doc.createElement("div");
+      connectionNotice.className = "rsi-connection";
+      connectionNotice.setAttribute("role", "status");
+      errorBanner.before(connectionNotice);
+    }
+    const retry = doc.createElement("button");
+    retry.type = "button";
+    retry.className = "rsi-btn-ghost";
+    retry.dataset.action = "reconnect";
+    retry.textContent = t("status.reconnect");
+    retry.onclick = async () => {
+      retry.disabled = true;
+      try { await controller.mux.connect(); }
+      catch { retry.disabled = false; } // The transport owns backoff and sign-in state.
+    };
+    connectionNotice.replaceChildren(t("status.reconnecting"),retry);
   }
+  if (!controller.store.getSnapshot().connected) connectionDelay = setTimeout(showConnection, 1000);
   const newBtn = doc.createElement("button");
   newBtn.type = "button";
   newBtn.className = "rsi-btn rsi-new-session";
@@ -1783,7 +1808,6 @@ export function mountWorkbenchApp(
 
     brandBar.replaceChildren(sidebarMark.element, sidebarName.element);
     if (!desktopMenu) brandBar.append(sidebarToggle ??= navigationToggle(true));
-    showConnection();
 
     const disconnectLabel = t("nav.disconnect");
     logoutBtn.title = disconnectLabel;
@@ -1880,7 +1904,7 @@ export function mountWorkbenchApp(
     {focusOnRemoval: () => tools.focus()});
   const releasePresetLabel = slots.register({
     slot:"conversation.session.header.actions", id:"agent-preset", pluginId:"workbench", order:-10,
-    render: host => mountPresetLabel(host, observations!.fixedPreset),
+    render: host => mountPresetLabel(host, observations!.preset),
   });
   function bindPermission() {
     const state = controller.store.getSnapshot();
@@ -1971,14 +1995,17 @@ export function mountWorkbenchApp(
     if ((observations?.target ?? null) !== sessionId) {
       unsubscribeObservations?.();
       observations?.dispose();
+      preset.project();
       observations = sessionId ? observeSession(controller, sessionId) : undefined;
       if (observations) {
+        const {target, preset: published} = observations;
+        const stopPreset = published.subscribe(() => preset.project(target,published.getSnapshot()));
         const stopJobs = observations.jobs.subscribe(updateJobCount);
         const stopPlan = observations.plan.subscribe(updatePlanMode);
         const stopTeam = observations.team.subscribe(updateTeam);
         const stopTodos = observations.todos.subscribe(updateTodos);
         const stopPermission = observations.permission.subscribe(updatePermission);
-        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopTodos(); stopPermission(); };
+        unsubscribeObservations = () => { stopPreset(); stopJobs(); stopPlan(); stopTeam(); stopTodos(); stopPermission(); };
       } else unsubscribeObservations = undefined;
       updateJobCount();
       updateTodos();
@@ -2189,8 +2216,7 @@ export function mountWorkbenchApp(
       newBrowserBtn.textContent = t("dock.newBrowser");
       newBrowserBtn.addEventListener("click", () => {
         if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
-        const id = dock.openBrowserTab();
-        mountedBrowsers.get(id)?.handle.focusAddress();
+        addBrowserTab();
       });
       dockToggles.appendChild(newBrowserBtn);
     }
@@ -2255,6 +2281,22 @@ export function mountWorkbenchApp(
   };
   syncDesktop();
   const unsubComposer = controller.preferences.store.subscribe(() => {
+    const profile = controller.preferences.store.getSnapshot();
+    const codingChanged = codingTools !== (profile.coding_tools !== false);
+    if (codingChanged || cardsEnabled !== (profile.action_cards_enabled !== false)) {
+      codingTools = profile.coding_tools !== false;
+      cardsEnabled = profile.action_cards_enabled !== false;
+      foldRevision++;
+      if (!cardsEnabled) actionCards.reset();
+      if (!codingTools && controller.store.getSnapshot().viewMode === "trajectory") {
+        controller.store.setState(s => ({...s, viewMode:"chat"}));
+      } else renderTranscript(false, false, true);
+      if (codingChanged) {
+        if (!codingTools) controller.clearCodingPresets();
+        views?.refresh();
+        preset.sync();
+      }
+    }
     syncLocale();
     syncDesktop();
     renderSubmission();
@@ -2416,7 +2458,15 @@ export function mountWorkbenchApp(
     const msg = doc.createElement("span");
     msg.textContent = err;
     errorBanner.append(msg);
-    if (signInRequired) return;
+    if (signInRequired) {
+      const reload = doc.createElement("button");
+      reload.type = "button";
+      reload.className = "rsi-btn-ghost";
+      reload.textContent = t("browser.reload");
+      reload.onclick = () => doc.defaultView?.location.reload();
+      errorBanner.append(reload);
+      return;
+    }
     const dismissBtn = doc.createElement("button");
     dismissBtn.type = "button";
     dismissBtn.className = "rsi-btn-ghost";
@@ -2734,12 +2784,14 @@ export function mountWorkbenchApp(
       article.appendChild(actions);
     }
     if (row.actions && !entry.streaming) {
-      const inspect = messageAction("list",t("trajectory.jump"),() => {
-        controller.store.setState(s => ({...s,viewMode:"trajectory"}));
-        revealRecord({entry, inherited:!!row.inherited},true);
-      });
-      inspect.dataset.action = "inspect-trajectory";
-      row.actions.append(inspect);
+      if (codingTools) {
+        const inspect = messageAction("list",t("trajectory.jump"),() => {
+          controller.store.setState(s => ({...s,viewMode:"trajectory"}));
+          revealRecord({entry, inherited:!!row.inherited},true);
+        });
+        inspect.dataset.action = "inspect-trajectory";
+        row.actions.append(inspect);
+      }
       if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
@@ -2779,6 +2831,7 @@ export function mountWorkbenchApp(
     let liveSource: ConversationEntry[] | undefined;
     let replies: Extract<FoldedChatItem, {kind:"entry"}>[] = [];
     let previousFoldRev = -1;
+    let previousCoding = codingTools;
     let historyItems: readonly TranscriptItem[] = [];
     let activeLocale = localeStore.getSnapshot();
     let activeQuery: RegExp | undefined;
@@ -2914,7 +2967,7 @@ export function mountWorkbenchApp(
         return trajectory!.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
       }
       const previousTurns = lastTurns;
-      lastTurns = assembleConversationTurns(entries, previous);
+      lastTurns = assembleConversationTurns(entries, previous, codingTools, ownHistory && cardsEnabled);
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       const focused = doc.activeElement?.closest<HTMLElement>(".rsi-reasoning");
       if (focused && root.contains(focused)) {
@@ -3174,7 +3227,8 @@ export function mountWorkbenchApp(
           && entries.at(-1)?.turnId !== state.lastTerminalTurn;
         const foldChanged = previousFoldRev !== foldRevision || lastRunning !== running;
         lastRunning = running;
-        if (layoutOpts?.resetMeasurements) {
+        if (layoutOpts?.resetMeasurements || previousCoding !== codingTools) {
+          previousCoding = codingTools;
           virtualList.clearMeasurements();
           clearRows();
         }
@@ -3659,9 +3713,19 @@ export function mountWorkbenchApp(
   }
 
   function addBrowserTab() {
-    const id = dock.openBrowserTab();
-    mountedBrowsers.get(id)?.handle.focusAddress();
+    mountedBrowsers.get(dock.openBrowserTab())?.handle.focusAddress();
   }
+
+  transcript.addEventListener("click", event => {
+    if (!browserFeatureEnabled || !panelArea.hidden || event.defaultPrevented || event.button ||
+        event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+        !(event.target instanceof Element) || controller.store.getSnapshot().viewMode !== "chat") return;
+    const link = event.target.closest<HTMLAnchorElement>(".rsi-entry-assistant a[href]");
+    if (!link || link.hasAttribute("download") || (link.protocol !== "https:" && link.protocol !== "http:") ||
+        controller.preferences.store.getSnapshot().link_opening === "new-tab") return;
+    event.preventDefault();
+    mountedBrowsers.get(dock.openBrowserTab())?.handle.loadUrl(link.href);
+  });
 
   function buildDockHeader(dockState: DockLayoutState) {
     const header = doc.createElement("div");
@@ -4345,7 +4409,8 @@ export function mountWorkbenchApp(
       attachments.update(sessionChanged);
     }
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
-    if (!sessionChanged && next.draft !== prevModel.draft) preset.sync();
+    if (!sessionChanged && (next.draft !== prevModel.draft || Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length) ||
+        next.activeSessionRunning !== prevModel.activeSessionRunning)) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
     if (sessionChanged) {
@@ -4878,8 +4943,7 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         if (!panelArea.hidden || !browserFeatureEnabled) return;
-        const id = dock.openBrowserTab();
-        mountedBrowsers.get(id)?.handle.focusAddress();
+        addBrowserTab();
       },
     });
     shortcuts.register({
@@ -5099,6 +5163,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      clearTimeout(connectionDelay);
       clearChoices();
       inspectorDrag.cancel();
       logoutConfirmation?.remove();

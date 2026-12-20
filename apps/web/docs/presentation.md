@@ -433,7 +433,12 @@ to assistive technologies. Touch targets are at least 44 px high. The up and
 down arrows, Home and End move between available choices and skip broken
 presets. Escape returns focus to the trigger.
 The workspace's private draft holds the choice until creation, including across
-workspace switches. The default choice lets the Host resolve its current
+workspace switches. With Coding Tools off, new choices exclude
+[the built-in coding presets](../../../crates/rsi/core/README.md).
+When disabling it hides the selected default, a configuration editor switches
+that default to the available Standard preset against the observed revision.
+A missing Standard preset or conflicting edit stays visible. Existing Sessions
+keep their fixed preset. The default choice lets the Host resolve its current
 default at creation. A staged choice can be cleared if catalog access
 changes. A fork inherits its source preset.
 
@@ -444,6 +449,17 @@ presets only. Choosing another one compares the observed draft revision or
 published control sequence and shows the accepted choice. A refusal retains
 the Host's choice and reports the error. Closing the menu or changing the
 view retires its actions. No choice follows an unrelated Session.
+After a message is queued, the main composer offers the same picker while
+the [published preset remains selectable](../../../crates/rsi/session-api/README.md).
+Only a Host owner with configuration access can change it. A live revision
+updates the button. The first recorded Fact retires the action, including
+an open menu. A one-time tip compares Standard and Chat when both are
+available. It shares the composer's space so the queued preview and its
+edit action stay visible. Choosing a preset or closing the tip dismisses
+it on this device. Typing or clicking the tip's text hides it just for
+this conversation until reload. Editing,
+switching Sessions and retiring the control never submit queued text.
+
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.
@@ -804,6 +820,9 @@ focused when invoked by keyboard. A repeated click during the same write
 does not send it again. A streaming code block copies the text visible at
 each new click, including changes made while an earlier write was pending.
 Copy feedback belongs to the mounted button and never enters the transcript.
+General controls action cards for Chat. Turning them off leaves the original
+Markdown fence in the answer and removes the interactive offer. It does not
+change a recorded decision or undo a completed action.
 An optional action card follows a normally completed Turn on its own root
 Session. The first valid `action-card` fence in an assistant answer
 offers a title, brief, action and details. A nested code example, quoted
@@ -1969,6 +1988,18 @@ that target in view without moving focus out of the panel or remounting
 its contents. In both orientations the navigation buttons are at least
 44 CSS pixels tall with four CSS pixels between them. The Settings header
 also keeps 44 CSS pixel targets on touch devices.
+General offers [shared preferences](../../../crates/rsi/client-preferences/README.md)
+for coding views, Chat suggestions and link opening. With Coding Tools off,
+Chat hides Trajectory and file change summaries. Files, approvals and original
+messages remain accessible. A window with the sidebar browser enabled can
+choose where to open HTTP(S) links in Chat. An ordinary click or keyboard
+activation opens an admitted address in a fresh sidebar tab by default.
+Modified clicks, downloads, mail and workspace links keep their own actions.
+Without a sidebar browser, Web links use the external destination.
+
+The connection indicator reports a lost connection or a required sign-in,
+offers the corresponding recovery action and briefly confirms recovery.
+A healthy connection requires no persistent badge.
 Closing Settings releases its navigation actions. Leaving General releases its
 preference controls. Retained controls cannot open another panel or change a
 preference after release. A save already sent can still complete.

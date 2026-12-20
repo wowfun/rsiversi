@@ -3,17 +3,18 @@ import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import type { SessionPreset, WorkbenchController } from "../models/session-store.ts";
-import type { AgentPresetRow } from "../models/setup-store.ts";
+import { requiresCodingTools, type AgentPresetRow } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 
-export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<string | null>) {
+export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<SessionPreset | null>) {
   const doc = host.ownerDocument;
   const name = doc.createElement("span");
   host.className = "rsi-fixed-preset";
   host.setAttribute("role", "note");
   host.append(icon(doc, "presets"), name);
   function update() {
-    const id = preset.getSnapshot();
+    const current = preset.getSnapshot();
+    const id = current?.revision ? null : current?.preset_id;
     host.hidden = !id;
     name.textContent = id ? presetName(id) : "";
     host.title = name.textContent;
@@ -25,7 +26,11 @@ export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<string
   return () => { unsubscribe(); unlocalize(); };
 }
 
-export function agentPresetPicker(doc: Document, controller: WorkbenchController, owner?: SlotAuthorityHandle) {
+export function agentPresetPicker(doc: Document, controller: WorkbenchController,
+  card: HTMLElement, editor: HTMLTextAreaElement, owner?: SlotAuthorityHandle) {
+  const composer = doc.createElement("div");
+  composer.className = "rsi-composer-preset";
+  composer.hidden = true;
   const element = doc.createElement("div");
   element.className = "rsi-preset-seat";
   const picker = doc.createElement("div");
@@ -47,6 +52,11 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   let opened: AbortController | undefined;
   let binding: {target:string; read:AbortController; view?:SessionPreset; name?:string} | undefined;
   let visible = false;
+  let projected: {target:string; view:SessionPreset} | undefined;
+  let tip: HTMLElement | undefined;
+  let dismissed = false;
+  const yielded = new Set<string>();
+  const tipKey = "rsi.composer.preset.dismissed";
   const outlet = owner?.mountOutlet(element, {visible:false, fallback() {
     bind(true);
     return picker;
@@ -68,15 +78,94 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
   }
 
+  function project(target?: string, view?: SessionPreset | null) {
+    if (!view?.revision && !projected) return;
+    projected = target && view?.revision ? {target,view} : undefined;
+    sync();
+  }
+
+  function closeTip(permanent: boolean) {
+    if (permanent) {
+      dismissed = true;
+      try { globalThis.localStorage?.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
+    } else if (projected) yielded.add(projected.target);
+    tip?.remove();
+    tip = undefined;
+  }
+
+  function offerTip(target:string, signal:AbortSignal) {
+    if (dismissed || yielded.has(target) || editor.value) return;
+    try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
+    if (dismissed) return;
+    const yieldTip = () => { if (!dismissed) closeTip(false); };
+    editor.addEventListener("input", yieldTip, {once:true,signal});
+    controller.setup.readAgentPresets(signal).then(({presets}) => {
+      if (signal.aborted || dismissed || yielded.has(target) || editor.value ||
+          !["standard","chat"].every(id => presets.some(row => row.id === id && !row.broken))) return;
+      const notice = doc.createElement("div");
+      notice.className = "rsi-preset-notice";
+      notice.setAttribute("role","note");
+      const title = doc.createElement("strong");
+      title.textContent = t("preset.tip");
+      const body = doc.createElement("span");
+      body.textContent = t("preset.tipBody");
+      const close = doc.createElement("button");
+      close.type = "button";
+      close.className = "rsi-btn-ghost";
+      close.setAttribute("aria-label",t("settings.close"));
+      close.append(icon(doc,"close"));
+      close.onclick = event => { event.stopPropagation(); closeTip(true); button.focus(); };
+      notice.onclick = () => { yieldTip(); editor.focus(); };
+      notice.onkeydown = event => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        event.preventDefault();
+        close.click();
+      };
+      notice.append(title,body,close);
+      tip = notice;
+      card.prepend(notice);
+    }, () => {}); // The menu reports catalog errors when opened.
+  }
+
   function sync(show = visible) {
-    if (!show && !visible) return;
+    const state = controller.store.getSnapshot();
+    const queued = !show && projected && projected.target === state.activeSessionId &&
+      state.queue.items.length && !state.activeSessionRunning &&
+      controller.setup.store.getSnapshot().allowed && controller.hostOwner.getSnapshot() ? projected : undefined;
+    if (!show && !visible && !queued && composer.hidden) return;
+    if (queued && !composer.hidden && binding?.target === queued.target) {
+      if (binding.view !== queued.view) {
+        binding = {...queued,read:binding.read};
+        button.disabled = false;
+      }
+      label();
+      return;
+    }
     if (menu.matches(":popover-open")) menu.hidePopover();
+    if (!composer.hidden) {
+      if (composer.contains(doc.activeElement)) editor.focus();
+      tip?.remove();
+      tip = undefined;
+      composer.hidden = true;
+      if (outlet) picker.remove(); else element.append(picker);
+      bind(false);
+    }
     if (show !== visible) {
       visible = show;
       outlet?.show(show);
       if (show && outlet) return;
     }
-    bind(visible && picker.parentElement === element);
+    if (queued) {
+      binding?.read.abort();
+      const read = new AbortController();
+      binding = {...queued,read};
+      composer.append(picker);
+      composer.hidden = false;
+      offerTip(queued.target,read.signal);
+      button.disabled = false;
+      label();
+    } else bind(visible && picker.parentElement === element);
   }
 
   function bind(active: boolean) {
@@ -102,8 +191,9 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   async function select(row: AgentPresetRow | null) {
     menu.hidePopover();
     const current = binding;
+    if (!composer.hidden) closeTip(true);
     if (!current) {
-      controller.store.getSnapshot().draft.preset = row ? {id:row.id, name:row.name} : null;
+      controller.store.getSnapshot().draft.preset = row ? {id:row.id, name:row.name, source:row.source} : null;
       label();
     } else if (row && current.view?.revision && current.view.preset_id !== row.id) {
       button.disabled = true;
@@ -111,12 +201,15 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
         const revision = await controller.selectSessionPreset(current.target, row.id, current.view.revision);
         if (current !== binding) return;
         current.view = {preset_id:row.id, revision};
+        if (projected?.target === current.target) projected.view = current.view;
         current.name = row.name ?? undefined;
         label();
       } catch (error) {
         if (current !== binding) return;
-        binding = undefined;
-        sync();
+        if (composer.hidden) {
+          binding = undefined;
+          sync();
+        }
         report(error);
       } finally {
         if (current === binding) button.disabled = false;
@@ -169,7 +262,9 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       const { presets, default: current } = await controller.setup.readAgentPresets(request.signal);
       if (request.signal.aborted) return;
       let selected: HTMLButtonElement | undefined;
+      const coding = controller.preferences.store.getSnapshot().coding_tools !== false;
       for (const row of presets) {
+        if (!coding && requiresCodingTools(row)) continue;
         if (followDefault && row.id === current) followDefault.append(" · " + (row.name ?? row.id));
         const item = choice(row);
         menu.append(item);
@@ -184,5 +279,5 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     }
   });
 
-  return {element, sync, dispose() { sync(false); outlet?.dispose(); }};
+  return {element, composer, project, sync, dispose() { projected = undefined; sync(false); outlet?.dispose(); }};
 }

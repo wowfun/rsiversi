@@ -122,11 +122,30 @@ pub struct Preferences<Family = String> {
     /// Enables a tray entry and window hiding when a native tray host is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_tray: Option<bool>,
+    /// Show coding views and the built-in programming presets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coding_tools: Option<bool>,
+    /// Offer interactive proposals in assistant answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_cards_enabled: Option<bool>,
+    /// Preferred destination for HTTP(S) links in Chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_opening: Option<LinkOpening>,
     /// Web document composer behavior.
     pub web: Composer,
     /// Shared visual presentation.
     pub appearance: Appearance<Family>,
 }
+/// Where to follow a Web link when the sidebar browser is available.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkOpening {
+    /// Open in a fresh, isolated browser tab in the workbench.
+    Sidebar,
+    /// Open outside the workbench.
+    NewTab,
+}
+
 /// Language choices shipped by the workbench.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Locale {
@@ -142,6 +161,9 @@ impl Default for Preferences {
         Self {
             locale: None,
             desktop_tray: None,
+            coding_tools: None,
+            action_cards_enabled: None,
+            link_opening: None,
             web: Composer {
                 submit_key: SubmitKey::Enter,
                 busy_submit: BusySubmit::Queue,
@@ -219,7 +241,14 @@ impl PluginFactory for ClientPreferencesFactory {
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
             base: json!({}),
             metadata: rsi_settings_protocol::SettingsMetadata {
-                schema: json!({"type":"object","properties":{"locale":{"enum":[null,"en","zh-CN"]},"desktop_tray":{"type":"boolean"},"web":composer,"appearance":appearance},"required":["web","appearance"],"additionalProperties":false}),
+                schema: json!({"type":"object","properties":{
+                    "locale":{"enum":[null,"en","zh-CN"]},
+                    "desktop_tray":{"type":"boolean"},
+                    "coding_tools":{"type":"boolean"},
+                    "action_cards_enabled":{"type":"boolean"},
+                    "link_opening":{"enum":["sidebar","new-tab"]},
+                    "web":composer,"appearance":appearance
+                },"required":["web","appearance"],"additionalProperties":false}),
                 applies: rsi_settings_protocol::SettingsApply::Live,
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],

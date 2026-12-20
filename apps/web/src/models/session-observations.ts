@@ -1,7 +1,7 @@
 import type { PermissionPolicy } from "./setup-store.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
-import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type PermissionRule, type WorkbenchController } from "./session-store.ts";
+import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type SessionPreset, type PermissionRule, type WorkbenchController } from "./session-store.ts";
 
 export interface Subagent {
   sessionId: string;
@@ -81,6 +81,7 @@ export interface ProjectedPermission {value: SessionPermission; revision: Comman
 type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};
 type ProjectionFrame = {
   selected_preset?: string;
+  preset_selectable?: boolean;
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
   entries: (
     | Projection<"rsi.permission.view", SessionPermission>
@@ -97,7 +98,7 @@ type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
 export function observeSession(controller: WorkbenchController, target: string) {
   const {mux, hostOwner:owner} = controller;
   const jobs = createStore<Roster | null>(null);
-  const fixedPreset = createStore<string | null>(null);
+  const preset = createStore<SessionPreset | null>(null);
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
   const team = createStore<ProjectedTeam | null>(null);
@@ -107,7 +108,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   let unsubscribe: (() => void) | undefined;
   const failJobs = (error: string) => jobs.setState({active:[], finished:[], error});
   function clearProjections() {
-    fixedPreset.setState(null);
+    preset.setState(null);
     plan.setState(null);
     todos.setState(null);
     goal.setState(null);
@@ -134,7 +135,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
     }
     try {
       unsubscribe = mux.subscribe<Frame>(
-        `/api/v2/${SESSION_API}/session/surface-observe/7/stream`,
+        `/api/v2/${SESSION_API}/session/surface-observe/8/stream`,
         {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {
@@ -144,8 +145,14 @@ export function observeSession(controller: WorkbenchController, target: string) 
                 return;
               }
               const {cursor, entries, selected_preset} = frame.body;
-              fixedPreset.setState(cursor.kind === "durable" && cursor.fact_seq > 0 ? selected_preset ?? null : null);
               const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
+              if (selected_preset && cursor.kind === "durable" && (cursor.fact_seq || frame.body.preset_selectable)) {
+                const current = preset.getSnapshot();
+                const editable = cursor.fact_seq === 0 ? revision : null;
+                if (current?.preset_id !== selected_preset || !sameCommandRevision(current.revision, editable)) {
+                  preset.setState({preset_id:selected_preset, revision:editable});
+                }
+              } else preset.setState(null);
               const access = entries.find(item => item.producer === "rsi.permission.view")?.content;
               if (access?.kind !== "value" || !access.value) permission.setState(null);
               else if (!sameCommandRevision(permission.getSnapshot()?.revision ?? null, revision)) {
@@ -185,7 +192,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, fixedPreset, plan, goal, team, todos, permission, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, preset, plan, goal, team, todos, permission, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

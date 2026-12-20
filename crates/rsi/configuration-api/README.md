@@ -98,6 +98,9 @@ ID and revision. The catalog owns source validation and conditional publication.
 A receipt identifies the affected ID. A rejected operation reports a closed
 reason. A lost or mismatched receipt or uncertain publication requires a
 fresh read before another decision. Clients never replay writes automatically.
+A presentation filter such as Coding Tools uses the reported source and ID.
+Changing a hidden default requires the same configuration grant and observed
+version as any other selection. A filtered roster never overwrites the catalog.
 Default selection uses the `rsi.agent-presets` Settings namespace. Session
 selection continues through the revision-checked Draft command.
 

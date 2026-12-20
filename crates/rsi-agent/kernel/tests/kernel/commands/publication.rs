@@ -54,6 +54,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
     );
     let original = initial.projection_snapshot(id).await.unwrap();
     assert_eq!(original.selected_preset(), Some(origin.agent_preset_id()));
+    assert!(original.preset_selectable());
     let next = AgentPresetId::new("without-echo").unwrap();
     let cut = initial
         .select_unstarted_preset(id, next.clone(), before.durable_control_seq)
@@ -62,6 +63,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
     assert_eq!(cut, before.durable_control_seq + 1);
     let view = initial.projection_snapshot(id).await.unwrap();
     assert_eq!(view.selected_preset(), Some(&next));
+    assert!(view.preset_selectable());
     assert_eq!(view.header_sha256(), origin.fingerprint());
     assert_eq!(initial.prepare_resume(id).await.unwrap().preset_id(), &next);
     assert_eq!(store.session_summary(id).await.unwrap().header, origin);
@@ -102,6 +104,13 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
         })
         .await
         .unwrap();
+    assert!(
+        !restarted
+            .projection_snapshot(id)
+            .await
+            .unwrap()
+            .preset_selectable()
+    );
     let _executor = restarted.register("preset-reader".into()).unwrap();
     let claim = restarted
         .claim("preset-reader", CancellationToken::new())

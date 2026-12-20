@@ -1076,6 +1076,7 @@ const mockMux = {
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
       return {default:value.default, version:{scope_id, revision},presets:[
         {id:"standard",name:"Standard",description:null,source:"system",broken:null},
+        ...window.__E2E__.extraPresets ?? [],
         {id:"notes",name:"Notebook",description:window.__E2E__.notesDescription ?? "For taking notes",source:"user",broken:null},
         {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source"},
       ]};
@@ -1176,17 +1177,18 @@ const mockMux = {
       };
     }
     if (path.includes("settings/read/1")) return settings[req.namespace];
-    if (path.includes("settings/set_fields/2")) {
+    if (path.includes("settings/set_fields/2") || path.includes("settings/reset_field/1")) {
       if (req.namespace === "rsi.agent-presets" && window.__E2E__.defaultWrite) {
         const conflict = await window.__E2E__.defaultWrite.promise;
         if (conflict) settings[req.namespace].revision++;
       }
-      if (req.fields.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
+      if (req.fields?.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
       const {scope_id, revision, value} = settings[req.namespace];
       if (req.expected.revision !== revision || req.expected.scope_id !== scope_id)
         throw new MuxCallError("domain", "conflict", {code:"conflict"});
       const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
       const next = {scope_id, revision:revision+1, value:{...value,...patch}};
+      if (req.field) delete next.value[req.field];
       settings[req.namespace] = next;
       return next;
     }
@@ -1625,6 +1627,7 @@ window.__E2E__ = {
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
+    await checkQueuedPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkDirectoryOwner(browser, serverOrigin, locale, webWinUa);
@@ -1657,6 +1660,7 @@ window.__E2E__ = {
     await checkProviderSlots(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
+    await checkGeneralChoices(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
@@ -2221,7 +2225,7 @@ window.__E2E__ = {
       const result = {rows:directory.querySelectorAll('[data-session-id]').length,
         mutations:observer.takeRecords().length, elapsed,
         sameFocus:document.activeElement === row, sameScroll:directory.scrollTop === before,
-        online:!document.querySelector('.rsi-status-dot')};
+        online:!document.querySelector('[data-action="reconnect"]')};
       observer.disconnect();
       for (let start = 10; start < 50; start += 5) more.click();
       const throughAttention = visible();
@@ -3046,7 +3050,7 @@ window.__E2E__ = {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/7/stream')).map(s => s.req.input.sources);
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/8/stream')).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -3060,7 +3064,7 @@ window.__E2E__ = {
     assert.deepEqual(jobStreamCounts, [[8],[40],[],[40]]);
     const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
       page.evaluate(({enabled,cursor}) => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
         stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
           {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
       }, {enabled,cursor});
@@ -3121,7 +3125,7 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
     }, {value,control_seq});
@@ -3190,7 +3194,7 @@ window.__E2E__ = {
     assert(await goalRegion.isHidden());
     assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
@@ -3204,7 +3208,7 @@ window.__E2E__ = {
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
-      s.path.endsWith('/session/surface-observe/7/stream') && s.req.input.sources === 40).length), 1);
+      s.path.endsWith('/session/surface-observe/8/stream') && s.req.input.sources === 40).length), 1);
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
@@ -3315,7 +3319,7 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/7/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/8/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -3785,7 +3789,7 @@ window.__E2E__ = {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s => s.path.endsWith('/session/surface-observe/7/stream'))
+      .filter(s => s.path.endsWith('/session/surface-observe/8/stream'))
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
     const screen = page.locator('.rsi-terminal-view');
     await screen.focus();
@@ -3918,7 +3922,7 @@ window.__E2E__ = {
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
     const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
@@ -7924,6 +7928,102 @@ async function checkSettingsNotice(context,origin,locale) {
   } finally { await page.close(); }
 }
 
+async function checkGeneralChoices(context, origin, locale) {
+  const page = await context.newPage();
+  const problems = [];
+  page.on("pageerror", error => problems.push(error.message));
+  page.setDefaultTimeout(6_000);
+  const capture = async name => {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,name+"-"+locale+".png")});
+  };
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.route("https://guide.example/**", route => route.fulfill({contentType:"text/html",body:"<p>Guide</p>"}));
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
+    const open = () => openSidebarSettings(page);
+    const close = () => page.locator('[data-action="close-settings"]').click();
+    const toggle = option => page.locator("#rsi-setting-"+option);
+    const links = toggle("display-link-opening");
+    await open();
+    assert.equal(await links.count(),0);
+    await close();
+    await chooseConversationAction(page,'[data-action="toggle-web-browser"]');
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      f.extraPresets = [
+        {id:"minimal",name:"Minimal",description:null,source:"system",broken:null},
+        {id:"workflow",name:"My workflow",description:null,source:"configured",broken:null},
+      ];
+      const catalog = await f.controller.setup.readAgentPresets();
+      await f.controller.setup.setDefaultPreset("minimal",catalog.version);
+    });
+    await page.locator("#rsi-tab-trajectory").click();
+    await open();
+    await toggle("coding-tools").uncheck();
+    await page.waitForFunction(() => !document.querySelector("#rsi-tab-trajectory"));
+    assert.equal(await page.locator("#rsi-tab-chat").getAttribute("aria-selected"),"true");
+    await capture("coding-disabled");
+    await toggle("action-cards-enabled").uncheck();
+    await links.selectOption("new-tab");
+    await page.waitForFunction(() => window.__E2E__.controller.preferences.store.getSnapshot().link_opening === "new-tab");
+    await capture("chat-choices");
+    await page.locator('[data-settings-tab="agent-presets"]').click();
+    const presets = page.locator(".rsi-preset-roster");
+    await presets.locator('input[value="standard"]:checked').waitFor();
+    assert.equal(await presets.locator('input[value="minimal"]').count(),0);
+    assert.equal(await presets.locator('input[value="workflow"]').count(),1);
+    await close();
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s, entries:[{id:"guide",role:"assistant",factSeq:1,turnId:"read",
+        text:"[Read guide](https://guide.example/article)"}]}));
+    });
+    const link = page.locator('.rsi-entry-assistant a[href="https://guide.example/article"]');
+    await link.waitFor();
+    assert.equal(await page.locator('[data-action="inspect-trajectory"]').count(),0);
+    const external = async ctrlKey => link.evaluate((anchor,ctrlKey) => {
+      let external;
+      document.addEventListener("click", event => {
+        external = !event.defaultPrevented;
+        event.preventDefault();
+      }, {once:true});
+      anchor.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,ctrlKey}));
+      return external;
+    },ctrlKey);
+    assert.equal(await external(false),true);
+    await open();
+    assert.equal(await links.inputValue(),"new-tab");
+    await toggle("coding-tools").check();
+    await toggle("action-cards-enabled").check();
+    await links.selectOption("sidebar");
+    await page.waitForFunction(() => {
+      const p=window.__E2E__.controller.preferences.store.getSnapshot();
+      return ["coding_tools","link_opening","action_cards_enabled"].every(k => !(k in p));
+    });
+    await close();
+    await page.locator("#rsi-tab-trajectory").waitFor();
+    await page.locator('[data-action="inspect-trajectory"]').first().waitFor();
+    assert.equal(await external(true),true);
+    await link.press("Enter");
+    await page.frameLocator('iframe[title="guide.example"]').getByText("Guide").waitFor();
+    await capture("sidebar-link");
+    await page.locator("[data-close-browser-tab]").click();
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.mux.connect = async () => controller.store.setState(s => ({...s,connected:true}));
+      controller.store.setState(s => ({...s,connected:false}));
+    });
+    await page.locator('[data-action="reconnect"]').click();
+    await page.locator(".rsi-connection").getByText(locale === "en" ? "Connected" : "已连接").waitFor();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:false,signInRequired:true})));
+    await page.locator(".rsi-error-banner button").waitFor();
+    assert.equal(await page.locator('[data-action="reconnect"]').count(),0);
+    await capture("sign-in-required");
+    assert.deepEqual(problems,[]);
+  } finally { await page.close(); }
+}
+
 async function checkSettingsLauncher(context,origin,locale) {
   const page=await context.newPage();
   try {
@@ -11540,6 +11640,74 @@ async function checkImportSelection(context, origin) {
   } finally { await page.close(); }
 }
 
+async function checkQueuedPreset(context, origin, locale) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6_000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await page.setViewportSize({width:1240,height:850});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      localStorage.removeItem("rsi.composer.preset.dismissed");
+      f.extraPresets = [{id:"chat",name:"Chat",description:null,source:"system",broken:null}];
+      f.controller.selectWorkspace(f.wsA,"blank");
+      f.controller.mux.queueFirst = true;
+      await f.controller.submitPrompt("Hold for review");
+    });
+    const stream = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
+      s.path.endsWith("/session/surface-observe/8/stream") &&
+      s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
+    const emit = (control_seq, fact_seq, selected_preset) => stream.evaluate(({handlers,req},cut) =>
+      handlers.onItem({target:req.target,source:"projections",body:{cursor:{kind:"durable",control_seq:cut.control_seq,
+        fact_seq:cut.fact_seq},selected_preset:cut.selected_preset,preset_selectable:!cut.fact_seq,entries:[]}}),
+      {control_seq,fact_seq,selected_preset});
+    const button = page.locator('.rsi-composer-preset button[data-action="choose-agent-preset"]');
+    const tip = page.locator(".rsi-preset-notice");
+    await emit(1,0,"standard");
+    await tip.waitFor();
+    const shot = async key => {
+      const queued = page.locator(".rsi-input-queue button span").first();
+      assert(await queued.evaluate(el => {
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left+6,r.top+r.height/2));
+      }), "the preset tip leaves the queued prompt visible");
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"preset-"+key+"-"+locale+".png")});
+    };
+    await shot("queued");
+    await page.setViewportSize({width:390,height:844});
+    await shot("phone");
+    const fullyVisible = locator => locator.evaluate(el => {
+      const r=el.getBoundingClientRect();
+      return r.left>=0 && r.right<=innerWidth && el.scrollWidth<=el.clientWidth+1;
+    });
+    assert(await fullyVisible(tip));
+    assert(await fullyVisible(button));
+    const editor = page.locator(".rsi-composer-input");
+    await editor.fill("Keep my draft");
+    await tip.waitFor({state:"hidden"});
+    assert.equal(await page.evaluate(() => localStorage.getItem("rsi.composer.preset.dismissed")),null);
+    await emit(2,0,"standard");
+    await button.click();
+    await page.locator('.rsi-preset-menu [data-preset="chat"]').click();
+    await page.waitForFunction(() => localStorage.getItem("rsi.composer.preset.dismissed") === "1");
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
+      c.path.includes("/session/select-published-preset/")).req.input),{preset_id:"chat",control_seq:2});
+    await emit(3,0,"chat");
+    await button.click();
+    const choice = await page.locator('.rsi-preset-menu [data-preset="notes"]').elementHandle();
+    await emit(4,1,"chat");
+    await button.waitFor({state:"hidden"});
+    await choice.evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.includes("/session/select-published-preset/")).length),1);
+    assert.equal(await editor.inputValue(),"Keep my draft");
+    assert.deepEqual(errors,[]);
+  } finally { await page.close(); }
+}
+
 async function checkSessionPreset(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -11569,7 +11737,7 @@ async function checkSessionPreset(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
     const label = page.locator('.rsi-fixed-preset');
     const report = id => page.evaluate(id => {
-      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       surface.handlers.onItem({target:surface.req.target,source:'projections',body:{
         cursor:{kind:'durable',fact_seq:2,control_seq:1},selected_preset:id,entries:[]
       }});
@@ -15190,7 +15358,7 @@ async function checkTeamIndicator(page, locale, compact) {
   const button = page.locator('.rsi-model-trigger');
   const indicator = button.locator('[data-slot="conversation.input.model.teamIcon"]');
   const team = async enabled => page.evaluate(enabled => {
-    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
     const cursor = {kind:'durable',control_seq:enabled ? 7 : 8,fact_seq:21};
     const value = {enabled, total:0, completed:0, tasks:[]};
     entry.handlers.onItem({target:entry.req.target,source:'projections',body:{
@@ -16677,7 +16845,7 @@ async function checkPickerSeats(context, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.controller.hostOwner.setState(true);
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:10,fact_seq:10},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox:'read-only',approval:'ask'}}}]}});
@@ -17245,7 +17413,7 @@ async function checkRecordedEdits(context, origin, locale) {
         ]}}}),
         entry(4,"assistant",{text:"Summary in `notes.md`. See `README.md` and `other.md`."}),
       ]}));
-      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/7/stream"));
+      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/8/stream"));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',
           content:{kind:'value',value:[{content:"Publish the notes",status:"completed"},
@@ -17666,7 +17834,7 @@ async function checkPanelJobs(context, origin, locale) {
     const command = 'printf "checking package configuration" && npm run test:integration';
     const emit = (status, finished_ms = null) => page.evaluate(({name,status,finished_ms}) => {
       const env = window.__E2E__;
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       env.started ??= Date.now() - 63000;
       const job = {id:'build',origin:'run',name,status,started_ms:env.started,
         finished_ms:finished_ms == null ? null : env.started + finished_ms,output_retained:true};
@@ -17696,7 +17864,7 @@ async function checkPanelJobs(context, origin, locale) {
       const streams = [...env.streams.values()];
       const outputs = streams.filter(s => s.path.includes('background-job-output'));
       return outputs.length === 1 && outputs[0] === env.jobStream &&
-        streams.filter(s => s.path.endsWith('/session/surface-observe/7/stream')).length === 1;
+        streams.filter(s => s.path.endsWith('/session/surface-observe/8/stream')).length === 1;
     });
     await page.locator('[data-action=open-session-jobs]').click();
     await page.locator('#rsi-inspector .rsi-job-output').waitFor();
@@ -17892,7 +18060,7 @@ async function checkSavedApproval(page, locale, compact) {
   await page.evaluate(scope => {
     const env = window.__E2E__;
     const streams = [...env.streams.values()];
-    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/8/stream'));
     const src = streams.find(s => s.path.includes('/interactions/'));
     const rule = {allow:true,scope};
     env.controller.hostOwner.setState(true);

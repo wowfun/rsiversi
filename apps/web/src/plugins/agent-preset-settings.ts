@@ -3,7 +3,8 @@ import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { openPresetEditor, openPresetGuide } from "./agent-preset-editor.ts";
-import type { AgentPresetRow, SettingsVersionWire, SetupController } from "../models/setup-store.ts";
+import type { ReadableStore } from "../kernel/store.ts";
+import { requiresCodingTools, type AgentPresetRow, type SettingsVersionWire, type SetupController } from "../models/setup-store.ts";
 
 function saveError(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -16,7 +17,7 @@ function saveError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function registerPresetSettings(slots: SlotRegistry, setup: SetupController) {
+export function registerPresetSettings(slots: SlotRegistry, setup: SetupController, preferences: ReadableStore<{coding_tools?:boolean}>) {
   return slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
     slot: "settings.section", id: "agent-presets", order: 20, title: t("preset.settings"),
     render(host) {
@@ -35,6 +36,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
       roster.setAttribute("aria-label", t("preset.future"));
       host.append(heading, intro, notice, roster);
       let version: SettingsVersionWire;
+      let coding = preferences.getSnapshot().coding_tools !== false;
 
       function message(text = "") {
         notice.hidden = !text;
@@ -70,6 +72,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
           let source: AgentPresetRow["source"] | undefined;
           let trigger: HTMLButtonElement | undefined;
           for (const row of catalog.presets) {
+            if (!coding && requiresCodingTools(row)) continue;
             if (!list || row.source !== source) {
               source = row.source;
               const group = doc.createElement("h4");
@@ -203,7 +206,12 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
       }
 
       void load();
+      const unsubscribe = preferences.subscribe(() => {
+        const enabled = preferences.getSnapshot().coding_tools !== false;
+        if (coding !== enabled) { coding = enabled; void load(); }
+      });
       return () => {
+        unsubscribe();
         pending.abort();
         host.querySelector<HTMLDialogElement>("dialog[open]")?.close();
       };

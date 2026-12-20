@@ -533,6 +533,10 @@ format. A snapshot binds the exact Session, Header fingerprint, composition dige
 and either draft revision or a simultaneous durable Fact/control horizon.
 The optional `selected_preset` is the effective identity at this cut, including
 a choice equal to the creation Header. Absence leaves the choice unspecified.
+A true `preset_selectable` reports an ordinary, published Session with
+a selected preset and no Facts yet. Other snapshots omit the flag.
+It conveys no authorization. A user action still needs the owner and
+the observed control horizon. Draft selection uses the draft revision.
 The durable generation selection still records only an override.
 Each registered producer contributes one complete value or one bounded failure. There
 are at most 64 unique producers, each value fits 64 KiB of canonical JSON, each

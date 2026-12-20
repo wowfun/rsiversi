@@ -149,7 +149,34 @@ try {
   assert.equal(changed.status,200);
   await exercise('chat',['web_fetch','web_search']);
   await exercise('minimal',['output_read',process.platform==='win32'?'pwsh':'bash'].sort());
+  await openSidebarSettings(reopened);
+  const presetsTab = reopened.locator('[data-settings-tab="agent-presets"]');
+  const generalTab = reopened.locator('[data-settings-tab="general"]');
+  await presetsTab.click();
+  await chooseDefaultPreset(reopened, 'workflow');
+  const active = reopened.locator('.rsi-preset-roster input:checked:enabled');
+  assert.equal(await active.inputValue(),'workflow');
+  await generalTab.click();
+  const coding = reopened.locator('#rsi-setting-coding-tools');
+  await coding.uncheck();
+  const clientSettings = async () => {
+    const {status,body} = await rsiApi(reopened,protocols.settings,'settings','read',1,'read',{namespace:'rsi.client'});
+    assert.equal(status,200);
+    return body.value;
+  };
+  await waitUntil(async () => (await clientSettings()).coding_tools === false,'Coding Tools disabled');
+  await reopened.locator('#rsi-setting-coding-tools:enabled').waitFor();
+  await presetsTab.click();
+  assert.equal(await active.inputValue(),'standard');
+  const available = await reopened.locator('.rsi-preset-roster input').evaluateAll(rows => rows.map(row => row.value));
+  assert.deepEqual(available,['standard','chat','automation','notes']);
+  await reopened.screenshot({path:join(report,'coding-off.png')});
+  await generalTab.click();
+  await coding.check();
+  await waitUntil(async () => !('coding_tools' in await clientSettings()),'Coding Tools inherited');
+  assert.equal((await attachSession(reopened, original.sessionId)).header.agent_preset_id, pinned);
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,results,
+    coding_off:{available,default:'standard',inherited_on_reset:true},
     published_with_project_instructions:true,modes:observed.slice(publishedRequests),
     stale_editor_observed:'notes',reopened_pinned:pinned,new_default:inherited.header.agent_preset_id,
     publication_provider_requests:publishedRequests,selection_provider_requests:0});

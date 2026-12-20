@@ -269,24 +269,30 @@ test("only a started Session projection names its fixed preset, until the stream
     stream = callbacks;
     return () => {};
   }}}, "current");
-  const preset = observed.fixedPreset;
+  const preset = observed.preset;
   const seen = [];
   preset.subscribe(() => seen.push(preset.getSnapshot()));
-  const emit = (cursor, selected_preset) => stream.onItem({source:"projections", body:{
-    cursor, selected_preset, entries:[],
+  const emit = (cursor, selected_preset, preset_selectable) => stream.onItem({source:"projections", body:{
+    cursor, selected_preset, preset_selectable, entries:[],
   }});
   observed.setScope("draft");
   emit({kind:"draft",revision:3}, "standard");
   observed.setScope("published");
   emit({kind:"durable",control_seq:5,fact_seq:0}, "standard");
+  assert.equal(preset.getSnapshot(),null);
+  const published = {kind:"durable",control_seq:5};
+  emit({...published,fact_seq:0}, "standard",true);
+  const queued = {preset_id:"standard",revision:published};
+  assert.deepEqual(preset.getSnapshot(),queued);
+  const fixed = {preset_id:"notes",revision:null};
   emit({kind:"durable",control_seq:6,fact_seq:1}, "notes");
   emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
-  assert.deepEqual(seen, ["notes"]);
+  assert.deepEqual(seen, [queued,fixed]);
   stream.onItem({source:"projections",stopped:true});
   observed.retry();
   emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
   observed.setScope(null);
-  assert.deepEqual(seen, ["notes",null,"notes",null]);
+  assert.deepEqual(seen, [queued,fixed,null,fixed,null]);
   observed.dispose();
 });
 
@@ -3077,7 +3083,7 @@ test("a delayed approval receipt never saves to a newly selected Session", async
   assert.deepEqual(writes[0].input.arguments.rule.scope.coordinates,{location:{kind:"local"},path:"/repo"});
 });
 
-test("the Desktop tray sends only changed values and resets to the inherited default", async () => {
+test("shared options write only changes and remove the override when restored", async () => {
   let settings = {web:{submit_key:"enter",busy_submit:"queue"}};
   const snapshot = revision => ({scope_id:"device",revision,value:settings});
   const calls = [];
@@ -3087,14 +3093,32 @@ test("the Desktop tray sends only changed values and resets to the inherited def
     else { settings = {...settings}; delete settings[req.field]; }
     return snapshot(req.expected.revision + 1);
   }}, assert.fail, snapshot(0));
-  await prefs.setDesktopTray(false);
-  await prefs.setDesktopTray(true);
+  await prefs.setOption("desktop_tray",false);
+  await prefs.setOption("desktop_tray",true);
   assert.equal(prefs.store.getSnapshot().desktop_tray, true);
-  await prefs.setDesktopTray(true);
-  await prefs.setDesktopTray(false);
+  await prefs.setOption("desktop_tray",true);
+  await prefs.setOption("desktop_tray",false);
   assert.equal(prefs.store.getSnapshot().desktop_tray, undefined);
+  await prefs.setOption("link_opening","sidebar");
+  await Promise.all([
+    prefs.setOption("coding_tools", false),
+    prefs.setOption("link_opening","new-tab"),
+    prefs.setOption("action_cards_enabled", false),
+  ]);
+  assert.equal(prefs.store.getSnapshot().action_cards_enabled, false);
+  await prefs.setOption("coding_tools", true);
+  assert.equal(prefs.store.getSnapshot().coding_tools, undefined);
+  assert.equal(prefs.store.getSnapshot().link_opening, "new-tab");
+  await prefs.setOption("link_opening","sidebar");
+  await prefs.setOption("action_cards_enabled",true);
   assert.deepEqual(calls, [
     ["set_fields/2/mutation",0,{desktop_tray:true}],
     ["reset_field/1/mutation",1,"desktop_tray"],
+    ["set_fields/2/mutation",2,{coding_tools:false}],
+    ["set_fields/2/mutation",3,{link_opening:"new-tab"}],
+    ["set_fields/2/mutation",4,{action_cards_enabled:false}],
+    ["reset_field/1/mutation",5,"coding_tools"],
+    ["reset_field/1/mutation",6,"link_opening"],
+    ["reset_field/1/mutation",7,"action_cards_enabled"],
   ]);
 });

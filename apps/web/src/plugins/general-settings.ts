@@ -1,3 +1,4 @@
+import { requiresCodingTools } from "../models/setup-store.ts";
 import { chatImportRow } from "./chat-import.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
@@ -7,7 +8,7 @@ import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/perm
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import { TRANSCRIPT_VIEWS, type ComposerKeys, type DisplayPreferences } from "../models/client-preferences.ts";
+import { TRANSCRIPT_VIEWS, clientDefaults, type ClientPreferenceSnapshot, type ComposerKeys, type DisplayPreferences } from "../models/client-preferences.ts";
 
 function applyLabel(el: HTMLElement, key: string) {
   const version = key === "settings.clientVersion" && el.ownerDocument.documentElement.dataset.rsiVersion;
@@ -99,7 +100,7 @@ function documentAction(host: HTMLElement, launcher: LocalLauncher) {
 
 export function registerGeneralSettings(
   slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
-  controller: WorkbenchController, launcher: LocalLauncher, desktop: boolean,
+  controller: WorkbenchController, launcher: LocalLauncher, desktop: boolean, browserEnabled: () => boolean,
 ) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
@@ -170,6 +171,23 @@ export function registerGeneralSettings(
       return () => { select.onchange = null; stop(); };
     }});
   }
+  function bindChoice(
+    host: HTMLElement, control: HTMLSelectElement | HTMLInputElement,
+    show: (values: ClientPreferenceSnapshot["value"]) => void, save: () => Promise<void>,
+  ) {
+    const {preferences, setup} = controller;
+    const sync = () => {
+      const profile = preferences.store.getSnapshot();
+      host.hidden = !profile.version;
+      control.disabled = !setup.store.getSnapshot().allowed;
+      show(profile);
+    };
+    control.onchange = async () => { await save(); sync(); };
+    sync();
+    const releasePreferences = preferences.store.subscribe(sync);
+    const releaseAccess = setup.store.subscribe(sync);
+    return () => { control.onchange = null; releasePreferences(); releaseAccess(); };
+  }
   function composerSetting<K extends keyof ComposerKeys>(key: K, values: ComposerKeys[K][], order: number) {
     return builtins.register({slot:"settings.general.group.interaction.item", id:key, order, render(host) {
       const doc = host.ownerDocument;
@@ -188,49 +206,76 @@ export function registerGeneralSettings(
       }
       field.append(label, wrapSettingsSelect(doc, select));
       host.append(field);
-      const sync = () => {
-        const {web, version} = controller.preferences.store.getSnapshot();
-        host.hidden = version === null;
-        select.value = web[key];
-        select.disabled = !controller.setup.store.getSnapshot().allowed;
-      };
-      select.onchange = async () => {
+      return bindChoice(host, select, ({web}) => { select.value = web[key]; }, async () => {
         const value = values[select.selectedIndex];
         if (value !== undefined) await controller.preferences.save("web", key, value);
-        sync();
-      };
-      sync();
-      const preference = controller.preferences.store.subscribe(sync);
-      const access = controller.setup.store.subscribe(sync);
-      return () => { select.onchange = null; preference(); access(); };
+      });
     }});
   }
-  if (desktop) registrations.push(builtins.register({
-    slot:"settings.general.item", id:"desktop-tray", order:15, render(host) {
+  async function changeCodingTools(enabled: boolean) {
+    await controller.preferences.setOption("coding_tools", enabled);
+    const stillOff = () => controller.preferences.store.getSnapshot().coding_tools === false &&
+      controller.setup.store.getSnapshot().allowed;
+    if (enabled || !stillOff()) return;
+    try {
+      const catalog = await controller.setup.readAgentPresets();
+      const selected = catalog.presets.find(row => row.id === catalog.default);
+      if (!selected || !requiresCodingTools(selected) || !stillOff()) return;
+      if (!catalog.presets.some(row => row.id === "standard" && !row.broken)) {
+        throw new Error(t("preset.standardUnavailable"));
+      }
+      await controller.setup.setDefaultPreset("standard", catalog.version);
+    } catch (error) {
+      controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
+    }
+  }
+
+  function switchSetting(
+    slot: SlotName, key: "desktop_tray" | "coding_tools" | "action_cards_enabled",
+    order: number, title: string, description?: string,
+  ) {
+    const id = key.replaceAll("_","-");
+    return builtins.register({slot, id, order, render(host) {
       const doc = host.ownerDocument;
       const label = doc.createElement("label");
-      label.className = "rsi-plugin-toggle";
+      label.className = "rsi-field rsi-preference-switch";
+      const text = doc.createElement("span");
+      text.className = "rsi-field-text";
       const toggle = doc.createElement("input");
       toggle.type = "checkbox";
-      toggle.id = "rsi-setting-desktop-tray";
-      label.append(toggle, settingLabel(doc.createElement("span"), "settings.desktopTray"));
+      toggle.setAttribute("role","switch");
+      toggle.id = "rsi-setting-" + id;
+      const name = settingLabel(doc.createElement("span"), title);
+      name.id = toggle.id + "-label";
+      toggle.setAttribute("aria-labelledby", name.id);
+      text.append(name);
+      if (description) {
+        const help = settingLabel(doc.createElement("small"), description);
+        help.id = toggle.id + "-help";
+        toggle.setAttribute("aria-describedby", help.id);
+        text.append(help);
+      }
+      label.append(text, toggle);
       host.append(label);
-      const sync = () => {
-        const {version, desktop_tray} = controller.preferences.store.getSnapshot();
-        toggle.checked = desktop_tray === true;
-        toggle.disabled = !version || !controller.setup.store.getSnapshot().allowed;
-      };
-      toggle.onchange = async () => {
-        toggle.disabled = true;
-        await controller.preferences.setDesktopTray(toggle.checked);
-        sync();
-      };
-      sync();
-      const prefs = controller.preferences.store.subscribe(sync);
-      const access = controller.setup.store.subscribe(sync);
-      return () => { toggle.onchange = null; prefs(); access(); };
-    },
-  }));
+      return bindChoice(host, toggle, values => { toggle.checked = values[key] ?? clientDefaults[key]; },
+        () => key === "coding_tools" ? changeCodingTools(toggle.checked) : controller.preferences.setOption(key, toggle.checked));
+    }});
+  }
+  if (desktop) registrations.push(switchSetting("settings.general.item", "desktop_tray", 15, "settings.desktopTray"));
+  registrations.push(
+    switchSetting("settings.general.group.display.item", "coding_tools", 15, "settings.codingTools", "settings.codingToolsHelp"),
+    switchSetting("settings.general.group.interaction.item", "action_cards_enabled", 30, "settings.actionCards", "settings.actionCardsHelp"),
+    builtins.register({slot:"settings.general.group.interaction.item", id:"link-opening", order:15, render(host) {
+      if (!browserEnabled()) { host.hidden = true; return; }
+      const options = [["sidebar","settings.linksSidebar"],["new-tab","settings.linksNewTab"]] as const;
+      const {field, select} = preferenceSelect(host.ownerDocument, "link-opening", "settings.links", "settings.linksHelp", options);
+      host.append(field);
+      return bindChoice(host, select, values => { select.value = values.link_opening ?? clientDefaults.link_opening; }, async () => {
+        const value = options[select.selectedIndex]?.[0];
+        if (value) await controller.preferences.setOption("link_opening", value);
+      });
+    }}),
+  );
   let removeImport: (() => void) | undefined;
   function syncImport() {
     removeImport?.();

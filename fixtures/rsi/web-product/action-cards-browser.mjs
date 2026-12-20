@@ -63,7 +63,12 @@ export async function checkActionCards(context, origin, locale, compact) {
     if (!compact) await page.setViewportSize({width:1440,height:900});
     await page.goto(origin+'/workbench');
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
+    await page.evaluate(() => window.__E2E__.controller.preferences.setOption("action_cards_enabled",false));
     const source = await page.evaluate(selectCards, compact);
+    await page.locator('.rsi-entry-assistant').first().getByText(/create_personalized_page/).first().waitFor();
+    assert.equal(await page.locator("[data-action-card]").count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.reads),0);
+    await page.evaluate(() => window.__E2E__.controller.preferences.setOption("action_cards_enabled",true));
     const first = page.locator('[data-action-card="4"]');
     const second = page.locator('[data-action-card="8"]');
     const button = (card, name) => card.locator('[data-action="'+name+'"]');

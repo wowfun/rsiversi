@@ -14,6 +14,21 @@ const entry = (text, extra = {}) => ({id:"assistant-1",turnId:"t",factSeq:4,role
 const card = text => proposedAction(entry(text));
 const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
 
+test("changing Chat preferences invalidates reused turns without rewriting answers", () => {
+  const rows = [entry("tool", {id:"tool", role:"tool"}), entry(offer)];
+  const [normal] = assembleConversationTurns(rows);
+  assert.ok(normal.card);
+  assert.equal(normal.compare, true);
+  const [plain] = assembleConversationTurns(rows, rows, false, false);
+  assert.equal(plain.card, undefined);
+  assert.equal(plain.compare, false);
+  const more = [...rows,entry("next", {role:"user",turnId:"t2"})];
+  const [again] = assembleConversationTurns(more, rows, true, true);
+  assert.equal(again.card.answer, normal.card.answer);
+  assert.equal(again.compare, true);
+  assert.equal(again.finalAssistantEntry.text, offer);
+});
+
 test("only an assistant answer offers an action and Copy retains the exact source", () => {
   for (const extra of [{streaming:true},{isError:true},{role:"user"},{role:"tool"},{previewOnly:true},{imported:"answer"},{factSeq:undefined}]) {
     assert.equal(proposedAction(entry(offer, extra)), undefined);

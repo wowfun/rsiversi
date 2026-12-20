@@ -2003,6 +2003,12 @@ impl SessionHeader {
     pub fn protection(&self) -> Option<&SessionProtectionScope> {
         self.data.protection.as_ref()
     }
+    /// Whether the published Session permits selecting a preset before its first Fact.
+    pub fn allows_unstarted_preset(&self) -> bool {
+        self.execution_owner().is_none()
+            && self.history_origin().is_none()
+            && self.protection().is_none()
+    }
     /// Creates a Header explicitly belonging to the Service's Local filesystem.
     pub fn new_local(
         session_id: SessionId,

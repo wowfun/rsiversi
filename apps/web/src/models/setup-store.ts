@@ -14,6 +14,10 @@ export interface AgentPresetRow {
   broken: string | null;
 }
 
+export function requiresCodingTools(row: Pick<AgentPresetRow,"source" | "id">) {
+  return row.source === "system" && (row.id === "workflow" || row.id === "minimal");
+}
+
 export interface AgentPresetControl {
   id: string;
   plugin: string;
@@ -478,7 +482,7 @@ export class SetupController {
     );
   }
 
-  async readAgentPresets(signal: AbortSignal) {
+  async readAgentPresets(signal?: AbortSignal) {
     const roster = await this.mux.call<{presets: AgentPresetRow[]; default: string; version: SettingsVersionWire}>(
       `/api/v2/${CONFIG_API}/agent-presets/list/2/read`, {}, signal,
     );
@@ -511,7 +515,7 @@ export class SetupController {
     if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
   }
 
-  setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire, signal: AbortSignal) {
+  setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire, signal?: AbortSignal) {
     return this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
       {namespace: "rsi.agent-presets", expected: {scope_id, revision}, fields: {default: id}}, signal);
   }

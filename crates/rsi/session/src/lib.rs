@@ -1971,11 +1971,6 @@ impl SessionHandle for LocalSessionHandle {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let state = self.reconciled_state().await?;
-        let ordinary = |header: &SessionHeader| {
-            header.history_origin().is_none()
-                && header.execution_owner().is_none()
-                && header.protection().is_none()
-        };
         let header = match &*state {
             HandleState::Fresh(draft) => {
                 return Ok(SessionPresetView {
@@ -1992,7 +1987,7 @@ impl SessionHandle for LocalSessionHandle {
         let (cut, preset_id) = published_preset(self.store.as_ref(), &header).await?;
         Ok(SessionPresetView {
             preset_id,
-            revision: (ordinary(&header) && cut.fact_seq == 0).then_some(
+            revision: (header.allows_unstarted_preset() && cut.fact_seq == 0).then_some(
                 CommandRevision::Durable {
                     control_seq: cut.control_seq,
                 },

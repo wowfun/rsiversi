@@ -178,6 +178,8 @@ pub struct SessionProjectionSnapshot {
     generation_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     selected_preset: Option<crate::AgentPresetId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preset_selectable: bool,
     cursor: ProjectionCursor,
     generation_rejection: Option<String>,
     generation_rebuilding: bool,
@@ -200,6 +202,7 @@ impl SessionProjectionSnapshot {
             header_sha256,
             generation_sha256,
             None,
+            false,
             cursor,
             entries,
         )
@@ -211,9 +214,18 @@ impl SessionProjectionSnapshot {
         header_sha256: impl Into<String>,
         generation_sha256: impl Into<String>,
         selected_preset: Option<crate::AgentPresetId>,
+        preset_selectable: bool,
         cursor: ProjectionCursor,
         entries: Vec<ProjectionEntry>,
     ) -> Result<Self> {
+        if preset_selectable
+            && (selected_preset.is_none()
+                || !matches!(cursor, ProjectionCursor::Durable { fact_seq: 0, .. }))
+        {
+            return Err(SessionError::Invalid(
+                "selectable preset needs an unstarted published Session".into(),
+            ));
+        }
         let header_sha256 = header_sha256.into();
         let generation_sha256 = generation_sha256.into();
         crate::validate_sha256("projection Header", &header_sha256)?;
@@ -239,6 +251,7 @@ impl SessionProjectionSnapshot {
             header_sha256,
             generation_sha256,
             selected_preset,
+            preset_selectable,
             cursor,
             generation_rejection: None,
             generation_rebuilding: false,
@@ -273,6 +286,10 @@ impl SessionProjectionSnapshot {
     /// Returns the effective preset at this projection cut, if supplied.
     pub fn selected_preset(&self) -> Option<&crate::AgentPresetId> {
         self.selected_preset.as_ref()
+    }
+    /// Whether the owner may offer preset selection at this published cut.
+    pub const fn preset_selectable(&self) -> bool {
+        self.preset_selectable
     }
     /// Returns the shared cut reflected by every entry.
     pub const fn cursor(&self) -> ProjectionCursor {
@@ -338,6 +355,8 @@ impl<'de> Deserialize<'de> for SessionProjectionSnapshot {
             header_sha256: String,
             generation_sha256: String,
             selected_preset: Option<crate::AgentPresetId>,
+            #[serde(default)]
+            preset_selectable: bool,
             cursor: ProjectionCursor,
             generation_rejection: Option<String>,
             generation_rebuilding: bool,
@@ -349,6 +368,7 @@ impl<'de> Deserialize<'de> for SessionProjectionSnapshot {
             wire.header_sha256,
             wire.generation_sha256,
             wire.selected_preset,
+            wire.preset_selectable,
             wire.cursor,
             wire.entries,
         )
