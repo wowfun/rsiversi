@@ -81,7 +81,18 @@ export interface LanguageModelLimitsWire {
 
 export interface ReasoningEffortProfileWire {
   supported: string[];
-  default: string | null;
+  default?: string | null;
+}
+
+export type EffortValuesWire = Record<string, Record<string, string | null>>;
+
+export interface RetryPolicyWire {
+  max_retries: number;
+  retryable_kinds: string[];
+  initial_delay_ms: number;
+  max_delay_ms: number;
+  jitter_per_mille: number;
+  allow_language_regeneration: boolean;
 }
 
 export interface LanguageProfileWire {

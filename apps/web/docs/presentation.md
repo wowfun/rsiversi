@@ -1878,6 +1878,22 @@ action. Refreshing the dialog can restore focus to an action for any
 valid deployment name, including names with quotation marks.
 The DeepSeek protocol picker shows the product names. The field label gives
 the selected request path, including on compact screens.
+An operator can create a named custom route, choose Responses or
+compatible Chat, and edit its endpoint and request path. Each model can
+inherit or declare image input, ordered reasoning levels and an
+optional default. Text is always available. The API value for Off can
+be customized on routes with configurable wire values. A blank Off API
+value selects the protocol's disable instruction. A literal `off` remains
+a literal value across edits. DeepSeek shows
+the fixed mapping for its selected protocol. A model with no reasoning
+levels sends no effort. Only edited values are written.
+
+The optional retry editor distinguishes inheritance, no automatic retries
+and a bounded custom policy. It explains the cost of regeneration after
+dispatch. It groups failure kinds with the retry limit and delay settings
+and lets the user restore the deployment default. The controls follow the
+[managed model contract](../../../crates/rsi/configuration-api/README.md#managed-models).
+
 Each model row identifies its numbered fields and removal action in the active
 language. Setup confirmations identify the completed action in that language.
 A provider form saves against the revision the operator opened. Refreshing

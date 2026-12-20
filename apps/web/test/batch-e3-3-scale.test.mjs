@@ -116,6 +116,17 @@ class FakeNode {
     this.parentNode = null;
     this.parentElement = null;
   }
+  after(...nodes) {
+    if (!this.parentNode) return;
+    const ref = this.nextSibling;
+    for (const n of nodes) {
+      if (n.nodeType === 11) {
+        for (const child of [...n.childNodes]) this.parentNode.insertBefore(child, ref);
+      } else {
+        this.parentNode.insertBefore(typeof n === "string" ? new FakeText(n, this.ownerDocument) : n, ref);
+      }
+    }
+  }
 }
 
 class FakeText extends FakeNode {

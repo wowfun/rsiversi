@@ -4457,12 +4457,105 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 .rsi-model-settings { display: contents; }
+.rsi-model-row-wrap {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rsi-border-l1);
+}
+.rsi-model-advanced,
+.rsi-retry-section {
+  border: 1px solid var(--rsi-border-l2);
+  border-radius: var(--rsi-radius-sm);
+  padding: 6px 10px;
+  background: var(--rsi-surface);
+  min-width: 0;
+}
+.rsi-model-advanced-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 500;
+  list-style: none;
+  flex-wrap: wrap;
+}
+.rsi-model-advanced-summary::-webkit-details-marker { display: none; }
+.rsi-model-advanced-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.rsi-model-subgrid {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rsi-model-subgrid > .rsi-field { flex: 1 1 200px; min-width: 0; }
+.rsi-reasoning-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.rsi-reasoning-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.rsi-reasoning-fixed {
+  justify-self: start;
+  overflow-wrap: anywhere;
+}
+.rsi-retry-warn {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--rsi-text-muted);
+}
+.rsi-retry-kinds {
+  border: 1px solid var(--rsi-border-l1);
+  border-radius: var(--rsi-radius-sm);
+  padding: 8px 10px;
+  margin: 0;
+  min-width: 0;
+}
+.rsi-retry-kinds > legend {
+  font-size: 0.82rem;
+  font-weight: 500;
+  padding: 0 4px;
+}
+.rsi-retry-kinds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px 10px;
+}
+.rsi-retry-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  cursor: pointer;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .rsi-reasoning-row {
+    grid-template-columns: 1fr;
+  }
+}
 @media (pointer: coarse) {
   :is(.rsi-model-settings, [data-slot="settings.models.footer"]) button {
     min-width: 44px;
     min-height: 44px;
   }
-  .rsi-model-settings :is(.rsi-input, .rsi-select) { min-height: 44px; }
+  .rsi-model-settings :is(.rsi-input, .rsi-select, .rsi-model-advanced-summary, .rsi-leaf-toggle, .rsi-retry-kind) {
+    min-height: 44px;
+  }
 }
 
 .rsi-provider-meta {

@@ -285,6 +285,176 @@ try {
     platform:process.platform, preservedExplicitEmptyEffort:true, preservedImageOnly:true,
     removedOverrides:true, providerRequests:service.provider.requests.length,
   }));
+
+  // Custom named Responses route: editable request path, per-model image input,
+  // ordered reasoning levels with blank Off (protocol disable null) vs literal "off",
+  // and custom deployment retry policy with regeneration notice.
+  await second.locator('[data-action="add-custom-route"]').click();
+  await second.locator('#rsi-prov-family').selectOption('openai-compatible');
+  assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/v1/chat/completions');
+  await second.locator('#rsi-prov-family').selectOption('openai');
+  assert.equal(await second.locator('#rsi-prov-path').inputValue(), '');
+  await second.locator('#rsi-prov-deployment').fill('custom-responses');
+  await second.locator('#rsi-prov-endpoint').fill('https://custom-responses.invalid');
+  await second.locator('#rsi-prov-path').fill('/proxy/v1/responses');
+  await second.locator('#rsi-model-id-0').fill('route-model-a');
+  await second.locator('#rsi-model-ctx-0').fill('256K');
+  await second.locator('#rsi-model-out-0').fill('16K');
+
+  // Lazy mount check: inner model-option & retry controls stay unmounted until opened.
+  assert.equal(await second.locator('#rsi-model-img-0').count(), 0);
+  assert.equal(await second.locator('#rsi-retry-mode').count(), 0);
+
+  await second.locator('[data-model-options-row="0"] > summary').click();
+  await second.locator('#rsi-model-img-0').selectOption('disabled');
+  await second.locator('#rsi-model-reason-mode-0').selectOption('custom');
+  // Default custom levels for generic routes are ["low", "medium", "high"].
+  // Change row 0 from "low" -> "off" (blank API value => protocol disable null),
+  // remove "medium", and give "high" a custom API value "deep_high".
+  await second.locator('[data-model-options-row="0"] [data-reasoning-level-index="0"] select').selectOption('off');
+  assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
+  await second.locator('[data-action="remove-reasoning-level-0-1"]').click();
+  await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').fill('deep_high');
+  await second.locator('#rsi-model-reason-def-0').selectOption('high');
+
+  // Add second model row testing literal "off" wire value and explicit image enable.
+  await second.locator('[data-action="add-model-row"]').click();
+  await second.locator('#rsi-model-id-1').fill('route-model-b');
+  await second.locator('#rsi-model-ctx-1').fill('128K');
+  await second.locator('#rsi-model-out-1').fill('8192');
+  await second.locator('[data-model-options-row="1"] > summary').click();
+  await second.locator('#rsi-model-img-1').selectOption('enabled');
+  await second.locator('#rsi-model-reason-mode-1').selectOption('custom');
+  await second.locator('[data-model-options-row="1"] [data-reasoning-level-index="0"] select').selectOption('off');
+  await second.locator('[data-model-options-row="1"] [data-reasoning-api-value="off"]').fill('off');
+  await second.locator('[data-action="remove-reasoning-level-1-2"]').click();
+  await second.locator('[data-action="remove-reasoning-level-1-1"]').click();
+  await second.locator('#rsi-model-reason-def-1').selectOption('off');
+
+  // Configure custom deployment retry policy and verify regeneration notice.
+  await second.locator('[data-section="retry-policy"] > summary').click();
+  await second.locator('#rsi-retry-mode').selectOption('custom');
+  await second.locator('#rsi-retry-max').fill('4');
+  await second.locator('#rsi-retry-initial-delay').fill('250');
+  await second.locator('#rsi-retry-max-delay').fill('5000');
+  await second.locator('#rsi-retry-jitter').fill('150');
+  await second.locator('#rsi-retry-regen').check();
+  assert(await second.locator('.rsi-retry-warn').isVisible());
+  await second.locator('[data-retry-kind="output_validation"]').uncheck();
+  await second.locator('[data-retry-kind="empty_response"]').check();
+
+  // Capture English desktop screenshot of expanded custom route options & retry editor (no secret filled).
+  await second.locator('[data-section="provider-editor"]').scrollIntoViewIfNeeded();
+  await second.screenshot({path:join(report,'models-custom-route-en-1120.png'),fullPage:true});
+  await save();
+
+  const customResponses = await configOf('custom-responses');
+  assert.equal(customResponses.path, '/proxy/v1/responses');
+  assert.deepEqual(customResponses.image_input, {'route-model-a':false,'route-model-b':true});
+  assert.deepEqual(customResponses.reasoning_efforts, {
+    'route-model-a': {supported:['off','high'], default:'high'},
+    'route-model-b': {supported:['off'], default:'off'},
+  });
+  assert.deepEqual(customResponses.reasoning_values, {
+    'route-model-a': {off:null, high:'deep_high'},
+  });
+  assert.equal(customResponses.retry_policy.max_retries, 4);
+  assert.equal(customResponses.retry_policy.initial_delay_ms, 250);
+  assert.equal(customResponses.retry_policy.max_delay_ms, 5000);
+  assert.equal(customResponses.retry_policy.jitter_per_mille, 150);
+  assert.equal(customResponses.retry_policy.allow_language_regeneration, true);
+  assert(customResponses.retry_policy.retryable_kinds.includes('empty_response'));
+  assert(!customResponses.retry_policy.retryable_kinds.includes('output_validation'));
+
+  // Reopen custom-responses to verify blank null vs literal "off" round-trip and rename cleanup.
+  await second.locator('[data-action="edit-provider-custom-responses"]').click();
+  assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/proxy/v1/responses');
+  await second.locator('[data-model-options-row="0"] > summary').click();
+  assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
+  assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), 'deep_high');
+  await second.locator('[data-model-options-row="1"] > summary').click();
+  assert.equal(await second.locator('[data-model-options-row="1"] [data-reasoning-api-value="off"]').inputValue(), 'off');
+  await second.locator('#rsi-model-id-1').fill('route-model-b-renamed');
+  await save();
+  const renamedConfig = await configOf('custom-responses');
+  assert(!Object.hasOwn(renamedConfig.language_models, 'route-model-b'));
+  assert(Object.hasOwn(renamedConfig.language_models, 'route-model-b-renamed'));
+  assert.equal(renamedConfig.image_input['route-model-b-renamed'], true);
+  assert(!Object.hasOwn(renamedConfig.image_input, 'route-model-b'));
+  assert.deepEqual(renamedConfig.reasoning_efforts['route-model-b-renamed'], {supported:['off'], default:'off'});
+
+  // Custom named compatible Chat route with custom path & disabled retry policy.
+  await second.locator('[data-action="add-custom-route"]').click();
+  await second.locator('#rsi-prov-family').selectOption('openai-compatible');
+  await second.locator('#rsi-prov-deployment').fill('custom-chat');
+  await second.locator('#rsi-prov-endpoint').fill('https://custom-chat.invalid');
+  await second.locator('#rsi-prov-path').fill('/gateway/chat/completions');
+  await second.locator('#rsi-model-id-0').fill('chat-v1');
+  await second.locator('[data-section="retry-policy"] > summary').click();
+  await second.locator('#rsi-retry-mode').selectOption('disabled');
+  await save();
+  const customChat = await configOf('custom-chat');
+  assert.equal(customChat.path, '/gateway/chat/completions');
+  assert.equal(customChat.retry_policy.max_retries, 0);
+  assert(customChat.retry_policy.retryable_kinds.length > 0);
+
+  // DeepSeek fixed protocol mapping live sync + no reasoning_values emitted.
+  await second.locator('[data-action="edit-provider-deepseek"]').click();
+  await second.locator('[data-model-options-row="0"] > summary').click();
+  await second.locator('#rsi-model-reason-mode-0').selectOption('custom');
+  const dsOffBadge = second.locator('[data-model-options-row="0"] [data-deepseek-fixed-mapping="off"]');
+  await second.locator('#rsi-prov-protocol').selectOption('responses');
+  assert.match(await dsOffBadge.textContent(), /none · \/responses/);
+  await second.locator('#rsi-prov-protocol').selectOption('chat-completions');
+  assert.match(await dsOffBadge.textContent(), /Omitted \(disabled\) · \/chat\/completions/);
+  await save();
+  const deepseekAfter = await configOf('deepseek');
+  assert.deepEqual(deepseekAfter.reasoning_efforts['deepseek-flash'], {
+    supported:['off','low','high','max'], default:'high',
+  });
+  assert(!('reasoning_values' in deepseekAfter));
+
+  // Switch to zh-CN and capture 390px visual check of expanded custom route editor.
+  await second.locator('[data-settings-tab="general"]').click();
+  await second.getByLabel('Language', {exact:true}).selectOption('zh-CN');
+  await second.locator('[data-settings-tab="models"]').click();
+  await second.setViewportSize({width:390,height:844});
+  await second.locator('[data-action="edit-provider-custom-responses"]').click();
+  await second.locator('[data-model-options-row="0"] > summary').click();
+  await second.locator('[data-section="retry-policy"] > summary').click();
+  assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth), 'zh-CN 390px expanded provider editor overflowed');
+  await second.screenshot({path:join(report,'models-custom-route-zh-390.png'),fullPage:true});
+
+  // Verify Host restart persistence of all new Models configuration fields.
+  const beforeRestart = (await read()).body.deployments;
+  await service.restart();
+  let afterRestart;
+  await waitUntil(async () => {
+    try {
+      const snap = await read();
+      if (snap.status === 200 && Array.isArray(snap.body?.deployments)) {
+        afterRestart = snap.body.deployments;
+        return true;
+      }
+    } catch {}
+    return false;
+  }, 'restarted Host providers snapshot');
+  const findDep = (list, name) => list.find(entry => entry.config.deployment === name);
+  assert.deepEqual(findDep(afterRestart, 'custom-responses'), findDep(beforeRestart, 'custom-responses'));
+  assert.deepEqual(findDep(afterRestart, 'custom-chat'), findDep(beforeRestart, 'custom-chat'));
+  assert.deepEqual(findDep(afterRestart, 'deepseek'), findDep(beforeRestart, 'deepseek'));
+
+  await writeFile(join(report,'advanced-models.json'),JSON.stringify({
+    platform:process.platform,
+    customResponsesPath:customResponses.path,
+    customChatPath:customChat.path,
+    offNullVsLiteralVerified:true,
+    deepseekFixedMappingVerified:true,
+    retryDisabledAndCustomVerified:true,
+    renameCleanupVerified:true,
+    restartPersistenceVerified:true,
+    providerRequests:service.provider.requests.length,
+  },null,2));
 } finally {
   try { await browser?.close(); }
   finally { try { await service?.close(); } finally { await closePaired(); } }

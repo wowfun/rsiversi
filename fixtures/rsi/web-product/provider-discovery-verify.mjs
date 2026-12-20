@@ -83,6 +83,30 @@ try {
   assert.equal(await context(1).inputValue(),'1048576');
   assert(await model(1).evaluate(el => el === document.activeElement));
   await measure();
+
+  // Verify lazy mount & >=44px touch targets + zero overflow when model options and retry policy are opened at 390px.
+  assert.equal(await editor.locator('#rsi-model-img-0').count(), 0);
+  assert.equal(await editor.locator('#rsi-retry-mode').count(), 0);
+  const optionsSummary = editor.locator('[data-model-options-row="0"] > summary');
+  const optionsSummaryBox = await optionsSummary.boundingBox();
+  assert(optionsSummaryBox && optionsSummaryBox.height >= 44, `model options summary too short: ${optionsSummaryBox?.height}`);
+  await optionsSummary.click();
+  await editor.locator('#rsi-model-reason-mode-0').selectOption('custom');
+  const optionsMinimum = await measure();
+  await editor.locator('#rsi-model-reason-mode-0').scrollIntoViewIfNeeded();
+  await page.screenshot({path:join(report,'discovery-options-390.png')});
+  await optionsSummary.click();
+
+  const retrySummary = editor.locator('[data-section="retry-policy"] > summary');
+  const retrySummaryBox = await retrySummary.boundingBox();
+  assert(retrySummaryBox && retrySummaryBox.height >= 44, `retry summary too short: ${retrySummaryBox?.height}`);
+  await retrySummary.click();
+  await editor.locator('#rsi-retry-mode').selectOption('custom');
+  const retryMinimum = await measure();
+  await editor.locator('#rsi-retry-mode').scrollIntoViewIfNeeded();
+  await page.screenshot({path:join(report,'discovery-retry-390.png')});
+  await retrySummary.click();
+
   await editor.locator('[data-action="remove-model-row-1"]').click();
   assert(await model(0).evaluate(el => el === document.activeElement));
   await editor.locator('[data-action="add-model-row"]').click();
@@ -121,7 +145,7 @@ try {
   assert.equal(service.provider.requests.length,0);
   assert.deepEqual(calls,['/many/models','/empty/models','/fail/models','/hold/models','/many/models','/many/models','/many/models']);
   await writeBrowserResult(join(report,'discovery.json'), browser, {
-    platform:process.platform,total:catalog.length,initial,minimum,
+    platform:process.platform,total:catalog.length,initial,minimum,optionsMinimum,retryMinimum,
     lastSearch:catalog.at(-1).id,manualLimitPreserved:true,staleDiscarded:true,focus:true,
     listingRequests:calls.length,providerTurns:service.provider.requests.length,
   });

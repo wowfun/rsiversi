@@ -10,43 +10,30 @@ import { localizeGeneralSettings, renderGeneralSettings } from "./general-settin
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   PROVIDER_OWNER_BY_KIND,
-  DEFAULT_ENDPOINT_BY_KIND,
   credentialMapKey,
   providerSlot,
   formatCapacity,
   modelRouteKey,
-  parseCapacity,
   setupMessage,
   supplementDiscoveredModel,
   type CredentialStatusWire,
   type DiscoveredModelWire,
-  type LanguageModelLimitsWire,
   type ManagedProviderWire,
   type ProviderKind,
 } from "../models/setup-store.ts";
+import {
+  blankModelRow,
+  buildValidatedProviderDefinition,
+  discoveredModelRow,
+  editProviderDraft,
+  mountModelOptionsDisclosure,
+  mountRetryPolicyEditor,
+  newProviderDraft,
+  switchCustomRouteProtocol,
+  type ProviderEditorDraft,
+} from "./provider-options.ts";
 
 export type SettingsTabId = "general" | "models";
-
-interface ModelRowDraft {
-  id: string;
-  contextText: string;
-  outputText: string;
-}
-
-interface ProviderEditorDraft {
-  openedAt: string;
-  keyField?: HTMLInputElement;
-  lookup?: {slot: string; status: CredentialStatusWire | undefined};
-  baseDefinition: ManagedProviderWire | null;
-  provider: ProviderKind;
-  deployment: string;
-  endpoint: string;
-  slot: string;
-  deepseekProtocol: "chat-completions" | "responses";
-  compatiblePath: string;
-  rows: ModelRowDraft[];
-  setAsDefault: boolean;
-}
 
 export interface SettingsDialogController {
   open(section?: string): void;
@@ -75,58 +62,6 @@ function credentialLabel(status?: CredentialStatusWire): string {
     case "unavailable": return t("settings.models.keyUnavailable");
     default: return t("settings.models.keyUnknown");
   }
-}
-
-function editProvider(entry: ManagedProviderWire, openedAt: string): ProviderEditorDraft {
-  const cfg = entry.config;
-  const models = cfg.language_models as Record<string, LanguageModelLimitsWire>;
-  return {
-    openedAt,
-    baseDefinition: entry,
-    provider: entry.provider,
-    deployment: cfg.deployment,
-    endpoint: String(cfg.endpoint),
-    slot: providerSlot(entry),
-    deepseekProtocol: cfg.protocol === "chat-completions" ? "chat-completions" : "responses",
-    compatiblePath: typeof cfg.path === "string" ? cfg.path : "/v1/chat/completions",
-    rows: Object.entries(models).map(([id, limits]) => ({
-      id,
-      contextText: formatCapacity(limits.context_window_tokens),
-      outputText: formatCapacity(limits.max_output_reserve_tokens),
-    })),
-    setAsDefault: false,
-  };
-}
-
-function newProvider(
-  provider: ProviderKind, openedAt: string, deployments: ManagedProviderWire[], setAsDefault: boolean,
-): ProviderEditorDraft {
-  const stem = provider === "openai-compatible" ? "compatible" : provider;
-  const taken = new Set<string>();
-  let sameFamily = false;
-  for (const entry of deployments) {
-    taken.add(entry.config.deployment);
-    if (entry.provider === provider) {
-      sameFamily = true;
-      taken.add(providerSlot(entry));
-    }
-  }
-  let deployment: string = stem;
-  for (let suffix = 2; taken.has(deployment); suffix++) deployment = `${stem}-${suffix}`;
-  const row = provider === "deepseek"
-    ? {id: "deepseek-flash", contextText: "1M", outputText: "384K"}
-    : provider === "openai"
-      ? {id: "gpt-5-mini", contextText: "400K", outputText: "128K"}
-      : {id: "", contextText: "128K", outputText: "8192"};
-  return {
-    openedAt, provider, deployment, setAsDefault,
-    baseDefinition: null,
-    slot: sameFamily ? deployment : "default",
-    endpoint: DEFAULT_ENDPOINT_BY_KIND[provider],
-    deepseekProtocol: "responses",
-    compatiblePath: "/v1/chat/completions",
-    rows: [row],
-  };
 }
 
 export function createSettingsDialogController(
@@ -187,113 +122,6 @@ export function createSettingsDialogController(
     if (!view) onAfterClose?.();
   };
 
-  const buildValidatedDefinition = (
-    d: ProviderEditorDraft,
-  ): { definition: ManagedProviderWire; firstModelId: string } | { error: string } => {
-    const deployment = d.deployment.trim();
-    if (!/^[!-~]{1,248}$/.test(deployment)) {
-      return { error: t("settings.models.nameInvalid") };
-    }
-    const endpoint = d.endpoint.trim();
-    try {
-      const parsed = new URL(endpoint);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return { error: t("settings.models.endpointInvalid") };
-      }
-    } catch {
-      return { error: t("settings.models.endpointInvalid") };
-    }
-    const slot = d.slot;
-    const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
-    let firstModelId = "";
-
-    const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
-    const baseModels = ((baseCfg?.language_models ?? {}) as Record<
-      string,
-      Partial<LanguageModelLimitsWire>
-    >);
-
-    for (const row of d.rows) {
-      const id = row.id.trim();
-      if (!id) continue;
-      if (!/^[!-~]{1,255}$/.test(id)) {
-        return { error: t("settings.models.modelInvalid") };
-      }
-      if (Object.hasOwn(languageModels, id)) {
-        return { error: t("settings.models.modelDuplicate", {id}) };
-      }
-      if (!firstModelId) firstModelId = id;
-
-      const enriched = supplementDiscoveredModel(
-        { provider: d.provider, endpoint, slot },
-        {
-          id,
-          context_window_tokens: parseCapacity(row.contextText),
-          max_output_tokens: parseCapacity(row.outputText),
-        },
-      );
-      const ctx = enriched.context_window_tokens;
-      const out = enriched.max_output_tokens;
-      if (typeof ctx !== "number" || !Number.isInteger(ctx) || ctx < 2) {
-        return {
-          error: t("settings.models.contextInvalid", {id}),
-        };
-      }
-      if (typeof out !== "number" || !Number.isInteger(out) || out < 1 || out >= ctx) {
-        return {
-          error: t("settings.models.outputInvalid", {id, context: formatCapacity(ctx)}),
-        };
-      }
-      const prevReserve = baseModels[id]?.default_output_reserve_tokens;
-      const preservedReserve =
-        typeof prevReserve === "number" && Number.isInteger(prevReserve) && prevReserve >= 1
-          ? Math.min(prevReserve, out)
-          : Math.min(4_096, out);
-      languageModels[id] = {
-        ...baseModels[id],
-        context_window_tokens: ctx,
-        default_output_reserve_tokens: preservedReserve,
-        max_output_reserve_tokens: out,
-      };
-    }
-
-    if (!firstModelId && (d.provider !== "openai" || !baseCfg?.image || d.setAsDefault)) {
-      return { error: t("settings.models.modelsRequired") };
-    }
-
-    const config: ManagedProviderWire["config"] = { ...baseCfg, deployment, endpoint };
-    config.credential = {
-      owner: PROVIDER_OWNER_BY_KIND[d.provider],
-      slot,
-    };
-    config.language_models = languageModels;
-    for (const field of ["reasoning_efforts", "image_input", "default_output_tokens"]) {
-      const values = baseCfg?.[field] as Record<string, unknown> | undefined;
-      if (!values) continue;
-      let retained = values;
-      for (const id of Object.keys(values)) {
-        if (Object.hasOwn(languageModels, id)) continue;
-        if (retained === values) retained = { ...values };
-        delete retained[id];
-      }
-      config[field] = retained;
-    }
-    if (d.provider === "deepseek") {
-      config.protocol = d.deepseekProtocol;
-    } else if (d.provider === "openai") {
-      config.language = Boolean(firstModelId);
-      config.image ??= false;
-    } else {
-      config.path = d.compatiblePath.trim() || "/v1/chat/completions";
-      config.allow_image_input ??= false;
-    }
-
-    return {
-      definition: { provider: d.provider, config },
-      firstModelId,
-    };
-  };
-
   const focusSelectedTab = () => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
 
   const renderModelsTab = (panel: HTMLElement) => {
@@ -302,12 +130,22 @@ export function createSettingsDialogController(
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
     const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
-    const startProvider = (provider: ProviderKind, revision: string, prior?: ProviderEditorDraft) => {
+    const startProvider = (
+      provider: ProviderKind,
+      revision: string,
+      prior?: ProviderEditorDraft,
+      options?: { customRoute?: boolean },
+    ) => {
       localValidationError = null;
+      if (prior?.customRoute && !prior.baseDefinition && (provider === "openai" || provider === "openai-compatible")) {
+        draft = switchCustomRouteProtocol(prior, provider);
+        rerender();
+        return;
+      }
       const original = prior?.baseDefinition;
       draft = original?.provider === provider
-        ? editProvider(original, revision)
-        : newProvider(provider, revision, deployments, firstSetup);
+        ? editProviderDraft(original, revision)
+        : newProviderDraft(provider, revision, deployments, firstSetup, options);
       if (prior) {
         draft.setAsDefault = prior.setAsDefault && draft.rows.length > 0;
         if (original) {
@@ -322,7 +160,7 @@ export function createSettingsDialogController(
     if (pendingDelete && pendingDelete.revision !== revision) pendingDelete = null;
     if (!editorAutoOpenedOnce && revision !== undefined && setupSnap.allowed && deployments.length === 0) {
       editorAutoOpenedOnce = true;
-      draft ??= newProvider("deepseek", revision, deployments, firstSetup);
+      draft ??= newProviderDraft("deepseek", revision, deployments, firstSetup);
     }
 
     const editor = setupSnap.allowed ? draft : null;
@@ -450,6 +288,14 @@ export function createSettingsDialogController(
     headerBtns.appendChild(refreshBtn);
 
     if (setupSnap.allowed && revision !== undefined) {
+      const customBtn = doc.createElement("button");
+      customBtn.type = "button";
+      customBtn.className = "rsi-btn";
+      customBtn.dataset.action = "add-custom-route";
+      customBtn.textContent = `+ ${t("settings.models.addCustomRoute")}`;
+      customBtn.disabled = Boolean(setupSnap.busyOperation);
+      customBtn.addEventListener("click", () => startProvider("openai", revision, undefined, { customRoute: true }), listeners);
+
       const addBtn = doc.createElement("button");
       addBtn.type = "button";
       addBtn.className = "rsi-btn rsi-btn-primary";
@@ -457,7 +303,7 @@ export function createSettingsDialogController(
       addBtn.textContent = `+ ${t("settings.models.addProvider")}`;
       addBtn.disabled = Boolean(setupSnap.busyOperation);
       addBtn.addEventListener("click", () => startProvider("deepseek", revision), listeners);
-      headerBtns.appendChild(addBtn);
+      headerBtns.append(customBtn, addBtn);
     }
     headerRow.append(provTitle, headerBtns);
     panel.appendChild(headerRow);
@@ -505,7 +351,7 @@ export function createSettingsDialogController(
         editBtn.textContent = t("settings.models.edit");
         editBtn.addEventListener("click", () => {
           localValidationError = null;
-          draft = editProvider(entry, revision);
+          draft = editProviderDraft(entry, revision);
           rerender();
         }, listeners);
         actions.appendChild(editBtn);
@@ -624,7 +470,9 @@ export function createSettingsDialogController(
       const editing = d.baseDefinition?.config.deployment;
       edHeading.textContent = editing
         ? `${t("settings.models.edit")}: ${editing}`
-        : t("settings.models.addProvider");
+        : d.customRoute
+          ? t("settings.models.customRouteHeading")
+          : t("settings.models.addProvider");
       const cancelEdBtn = doc.createElement("button");
       cancelEdBtn.type = "button";
       cancelEdBtn.className = "rsi-btn-ghost";
@@ -637,15 +485,21 @@ export function createSettingsDialogController(
       editorTop.append(edHeading, cancelEdBtn);
       editorCard.appendChild(editorTop);
 
-      // Family + Deployment name
+      // Family / Route protocol + Deployment name
       const kindSelect = doc.createElement("select");
       kindSelect.className = "rsi-select";
 
-      for (const [val, label] of [
-        ["deepseek", "DeepSeek"],
-        ["openai", "OpenAI"],
-        ["openai-compatible", "OpenAI-Compatible"],
-      ] as const) {
+      const familyChoices = d.customRoute
+        ? ([
+            ["openai", "Responses"],
+            ["openai-compatible", t("settings.models.compatibleChat")],
+          ] as const)
+        : ([
+            ["deepseek", "DeepSeek"],
+            ["openai", "OpenAI"],
+            ["openai-compatible", "OpenAI-Compatible"],
+          ] as const);
+      for (const [val, label] of familyChoices) {
         const opt = doc.createElement("option");
         opt.value = val;
         opt.textContent = label;
@@ -666,7 +520,7 @@ export function createSettingsDialogController(
       const topGrid = doc.createElement("div");
       topGrid.className = "rsi-grid-2";
       topGrid.append(
-        makeField(doc, "rsi-prov-family", t("settings.models.family"), kindSelect),
+        makeField(doc, "rsi-prov-family", t(d.customRoute ? "settings.models.routeProtocol" : "settings.models.family"), kindSelect),
         makeField(doc, "rsi-prov-deployment", t("settings.models.deploymentName"), depInput),
       );
       editorCard.appendChild(topGrid);
@@ -675,7 +529,7 @@ export function createSettingsDialogController(
       const epInput = doc.createElement("input");
       epInput.type = "url";
       epInput.className = "rsi-input";
-      epInput.placeholder = "https://api.deepseek.com";
+      epInput.placeholder = d.customRoute ? "https://api.example.com" : "https://api.deepseek.com";
       epInput.value = d.endpoint;
 
       epInput.addEventListener("input", () => {
@@ -689,6 +543,7 @@ export function createSettingsDialogController(
         makeField(doc, "rsi-prov-endpoint", t("settings.models.endpoint"), epInput),
       );
 
+      const protocolSyncs: (() => void)[] = [];
       if (d.provider === "deepseek") {
         const protoSelect = doc.createElement("select");
         protoSelect.className = "rsi-select";
@@ -713,19 +568,27 @@ export function createSettingsDialogController(
         protoSelect.addEventListener("change", () => {
           d.deepseekProtocol = protoSelect.value as ProviderEditorDraft["deepseekProtocol"];
           updatePath();
+          for (const sync of protocolSyncs) sync();
         }, listeners);
         secondGrid.appendChild(protocolField);
-      } else if (d.provider === "openai-compatible") {
+      } else {
         const pathInput = doc.createElement("input");
         pathInput.type = "text";
         pathInput.className = "rsi-input";
-        pathInput.value = d.compatiblePath;
+        pathInput.spellcheck = false;
+        pathInput.placeholder = d.provider === "openai" ? "/v1/responses" : "/v1/chat/completions";
+        pathInput.value = d.requestPath;
 
         pathInput.addEventListener("input", () => {
-          d.compatiblePath = pathInput.value;
+          d.requestPath = pathInput.value;
         }, listeners);
         secondGrid.appendChild(
-          makeField(doc, "rsi-prov-path", t("settings.models.path"), pathInput),
+          makeField(
+            doc,
+            "rsi-prov-path",
+            t(d.provider === "openai" ? "settings.models.responsesPath" : "settings.models.path"),
+            pathInput,
+          ),
         );
       }
       editorCard.appendChild(secondGrid);
@@ -737,7 +600,7 @@ export function createSettingsDialogController(
       slotInput.value = d.slot;
       slotInput.placeholder = "default";
       const slotField = makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput);
-      (d.provider === "openai" ? secondGrid : editorCard).appendChild(slotField);
+      editorCard.appendChild(slotField);
 
       const secretWrap = doc.createElement("div");
       secretWrap.className = "rsi-field";
@@ -814,7 +677,7 @@ export function createSettingsDialogController(
           if (existing >= 0) return focusModel(existing);
           const blank = d.rows.findIndex(row => !row.id.trim());
           const index = blank < 0 ? d.rows.length : blank;
-          d.rows[index] = discoveredRow(supplementDiscoveredModel(request, candidate));
+          d.rows[index] = discoveredModelRow(supplementDiscoveredModel(request, candidate));
           focusModel(index);
         });
       }, listeners);
@@ -879,7 +742,7 @@ export function createSettingsDialogController(
       addRowBtn.dataset.action = "add-model-row";
       addRowBtn.textContent = `+ ${t("settings.models.addModelRow")}`;
       addRowBtn.addEventListener("click", () => {
-        d.rows.push({ id: "", contextText: "128K", outputText: "8192" });
+        d.rows.push(blankModelRow());
         focusModel(d.rows.length - 1);
       }, listeners);
       rowsHeading.append(rowsLbl, addRowBtn);
@@ -898,12 +761,18 @@ export function createSettingsDialogController(
       defaultCb.type = "checkbox";
       const renderRows = () => {
         rowEvents?.abort();
-        rowEvents = new AbortController();
-        const listeners = {signal:rowEvents.signal};
+        const currentRowEvents = new AbortController();
+        rowEvents = currentRowEvents;
+        protocolSyncs.length = 0;
+        const listeners = {signal:currentRowEvents.signal};
         fields.replaceChildren();
         defaultCb.checked = d.setAsDefault;
         defaultCb.disabled = d.rows.length === 0;
+        const busy = Boolean(setupSnap.busyOperation);
         d.rows.forEach((row, idx) => {
+          const rowWrap = doc.createElement("div");
+          rowWrap.className = "rsi-model-row-wrap";
+
           const rowGrid = doc.createElement("div");
           rowGrid.className = "rsi-grid-3";
 
@@ -980,10 +849,15 @@ export function createSettingsDialogController(
             makeField(doc, `rsi-model-ctx-${idx}`, contextLabel, ctxInput),
             outFieldWrap,
           );
-          fields.appendChild(rowGrid);
+          rowWrap.append(
+            rowGrid,
+            mountModelOptionsDisclosure(doc, d, row, idx, busy, currentRowEvents.signal, fn => protocolSyncs.push(fn)),
+          );
+          fields.appendChild(rowWrap);
         });
       };
       renderRows();
+      editorCard.appendChild(mountRetryPolicyEditor(doc, d, Boolean(setupSnap.busyOperation), lifetime.signal));
       defaultCb.addEventListener("change", () => {
         d.setAsDefault = defaultCb.checked;
       }, listeners);
@@ -1003,7 +877,7 @@ export function createSettingsDialogController(
       saveProviderBtn.addEventListener("click", () => {
         void (async () => {
           localValidationError = null;
-          const built = revision === d.openedAt ? buildValidatedDefinition(d) : {error: t("settings.models.conflict")};
+          const built = revision === d.openedAt ? buildValidatedProviderDefinition(d) : {error: t("settings.models.conflict")};
           if ("error" in built) {
             localValidationError = built.error;
             rerender();
@@ -1419,16 +1293,6 @@ export function createSettingsDialogController(
       }
     },
     rerender(tab) { if (!tab || tab === activeTab) rerender(); },
-  };
-}
-
-function discoveredRow(model: DiscoveredModelWire): ModelRowDraft {
-  const context = model.context_window_tokens ?? 128_000;
-  const output = model.max_output_tokens ?? 8_192;
-  return {
-    id: model.id,
-    contextText: formatCapacity(context),
-    outputText: formatCapacity(output < context ? output : Math.min(4_096, context - 1)),
   };
 }
 

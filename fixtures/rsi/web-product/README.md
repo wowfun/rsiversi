@@ -327,11 +327,18 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     provider editor must preserve the active session's model and revision.
     The fixture reads back explicit model overrides and an image-only
     deployment, then checks that deleting a model drops its overrides.
+    It also covers custom named Responses and compatible Chat routes with
+    editable request paths, per-model image input, ordered reasoning levels
+    with configurable Off API values (blank protocol disable versus literal
+    `off`), DeepSeek's fixed protocol mapping, deployment retry policy modes
+    (inherited, disabled and custom with regeneration notice), renaming and
+    deleting models with override cleanup, and Host restart persistence across
+    an isolated local provider.
     It checks deployment name bounds, suggested key isolation and a change
     of provider family that retains the edited deployment and focus on a
     deployment name containing a quotation mark.
     A subsequent session must open on the chosen default.
-  - `provider-discovery-verify.mjs` uses a loopback model list to check search, exact limits, manual edits, stale replies, an empty response and isolation between provider editors.
+  - `provider-discovery-verify.mjs` uses a loopback model list to check search, exact limits, manual edits, lazy model-option and retry controls at touch widths without horizontal overflow, stale replies, an empty response and isolation between provider editors.
   - `provider-quota-verify.mjs` exercises a local HTTP 402 turn, the quota notice and dismissal. It checks that one redacted status request covers the distinct credential slots, then checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` runs the [same authorization and attempt checks](../desktop-product/README.md) in Chromium on Linux. Set `RSI_AUTOMATION_WEB_SEED`, `RSI_AUTOMATION_GRANT_PROBE` and `RSI_AUTOMATION_WEB_REPORT` to a fresh private seed, the Local helper and a new report directory. A second Device stays excluded after the grant. The result covers authenticated API calls and image decode.
