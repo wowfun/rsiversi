@@ -303,12 +303,13 @@ try {
   assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
-  assert.equal(await previous.evaluate(el => el.isConnected),false);
-  assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
+  assert.equal(await previous.evaluate(el => el.isConnected),true);
+  await page.waitForFunction(() => document.querySelector('.rsi-file-viewer iframe')?.hidden === true);
+  assert.equal(await viewer.locator('.html-sandbox-host').count(),0);
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
-    preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
+    preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameReset:true},sha256:await paired.sha256(),
   });
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});

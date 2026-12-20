@@ -172,7 +172,17 @@ export function mountSidebarBrowserPane(
     overlay.textContent = t("browser.startPrompt");
   }
 
+  let currentFrame: HTMLIFrameElement | undefined;
+  let currentFrameSandboxed = sandboxed;
+  let activeRevision = 0;
+
   function mountFrame(target: BrowserTarget, revision: number) {
+    activeRevision = revision;
+    if (currentFrame && currentFrame.parentNode === viewport && currentFrameSandboxed === sandboxed) {
+      currentFrame.title = target.title;
+      currentFrame.src = target.url;
+      return;
+    }
     const frame = doc.createElement("iframe");
     frame.className = "rsi-browser-frame";
     frame.name = `${SIDEBAR_BROWSER_FRAME_NAME_PREFIX}${tabId}`;
@@ -183,15 +193,17 @@ export function mountSidebarBrowserPane(
       frame.setAttribute("sandbox", WEB_BROWSER_SANDBOX);
     }
     frame.addEventListener("load", () => {
-      if (frame.parentNode !== viewport) return;
-      nav.frameLoaded(revision);
+      if (frame !== currentFrame || frame.parentNode !== viewport) return;
+      nav.frameLoaded(activeRevision);
       syncUi();
     });
     frame.addEventListener("error", () => {
-      if (frame.parentNode !== viewport) return;
+      if (frame !== currentFrame || frame.parentNode !== viewport) return;
       loadFailed = true;
       syncUi();
     });
+    currentFrame = frame;
+    currentFrameSandboxed = sandboxed;
     frame.src = target.url;
     viewport.replaceChildren(frame);
   }

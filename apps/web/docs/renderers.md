@@ -812,8 +812,9 @@ and enforce the complete client composition contract:
     the chosen file. A frame still loading is removed. A loaded, reusable
     frame stays laid out, invisible and outside pointer and keyboard
     interaction. Closing resets the viewer, releasing per-document listeners, observers,
-    workers, highlights and Blob URLs. Leaving HTML retires the entire frame
-    and all of its retained bytes. A later preview creates its replacement.
+    workers, highlights and Blob URLs. Leaving HTML resets the opaque frame
+    in place, discarding the sanitized ShadowRoot and any Blob URLs without
+    tearing down the shared frame.
     Preview controls and text follow the workbench color scheme while open,
     including explicit overrides of the system preference. The text canvas
     matches the conversation background. Changing theme keeps the live
@@ -830,11 +831,10 @@ and enforce the complete client composition contract:
     byte-offset indexing, header-window `stream` probing, and lazy on-demand
     per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with
     namespace-aware streaming XML parsing) directly inside the sandboxed
-    `/preview-local.html` document. Delimited files share a small
-    `assets/preview-delimited.js` worker script, and legacy XLS uses
-    `assets/preview-xls.js`. Each Files pane fetches a script on first use
-    and reuses its Blob for subsequent disposable workers of that kind.
-    The local viewer reads XLSX, DOCX, PPTX and PDF without a worker.
+    `/preview-local.html` document. Legacy XLS uses
+    `assets/preview-xls.js`; each Files pane fetches that script on first use
+    and reuses its Blob for subsequent disposable workers.
+    The local viewer reads CSV, TSV, XLSX, DOCX, PPTX and PDF without a worker.
     `local-preview.js` renders a scroll-virtualized PDF
     page track onto a pooled opaque (`alpha: false`) primary `<canvas>` with
     detached-DOM batched-rect rasterization +

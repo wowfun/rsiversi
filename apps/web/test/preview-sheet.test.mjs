@@ -5,18 +5,20 @@ import { strToU8, zipSync } from "fflate";
 import { utils, write } from "xlsx/xlsx.mjs";
 
 import { readOpenXml } from "../viewers/openxml-sheet.js";
+import { readDelimited } from "../viewers/delimited-sheet.js";
 import { MAX_SHEET_CELLS } from "../viewers/workbook-layout.js";
 
 let result;
 globalThis.self = {postMessage(message) { result = message; }};
-await import("../viewers/preview-delimited.js");
-const delimited = self.onmessage;
 await import("../viewers/preview-xls.js");
 const xls = self.onmessage;
 function decode(format, bytes) {
   if (format === "xlsx") return { sheets: readOpenXml(bytes, MAX_SHEET_CELLS) };
-  const handler = format === "xls" ? xls : delimited;
-  handler({data:{format, bytes}});
+  if (format === "csv" || format === "tsv") {
+    try { return { sheets: readDelimited(bytes, format, MAX_SHEET_CELLS) }; }
+    catch (error) { return { error: error instanceof Error ? error.message : "invalid" }; }
+  }
+  xls({data:{format, bytes}});
   return result;
 }
 
@@ -24,6 +26,8 @@ test("delimited cells preserve quoted lines, literal numbers and empty fields", 
   const text = 'SKU,Note,Value\n0007,"one\n""two""",=2+2\n,,';
   assert.deepEqual(decode("csv", strToU8(text)).sheets[0].rows,
     [["SKU","Note","Value"], ["0007",'one\n"two"',"=2+2"], ["","",""]]);
+  assert.deepEqual(decode("csv", strToU8('"CSV_ROUND_0, North",Amount\nSummary,420\n')).sheets[0].rows,
+    [["CSV_ROUND_0, North", "Amount"], ["Summary", "420"], [""]]);
   const utf16 = Buffer.from("\ufeff编号\t金额\n0007\t=2+2", "utf16le").swap16();
   assert.deepEqual(decode("tsv", utf16).sheets[0].rows, [["编号","金额"],["0007","=2+2"]]);
   assert.deepEqual(decode("csv", Uint8Array.of(255)), {error:"encoding"});

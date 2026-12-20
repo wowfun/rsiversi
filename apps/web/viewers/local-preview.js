@@ -1,6 +1,7 @@
 import {mountSource} from "./source-view.js";
 import DOMPurify from "dompurify";
 import { readOpenXml } from "./openxml-sheet.js";
+import { readDelimited } from "./delimited-sheet.js";
 import { readDocx, readPptx } from "./openxml-doc.js";
 import { readPdf } from "./pdf-parser.js";
 import { MAX_SHEET_CELLS } from "./workbook-layout.js";
@@ -746,7 +747,7 @@ function mountImage(bytes, mime, name, strings) {
   const img = node("img", "preview-image");
   img.alt = name;
   img.draggable = false;
-  img.decoding = "async";
+  img.decoding = "sync";
   stage.append(img);
 
   const fit = makeButton(strings.fit, () => setZoom(null), true);
@@ -1614,6 +1615,8 @@ if (window !== window.top) {
       try { mountOoxmlDoc(readPptx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
     } else if (format === "xlsx") {
       try { mountSheet(readOpenXml(bytes, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
+    } else if (format === "csv" || format === "tsv") {
+      try { mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
     } else if (parser instanceof Blob) {
       openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {

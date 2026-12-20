@@ -22,6 +22,17 @@ function viewerKind(extension: string) {
   }
 }
 
+export function classifyDocument(name: string) {
+  const extension = fileExtension(name).toLowerCase();
+  const kind = viewerKind(extension);
+  return {
+    extension,
+    kind,
+    format: kind === "pdf" || kind === "office" ? extension : undefined,
+    image: kind === "image",
+  };
+}
+
 export function mountDocument(
   handles: InstalledWorkbenchComposition["handles"],
   file: WorkspaceFileSelection,
@@ -139,9 +150,26 @@ function* markdownImages(source:string): Generator<[string,AssetKind]> {
   }
 }
 
+function hasHtmlExternalTag(bytes: Uint8Array): boolean {
+  // Fast ASCII scan for `<link` or `<script` (case-insensitive) to skip UTF-8 decoding when absent.
+  for (let i = 0; i + 5 < bytes.length; i++) {
+    if (bytes[i] !== 60) continue; // '<'
+    const c1 = bytes[i + 1]! | 32;
+    if (c1 === 108 && (bytes[i + 2]! | 32) === 105 && (bytes[i + 3]! | 32) === 110 && (bytes[i + 4]! | 32) === 107) {
+      return true; // <link
+    }
+    if (c1 === 115 && i + 7 < bytes.length && (bytes[i + 2]! | 32) === 99 && (bytes[i + 3]! | 32) === 114
+      && (bytes[i + 4]! | 32) === 105 && (bytes[i + 5]! | 32) === 112 && (bytes[i + 6]! | 32) === 116) {
+      return true; // <script
+    }
+  }
+  return false;
+}
+
 export async function packDocument(doc:Document, kind:"markdown"|"html", file:string, bytes:Uint8Array,
   read:AssetRead, signal:AbortSignal):Promise<PreviewAssets | undefined> {
   if (kind === "markdown" && !bytes.includes(33)) return;
+  if (kind === "html" && !hasHtmlExternalTag(bytes)) return;
   const base = workspacePathText(file);
   if (!base) return;
   const decoder = new TextDecoder("utf-8",{fatal:true});

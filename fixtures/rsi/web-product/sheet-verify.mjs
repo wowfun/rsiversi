@@ -182,7 +182,7 @@ async function exercise(engine, name, locale) {
       Math.round(el.querySelector('.frozen').getBoundingClientRect().top - el.getBoundingClientRect().top)), 28);
     await grid.press('Control+Home');
     await grid.press('ArrowDown');
-    assert.deepEqual(parserRequests, ['xls', 'delimited']);
+    assert.deepEqual(parserRequests, ['xls']);
     await page.screenshot({path:join(directory,'desktop.png')});
     assert.equal(await grid.getAttribute('aria-activedescendant'), 'A2');
     await page.setViewportSize({width:390,height:844});
@@ -258,7 +258,7 @@ async function exercise(engine, name, locale) {
     assert.equal(await grid.count(), 0);
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
-    assert.deepEqual(parserRequests, ['xls', 'delimited']);
+    assert.deepEqual(parserRequests, ['xls']);
     assert.equal(policies.length, 1);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);

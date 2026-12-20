@@ -50,8 +50,7 @@ pub(super) fn cold(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
         || matches!(
             path,
-            "assets/preview-delimited.js"
-                | "assets/preview-xls.js"
+            "assets/preview-xls.js"
                 | "assets/vendor/katex.js"
                 | "assets/chat-import.js"
                 | "assets/mcp-import.js"

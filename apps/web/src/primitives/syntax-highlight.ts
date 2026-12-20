@@ -297,25 +297,57 @@ export function createFenceBlock(doc: Document, source: Text, info: string): Fen
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
 }
 
+let reviewHighlightGeneration = 0;
+let reviewHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+
 export function clearReviewHighlights(): void {
+  reviewHighlightGeneration++;
+  if (reviewHighlightTimer !== undefined) {
+    clearTimeout(reviewHighlightTimer);
+    reviewHighlightTimer = undefined;
+  }
   if (!CSS.highlights?.size) return;
   for (const kind of HIGHLIGHT_NAMES) CSS.highlights.delete("rsi-tok-" + kind);
 }
 
+const EAGER_REVIEW_HIGHLIGHT_LINES = 64;
+const REVIEW_HIGHLIGHT_CHUNK = 320;
+
 export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string): void {
   if (!CSS.highlights || typeof Highlight !== "function" || typeof StaticRange !== "function") return;
+  const generation = ++reviewHighlightGeneration;
+  if (reviewHighlightTimer !== undefined) {
+    clearTimeout(reviewHighlightTimer);
+    reviewHighlightTimer = undefined;
+  }
   const colors = new Map<TokenKind, Highlight>();
-  for (const { textNode, text, offset } of targets) {
-    if (text.length > maxLineLength) continue;
-    for (const token of tokenizeLine(text, lang)) {
-      let color = colors.get(token.kind);
-      if (!color) colors.set(token.kind, color = new Highlight());
-      color.add(tokenRange(textNode, offset, token));
+  const paintRange = (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const { textNode, text, offset } = targets[i]!;
+      if (text.length > maxLineLength) continue;
+      for (const token of tokenizeLine(text, lang)) {
+        let color = colors.get(token.kind);
+        if (!color) colors.set(token.kind, color = new Highlight());
+        color.add(tokenRange(textNode, offset, token));
+      }
     }
-  }
-  for (const kind of HIGHLIGHT_NAMES) {
-    const color = colors.get(kind);
-    if (color) CSS.highlights.set("rsi-tok-" + kind, color);
-    else CSS.highlights.delete("rsi-tok-" + kind);
-  }
+    for (const kind of HIGHLIGHT_NAMES) {
+      const color = colors.get(kind);
+      if (color) CSS.highlights.set("rsi-tok-" + kind, color);
+      else CSS.highlights.delete("rsi-tok-" + kind);
+    }
+  };
+  const eagerEnd = Math.min(targets.length, EAGER_REVIEW_HIGHLIGHT_LINES);
+  paintRange(0, eagerEnd);
+  if (eagerEnd >= targets.length) return;
+  let cursor = eagerEnd;
+  const step = () => {
+    reviewHighlightTimer = undefined;
+    if (generation !== reviewHighlightGeneration) return;
+    const next = Math.min(targets.length, cursor + REVIEW_HIGHLIGHT_CHUNK);
+    paintRange(cursor, next);
+    cursor = next;
+    if (cursor < targets.length) reviewHighlightTimer = setTimeout(step, 0);
+  };
+  reviewHighlightTimer = setTimeout(step, 0);
 }

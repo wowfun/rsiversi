@@ -9,7 +9,7 @@ import { searchSettings } from "../features/files/search-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { mountDocument, packDocument, type PreviewAssets, type WorkspaceFileSelection } from "./document-preview.ts";
+import { classifyDocument, mountDocument, packDocument, type PreviewAssets, type WorkspaceFileSelection } from "./document-preview.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -150,8 +150,8 @@ export function mountWorkspaceFiles(
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let displayed: string | undefined;
-  let viewerFrame: {frame: HTMLIFrameElement; ready: boolean; html: boolean} | undefined;
-  const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
+  let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
+  const workerBlobs: Partial<Record<"xls", Blob>> = {};
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
@@ -201,7 +201,7 @@ export function mountWorkspaceFiles(
     const frame = doc.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.hidden = true;
-    const view = {frame, ready:false, html:false};
+    const view = {frame, ready:false};
     frame.addEventListener("load", () => { view.ready = true; }, {once:true});
     frame.src = "/preview-local.html";
     viewer.append(frame);
@@ -232,8 +232,7 @@ export function mountWorkspaceFiles(
 
   function resetActivePreview() {
     previewStatus.hidden = true;
-    if (viewerFrame?.html) teardownFrame();
-    else if (viewerFrame && displayed) {
+    if (viewerFrame && displayed) {
       viewerFrame.frame.hidden = true;
       viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
       displayed = undefined;
@@ -589,7 +588,7 @@ export function mountWorkspaceFiles(
   }, listeners);
   back.addEventListener("click", selectFile ? () => selectFile() : closePreviewPane, listeners);
 
-  async function loadParser(kind: "xls" | "delimited", signal: AbortSignal) {
+  async function loadParser(kind: "xls", signal: AbortSignal) {
     const response = await fetch(`assets/preview-${kind}.js`, { signal });
     if (!response.ok) throw new Error(t("files.parserUnavailable"));
     const blob = await response.blob();
@@ -598,7 +597,8 @@ export function mountWorkspaceFiles(
   }
 
   async function readPreview({path, name}: WorkspaceFileSelection,
-    {format, image, kind:viewerKind}: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<CachedPreview> {
+    {format, image, kind:viewerKind}: Pick<ReturnType<typeof classifyDocument>, "format" | "image" | "kind">,
+    signal: AbortSignal): Promise<CachedPreview> {
     const opening = observePreview(path);
     if (opening) {
       const stop = () => stopPreviewWatch(path);
@@ -606,7 +606,7 @@ export function mountWorkspaceFiles(
       void opening.ready.then(() => signal.removeEventListener("abort", stop));
     }
     const file = files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
-    const kind = format === "xls" ? "xls" : format === "csv" || format === "tsv" ? "delimited" : undefined;
+    const kind = format === "xls" ? "xls" : undefined;
     let parser = kind && workerBlobs[kind];
     let reply;
     if (kind && !parser) [reply, parser] = await Promise.all([file, loadParser(kind, signal)]);
@@ -690,6 +690,9 @@ export function mountWorkspaceFiles(
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
     };
+    frame.title = name;
+    viewer.hidden = false;
+    frame.hidden = false;
     if (transfer) {
       frame.contentWindow!.postMessage(payload, "*", [bytes.buffer]);
       entry.bytes = undefined;
@@ -697,20 +700,16 @@ export function mountWorkspaceFiles(
       frame.contentWindow!.postMessage(payload, "*");
     }
     displayed = path;
-    view.html = /\.html?$/i.test(name);
     if (!selected?.button) openInApp.refresh();
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
-    frame.title = name;
-    viewer.hidden = false;
-    frame.hidden = false;
   }
 
   async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
     const {path, name} = file;
     if (!forceReload) selectedLine = file.line;
     const opener = doc.activeElement;
-    const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
+    const needsReveal = !selected || viewer.hidden || layout.classList.contains("is-browsing");
     let revealed = false;
     const revealLayout = () => {
       if (revealed) return;
@@ -726,11 +725,11 @@ export function mountWorkspaceFiles(
     };
 
     if (!file.button && selected?.path === path) file = selected;
-    if (selected?.button !== file.button) {
-      selected?.button?.removeAttribute("aria-current");
-      file.button?.setAttribute("aria-current", "true");
-    }
     if (selected?.path === path && !forceReload && (documentView?.covered || readTask || (displayed === path && previewWatches.has(path)))) {
+      if (selected?.button !== file.button) {
+        selected?.button?.removeAttribute("aria-current");
+        file.button?.setAttribute("aria-current", "true");
+      }
       selected.button = file.button;
       if (selectedLine && displayed === path && !readTask) {
         viewerFrame?.frame.contentWindow?.postMessage({type:"line",line:selectedLine},"*");
@@ -738,33 +737,56 @@ export function mountWorkspaceFiles(
       revealLayout();
       return;
     }
-    if (selected && selected.path !== path) {
-      if (!viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
-      documentView?.dispose();
-      documentView = undefined;
-    }
+    const previous = selected;
     selected = file;
-    const controls = documentView ??= mountDocument(handles, file, toolbar, previewStatus, viewer,
-      () => void open(selected!, true),
-      () => { showNavigator(true); focusSelection(); }, () => toggle.focus({preventScroll:true}));
-    controls.clearFailure();
-    openInApp.refresh();
-    heading.textContent = name;
-    heading.title = name;
-    if (controls.covered) {
-      releaseReader();
-      controls.ready();
-      viewer.hidden = false;
-      revealLayout();
-      return;
-    }
     readTask?.abort();
-    if (viewerFrame?.html) teardownFrame();
+    const spec = classifyDocument(name);
+    const hasCustomViewer = Boolean(
+      slots.contributionsFor("sidebar.right.tab.document").length ||
+      (spec.kind === "office" && (
+        slots.contributionsFor("sidebar.right.tab.document.office.native").length ||
+        slots.contributionsFor("sidebar.right.tab.document.office.pdf").length ||
+        slots.contributionsFor("sidebar.right.tab.document.office.spreadsheet").length
+      )),
+    );
+    let chromeMounted = false;
+    let controls: ReturnType<typeof mountDocument> | undefined;
+    const commitChrome = () => {
+      if (chromeMounted) return controls!;
+      chromeMounted = true;
+      if (previous?.button !== file.button) {
+        previous?.button?.removeAttribute("aria-current");
+        file.button?.setAttribute("aria-current", "true");
+      }
+      if (previous && previous.path !== path) {
+        if (!viewerPool.has(previous.path)) stopPreviewWatch(previous.path);
+        documentView?.dispose();
+        documentView = undefined;
+      }
+      controls = documentView ??= mountDocument(handles, file, toolbar, previewStatus, viewer,
+        () => void open(selected!, true),
+        () => { showNavigator(true); focusSelection(); }, () => toggle.focus({preventScroll:true}));
+      controls.clearFailure();
+      openInApp.refresh();
+      heading.textContent = name;
+      heading.title = name;
+      return controls;
+    };
+    if (hasCustomViewer) {
+      const mounted = commitChrome();
+      if (mounted.covered) {
+        releaseReader();
+        mounted.ready();
+        viewer.hidden = false;
+        revealLayout();
+        return;
+      }
+    }
     const view = ensureFrame();
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
     const task = cached && view.ready ? undefined : createBoundedPreviewTask(async signal => {
-      const entry = cached ?? await readPreview(file, controls, signal);
+      const entry = cached ?? await readPreview(file, spec, signal);
       if (!view.ready) await waitForViewer(view.frame, signal);
       return entry;
     }, lifetime.signal);
@@ -772,6 +794,7 @@ export function mountWorkspaceFiles(
 
     const current = () => readTask === task && selected === file && !lifetime.signal.aborted;
     const showStatus = (text: string) => {
+      commitChrome();
       revealLayout();
       resetActivePreview();
       viewer.hidden = false;
@@ -785,7 +808,7 @@ export function mountWorkspaceFiles(
       const entry = task ? await task.promise : cached!;
       if (!current()) return;
       displayPreview(view, entry);
-      controls.ready();
+      commitChrome().ready();
       revealLayout();
     } catch (error) {
       if (current()) {
@@ -803,7 +826,7 @@ export function mountWorkspaceFiles(
         };
         retry.onclick = retryOpen;
         previewStatus.append(" ", retry);
-        controls.failed(retryOpen);
+        commitChrome().failed(retryOpen);
       }
     } finally {
       clearTimeout(loading);

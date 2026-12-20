@@ -46,9 +46,9 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
   assert.deepEqual([...files.keys()].filter(path => path.endsWith(".js")).sort(), [
-    "assets/chat-import.js", "assets/mcp-import.js", "assets/preview-delimited.js", "assets/preview-xls.js", "assets/vendor/katex.js", "assets/workbench.js",
+    "assets/chat-import.js", "assets/mcp-import.js", "assets/preview-xls.js", "assets/vendor/katex.js", "assets/workbench.js",
   ]);
-  assert.doesNotMatch(files.get("index.html").toString(), /(?:chat|mcp)-import|preview-(?:delimited|xls)|katex/);
+  assert.doesNotMatch(files.get("index.html").toString(), /(?:chat|mcp)-import|preview-xls|katex/);
   const mcp = JSON.parse(files.get("assets/mcp-import.js.map"));
   assert.ok(mcp.sources.some(path => path.includes("smol-toml/")));
   const notices = files.get("assets/THIRD_PARTY_NOTICES.md").toString();
@@ -64,14 +64,12 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const math = JSON.parse(files.get("assets/vendor/katex.js.map"));
   assert.ok(math.sources.some(path => path.includes("katex/")));
   assert.match(files.get("assets/markdown-LICENSE.txt").toString(), /katex/i);
-  for (const [worker, parser, excluded] of [["delimited", "papaparse", "xlsx"], ["xls", "xlsx", "papaparse"]]) {
-    const map = JSON.parse(files.get('assets/preview-' + worker + '.js.map'));
-    assert.equal(map.version, 3);
-    assert.ok(map.sources.some(path => path.includes(parser + "/")));
-    assert.ok(!map.sources.some(path => path.includes(excluded + "/") || /openxml-|pdf-parser|fflate|saxes/.test(path)));
-  }
+  const xlsMap = JSON.parse(files.get("assets/preview-xls.js.map"));
+  assert.equal(xlsMap.version, 3);
+  assert.ok(xlsMap.sources.some(path => path.includes("xlsx/")));
+  assert.ok(!xlsMap.sources.some(path => /openxml-|delimited-|pdf-parser|fflate|saxes/.test(path)));
   const licenses = files.get("assets/preview-sheet-LICENSE.txt").toString();
-  for (const name of ["dompurify", "papaparse", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
+  for (const name of ["dompurify", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
   for (const path of ["assets/workbench.js", "assets/workbench.css"]) {
     assert.ok(files.get("index.html").toString().includes(`/document/${path}`));
     assert.equal(JSON.parse(files.get(`${path}.map`).toString()).version, 3);

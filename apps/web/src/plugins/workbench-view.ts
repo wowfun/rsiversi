@@ -1888,6 +1888,20 @@ export function mountWorkbenchApp(
     }
   };
 
+  function prepareReviewOpen(tab: RightDockTab, explicit: boolean): boolean {
+    if (tab.kind !== "builtin" || tab.tab !== "review") return false;
+    if (!explicit && controller.store.getSnapshot().reviewStatus !== "idle") return false;
+    if (
+      slots.contributionsFor("sidebar.right.pane.tab").length ||
+      slots.contributionsFor("rightbar").length ||
+      slots.contributionsFor("rightbar.session").length
+    ) {
+      return false;
+    }
+    void controller.loadDiffReview();
+    return true;
+  }
+
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
     if (tab.kind !== "builtin" || customPane) return;
     if (tab.tab === "review") {
@@ -1907,12 +1921,15 @@ export function mountWorkbenchApp(
   inspectorOpener.setAttribute("aria-controls", rightAside.id);
   let inspectorFromMenu = false;
   function toggleInspector(tab?: RightDockTab) {
+    const before = dock.store.getSnapshot();
+    const opening = !(before.rightOpen && (!tab || rightDockTabEquals(before.rightTab, tab)));
+    const reviewStarted = opening && prepareReviewOpen(tab ?? before.rightTab, tab !== undefined);
     dock.toggleRight(tab);
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     if (rightOpen) {
       inspectorFromMenu = tab !== undefined;
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
-      activateInspectorTab(rightTab, inspectorFromMenu);
+      if (!reviewStarted) activateInspectorTab(rightTab, inspectorFromMenu);
     } else {
       (inspectorFromMenu || tab || !inspectorOpener.isConnected ? tools : inspectorOpener).focus();
     }
@@ -3754,9 +3771,10 @@ export function mountWorkbenchApp(
   }
 
   function selectInspectorTab(tab:RightDockTab, keyboard = true) {
+    const reviewStarted = prepareReviewOpen(tab, true);
     dock.selectRightTab(tab);
     if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
-    activateInspectorTab(tab, true);
+    if (!reviewStarted) activateInspectorTab(tab, true);
   }
 
   function addBrowserTab() {

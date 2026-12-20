@@ -1186,7 +1186,7 @@ test("compiled workbench modules link and the classic workers run in their own r
     }
     for (const [rel] of files) {
       if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
-      if (["assets/preview-delimited.js", "assets/preview-xls.js", "assets/chat-import.js", "assets/mcp-import.js"].includes(rel)) {
+      if (["assets/preview-xls.js", "assets/chat-import.js", "assets/mcp-import.js"].includes(rel)) {
         const { runInNewContext } = await import("node:vm");
         let result;
         const self = {postMessage: message => { result = message; }};
@@ -1201,10 +1201,8 @@ test("compiled workbench modules link and the classic workers run in their own r
           assert.equal(result.error, "invalid");
           continue;
         }
-        const format = rel.includes("xls") ? "xls" : "csv";
-        self.onmessage({data: {format, bytes: new TextEncoder().encode("cell,7")}});
-        if (format === "csv") assert.equal(result.sheets[0].rows[0][1], "7");
-        else assert.equal(result.error, "invalid");
+        self.onmessage({data: {format: "xls", bytes: new TextEncoder().encode("cell,7")}});
+        assert.equal(result.error, "invalid");
         continue;
       }
       const mod = await import(pathToFileURL(join(temp, rel)).href);
