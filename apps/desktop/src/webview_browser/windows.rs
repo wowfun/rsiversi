@@ -15,7 +15,14 @@ use webview2_com::{
 use windows::{
     Win32::{
         Foundation::{HWND, RECT},
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, HWND_TOP, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+                SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN,
+                WS_CLIPSIBLINGS,
+            },
+        },
     },
     core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, Result as ComResult, w},
 };
@@ -46,7 +53,22 @@ pub(super) fn external(url: &Url) -> Result<(), String> {
     }
 }
 
+// Controllers sharing Wry's parent can sit behind its full-window controller.
+// Own the viewport and its stacking order without relying on Chromium classes.
+struct Viewport(HWND);
+
+impl Drop for Viewport {
+    fn drop(&mut self) {
+        // SAFETY: Creation, completion and tab disposal run on the window thread.
+        // This wrapper owns only the child created below, never Wry's parent.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 pub(super) struct View {
+    viewport: Viewport,
     controller: ICoreWebView2Controller,
     web: ICoreWebView2,
 }
@@ -63,20 +85,32 @@ impl Drop for View {
 
 impl View {
     pub(super) fn layout(&self, bounds: Option<BrowserBounds>) -> Result<(), String> {
-        // SAFETY: The controller remains live on its creating UI thread. The
-        // client coordinates and sums of two u16 values fit in RECT.
+        // SAFETY: Both windows belong to the current UI thread. Workbench
+        // bounds are physical client pixels, the controller fills its parent.
         unsafe {
             if let Some(rect) = bounds {
-                let left = i32::from(rect.x);
-                let top = i32::from(rect.y);
+                let width = i32::from(rect.width);
+                let height = i32::from(rect.height);
                 self.controller
                     .SetBounds(RECT {
-                        left,
-                        top,
-                        right: left + i32::from(rect.width),
-                        bottom: top + i32::from(rect.height),
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
                     })
                     .map_err(error)?;
+                SetWindowPos(
+                    self.viewport.0,
+                    Some(HWND_TOP),
+                    i32::from(rect.x),
+                    i32::from(rect.y),
+                    width,
+                    height,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                )
+                .map_err(error)?;
+            } else {
+                let _ = ShowWindow(self.viewport.0, SW_HIDE);
             }
             self.controller
                 .SetIsVisible(bounds.is_some())
@@ -113,6 +147,34 @@ pub(super) fn create(
 ) -> Result<(), String> {
     let environment = platform.environment();
     let factory: ICoreWebView2Environment10 = environment.cast().map_err(error)?;
+    // SAFETY: Wry owns a live parent on this UI thread. STATIC is a system
+    // window class with no application callback or creation data. The new
+    // child starts hidden and is owned by the completion, then the view.
+    let viewport = unsafe {
+        let mut parent = HWND::default();
+        platform
+            .controller()
+            .ParentWindow(&mut parent)
+            .map_err(error)?;
+        Viewport(
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                0,
+                0,
+                0,
+                0,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .map_err(error)?,
+        )
+    };
+    let hwnd = viewport.0;
     let weak = Rc::downgrade(tab);
     let completed = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |result, controller| {
@@ -126,7 +188,7 @@ pub(super) fn create(
                 return Ok(());
             };
             if let (Ok(()), Some(controller)) = (result, controller) {
-                if let Ok(view) = configure(&tab, &environment, controller) {
+                if let Ok(view) = configure(&tab, &environment, controller, viewport) {
                     if tab.ready(view).is_ok() {
                         return Ok(());
                     }
@@ -136,15 +198,9 @@ pub(super) fn create(
             Ok(())
         },
     ));
-    // SAFETY: The platform controller and factory belong to this UI apartment.
-    // Its HWND stays owned by Wry. Options and the callback are COM references
-    // retained by WebView2 during creation. The callback holds only a weak tab.
+    // SAFETY: The UI apartment owns the factory. WebView2 retains the
+    // options and completion through creation, keeping the child HWND alive.
     unsafe {
-        let mut hwnd = HWND::default();
-        platform
-            .controller()
-            .ParentWindow(&mut hwnd)
-            .map_err(error)?;
         let options = factory
             .CreateCoreWebView2ControllerOptions()
             .map_err(error)?;
@@ -162,6 +218,7 @@ fn configure(
     tab: &Rc<Tab>,
     env: &ICoreWebView2Environment,
     controller: ICoreWebView2Controller,
+    viewport: Viewport,
 ) -> ComResult<View> {
     // SAFETY: A successful controller completion hands out a live WebView2
     // reference. All calls and retained handlers run on its UI apartment.
@@ -169,7 +226,11 @@ fn configure(
     // until controller.Close. Event arguments are used only in their callback.
     unsafe {
         let web = controller.CoreWebView2()?;
-        let view = View { controller, web };
+        let view = View {
+            viewport,
+            controller,
+            web,
+        };
         let web = &view.web;
         let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
         settings.SetIsWebMessageEnabled(false)?;

@@ -196,11 +196,26 @@ async function verifySession(page) {
   if (!hello.ok) throw new Error(`Desktop bridge hello failed: ${JSON.stringify(hello)}`);
 
   if (opts.nativeBrowser) {
-    await page.keyboard.press("Control+t");
+    await page.locator('textarea[name="prompt"]:visible').press('Control+t');
     await page.locator(".rsi-browser-address").waitFor();
     const observed = await page.evaluate(inspectBrowser, {protocol, port:opts.nativeBrowser});
-    await writeFile(join(reportDir,'browser-guest.json'), JSON.stringify(observed, null, 2));
+    const guest = browser.contexts().flatMap(ctx => ctx.pages()).find(p => p.url().includes('/guest-ready?'));
+    assert(guest, 'Expected the visible native WebView2 guest');
+    await guest.getByRole('heading',{name:'Sample workspace'}).waitFor();
+    const viewport = await page.locator('.rsi-browser-viewport').evaluate(el => {
+      const rect = el.getBoundingClientRect(), scale = devicePixelRatio;
+      const x = Math.ceil(rect.left*scale), y = Math.ceil(rect.top*scale);
+      return [x, y, Math.floor(rect.right*scale)-x, Math.floor(rect.bottom*scale)-y];
+    });
+    const hit = async visible => JSON.parse((await dialog('browser',JSON.stringify([viewport,visible]))).stdout);
+    observed.viewport = [await hit(true)];
+    await guest.screenshot({path:join(reportDir,'browser-child.png')});
     await page.screenshot({path:join(reportDir,'browser-workbench.png')});
+    await openSidebarSettings(page);
+    observed.viewport.push(await hit(false));
+    await page.locator('[data-action="close-settings"]').click();
+    observed.viewport.push(await hit(true));
+    await writeFile(join(reportDir,'browser-guest.json'), JSON.stringify(observed, null, 2));
     await page.locator('[data-action="close-inspector"]').click();
   }
   const rawHello = (await page.evaluate(probe, helloProbe)).raw.hello;

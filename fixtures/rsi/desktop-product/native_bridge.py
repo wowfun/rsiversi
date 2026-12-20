@@ -237,6 +237,58 @@ def seed_windows_clipboard_image():
     )
 
 
+def browser_viewport(pid, request):
+    """Hit-test inside the fixture only, without moving the system pointer."""
+    from ctypes import wintypes as W
+    user = C.windll.user32
+    user.SetThreadDpiAwarenessContext(C.c_void_p(-4))  # Physical pixels, per-monitor v2
+    user.ChildWindowFromPointEx.restype = W.HWND
+    user.ChildWindowFromPointEx.argtypes = [W.HWND, W.POINT, W.UINT]
+    expected, visible = json.loads(request)
+    x, y, width, height = expected
+    windows = []
+
+    @C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+    def visit(hwnd, _):
+        owner = W.DWORD()
+        user.GetWindowThreadProcessId(hwnd, C.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            windows.append(hwnd)
+        return True
+
+    user.EnumWindows(visit, 0)
+    def area(hwnd):
+        size = W.RECT()
+        user.GetClientRect(hwnd, C.byref(size))
+        return size.right * size.bottom
+
+    root = max(windows, key=area)
+    origin = W.POINT()
+    assert user.ClientToScreen(root, C.byref(origin))
+    deadline = time.monotonic() + 6
+    while True:
+        parent = root
+        path = []
+        while True:
+            point = W.POINT(origin.x + x + width//2, origin.y + y + height//2)
+            assert user.ScreenToClient(parent, C.byref(point))
+            # Skip invisible, disabled and transparent children in z-order.
+            child = user.ChildWindowFromPointEx(parent, point, 7)
+            if not child or child == parent:
+                break
+            rect = W.RECT()
+            assert user.GetWindowRect(child, C.byref(rect))
+            path.append([rect.left - origin.x, rect.top - origin.y, rect.right - rect.left, rect.bottom - rect.top])
+            parent = child
+        # The renderer rounds physical bounds to the nearest device pixel.
+        hit = any(all(abs(a-b) <= 1 for a,b in zip(bounds,expected)) for bounds in path)
+        if path and hit == visible:
+            return {'visible': visible, 'expected': expected, 'hit_path': path}
+        if time.monotonic() >= deadline:
+            raise AssertionError((visible, expected, path))
+        time.sleep(.05)
+
+
 def choose_windows_dialog(pid, kind, destination=None):
     """Cancel or choose a path in one native dialog owned by the fixture window."""
     title = {'folder': 'Select workspace folder', 'export': 'Export session', 'edit': None, 'application': None, 'terminal': None}[kind]
@@ -337,4 +389,7 @@ def choose_windows_dialog(pid, kind, destination=None):
 
 
 if __name__ == '__main__':
-    choose_windows_dialog(int(sys.argv[1]), *sys.argv[2:])
+    if sys.argv[2] == 'browser':
+        print(json.dumps(browser_viewport(int(sys.argv[1]), sys.argv[3])))
+    else:
+        choose_windows_dialog(int(sys.argv[1]), *sys.argv[2:])

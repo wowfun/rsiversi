@@ -59,7 +59,11 @@ workspace. Closing the panel destroys the view. External documents
 receive no Desktop bridge. Requests to the Host Origin, including
 loopback aliases, are blocked independently of workbench navigation.
 The [browser presentation](../web/docs/presentation.md) belongs to the
-workbench. Dialogs and menus can hide the child without navigating it.
+workbench. Dialogs and menus hide the child without navigating it.
+On Windows each guest has its own native child window above the
+workbench. That window owns only the visible viewport and accepts pointer
+input there. It stays hidden until layout, hides with the tab and is
+destroyed after its controller closes.
 Open tabs in one workspace share a private browsing context. Closing
 its last tab releases that context. No cookies or browser profile from
 the workbench are used. Permission prompts, downloads and popup windows

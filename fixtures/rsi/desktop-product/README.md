@@ -94,6 +94,11 @@ The Browser scenario opens a fixture page with `X-Frame-Options: DENY` in native
 the main bridge and mismatched protocol, tests direct Host and alias
 refusal, and observes the guest's own account of its scripting environment
 and private workspace storage. No external site or live key is used.
+On Windows the fixture captures the guest separately from the workbench
+and hit-tests the native window at the center of the browser viewport.
+It checks the guest's position, size and stacking order, including hide
+and restore across a workbench dialog. A loaded URL alone cannot show
+which surface receives input.
 On Linux the composed Xvfb screenshot uses Pillow with XCB support.
 XTest focuses the actual guest and checks Settings and address keyboard
 shortcuts. A plain key must stay inside the guest.
