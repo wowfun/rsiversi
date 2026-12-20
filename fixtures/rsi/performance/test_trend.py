@@ -12,7 +12,7 @@ import test_evidence
 
 
 class Trend(unittest.TestCase):
-    def pair(self, surface='gui'):
+    def pair(self, surface='tui'):
         metadata = dict(format=1, recipe=trend.RECIPE, surface=surface, build='release', hardware={'cpu':'fixture','available_cpus':2}, rust='fixture', cargo='fixture', commit='a', results=[{'exit_code':0}])
         return [metadata, dict(format=1, compatibility=trend.compatibility(metadata), metrics={'work':trend.distribution([1,2,3])})]
 
@@ -43,7 +43,7 @@ class Trend(unittest.TestCase):
     def test_all_existing_owner_formats_produce_distributions(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); test_evidence.Evidence().valid_reports(root)
-            for surface in ('gui','store','tui'):
+            for surface in ('store','tui'):
                 summary=trend.summarize(root,self.pair(surface)[0])
                 self.assertTrue(summary['metrics'])
                 self.assertTrue(all('median' in row for row in summary['metrics'].values()))

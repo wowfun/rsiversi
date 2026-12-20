@@ -13,9 +13,17 @@ const [product, home, reference, binary, assets, output, surface = 'blank'] = pr
 const native = product === 'native';
 const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
-const settings = surface === 'settings' || preset || pairing;
+const models = surface === 'models-settings';
+const settings = surface === 'settings' || models || preset || pairing;
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
-const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview', 'agent-team', 'deliverables', 'todo-and-plan', 'trajectory', 'sidebar-guide', 'subagent-sidechat'].includes(surface);
+const conversation = [
+  'conversation', 'session-panel', 'terminal', 'file-preview', 'diff-review',
+  'sidebar-browser', 'approval-and-questions', 'history-search',
+  'agent-team', 'deliverables', 'todo-and-plan', 'trajectory', 'sidebar-guide', 'subagent-sidechat',
+].includes(surface);
+const viewports = surface === 'narrow-rail-1024'
+  ? [{ width: 1024, height: 768 }, { width: 1023, height: 768 }]
+  : [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
 function pixelRects(locator) {
   return locator.evaluateAll(nodes => nodes.flatMap(node => {
@@ -86,9 +94,9 @@ try {
   let storageState;
   let workbench;
   for (const locale of ['en', 'zh-CN']) {
-    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    for (const viewport of viewports) {
       for (const density of [1, 2]) {
-        const compact = viewport.width === 390;
+        const compact = viewport.width <= 390;
         const name = `${locale}-${viewport.width}x${viewport.height}-${density}x`;
         let page;
         try {
@@ -136,7 +144,13 @@ try {
             await openPlugins(page);
           } else if (settings) {
             overlay = await openSettings(page, native, locale);
-            if (pairing) {
+            if (models) {
+              await overlay.getByRole(native ? 'tab' : 'button', {name:/^(Models|模型)$/}).click();
+              await (native
+                ? overlay.locator('[data-action="add-provider"]')
+                : overlay.getByRole('button', {name:/^(Add model provider|添加模型提供商)$/})
+              ).first().waitFor();
+            } else if (pairing) {
               await overlay.getByRole(native ? 'tab' : 'button', {name:/^(Remote connections?|远程连接)$/}).click();
               if (native) await overlay.locator('.rsi-remote fieldset:visible li').first().waitFor();
               else {

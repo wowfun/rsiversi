@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import {readFile, writeFile} from 'node:fs/promises';
-import {basename, join} from 'node:path';
-import {cleanupAll} from '../web-product/cleanup.mjs';
-import {startService, reviewedToolReply, waitUntil} from '../web-product/service.mjs';
-import {chooseConversationAction, fixtureDefaultWorkspace} from '../web-product/workbench-browser.mjs';
-import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
-import {sendReferenceSeed, navigateShell} from './idle-workbench.mjs';
-import {messagesProvider, presentFile} from './messages-provider.mjs';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { cleanupAll } from '../web-product/cleanup.mjs';
+import { startService, reviewedToolReply, waitUntil } from '../web-product/service.mjs';
+import { chooseConversationAction, fixtureDefaultWorkspace } from '../web-product/workbench-browser.mjs';
+import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
+import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
+import { messagesProvider, presentFile } from './messages-provider.mjs';
 
 const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 
@@ -153,21 +155,107 @@ async function openTerminal(page, native) {
   }, selector);
 }
 
+async function showDiffReview(page, native) {
+  if (native) {
+    await chooseConversationAction(page, '[data-dock-tab="review"]');
+    await page.locator('#rsi-inspector [data-diff-view="unified"] .rsi-diff-add').first().waitFor();
+  } else {
+    const changed = page.locator('[data-changed-files] button').first();
+    await changed.waitFor();
+    await changed.click();
+    const split = page.locator('[data-changes-review] [data-review-tool="split"][aria-pressed="true"]');
+    if (await split.isVisible().catch(() => false)) await split.click();
+    await page.locator('[data-changes-review] [data-review-view="unified"] [data-diff-line="add"]').first().waitFor();
+  }
+}
+
+async function openSidebarBrowser(page, native, first) {
+  const targetUrl = process.env.RSI_PARITY_BROWSER_URL;
+  assert(targetUrl, 'RSI_PARITY_BROWSER_URL required for sidebar-browser surface');
+  if (native) {
+    if (first || await page.locator('[data-action="new-browser-tab"]').count() === 0) {
+      await page.locator('[data-action="conversation-actions"]').click();
+      const enable = page.locator('.rsi-topbar :popover-open [data-action="toggle-web-browser"]');
+      const label = await enable.textContent();
+      if (/Enable|启用/.test(label ?? '')) await enable.click();
+      else await page.keyboard.press('Escape');
+    }
+    await chooseConversationAction(page, '[data-action="new-browser-tab"]');
+    const address = page.locator('.rsi-browser-address').first();
+    await address.waitFor();
+    await address.fill(targetUrl);
+    await address.press('Enter');
+    const frame = page.locator('iframe.rsi-browser-frame').first().contentFrame();
+    await frame.locator('h1').filter({ hasText: 'Browser Fixture' }).waitFor();
+    return;
+  }
+  const openRight = page.getByRole('button', { name: /^(Open right sidebar|打开右侧边栏)$/ });
+  if (await openRight.isVisible().catch(() => false)) await openRight.click();
+  await page.locator('[data-sidebar-right-guide-entry="browser"]').first().click();
+  const address = page.getByPlaceholder(/HTTP\(S\)/i).first();
+  await address.waitFor();
+  await address.fill(targetUrl);
+  await address.press('Enter');
+  const frame = page.locator('iframe[data-sidebar-browser-frame="iframe"]').first().contentFrame();
+  await frame.locator('h1').filter({ hasText: 'Browser Fixture' }).waitFor();
+}
+
+async function openHistorySearch(page, native, compact) {
+  if (compact) {
+    const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
+      : page.getByRole('button', { name: /^(Open sidebar|打开侧边栏)$/ });
+    if (await toggle.isVisible().catch(() => false)) await toggle.click();
+  }
+  if (native) {
+    await page.locator('[data-action="search-history"]').click();
+    const box = page.locator('search.rsi-history-search').getByRole('searchbox');
+    await box.fill(seed.slice(0, 12));
+    await page.locator('search.rsi-history-search [data-history="recent"] button[data-session-id]').first().waitFor();
+  } else {
+    await page.getByRole('button', { name: /^(Search sessions|搜索会话)$/ }).click();
+    const box = page.getByPlaceholder(/Search session|搜索会话/i).first();
+    await box.fill(seed.slice(0, 12));
+    await page.getByRole('treeitem').filter({ hasText: seed.slice(0, 12) }).first().waitFor();
+  }
+}
+
 export async function startConversation(options) {
   const {home, product, binary, assets, surface} = options;
   const native = product === 'native';
+  const isDiff = surface === 'diff-review';
+  const isQuestion = surface === 'approval-and-questions';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
     : surface === 'subagent-sidechat' ? native
       ? {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}}
       : {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}}
     : surface === 'deliverables' ? presentFile(file)
     : surface === 'todo-and-plan' ? {name:'todo_write', input:{todos}}
+    : isQuestion ? native
+      ? {name:'ask_user', input:{questions:[{id:'channel', prompt:'Choose release channel', options:['Stable','Canary']}]}}
+      : {name:'ask_user_question', input:{questions:[{id:'channel', question:'Choose release channel', options:[{label:'Stable'},{label:'Canary'}]}]}}
+    : isDiff ? native
+      ? {name:'apply_patch', input:{patch:'*** Begin Patch\n*** Update File: card.txt\n@@\n-before\n+after · parity\n*** End Patch\n'}}
+      : {name:'read', input:{file_path:'card.txt'}}
     : null;
-  const scriptedTurn = {seed, tool, child:surface === 'subagent-sidechat' ? child : undefined};
+  const scriptedTurn = {
+    seed, tool, child:surface === 'subagent-sidechat' ? child : undefined,
+    onToolResult: isDiff && !native ? () => writeFileSync(join(workspace, 'card.txt'), 'after · parity\n') : undefined,
+  };
   const reply = tool ? reviewedToolReply : answer;
   const delivery = native ? '.rsi-delivery-card' : '[data-presented-file]';
   const service = native ? await startService({binary, assets, report:home, localWeb: true, defaultWorkspace: true, scriptedTurn, foregroundHost:process.platform === 'win32'}) : null;
-  const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {disableTitleLlm:true});
+  const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {
+    disableTitleLlm: true,
+    enableSidebarBrowser: surface === 'sidebar-browser',
+  });
+  if (isDiff) {
+    await writeFile(join(workspace, 'card.txt'), 'before\n', 'utf8');
+    if (!native) tool.input.file_path = join(workspace, 'card.txt');
+    for (const args of [
+      ['init'], ['config', 'user.email', 'bench@example.invalid'], ['config', 'user.name', 'Bench'],
+      ['add', 'card.txt'], ['commit', '-m', 'seed diff'],
+    ]) execFileSync('git', args, { cwd: workspace, stdio: 'ignore' });
+  }
   const provider = native ? service.provider : await messagesProvider(undefined, scriptedTurn);
   let shell;
   let sessionRow;
@@ -192,6 +280,34 @@ export async function startConversation(options) {
         const first = !sessionRow;
         if (!sessionRow) {
           if (native) await fixtureDefaultWorkspace(page, service.home);
+          if (isQuestion) {
+            await writeFile(join(workspace, file), contents, { flag: 'wx' });
+            if (native) {
+              await page.locator('textarea[name="prompt"]').fill(seed);
+              await page.locator('[data-action="send-prompt"]').click();
+              const approval = page.locator('.rsi-interaction-card[data-approval-id]');
+              const question = page.locator('form.rsi-interaction-card[data-question-id]');
+              await approval.or(question).first().waitFor();
+              if (await approval.isVisible()) await approval.locator('[data-action="approve-tool"]').click();
+              await question.waitFor();
+              const hold = question.locator('[data-action="hold-interaction"]');
+              if (await hold.isVisible().catch(() => false)) await hold.click();
+            } else {
+              const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+              await selected.getByText('New Session', { exact: true }).waitFor();
+              const send = page.getByRole('button', { name: 'Send message', exact: true });
+              const editor = page.locator('[data-composer-input][contenteditable="true"]');
+              await editor.click();
+              await sendReferenceSeed(editor, send, seed);
+              await page.locator('[data-question-key]').waitFor();
+            }
+            const attribute = native ? 'data-session-id' : 'data-row-key';
+            const row = page.locator(native ? '[data-session-id][aria-current="page"]' : '[data-row-key^="session:"][aria-selected="true"]');
+            const identity = await row.getAttribute(attribute);
+            assert(identity);
+            sessionRow = '[' + attribute + '=' + JSON.stringify(identity) + ']';
+            return;
+          }
           sessionRow = await publish(page, native, workspace, tool, reply);
         } else {
           if (compact) {
@@ -200,6 +316,10 @@ export async function startConversation(options) {
             await toggle.click();
           }
           await page.locator(sessionRow).click();
+        }
+        if (isQuestion) {
+          await page.locator(native ? 'form.rsi-interaction-card[data-question-id]' : '[data-question-key]').waitFor();
+          return;
         }
         await page.getByText(reply, {exact:true}).last().waitFor();
         const permission = native ? page.locator('[data-action="permission-options"]')
@@ -213,6 +333,9 @@ export async function startConversation(options) {
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
+        if (surface === 'history-search') return openHistorySearch(page, native, compact);
+        if (surface === 'diff-review') return showDiffReview(page, native);
+        if (surface === 'sidebar-browser') return openSidebarBrowser(page, native, first);
         if (surface === 'subagent-sidechat') {
           await showChild(page,native);
           assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(child.prompt)).length,1);

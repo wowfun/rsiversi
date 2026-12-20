@@ -1,8 +1,12 @@
 """Measure exact visible RGB differences in matched idle-shell captures."""
 
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 import subprocess
 import sys
+import threading
 
 from PIL import Image, ImageChops
 
@@ -45,11 +49,17 @@ def compare(root, native, reference):
             "passed": changed * 20 <= compared}
 
 
-def capture_matrix(views):
+def surface_viewports(surface="blank"):
+    if surface == "narrow-rail-1024":
+        return ((1024, 768), (1023, 768))
+    return ((1440, 900), (390, 844))
+
+
+def capture_matrix(views, surface="blank"):
     required = {
         f"{locale}-{width}x{height}-{density}x-{theme}"
         for locale in ("en", "zh-CN")
-        for width, height in ((1440, 900), (390, 844))
+        for width, height in surface_viewports(surface)
         for density in (1, 2)
         for theme in ("light", "dark")
     }
@@ -66,9 +76,44 @@ def capture_matrix(views):
     return by_id
 
 
+@contextmanager
+def browser_fixture_url(enabled):
+    if not enabled:
+        yield None
+        return
+    body = (
+        b"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Parity Page</title></head>"
+        b"<body style='margin:16px;font-family:sans-serif;background:#fff;color:#111'>"
+        b"<h1>Browser Fixture</h1><p>Deterministic sidebar page.</p></body></html>"
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/fixture"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
-    with temporary_home("rsi-shell-visual-") as root:
+    with temporary_home("rsi-shell-visual-") as root, browser_fixture_url(surface == "sidebar-browser") as page_url:
         captures = (screenshots or root).resolve()
+        env = dict(os.environ)
+        if page_url:
+            env["RSI_PARITY_BROWSER_URL"] = page_url
         runs = {}
         for product in ("native", "reference"):
             home = root / (product + "-home")
@@ -78,11 +123,11 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
             output.mkdir(parents=True, exist_ok=True)
             args = ["node", str(directory / "shell-visual.mjs"), product, str(home),
                     str(reference), str(binary), str(assets), str(output), surface]
-            runs[product] = json.loads(subprocess.check_output(args, text=True, encoding="utf-8"))
+            runs[product] = json.loads(subprocess.check_output(args, text=True, encoding="utf-8", env=env))
         if runs["native"]["browser"] != runs["reference"]["browser"]:
             raise ValueError("Captured different Chromium versions")
-        native = capture_matrix(runs["native"]["views"])
-        baseline = capture_matrix(runs["reference"]["views"])
+        native = capture_matrix(runs["native"]["views"], surface)
+        baseline = capture_matrix(runs["reference"]["views"], surface)
         paired = [compare(captures, view, baseline[name]) for name, view in native.items()]
         workload = "idle_shell_visual" if surface == "blank" else surface.replace("-", "_") + "_visual"
         return {"workload": workload, "platform": sys.platform,

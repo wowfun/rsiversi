@@ -95,8 +95,19 @@ The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
 product. The full 16-view matrix includes this surface.
 
-The same matrix covers `plugins`, `discover`, `connectors` and
-`remote-pairing`. Start each surface with a fresh Home. Open the installed
+The same matrix covers `models-settings`, `plugins`, `discover`, `connectors` and
+`remote-pairing`. `models-settings` opens Settings and switches to the Models
+section before capturing the provider overview. `narrow-rail-1024` captures the
+idle workbench across `1024×768` and `1023×768` at both densities, locales and
+themes to compare both sides of the sidebar rail breakpoint. `diff-review`
+applies one workspace file edit in a Git-backed fixture workspace and captures
+the unified review pane. `sidebar-browser` enables the Web sidebar browser tab
+on both sides and loads the same loopback HTML page URL so both address bars
+and frames render identical content without redactions. `approval-and-questions`
+opens an interactive user-question card on a held turn and captures the pending
+interaction card across contexts. `history-search` opens sidebar session search
+on the saved conversation and waits for the matching result row before capture.
+Start each settings or plugin surface with a fresh Home. Open the installed
 inventory and wait for usable built-in settings. On the reference, enable
 an optional feature with its keyboard switch only if it is off. Compare the
 first usable view, including differences in which catalog entries and controls
@@ -606,3 +617,30 @@ the caller’s working directory and runs in the isolated workspace. A separate
 instrumented run covers Lifecycle 8 (session directory listing and history
 search). Each completed list or search phase writes its own
 receipt before teardown. Only a completed paired run supplies the overall result.
+
+Use `--cold-boot`, `--sidebar-browser`, `--attachment-upload`,
+`--settings-and-plugins`, and `--schedule-crud` to measure five additional
+paired workloads on the same local disk-backed filesystem (`10×` median ratio
+over five positive measured samples after warm-up, with work-equivalence
+verified on both products):
+
+- `--cold-boot` launches a fresh isolated Host per round against a reused
+  Chromium browser, opens a clean context to the launch URL and times from Host
+  spawn until the workbench composer and New Session control are actionable.
+- `--sidebar-browser` opens the right-sidebar Browser tab on both products and
+  navigates across distinct local loopback HTML pages, timing in-page from
+  address submission (`Enter`) until the browser frame finishes loading and
+  verifying the target page heading inside the frame.
+- `--attachment-upload` seeds a conversation on both products and attaches
+  distinct deterministic PNG images in the composer across rounds, timing
+  in-page from the file input `change` event until the uploaded attachment
+  preview settles, verifying the filename, and removing each attachment
+  between rounds.
+- `--settings-and-plugins` measures two in-page transitions per round:
+  switching to the Models tab inside Settings until its add-provider control
+  renders, and saving a distinct valid Shell timeout in Plugins until the
+  saved state settles, then verifying the persisted timeout.
+- `--schedule-crud` measures the in-page create and delete transitions of a
+  scheduled task per round from the Schedule UI (confirming manual creation
+  and confirming deletion), then verifying removal via the Host schedule
+  catalog.

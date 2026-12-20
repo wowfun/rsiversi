@@ -59,13 +59,7 @@ def summarize(output, metadata):
             elif isinstance(value, list) and all(type(n) in (int, float) for n in value):
                 groups[label].extend(value)
     surface = metadata['surface']
-    if surface == 'gui':
-        for index, marker, identity in [(0, 'PROJECTION_PERF ', ('blocks',)), (1, 'global_frame ', ('detail_bytes', 'scenario'))]:
-            for line in (output / f'probe-{index}.log').read_text(encoding='utf8').splitlines():
-                if marker in line:
-                    row = json.loads(line.split(marker, 1)[1])
-                    add(marker.strip() + '/' + '/'.join(f'{k}={row[k]}' for k in identity), row, identity)
-    elif surface == 'tui':
+    if surface == 'tui':
         for row in json.loads((output / 'cells.json').read_text())['runs']:
             add(f"blocks={row['blocks']}", row, ('blocks',))
     else:

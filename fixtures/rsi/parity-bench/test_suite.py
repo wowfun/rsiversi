@@ -235,9 +235,18 @@ class SuiteTest(unittest.TestCase):
 
     def test_saved_workbench_surfaces_run_independently(self):
         report = run_all(complete_case, Path("captures"))
-        for surface in ("conversation", "session-panel", "terminal", "file-preview", "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat"):
+        self.assertEqual(len(REQUIRED_SURFACES), 27)
+        self.assertEqual(len(WORKLOADS), 20)
+        for surface in ("models-settings", "narrow-rail-1024", "diff-review", "sidebar-browser",
+                        "approval-and-questions", "history-search",
+                        "conversation", "session-panel", "terminal", "file-preview",
+                        "agent-team", "deliverables", "todo-and-plan", "trajectory",
+                        "sidebar-guide", "subagent-sidechat"):
             self.assertIn("visual-" + surface, report["results"])
             self.assertNotIn(surface, report["missing_surfaces"])
+        for workload in ("cold-boot", "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud"):
+            self.assertIn(workload, WORKLOADS)
+            self.assertEqual(report["results"][workload]["status"], "passed")
 
     def test_preset_selection_and_source_are_separate_required_surfaces(self):
         def measure(name, output):

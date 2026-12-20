@@ -61,6 +61,8 @@ def measure(name, directory, reference, binary, assets, captures, *, ceremony=Fa
     elif name == "browser-operations":
         module, options["browser_operations"] = "cold_workflow", True
         options["ceremony"] = ceremony
+    elif name in ("cold-boot", "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud"):
+        return import_module("paired_workload").benchmark(name, directory, reference, binary, assets, captures)
     elif name in PROBE_WORKLOADS:
         runs = measure_pair(name, directory, reference, binary, assets, captures, ceremony=ceremony)
         if ceremony:

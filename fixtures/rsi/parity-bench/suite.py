@@ -6,13 +6,15 @@ from paired_evidence import evaluate_lifecycle
 from process_family import family_comparison
 
 
-REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-source", "sidebar-more", "schedule",
-                  "remote-pairing", "plugins", "discover", "connectors",
-                  "conversation", "session-panel", "terminal", "file-preview",
+REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "models-settings", "agent-presets", "preset-source",
+                  "sidebar-more", "schedule", "remote-pairing", "plugins", "discover", "connectors",
+                  "narrow-rail-1024", "conversation", "session-panel", "terminal", "file-preview",
+                  "diff-review", "sidebar-browser", "approval-and-questions", "history-search",
                   "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat")
-WORKLOADS = ("credential-matching", "shell", "session-storage", "session-storage-extended",
+WORKLOADS = ("credential-matching", "shell", "cold-boot", "session-storage", "session-storage-extended",
              "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
+             "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud",
              "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
 MEMORY_CASES = {"web_idle": "shell", "web_active": "active-web-memory",
                 "desktop_idle": "idle-desktop-memory", "desktop_active": "active-desktop-memory"}

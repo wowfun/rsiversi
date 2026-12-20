@@ -53,6 +53,9 @@ export async function configureReferenceWorkspace(home, options = {}) {
       '    openAt: "first-search"',
     );
   }
+  if (options.enableSidebarBrowser) {
+    lines.push('- id: ui-sidebar-browser', '  disabled: false');
+  }
   await writeFile(join(home, 'cordis.patch.yml'), lines.join('\n') + '\n');
   const workspace = join(home, 'Documents', 'deepseek-harness', 'default-workspace');
   await mkdir(workspace, { recursive: true });

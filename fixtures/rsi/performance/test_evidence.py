@@ -40,8 +40,8 @@ class Evidence(unittest.TestCase):
             root = Path(temporary)
             with patch.object(run, "capture", return_value="fixture"), patch.object(run.subprocess, "run") as probe:
                 probe.return_value.returncode = 0
-                self.assertEqual(run.main(["gui", str(root / "gui")]), 1)
-                metadata = json.loads((root / "gui/metadata.json").read_text())
+                self.assertEqual(run.main(["tui", str(root / "tui")]), 1)
+                metadata = json.loads((root / "tui/metadata.json").read_text())
                 self.assertTrue(all(result["evidence_error"] for result in metadata["results"]))
             (root / "cells.json").write_text('{"width":120,"height":40,"iterations_per_run":50,"runs":[]}')
             for surface in ("store", "tui"):
@@ -55,7 +55,6 @@ class Evidence(unittest.TestCase):
         cases["mixed-lanes"] = ("reader", "writer")
         for case, required in cases.items():
             (root / f"store/{case}.json").write_text(json.dumps({lane: [{"admission_ns": 0, "worker_ns": 0}] if lane in required else [] for lane in ("reader", "writer", "validation", "cas")}))
-        projection = [dict(blocks=blocks, run=run, iterations=500, baseline_cpu_ns=0, cached_cpu_ns=0, unchanged_reparses=0) for blocks in (16, 64, 128) for run in range(10)]
         store = [f"case facts={count} payload={size} shape={shape} db_bytes=100" for count in (1000, 10000) for size in (256, 16384) for shape in ("LongOpen", "MixedSessions")]
         store += [f"metadata_case sessions={count} samples=100" for count in (128, 256, 512)]
         store += [f"operational_case sessions={count} cycles=3 fact_page_calls=3 returned_facts=3" for count in (257, 512)]
@@ -66,21 +65,18 @@ class Evidence(unittest.TestCase):
             labels = ("warm_fast_open", "warm_first_session_validation", "warm_full_verify") if heading.startswith("case ") else ("reopened_header", "warm_complete_recent_catalog", "first_session_validation", "one_call_control_subtree_snapshot", "mixed_recent_read_and_append") if heading.startswith("metadata_case ") else ("operational_one_fact_page",) if heading.startswith("operational_case ") else ("cold_control_one_fact_page", "warm_control_one_fact_page")
             measured.extend(f"{label} min_ns=0 median_ns=0 p95_ns=0" for label in labels)
             if heading.startswith("case "): measured.append("cold_new_inode open_ns=0 first_validation_ns=0 verify_ns=0")
-        store = measured
-        (root / "probe-0.log").write_text("\n".join(store + ["PROJECTION_PERF " + json.dumps(row) for row in projection]))
-        frames = [dict(detail_bytes=size, scenario=scenario, sample=sample, output_bytes=123, allocation_calls=0, allocation_requested_bytes=0) for size in (32, 65536) for scenario in ("unchanged", "single_block", "single_detail") for sample in range(10)]
-        (root / "probe-1.log").write_text("\n".join("global_frame " + json.dumps(row) for row in frames))
+        (root / "probe-0.log").write_text("\n".join(measured))
         (root / "cells.json").write_text(json.dumps(dict(width=120, height=40, iterations_per_run=50, runs=[dict(blocks=blocks, run=run, cpu_ns=0, edit_to_cells_ns=[0]*50) for blocks in (16, 64, 128) for run in range(10)])))
 
     def test_complete_owner_formats_allow_zero_timings_and_unused_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.valid_reports(root)
-            for surface, index in (("store", 0), ("gui", 0), ("gui", 1), ("tui", 0)):
+            for surface, index in (("store", 0), ("tui", 0)):
                 run.validate_evidence(surface, index, root)
 
     def test_missing_and_duplicate_cases_fail(self):
-        for surface, index, filename in (("store", 0, "store/working-set-257.json"), ("gui", 0, "probe-0.log"), ("gui", 1, "probe-1.log"), ("tui", 0, "cells.json")):
+        for surface, index, filename in (("store", 0, "store/working-set-257.json"), ("tui", 0, "cells.json")):
             for duplicate in (False, True):
                 with self.subTest(surface=surface, index=index, duplicate=duplicate), tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)

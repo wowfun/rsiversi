@@ -33,6 +33,15 @@ class VisualGateTest(unittest.TestCase):
                            [*views[:-1], {**views[-1], "density": 2}]):
             with self.subTest(views=len(incomplete)), self.assertRaises(ValueError):
                 capture_matrix(incomplete)
+        rail_views = [
+            {"id": f"{locale}-{w}x{h}-{density}x-{theme}", "locale": locale,
+             "viewport": {"width": w, "height": h}, "density": density, "theme": theme}
+            for locale in ("en", "zh-CN") for w, h in ((1024, 768), (1023, 768))
+            for density in (1, 2) for theme in ("light", "dark")
+        ]
+        self.assertEqual(len(capture_matrix(rail_views, "narrow-rail-1024")), 16)
+        with self.assertRaises(ValueError):
+            capture_matrix(views, "narrow-rail-1024")
 
     def test_one_channel_counts_and_overlapping_brand_masks_exclude_each_pixel_once(self):
         with tempfile.TemporaryDirectory() as temporary:
