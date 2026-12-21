@@ -5,7 +5,7 @@ import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 export function mountPresentations(
   parent: HTMLElement,
   owners: (SlotAuthorityHandle | undefined)[],
-  props: (valid: () => boolean) => Record<string, unknown>,
+  props: (valid: () => boolean, signal: AbortSignal) => Record<string, unknown>,
   changed: () => void,
   focusOnRemoval: () => void,
   entryKey?: string,
@@ -28,18 +28,36 @@ export function mountPresentations(
     if (!owner) return mount(container, index + 1);
     const host = container.ownerDocument.createElement("div");
     container.append(host);
+    let renderAbort: AbortController | undefined;
+    const abortRender = () => {
+      renderAbort?.abort();
+      renderAbort = undefined;
+    };
     const outlet = owner.mountOutlet(host, {
       entryKey, focusOnRemoval,
-      props:valid => Object.assign(props(valid), {
-        unavailable() {
-          // A renderer can decline during its initial synchronous mount.
-          queueMicrotask(() => { if (valid()) outlet.rejectCurrent(); });
-        },
-      }),
-      mountFallback:child => mount(child, index + 1),
-      onSelection(choice) { if (choice) select(true); },
+      props: valid => {
+        abortRender();
+        const cycle = new AbortController();
+        renderAbort = cycle;
+        return Object.assign(props(valid, cycle.signal), {
+          signal: cycle.signal,
+          unavailable() {
+            // A renderer can decline during its initial synchronous mount.
+            queueMicrotask(() => { if (valid()) outlet.rejectCurrent(); });
+          },
+        });
+      },
+      mountFallback: child => {
+        abortRender();
+        return mount(child, index + 1);
+      },
+      onSelection(choice) {
+        if (choice) select(true);
+        else abortRender();
+      },
     });
     return () => {
+      abortRender();
       outlet.dispose();
       host.remove();
     };

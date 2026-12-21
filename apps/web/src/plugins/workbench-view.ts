@@ -4075,6 +4075,18 @@ export function mountWorkbenchApp(
   }
 
   let rightbar: ReturnType<typeof mountPresentations> | undefined;
+  let focusWasInRightbar = false;
+  const onRightbarFocusIn = () => {
+    focusWasInRightbar = true;
+  };
+  const onRightbarFocusOut = (event: FocusEvent) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && !rightAside.contains(next)) {
+      focusWasInRightbar = false;
+    }
+  };
+  rightAside.addEventListener("focusin", onRightbarFocusIn);
+  rightAside.addEventListener("focusout", onRightbarFocusOut);
   const barContent = doc.createElement("div");
   barContent.className = "rsi-dock-body rsi-rightbar";
 
@@ -4084,8 +4096,16 @@ export function mountWorkbenchApp(
     releaseDockViews();
   }
 
-  function focusInspectorClose() {
-    rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus({preventScroll:true});
+  function recoverRightbarFocus() {
+    const target =
+      rightAside.querySelector<HTMLElement>('[data-action="close-inspector"]') ??
+      rightAside.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+      mainArea.querySelector<HTMLElement>('textarea:not([disabled]), [contenteditable="true"], button:not([disabled])') ??
+      mainArea;
+    if (target === mainArea && !mainArea.hasAttribute("tabindex")) {
+      mainArea.tabIndex = -1;
+    }
+    target.focus({preventScroll:true});
   }
 
   function presentInspector(state: DockLayoutState) {
@@ -4106,11 +4126,16 @@ export function mountWorkbenchApp(
   }
 
   function replaceInspector() {
-    const focused = rightAside.contains(doc.activeElement);
+    const active = doc.activeElement;
+    const focusLostFromRightbar =
+      rightAside.contains(active) ||
+      (focusWasInRightbar && (!active || active === doc.body || active === doc.documentElement));
     releaseDockViews();
     const state = dock.store.getSnapshot();
     presentInspector(state);
-    if (focused) focusInspectorClose();
+    if (focusLostFromRightbar) {
+      recoverRightbarFocus();
+    }
     if (!rightbar?.covered) {
       activateInspectorTab(state.rightTab, false);
       if (state.secondaryTab === "review") void controller.loadDiffReview();
@@ -4138,7 +4163,7 @@ export function mountWorkbenchApp(
         get width() { return rightAside.clientWidth; },
         get viewportWidth() { return window.innerWidth; },
         close() { if (valid()) toggleInspector(); },
-      }), replaceInspector, focusInspectorClose);
+      }), replaceInspector, recoverRightbarFocus);
     }
     presentInspector(dockState);
   }
@@ -5316,6 +5341,8 @@ export function mountWorkbenchApp(
       statistics.dispose();
       localLauncher.dispose();
       releaseRightDock();
+      rightAside.removeEventListener("focusin", onRightbarFocusIn);
+      rightAside.removeEventListener("focusout", onRightbarFocusOut);
       releaseBrowsers();
       fileTransfers.cancel();
       unsubInspectorSlots();
