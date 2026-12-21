@@ -32,6 +32,13 @@ The [Workspace plugins owner](../workspace-plugins/README.md) and its
 owner-only approval (`rsi.workspace-plugins` in Settings), delivery-time
 single-read `ContentSha256` verification, and two-phase graduation of live
 surfaces into `<workspace>/.rsi/plugins/<plugin_id>/` on Local workspaces.
+The out-of-process [plugin host](../plugin-host/README.md) (`rsi.plugin.host`,
+default off with zero subprocesses), its default-deny
+[wire API](../plugin-host-api/README.md) (`rsi-plugin-host-api` v1), and
+independent cold tool-receipt recovery ([`rsi-plugin-receipts`](../plugin-receipts/README.md),
+permanently registered ahead of `rsi-agent-kernel`) own external runtime
+supervision, single-digest package binding, admitted ingress capabilities, and
+read-only cold recovery.
 The [CLI application](../../../apps/cli/README.md) owns launcher and management parsing, explicit daemon process control,
 process signals, and construction of the Tokio runtime. The Agent Kernel remains the sole durable session state-machine
 owner; the product Host adds live multiplexing and process ownership without

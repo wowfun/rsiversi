@@ -30,6 +30,7 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
             version: 10,
         },
         rsi_plugin_host::wire_contract(),
+        rsi_plugin_host_api::protocol_descriptor(),
         rsi_api_protocol::connection_protocol(),
         rsi_api_device_api::protocol_descriptor(),
         rsi_acp_api::protocol_descriptor(),

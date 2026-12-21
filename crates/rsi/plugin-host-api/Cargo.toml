@@ -1,0 +1,34 @@
+[package]
+name = "rsi-plugin-host-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-stream.workspace = true
+async-trait.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-meta = { path = "../../rsi-meta/core" }
+rsi-plugin-host = { path = "../plugin-host" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+rsi-api = { path = "../../rsi-api/core" }
+rsi-api-auth = { path = "../../rsi-api/auth" }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
+rsi-extension = { path = "../../rsi-extension/core" }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+rsi-api-contract-build = { path = "../../rsi-api/contract-build" }

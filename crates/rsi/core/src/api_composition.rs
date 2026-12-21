@@ -228,6 +228,12 @@ fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
             "rsi.workspace.plugins.api",
             Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
         ),
+        (
+            "rsi.plugin.host.api",
+            Arc::new(rsi_plugin_host_api::PluginHostApiFactory {
+                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+            }),
+        ),
         #[cfg(any(target_os = "linux", windows))]
         (
             "rsi.browser.authority",
