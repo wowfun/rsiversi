@@ -39,9 +39,19 @@ impl fmt::Debug for Drafts {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum DraftCreator {
+    Local,
+    Device(rsi_api_protocol::DeviceId),
+    Ingress {
+        host_id: String,
+        ingress_id: String,
+    },
+}
+
 struct Entry {
     request: DraftRequest<SessionId>,
-    device: Option<rsi_api_protocol::DeviceId>,
+    owner: DraftCreator,
     state: Mutex<LeaseState>,
     result: watch::Sender<Option<Created>>,
 }
@@ -125,7 +135,7 @@ impl Entry {
 
     fn is_catalog_draft(&self) -> bool {
         !self.request.shared()
-            && self.device.is_some()
+            && matches!(self.owner, DraftCreator::Device(_))
             && matches!(&*self.result.borrow(), Some(Ok(handle)) if !handle.private_owner && !handle.published.load(std::sync::atomic::Ordering::Acquire))
     }
 
@@ -304,7 +314,7 @@ impl Drafts {
         self: &Arc<Self>,
         service: LocalSessionService,
         request: DraftRequest,
-        device: Option<rsi_api_protocol::DeviceId>,
+        creator: DraftCreator,
         claim: DraftClaim,
     ) -> Created {
         self.accepting()?;
@@ -335,19 +345,15 @@ impl Drafts {
                 }
                 (entry.clone(), false)
             } else {
-                let device_full = device.as_ref().is_some_and(|device| {
-                    rsi_counters::observe!(
+                let creator_full = !matches!(creator, DraftCreator::Local)
+                    && rsi_counters::observe!(
                         Counting,
-                        entries
-                            .values()
-                            .filter(|entry| entry.device.as_ref() == Some(device))
-                            .count()
-                    ) >= DEVICE_CAPACITY
-                });
-                if device_full || rsi_counters::observe!(Budgets, entries.len() >= CAPACITY) {
+                        entries.values().filter(|entry| entry.owner == creator).count()
+                    ) >= DEVICE_CAPACITY;
+                if creator_full || rsi_counters::observe!(Budgets, entries.len() >= CAPACITY) {
                     let (_, unused) = entries
                         .extract_if(.., |_, entry| {
-                            (!device_full || entry.device == device)
+                            (!creator_full || entry.owner == creator)
                                 && entry.is_unused_shared_blank()
                         })
                         .next()
@@ -359,7 +365,7 @@ impl Drafts {
                 let (result, _) = watch::channel(None);
                 let entry = Arc::new(Entry {
                     request: key,
-                    device,
+                    owner: creator,
                     state: Mutex::new(LeaseState {
                         deadline: self.execution.deadline_after(IDLE),
                         active: 0,
@@ -451,7 +457,9 @@ impl Drafts {
                 if entry.request.shared() {
                     return None;
                 }
-                if entry.device.as_ref() != Some(device) || entry.expired() {
+                if !matches!(&entry.owner, DraftCreator::Device(id) if id == device)
+                    || entry.expired()
+                {
                     return None;
                 }
                 let ready = entry.result.borrow();

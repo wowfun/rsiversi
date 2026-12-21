@@ -449,8 +449,12 @@ The Session service owns at most 1,024 Creating/Ready drafts across every
 adapter. Creation reserves its slot before Workspace lookup, Settings or preset preparation.
 The same owner limits each authenticated device to 64 Creating/Ready drafts.
 `SessionIngressContract` accepts the trusted call origin at the server boundary;
-application clients receive only `SessionContract`. Origin is not creation input
-and cannot be supplied through JSON. The first creator owns the device charge;
+application clients receive only `SessionContract`. `SessionTurnIngressContract`
+exposes the narrowest Session-owned seam for operator-admitted external ingress routes
+(`CallOrigin::Ingress`), enforcing registered local workspace containment, optional
+preset binding, and non-`DangerFullAccess` effective sandbox policy directly at the
+Session owner without tunneling through general API dispatch. Origin is not creation input
+and cannot be supplied through JSON. The first creator owns the device or ingress charge;
 an identical retry from any client shares that lease before checking new-draft
 capacity. Publication, failed preparation and expiry release the charge together
 with the draft. Local callers share the global bound without a device charge.

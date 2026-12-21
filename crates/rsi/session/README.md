@@ -216,7 +216,8 @@ already covering both positions in a hint skips the redundant capture. Draft
 changes and retirement still require reconciliation. Service retirement cancels
 all live streams.
 
-`SessionFactory` publishes `SessionContract` and trusted `SessionIngressContract`
+`SessionFactory` publishes `SessionContract`, trusted `SessionIngressContract`,
+and narrow `SessionTurnIngressContract`
 from one service generation, injecting its exact
 Kernel, Store, composition, Workspace, Settings and live capabilities through
 Meta, including the shared `ContextBudgetContract`. All clients of that generation receive the same service. The standard

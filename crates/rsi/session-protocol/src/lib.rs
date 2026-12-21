@@ -1644,6 +1644,56 @@ impl rsi_meta_contract::LocalContract for SessionIngressContract {
     type Service = dyn SessionIngress;
 }
 
+/// Admission policy enforced by the Session owner for one external ingress route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IngressTurnPolicy {
+    /// Exact registered `WorkspaceId`s or canonical local workspace paths admitted for this route.
+    /// Empty always denies fail-closed.
+    pub allowed_workspaces: std::collections::BTreeSet<String>,
+    /// Optional required Agent preset for sessions admitted through this route.
+    pub required_preset: Option<AgentPresetId>,
+    /// Maximum permitted Session sandbox mode; `SandboxMode::DangerFullAccess` is always rejected.
+    pub max_sandbox: SandboxMode,
+}
+
+/// Validated turn input submitted on behalf of an operator-admitted external ingress route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IngressTurnSubmission {
+    /// Registered `WorkspaceId` or canonical local workspace path; resolved against `WorkspaceRegistry`.
+    pub workspace: String,
+    /// Caller-preallocated durable Session identity.
+    pub session_id: SessionId,
+    /// Caller-preallocated durable Message identity (idempotency key).
+    pub message_id: MessageId,
+    /// Validated input content.
+    pub content: ValidatedSessionInput,
+    /// Optional requested Agent preset (must match `policy.required_preset` when set).
+    pub agent_preset_id: Option<AgentPresetId>,
+    /// Optional presentation attribution (never execution authority).
+    pub attribution: Option<rsi_agent_session_protocol::MessageAttribution>,
+}
+
+/// Narrow Session-owned contract for bounded external ingress turn submission under `CallOrigin::Ingress`.
+#[async_trait]
+pub trait SessionTurnIngress: fmt::Debug + Send + Sync + 'static {
+    /// Validates workspace containment, preset binding, and effective Session sandbox mode
+    /// (unconditionally denying `SandboxMode::DangerFullAccess`), then submits one turn input.
+    async fn submit_ingress_turn(
+        &self,
+        origin: rsi_api_protocol::CallOrigin,
+        policy: &IngressTurnPolicy,
+        submission: IngressTurnSubmission,
+    ) -> Result<MessageReceipt>;
+}
+
+/// Server-only narrow ingress turn submission contract; grants no local/owner or config authority.
+#[derive(Debug)]
+pub struct SessionTurnIngressContract;
+impl rsi_meta_contract::LocalContract for SessionTurnIngressContract {
+    const KEY: &'static str = "rsi.session.turn-ingress";
+    type Service = dyn SessionTurnIngress;
+}
+
 /// One shared Session domain service in a composition generation.
 #[derive(Debug)]
 pub struct SessionContract;

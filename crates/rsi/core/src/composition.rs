@@ -2146,6 +2146,7 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<crate::AgentPresetDefaultsContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionIngressContract>()?;
+    builder.register_local_contract::<rsi_session_protocol::SessionTurnIngressContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionReadContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionDraftControlContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionApprovalControlContract>()?;

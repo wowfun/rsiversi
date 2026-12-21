@@ -196,7 +196,7 @@ impl LocalSessionService {
             .create(
                 service,
                 drafts::DraftRequest::Private(request),
-                None,
+                drafts::DraftCreator::Local,
                 DraftClaim::JoinIdentical,
             )
             .await?;
@@ -462,13 +462,19 @@ impl LocalSessionService {
         claim: DraftClaim,
     ) -> Result<Arc<LocalSessionHandle>> {
         self.check_origin()?;
-        let device = match &self.origin {
-            rsi_api_protocol::CallOrigin::Local => None,
-            rsi_api_protocol::CallOrigin::Device(device) => Some(device.id.clone()),
+        let creator = match &self.origin {
+            rsi_api_protocol::CallOrigin::Local => drafts::DraftCreator::Local,
+            rsi_api_protocol::CallOrigin::Device(device) => {
+                drafts::DraftCreator::Device(device.id.clone())
+            }
+            rsi_api_protocol::CallOrigin::Ingress(ingress) => drafts::DraftCreator::Ingress {
+                host_id: ingress.host_id.clone(),
+                ingress_id: ingress.ingress_id.clone(),
+            },
         };
         let handle = self
             .drafts
-            .create(self.clone(), request, device, claim)
+            .create(self.clone(), request, creator, claim)
             .await?;
         self.bind_handle(&handle)
     }
@@ -1039,6 +1045,129 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
             origin,
             ..self.clone()
         })
+    }
+}
+
+const fn ingress_sandbox_permitted(
+    actual: rsi_sandbox::SandboxMode,
+    max: rsi_sandbox::SandboxMode,
+) -> bool {
+    use rsi_sandbox::SandboxMode;
+    match (actual, max) {
+        (SandboxMode::DangerFullAccess, _) | (_, SandboxMode::DangerFullAccess) => false,
+        (SandboxMode::ReadOnly, SandboxMode::ReadOnly | SandboxMode::WorkspaceWrite)
+        | (SandboxMode::WorkspaceWrite, SandboxMode::WorkspaceWrite) => true,
+        (SandboxMode::WorkspaceWrite, SandboxMode::ReadOnly) => false,
+    }
+}
+
+#[async_trait]
+impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
+    async fn submit_ingress_turn(
+        &self,
+        origin: rsi_api_protocol::CallOrigin,
+        policy: &rsi_session_protocol::IngressTurnPolicy,
+        submission: rsi_session_protocol::IngressTurnSubmission,
+    ) -> Result<MessageReceipt> {
+        if !matches!(origin, rsi_api_protocol::CallOrigin::Ingress(_)) || origin.is_revoked() {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        if policy.allowed_workspaces.is_empty()
+            || policy.max_sandbox == rsi_sandbox::SandboxMode::DangerFullAccess
+        {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        let record = if let Ok(id) = rsi_workspace_protocol::WorkspaceId::parse(&submission.workspace)
+        {
+            self.workspace
+                .get(&id)
+                .await
+                .map_err(|error| map_workspace_error(&error))?
+        } else {
+            let canonical = std::fs::canonicalize(Path::new(&submission.workspace))
+                .map(rsi_workspace_protocol::canonical_native_path)
+                .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
+            let key = rsi_workspace_protocol::WorkspaceKey::from_canonical_path(&canonical)
+                .map_err(|error| SessionError::Invalid(error.to_string()))?;
+            self.workspace
+                .find(&key)
+                .await
+                .map_err(|error| map_workspace_error(&error))?
+                .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
+        };
+        if *record.coordinates.location() != rsi_workspace_protocol::ExecutionLocation::Local {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        let workspace_allowed = policy.allowed_workspaces.contains(record.id.as_str())
+            || policy.allowed_workspaces.contains(record.coordinates.path())
+            || policy.allowed_workspaces.iter().any(|allowed| {
+                rsi_workspace_protocol::WorkspaceId::parse(allowed).is_err()
+                    && std::fs::canonicalize(Path::new(allowed))
+                        .ok()
+                        .map(rsi_workspace_protocol::canonical_native_path)
+                        .and_then(|path| path.to_str().map(str::to_owned))
+                        .as_deref()
+                        == Some(record.coordinates.path())
+            });
+        if !workspace_allowed {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        let effective_preset = match (&policy.required_preset, submission.agent_preset_id) {
+            (Some(required), Some(requested)) if required != &requested => {
+                return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+            }
+            (Some(required), _) => Some(required.clone()),
+            (None, requested) => requested,
+        };
+        let scoped = Self {
+            origin,
+            ..self.clone()
+        };
+        let handle = match scoped.attach_local(&submission.session_id).await {
+            Ok(handle) => handle,
+            Err(SessionError::NotFound(_)) => {
+                let current_settings = self.settings.current()?;
+                if !ingress_sandbox_permitted(current_settings.sandbox(), policy.max_sandbox) {
+                    return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+                }
+                scoped
+                    .open_draft(
+                        drafts::DraftRequest::Private(CreateSession {
+                            workspace_id: record.id.clone(),
+                            session_id: submission.session_id.clone(),
+                            agent_preset_id: effective_preset,
+                            fork: None,
+                        }),
+                        DraftClaim::JoinIdentical,
+                    )
+                    .await?
+            }
+            Err(error) => return Err(error),
+        };
+        let header = handle.header().await?;
+        if header.coordinates() != &record.coordinates {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        if let Some(required) = &policy.required_preset
+            && header.agent_preset_id() != required
+        {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        if !ingress_sandbox_permitted(header.settings().sandbox(), policy.max_sandbox) {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        handle
+            .submit(SubmitInput {
+                origin: rsi_session_protocol::SubmissionOrigin::Application,
+                delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+                message_id: submission.message_id,
+                attribution: submission.attribution,
+                content: submission.content,
+                model: None,
+                reasoning_effort: None,
+                sandbox: None,
+            })
+            .await
     }
 }
 

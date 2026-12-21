@@ -893,3 +893,361 @@ async fn public_protected_handle_cannot_admit_workflow_cancellation() {
         "public View authority reached the Kernel mutation"
     );
 }
+
+#[tokio::test]
+async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_on_real_service() {
+    use rsi_api_protocol::IngressPrincipal;
+    use rsi_session_protocol::{
+        IngressTurnPolicy, IngressTurnSubmission, SessionTurnIngress as _, ValidatedSessionInput,
+    };
+    use std::collections::BTreeSet;
+
+    #[derive(Debug)]
+    struct ConfigurableSettings(SandboxMode);
+    impl AgentSettingsSource for ConfigurableSettings {
+        fn current(&self) -> rsi_session_protocol::Result<FrozenAgentSettings> {
+            FrozenAgentSettings::new(
+                "ingress-settings",
+                "system",
+                ModelRef::new("provider", "model").unwrap(),
+                self.0,
+                true,
+            )
+            .map_err(|e| SessionError::Invalid(e.to_string()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MultiWorkspace {
+        records: Vec<WorkspaceRecord>,
+    }
+    #[async_trait]
+    impl WorkspaceRegistry for MultiWorkspace {
+        async fn get(
+            &self,
+            id: &WorkspaceId,
+        ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
+            self.records
+                .iter()
+                .find(|r| &r.id == id)
+                .cloned()
+                .ok_or_else(|| rsi_workspace_protocol::WorkspaceError::Unknown(id.clone()))
+        }
+        async fn find(
+            &self,
+            key: &rsi_workspace_protocol::WorkspaceKey,
+        ) -> rsi_workspace_protocol::Result<Option<WorkspaceRecord>> {
+            Ok(self
+                .records
+                .iter()
+                .find(|r| {
+                    rsi_workspace_protocol::WorkspaceKey::from_coordinates(&r.coordinates) == *key
+                })
+                .cloned())
+        }
+        async fn display_order(
+            &self,
+        ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceDisplayOrder> {
+            unreachable!("display ordering is not used by this fixture")
+        }
+        async fn insert_before(
+            &self,
+            _: &WorkspaceId,
+            _: Option<&WorkspaceId>,
+        ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceDisplayOrder> {
+            unreachable!("display ordering is not used by this fixture")
+        }
+        async fn rename(
+            &self,
+            _: &WorkspaceId,
+            _: rsi_workspace_protocol::WorkspaceName,
+        ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
+            unreachable!("rename is not used by this fixture")
+        }
+        async fn order_seed(
+            &self,
+        ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceOrderSeed> {
+            unreachable!("workspace order membership is not used by this fixture")
+        }
+        async fn list(
+            &self,
+            _: Option<WorkspaceCursor>,
+            _: usize,
+        ) -> rsi_workspace_protocol::Result<WorkspacePage> {
+            Ok(WorkspacePage {
+                records: self.records.clone(),
+                next: None,
+            })
+        }
+        async fn register_at(
+            &self,
+            location: &rsi_workspace_protocol::ExecutionLocation,
+            path: &Path,
+        ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
+            let path_str = path.to_str().unwrap_or("");
+            self.records
+                .iter()
+                .find(|r| r.coordinates.location() == location && r.coordinates.path() == path_str)
+                .cloned()
+                .ok_or_else(|| {
+                    rsi_workspace_protocol::WorkspaceError::Storage("unregistered".into())
+                })
+        }
+        async fn status(&self, id: &WorkspaceId) -> rsi_workspace_protocol::Result<WorkspaceStatus> {
+            if self.records.iter().any(|r| &r.id == id) {
+                Ok(WorkspaceStatus::Ok)
+            } else {
+                Err(rsi_workspace_protocol::WorkspaceError::Unknown(id.clone()))
+            }
+        }
+        async fn delete_registration(&self, _: &WorkspaceId) -> rsi_workspace_protocol::Result<bool> {
+            unreachable!("delete_registration is not used by this fixture")
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingIngressTurns {
+        submitted: Mutex<Vec<SubmitMessage>>,
+    }
+    #[async_trait]
+    impl TurnService for RecordingIngressTurns {
+        async fn submit_message(&self, request: SubmitMessage) -> TurnResult<MessageReceipt> {
+            let receipt = MessageReceipt {
+                session_id: request.session.session_id().clone(),
+                message_id: request.message.message_id.clone(),
+                accepted_control_seq: 1,
+                observed_fact_seq: 0,
+                state: MessageState::Pending,
+            };
+            self.submitted.lock().await.push(request);
+            Ok(receipt)
+        }
+        async fn prepare_resume(&self, _: &SessionId) -> TurnResult<PreparedResumeSession> {
+            unreachable!()
+        }
+        async fn submit(&self, _: SubmitTurn) -> TurnResult<SubmittedTurn> {
+            unreachable!()
+        }
+        async fn submit_image(&self, _: SubmitImage) -> TurnResult<SubmittedTurn> {
+            unreachable!()
+        }
+        async fn cancel(
+            &self,
+            _: &SessionId,
+            _: &TurnId,
+            _: Option<rsi_agent_session_protocol::CancelReason>,
+        ) -> TurnResult<CancelResult> {
+            unreachable!()
+        }
+        async fn observe(&self, _: &SessionId, _: u64) -> TurnResult<TurnObservation> {
+            unreachable!()
+        }
+        async fn outcome(
+            &self,
+            _: &SessionId,
+            _: &TurnId,
+        ) -> TurnResult<Option<rsi_agent_session_protocol::TurnOutcome>> {
+            unreachable!()
+        }
+        async fn session_header(&self, _: &SessionId) -> TurnResult<SessionHeader> {
+            unreachable!()
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed_dir = tmp.path().join("allowed");
+    let other_dir = tmp.path().join("other");
+    std::fs::create_dir(&allowed_dir).unwrap();
+    std::fs::create_dir(&other_dir).unwrap();
+    let allowed_canon = rsi_workspace_protocol::canonical_native_path(allowed_dir.canonicalize().unwrap());
+    let other_canon = rsi_workspace_protocol::canonical_native_path(other_dir.canonicalize().unwrap());
+    let allowed_ws = WorkspaceRecord {
+        name: None,
+        created_at_ms: None,
+        renamed_at_ms: None,
+        id: WorkspaceId::parse("1".repeat(64)).unwrap(),
+        coordinates: rsi_workspace_protocol::ExecutionCoordinates::new(
+            rsi_workspace_protocol::ExecutionLocation::Local,
+            allowed_canon.to_str().unwrap(),
+        )
+        .unwrap(),
+    };
+    let other_ws = WorkspaceRecord {
+        name: None,
+        created_at_ms: None,
+        renamed_at_ms: None,
+        id: WorkspaceId::parse("2".repeat(64)).unwrap(),
+        coordinates: rsi_workspace_protocol::ExecutionCoordinates::new(
+            rsi_workspace_protocol::ExecutionLocation::Local,
+            other_canon.to_str().unwrap(),
+        )
+        .unwrap(),
+    };
+
+    let make_service = |sandbox: SandboxMode, turns: Arc<RecordingIngressTurns>| {
+        LocalSessionService::new(
+            rsi_meta::Execution::native(tokio::runtime::Handle::current()),
+            Arc::new(UnavailableCommands),
+            Arc::new(UnavailableProjections),
+            turns,
+            Arc::new(MemoryStore::new()),
+            rsi_agent_context::ContextBudget::default(),
+            Arc::new(AvailableComposition),
+            Arc::new(MultiWorkspace {
+                records: vec![allowed_ws.clone(), other_ws.clone()],
+            }),
+            Arc::new(ConfigurableSettings(sandbox)),
+            Arc::new(AvailableLanguage),
+            Arc::new(UnavailableImage),
+            Arc::new(UnavailableMedia),
+            Arc::new(NoApprovalControl),
+        )
+    };
+
+    let turns = Arc::new(RecordingIngressTurns::default());
+    let service = make_service(SandboxMode::WorkspaceWrite, turns.clone());
+    let revoked = CancellationToken::new();
+    let origin = CallOrigin::Ingress(IngressPrincipal {
+        host_id: "default".into(),
+        ingress_id: "webhook-pr".into(),
+        route_generation: 1,
+        revoked: revoked.clone(),
+    });
+    let policy = IngressTurnPolicy {
+        allowed_workspaces: BTreeSet::from([allowed_canon.to_str().unwrap().to_owned()]),
+        required_preset: Some(AgentPresetId::new("default").unwrap()),
+        max_sandbox: SandboxMode::WorkspaceWrite,
+    };
+    let make_sub = |ws: &str, sid: &str, mid: &str, preset: Option<&str>| IngressTurnSubmission {
+        workspace: ws.into(),
+        session_id: SessionId::new(sid).unwrap(),
+        message_id: MessageId::new(mid).unwrap(),
+        content: ValidatedSessionInput::try_from(vec![SessionInput::Text {
+            text: "Review PR".into(),
+        }])
+        .unwrap(),
+        agent_preset_id: preset.map(|p| AgentPresetId::new(p).unwrap()),
+        attribution: None,
+    };
+
+    // 1. Valid submission into allowed local workspace succeeds with Application origin and no sandbox override.
+    let receipt = service
+        .submit_ingress_turn(
+            origin.clone(),
+            &policy,
+            make_sub(allowed_canon.to_str().unwrap(), "sess-ok", "msg-1", Some("default")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.session_id.as_str(), "sess-ok");
+    assert_eq!(turns.submitted.lock().await.len(), 1);
+    assert_eq!(turns.submitted.lock().await[0].message.options.sandbox, None);
+
+    // 2. Disallowed workspace is rejected fail-closed.
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                origin.clone(),
+                &policy,
+                make_sub(other_canon.to_str().unwrap(), "sess-bad-ws", "msg-2", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+
+    // 3. Cross-workspace session hijack (existing session in `other_ws` addressed with `allowed_ws`) is rejected!
+    let _other_draft = service
+        .create(CreateSession {
+            workspace_id: other_ws.id.clone(),
+            session_id: SessionId::new("sess-in-other").unwrap(),
+            agent_preset_id: Some(AgentPresetId::new("default").unwrap()),
+            fork: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                origin.clone(),
+                &policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-in-other", "msg-3", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+
+    // 4. Mismatched preset is rejected.
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                origin.clone(),
+                &policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-preset", "msg-4", Some("other")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+
+    // 5. ReadOnly max_sandbox rejects a WorkspaceWrite session.
+    let ro_policy = IngressTurnPolicy {
+        max_sandbox: SandboxMode::ReadOnly,
+        ..policy.clone()
+    };
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                origin.clone(),
+                &ro_policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-ro", "msg-5", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+
+    // 6. Non-Ingress origin and revoked Ingress origin are both rejected.
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                CallOrigin::Local,
+                &policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-local", "msg-6", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+    revoked.cancel();
+    assert!(matches!(
+        service
+            .submit_ingress_turn(
+                origin.clone(),
+                &policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-revoked", "msg-7", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+    assert_eq!(turns.submitted.lock().await.len(), 1);
+    service.stop().await.unwrap();
+
+    // 7. Host configured with DangerFullAccess default settings is unconditionally denied for ingress turns!
+    let danger_turns = Arc::new(RecordingIngressTurns::default());
+    let danger_service = make_service(SandboxMode::DangerFullAccess, danger_turns.clone());
+    let fresh_origin = CallOrigin::Ingress(IngressPrincipal {
+        host_id: "default".into(),
+        ingress_id: "webhook-pr".into(),
+        route_generation: 2,
+        revoked: CancellationToken::new(),
+    });
+    assert!(matches!(
+        danger_service
+            .submit_ingress_turn(
+                fresh_origin,
+                &policy,
+                make_sub(allowed_canon.to_str().unwrap(), "sess-danger", "msg-8", Some("default")),
+            )
+            .await,
+        Err(SessionError::Api(ApiError::Unauthorized))
+    ));
+    assert!(danger_turns.submitted.lock().await.is_empty());
+    danger_service.stop().await.unwrap();
+}

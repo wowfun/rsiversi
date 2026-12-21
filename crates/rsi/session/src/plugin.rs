@@ -10,7 +10,7 @@ use rsi_media_protocol::MediaContract;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_session_protocol::{
     AgentSettingsContract, SessionApprovalControlContract, SessionContract, SessionIngressContract,
-    SessionReadContract,
+    SessionReadContract, SessionTurnIngressContract,
 };
 use rsi_user_questions_protocol::UserQuestionsContract;
 use rsi_workspace_protocol::WorkspaceRegistryContract;
@@ -141,6 +141,9 @@ impl PluginFactory for SessionFactory {
         let ingress = plan
             .context()
             .provide_local::<SessionIngressContract>(service.clone())?;
+        let turn_ingress = plan
+            .context()
+            .provide_local::<SessionTurnIngressContract>(service.clone())?;
         let reads = plan
             .context()
             .provide_local::<SessionReadContract>(service.clone())?;
@@ -153,6 +156,7 @@ impl PluginFactory for SessionFactory {
                 Box::pin(async move {
                     drop(supply);
                     drop(ingress);
+                    drop(turn_ingress);
                     drop(reads);
                     drop(drafts);
                     Ok(())
