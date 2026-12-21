@@ -852,12 +852,14 @@ fn default_short_circuit_id() -> String {
 #[derive(Debug)]
 struct PluginPendingApproval {
     expected_sha256: String,
+    retired: CancellationToken,
+    _unresolved: CounterGuard,
 }
 
 #[async_trait]
 impl PendingToolApproval for PluginPendingApproval {
     async fn withdrawn(&mut self) {
-        std::future::pending::<()>().await;
+        self.retired.cancelled().await;
     }
 
     async fn answer(
@@ -865,6 +867,11 @@ impl PendingToolApproval for PluginPendingApproval {
         allow: bool,
         _stop: &CancellationToken,
     ) -> rsi_tools_protocol::Result<ToolDecision> {
+        if self.retired.is_cancelled() {
+            return Err(ToolError::Execution(
+                "plugin host generation retired before operator approval settled".into(),
+            ));
+        }
         if !allow {
             return Ok(ToolDecision::Denied {
                 reason: "denied during operator approval".into(),
@@ -932,12 +939,21 @@ impl ToolMiddleware for PluginHostMiddleware {
                 reason,
                 additional_contexts,
             })),
-            WirePolicyReply::RequireApproval { reason } => Ok(ToolGate::Ask {
-                reason,
-                pending: Box::new(PluginPendingApproval {
-                    expected_sha256: invocation.request_sha256().to_owned(),
-                }),
-            }),
+            WirePolicyReply::RequireApproval { reason } => {
+                let unresolved = self
+                    .view
+                    .generation()
+                    .enter_unresolved_operation()
+                    .map_err(|e| ToolError::Execution(e.to_string()))?;
+                Ok(ToolGate::Ask {
+                    reason,
+                    pending: Box::new(PluginPendingApproval {
+                        expected_sha256: invocation.request_sha256().to_owned(),
+                        retired: self.view.generation().retired_token(),
+                        _unresolved: unresolved,
+                    }),
+                })
+            }
             WirePolicyReply::ShortCircuit {
                 contribution_id,
                 result,
