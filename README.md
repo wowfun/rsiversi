@@ -106,8 +106,43 @@ On Linux or WSL:
 bash scripts/install.sh
 ```
 
-Restart your terminal application and run `rsi` for TUI. Add Web with `rsi plugin install web`,
-then run `rsi web`. For local source packages, follow the source-install guide.
+Restart your terminal application and run `rsi` for TUI. Both Windows and
+Linux/WSL default to `<home>/.local` (under Windows Known Folder
+`UserProfile` / `$HOME`) and keep runtime files under `<home>/.config/rsiversi`,
+`<home>/.local/share/rsiversi`, `<home>/.local/state/rsiversi`, and
+`<home>/.cache/rsiversi`.
+
+### Install Web interface
+
+Web is distributed independently from the `rsi` core executable.
+
+With a signed package repository configured under `[repository]` in your
+[launch document](crates/rsi/core/docs/launch.md):
+
+<!-- rsi-example id=install-web-repo platform=all -->
+```bash
+rsi plugin install web
+rsi web
+```
+
+Or build and install the Web package from this source checkout (requires Node.js 22.18+):
+
+<!-- rsi-example id=install-web-windows platform=windows -->
+```powershell
+npm ci --ignore-scripts --prefix apps/web
+node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+rsi plugin install --local "$PWD/.local/packages/web"
+rsi web
+```
+
+<!-- rsi-example id=install-web-linux platform=linux -->
+```bash
+npm ci --ignore-scripts --prefix apps/web
+node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+rsi plugin install --local "$PWD/.local/packages/web"
+rsi web
+```
+
 The browser launcher returns after opening its one-time sign-in link; the Host
 remains available to other interfaces.
 

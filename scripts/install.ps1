@@ -1,7 +1,7 @@
 # Minimal native installer. Compatible with Windows PowerShell 5.1.
 [CmdletBinding(PositionalBinding=$false)]
 param(
-    [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'RSIversi'),
+    [string]$Prefix,
     [string]$Binary,
     [string]$Uninstaller,
     [switch]$NoPath,
@@ -43,9 +43,19 @@ function Assert-InstallDestination {
     $quoted = $destination.Replace("'", "''")
     throw "rsi is already installed at $destination`nUpgrade this installation (PowerShell):`n  & '$quoted' core upgrade --local 'ABSOLUTE_CORE_PACKAGE'`nReplace ABSOLUTE_CORE_PACKAGE with a core package directory containing package.json, not rsi.exe.`nPackage preparation: $root\docs\user\source-install.md`n$alternative"
 }
+function Get-DefaultInstallPrefix {
+    $profileHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    if ([string]::IsNullOrWhiteSpace($profileHome)) {
+        throw 'User profile directory (FOLDERID_Profile) is unavailable. Pass -Prefix DIR explicitly.'
+    }
+    return Join-Path $profileHome '.local'
+}
 trap {
     Write-InstallProgress $_.Exception.Message
     exit 1
+}
+if (!$PSBoundParameters.ContainsKey('Prefix')) {
+    $Prefix = Get-DefaultInstallPrefix
 }
 $prefixPath = [IO.Path]::GetFullPath($Prefix)
 $binPath = Join-Path $prefixPath 'bin'

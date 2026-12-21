@@ -11,7 +11,12 @@ identity, startup/owner leases, endpoint cleanup and graceful stopping, while
 
 ## Installation authority
 
-The public executable is `bin/rsi` (`rsi.exe` on Windows). Private installation
+The public executable is `bin/rsi` (`rsi.exe` on Windows). The default
+installation prefix aligns across Linux/WSL and Windows to `<home>/.local`,
+where `<home>` follows `$HOME` on Linux/WSL and Windows Known Folder
+(`FOLDERID_Profile`, matching `dirs::home_dir()`) on Windows. Pre-release builds
+do not probe or migrate older prefixes. Native macOS installation scripts remain
+deferred until verified on macOS hardware. Private installation
 files are `libexec/rsi/rsi-uninstall[.exe]`, the platform's `uninstall.sh` or
 `uninstall.ps1`, and `libexec/rsi/install.json`. Record format 1 is at most 64 KiB,
 rejects unknown fields, and records an installation id, canonical prefix, fixed

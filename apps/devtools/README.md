@@ -30,9 +30,11 @@ On Git Bash it converts explicit paths with `cygpath` and delegates to the adjac
 Windows PowerShell installer, preserving argument boundaries and its exit status.
 Bash argument parsing uses exit 2; PowerShell refusals use exit 1. Callers test
 for nonzero status, while delegated execution preserves the child's exact status.
-Windows defaults to `%LOCALAPPDATA%\RSIversi`, including when invoked from Git Bash;
-Linux/WSL defaults to `$HOME/.local`. Windows PATH setup updates the user environment,
-not Bash startup files. Help requires neither PowerShell nor build tools.
+Windows defaults to `<FOLDERID_Profile>\.local` (resolved through Windows Known
+Folder `UserProfile`, matching Rust `dirs::home_dir()`), including when invoked
+from Git Bash; Linux/WSL defaults to `$HOME/.local`. Windows PATH setup updates
+the user environment, not Bash startup files. Help requires neither PowerShell
+nor build tools.
 Source builds select the first Cargo executable on PATH.
 Before creating the isolated build environment, the Windows installer coalesces
 inherited variable names that differ only in case, using the value Windows selects.

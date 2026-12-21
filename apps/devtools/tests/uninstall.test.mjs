@@ -27,6 +27,18 @@ async function fixture() {
 }
 async function clean(f){await rm(f.directory,{recursive:true,force:true});}
 
+test('uninstall preserves unrelated programs sharing .local/bin',async()=>{
+  const f=await fixture();try{
+    const thirdParty=join(f.prefix,'bin',windows?'other-tool.exe':'other-tool');
+    await writeFile(thirdParty,'keep third party');
+    const removed=script('uninstall',[...f.args,flag('Yes')],f.directory);
+    assert.equal(removed.status,0,removed.stderr);
+    assert(!existsSync(f.core));
+    assert(!existsSync(join(f.control,'install.json')));
+    assert.equal(await readFile(thirdParty,'utf8'),'keep third party');
+  }finally{await clean(f);}
+});
+
 test('native uninstall launcher previews without mutations, preserves data and can run twice',async()=>{
   const f=await fixture();try{
     await writeFile(join(f.config,'rsi.toml'),'authored');await mkdir(join(f.state,'agent'));await writeFile(join(f.state,'agent/data'),'session');

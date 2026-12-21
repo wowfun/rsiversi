@@ -79,8 +79,38 @@ Linux 或 WSL：
 bash scripts/install.sh
 ```
 
-重启终端应用，运行 `rsi` 使用 TUI。添加 Web 时运行 `rsi plugin install web`，
-然后运行 `rsi web`；本地源码包的构建方式见源码安装教程。
+重启终端应用，运行 `rsi` 使用 TUI。Windows 与 Linux/WSL 均默认安装到 `<home>/.local`（Windows 取系统 Known Folder `UserProfile`，Linux/WSL 取 `$HOME`），并将运行目录统一保存在 `<home>/.config/rsiversi`、`<home>/.local/share/rsiversi`、`<home>/.local/state/rsiversi` 与 `<home>/.cache/rsiversi`。
+
+### 安装 Web 界面
+
+Web 界面作为独立包分发，不随核心可执行文件重新编译。
+
+若已在[启动配置](crates/rsi/core/docs/launch.md)中配置受信任的签名包仓库 `[repository]`：
+
+<!-- rsi-example id=install-web-repo platform=all -->
+```bash
+rsi plugin install web
+rsi web
+```
+
+或从当前源码仓库本地构建并安装 Web 包（需要 Node.js 22.18+）：
+
+<!-- rsi-example id=install-web-windows platform=windows -->
+```powershell
+npm ci --ignore-scripts --prefix apps/web
+node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+rsi plugin install --local "$PWD/.local/packages/web"
+rsi web
+```
+
+<!-- rsi-example id=install-web-linux platform=linux -->
+```bash
+npm ci --ignore-scripts --prefix apps/web
+node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+rsi plugin install --local "$PWD/.local/packages/web"
+rsi web
+```
+
 浏览器启动器打开一次性登录链接后返回，共享 Host 继续为其他界面服务。
 `rsi --help` 显示命令概览，`rsi APPLICATION --help` 显示对应应用的详细参数。
 安装时会保存独立卸载脚本，普通卸载保留用户数据；清理可能被多个安装共享的配置、状态和缓存目录 前，

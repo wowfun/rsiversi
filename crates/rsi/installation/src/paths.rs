@@ -145,23 +145,20 @@ pub fn legacy_credentials() -> Vec<PathBuf> {
 }
 
 pub fn default_prefix() -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(dirs::data_local_dir()
-            .ok_or_else(|| error("LocalAppData unavailable"))?
-            .join("RSIversi"))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(dirs::home_dir()
-            .ok_or_else(|| error("user home unavailable"))?
-            .join(".local"))
-    }
+    Ok(dirs::home_dir()
+        .ok_or_else(|| error("user home unavailable"))?
+        .join(".local"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_prefix_uses_home_dot_local() {
+        let expected = dirs::home_dir().unwrap().join(".local");
+        assert_eq!(default_prefix().unwrap(), expected);
+    }
 
     #[test]
     fn explicit_scratch_does_not_consult_an_invalid_unused_default() {

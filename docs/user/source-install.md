@@ -40,8 +40,12 @@ bash scripts/install.sh
 ```
 
 Both Windows commands use the same native installer and default to
-`%LOCALAPPDATA%\RSIversi`. Restart your terminal application after installation
-so a new Git Bash session inherits the updated Windows user PATH.
+`<UserProfile>\.local` (resolved via Windows Known Folder `FOLDERID_Profile`,
+matching Linux/WSL `$HOME/.local`). Runtime homes align with XDG conventions
+under `<home>/.config/rsiversi`, `<home>/.local/share/rsiversi`,
+`<home>/.local/state/rsiversi`, and `<home>/.cache/rsiversi`. Restart your
+terminal application after installation so a new Git Bash session inherits the
+updated Windows user PATH.
 
 On Linux or WSL:
 
@@ -74,7 +78,7 @@ Custom installations must pass their custom prefix:
 
 <!-- rsi-example id=uninstall-preview-windows platform=windows -->
 ```powershell
-$prefix = Join-Path $env:LOCALAPPDATA "RSIversi"
+$prefix = Join-Path ([Environment]::GetFolderPath('UserProfile')) ".local"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uninstall.ps1 -Prefix $prefix -DryRun
 ```
 
@@ -126,6 +130,12 @@ never builds or downloads a tool. A usable main executable is not required.
 With a configured signed package repository, adding an interface uses ordinary
 product commands. Set `[repository]` in the [launch document](../../crates/rsi/core/docs/launch.md).
 The [package contract](../../crates/rsi/packages/README.md) describes release trust; a test key is not an official release key.
+
+<!-- rsi-example id=install-web-repo platform=all -->
+```bash
+rsi plugin install web
+rsi web
+```
 
 <!-- rsi-example id=install-plugins platform=all -->
 ```bash

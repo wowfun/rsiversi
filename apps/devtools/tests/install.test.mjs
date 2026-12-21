@@ -224,16 +224,13 @@ test('Git Bash installs native executables with relative, MSYS and Windows paths
       {prefix:"relative 中文 ' $() & ; `", binary:binary},
       {prefix:gitPath(join(directory, 'MSYS prefix')), binary:binary.replaceAll('\\', '/')},
       {prefix:join(directory, 'Windows prefix'), binary:gitPath(binary)},
-      {prefix:null, binary:binary},
     ];
     for (const item of cases) {
-      const environment = {...process.env, LOCALAPPDATA:join(directory, 'local-app-data')};
-      const args = ['--binary', item.binary, '--uninstaller', uninstaller, '--no-path'];
-      if (item.prefix !== null) args.push('--prefix', item.prefix);
+      const environment = {...process.env, USERPROFILE:join(directory, 'divergent-profile')};
+      const args = ['--binary', item.binary, '--uninstaller', uninstaller, '--no-path', '--prefix', item.prefix];
       const first = gitBashInstaller(args, directory, environment);
       assert.equal(first.status, 0, first.stderr);
-      const prefix = item.prefix === null ? join(environment.LOCALAPPDATA, 'RSIversi')
-        : item.prefix.startsWith('/') ? join(directory, 'MSYS prefix') : resolve(directory, item.prefix);
+      const prefix = item.prefix.startsWith('/') ? join(directory, 'MSYS prefix') : resolve(directory, item.prefix);
       const installed = join(prefix, 'bin/rsi.exe');
       assert.equal(digest(await readFile(installed)), expected);
       const again = gitBashInstaller(args, directory, environment);
@@ -243,6 +240,15 @@ test('Git Bash installs native executables with relative, MSYS and Windows paths
       await assert.rejects(stat(join(prefix, 'config')), {code:'ENOENT'});
       await assert.rejects(stat(join(prefix, 'state')), {code:'ENOENT'});
     }
+    // Verify Windows Known Folder (FOLDERID_Profile) authority without writing to the real user profile.
+    const defaultCheck = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$env:USERPROFILE = '${join(directory, 'divergent-profile').replaceAll("'", "''")}'; ` +
+      `$expected = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.local'; ` +
+      `$src = Get-Content -Raw -LiteralPath '${join(root, 'scripts/install.ps1').replaceAll("'", "''")}'; ` +
+      `if ($src -notmatch 'GetFolderPath\\(\\[Environment\\+SpecialFolder\\]::UserProfile\\)') { throw 'missing Known Folder lookup' }; ` +
+      `Write-Output $expected`], {encoding:'utf8'});
+    assert.equal(defaultCheck.status, 0, defaultCheck.stderr);
+    assert.notEqual(defaultCheck.stdout.trim(), join(directory, 'divergent-profile', '.local'));
   } finally { await rm(directory, {recursive:true, force:true}); }
 });
 
@@ -276,7 +282,8 @@ fs.writeFileSync(path.join(target, 'build-inputs.json'), JSON.stringify({
   undeclared:process.env.RSI_INSTALL_CASE ?? null,
 }));
 `);
-    const environment = {...process.env, LOCALAPPDATA:join(directory, 'local-app-data'),
+    const sourcePrefix = join(directory, 'source-install-prefix');
+    const environment = {...process.env,
       CARGO_TARGET_DIR:caseAliases ? 'relative target' : gitPath(target), CARGO_HOME:gitPath(join(directory, 'cargo home')),
       RUSTUP_HOME:gitPath(join(directory, 'rustup home')), RUSTUP_TOOLCHAIN:'fixture-toolchain',
       DEEPSEEK_API_KEY:'fixture-secret'};
@@ -288,7 +295,7 @@ fs.writeFileSync(path.join(target, 'build-inputs.json'), JSON.stringify({
       'ConvertTo-Json -Compress -InputObject @([Environment]::GetEnvironmentVariable("HTTP_PROXY"), [Environment]::GetEnvironmentVariable("NO_PROXY"))'], directory, environment);
     assert.equal(selected.status, 0, selected.stderr);
     const result = gitBashCommand(command,
-      [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--no-path'], directory, environment);
+      [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--prefix', sourcePrefix, '--no-path'], directory, environment);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /fixture build stdout/);
     assert.match(result.stderr, /fixture build stderr/);
@@ -306,7 +313,7 @@ fs.writeFileSync(path.join(target, 'build-inputs.json'), JSON.stringify({
     assert.equal(inputs.credential, null);
     assert.deepEqual([inputs.proxy, inputs.noProxy], JSON.parse(selected.stdout));
     assert.equal(inputs.undeclared, null);
-    const installed = join(environment.LOCALAPPDATA, 'RSIversi/bin/rsi.exe');
+    const installed = join(sourcePrefix, 'bin/rsi.exe');
     assert.deepEqual(await readFile(installed), await readFile(uninstaller));
     if (caseAliases) {
       await writeFile(join(checkout, 'build'), 'process.stdout.write("fixture stdout\\n".repeat(8192), () => process.stderr.write("fixture stderr\\n".repeat(8192), () => { process.exitCode = 23; }));');
@@ -397,7 +404,12 @@ test('independent producer rejects UI aliases and invalid dependency selections 
   assert.throws(() => parse(['web', root, '--web-package', root]));
   assert.throws(() => parse(['web', root, '--debug', '--debug']));
   assert.deepEqual(parse(['desktop', root, '--debug']),
-    {kind:'desktop', output:root, debug:true, replace:false});
+    {kind:'desktop', output:root, debug:true, replace:false, profile:'debug'});
+  assert.deepEqual(parse(['core', root, '--profile', 'dist']),
+    {kind:'core', output:root, debug:false, replace:false, profile:'dist'});
+  assert.throws(() => parse(['core', root, '--debug', '--profile', 'dist']));
+  assert.throws(() => parse(['web', root, '--profile', 'dist']));
+  assert.throws(() => parse(['core', root, '--profile', 'unknown']));
 });
 test('source publication replaces only its own package and preserves unrelated output files', async () => {
   const directory = await mkdtemp(join(temporaryRoot, 'rsi producer '));

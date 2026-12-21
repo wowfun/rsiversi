@@ -39,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 bash scripts/install.sh
 ```
 
-这两个 Windows 命令使用同一个原生安装器，默认安装到 `%LOCALAPPDATA%\RSIversi`。
+这两个 Windows 命令使用同一个原生安装器，默认安装到 `<UserProfile>\.local`（通过 Windows Known Folder `FOLDERID_Profile` 解析，与 Linux/WSL 的 `$HOME/.local` 对齐）。运行目录遵循 XDG 规约，统一保存在 `<home>/.config/rsiversi`、`<home>/.local/share/rsiversi`、`<home>/.local/state/rsiversi` 与 `<home>/.cache/rsiversi`。
 安装后重启终端应用，让新的 Git Bash 会话继承更新后的 Windows 用户 PATH。
 
 Linux 或 WSL：
@@ -68,7 +68,7 @@ rsi
 
 <!-- rsi-example id=uninstall-preview-windows platform=windows -->
 ```powershell
-$prefix = Join-Path $env:LOCALAPPDATA "RSIversi"
+$prefix = Join-Path ([Environment]::GetFolderPath('UserProfile')) ".local"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uninstall.ps1 -Prefix $prefix -DryRun
 ```
 
@@ -109,6 +109,12 @@ Linux 直接运行卸载器。
 
 在[启动配置](../../../../crates/rsi/core/docs/launch.md)中设置 `[repository]` 后，
 使用普通产品命令添加界面。发布信任规则见[包契约](../../../../crates/rsi/packages/README.md)；测试密钥不能作为官方发布身份。
+
+<!-- rsi-example id=install-web-repo platform=all -->
+```bash
+rsi plugin install web
+rsi web
+```
 
 <!-- rsi-example id=install-plugins platform=all -->
 ```bash

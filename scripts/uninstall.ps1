@@ -33,7 +33,11 @@ foreach ($name in @('Prefix', 'Uninstaller', 'ConfigHome', 'DataHome', 'TmpHome'
 if (!$Prefix) {
     if ((Split-Path -Leaf $PSScriptRoot) -eq 'rsi' -and (Split-Path -Leaf (Split-Path -Parent $PSScriptRoot)) -eq 'libexec') {
         $Prefix = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-    } else { $Prefix = Join-Path $env:LOCALAPPDATA 'RSIversi' }
+    } else {
+        $profileHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        if ([string]::IsNullOrWhiteSpace($profileHome)) { throw 'User profile directory (FOLDERID_Profile) is unavailable. Pass -Prefix DIR explicitly.' }
+        $Prefix = Join-Path $profileHome '.local'
+    }
 }
 $prefixPath = [IO.Path]::GetFullPath($Prefix)
 $control = Join-Path $prefixPath 'libexec\rsi'
