@@ -48,17 +48,98 @@ where
     StreamBody::new(stream.map(|item| item.map(Frame::data))).boxed_unsync()
 }
 
+/// Native HTTP prefixes reserved exclusively for RSIversi; plugin hosts cannot shadow or mount under them.
+pub const RESERVED_NATIVE_PREFIXES: &[&str] = &[
+    "/api",
+    "/document",
+    "/plugins-http",
+    "/auth",
+    "/health",
+    "/modules",
+    "/assets",
+];
+
+/// Validates an operator-admitted extra authenticated prefix against path grammar and [`RESERVED_NATIVE_PREFIXES`].
+pub fn validate_authenticated_prefix(prefix: &str) -> Result<()> {
+    if !valid_prefix(prefix) {
+        return Err(ApiError::Invalid(format!(
+            "invalid authenticated plugin prefix `{prefix}`"
+        )));
+    }
+    if prefix == "/" {
+        return Err(ApiError::Invalid(
+            "authenticated plugin prefix cannot shadow reserved native prefix `/`".into(),
+        ));
+    }
+    for reserved in RESERVED_NATIVE_PREFIXES {
+        if prefix == *reserved
+            || prefix
+                .strip_prefix(reserved)
+                .is_some_and(|rest| rest.starts_with('/'))
+            || reserved
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return Err(ApiError::Invalid(format!(
+                "authenticated plugin prefix `{prefix}` conflicts with reserved native prefix `{reserved}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Verified caller identity bound atomically at HTTP/WS ingress (never synthesized for anonymous webhooks).
+#[derive(Clone, Debug)]
+pub enum VerifiedCaller {
+    /// Unauthenticated external caller admitted exclusively for a bound public webhook route.
+    Anonymous,
+    /// Authenticated browser or device caller.
+    Authenticated {
+        /// Revocable device credential.
+        device: AuthenticatedDevice,
+        /// Shared browser-owner domain principal.
+        domain_principal: rsi_api_protocol::DeviceId,
+        /// True when `device.id` matches the configured browser owner.
+        is_owner: bool,
+    },
+}
+
+impl VerifiedCaller {
+    /// True only for an authenticated browser/device owner (never true for `Anonymous`).
+    #[must_use]
+    pub const fn is_owner(&self) -> bool {
+        matches!(self, Self::Authenticated { is_owner: true, .. })
+    }
+
+    /// Returns the authenticated device credential if present (`None` for `Anonymous`).
+    #[must_use]
+    pub const fn authenticated_device(&self) -> Option<&AuthenticatedDevice> {
+        match self {
+            Self::Anonymous => None,
+            Self::Authenticated { device, .. } => Some(device),
+        }
+    }
+
+    /// Returns a revocation token cancelled if the authenticated caller is revoked (never-cancelled for `Anonymous`).
+    #[must_use]
+    pub fn revoked_token(&self) -> CancellationToken {
+        match self {
+            Self::Anonymous => CancellationToken::new(),
+            Self::Authenticated { device, .. } => device.revoked.clone(),
+        }
+    }
+}
+
+/// Opaque immutable route/generation binding resolved once at ingress and carried through dispatch.
+pub type BoundApplicationRoute = Arc<dyn std::any::Any + Send + Sync>;
+
 /// Admitted request metadata supplied to an in-process [`ApplicationHandler`].
 #[derive(Clone, Debug)]
 pub struct ApplicationRequestContext {
-    /// Opaque 64-character lowercase hex request handle registered on [`ApplicationUpstream`].
+    /// Opaque 64-character lowercase hex request handle registered on [`ApplicationUpstream`] (empty for `Anonymous`).
     pub request_id: String,
-    /// Authenticated caller device credential.
-    pub device: AuthenticatedDevice,
-    /// Shared browser-owner principal used for domain operations.
-    pub domain_principal: rsi_api_protocol::DeviceId,
-    /// True when the authenticated device matches the configured browser owner.
-    pub is_owner: bool,
+    /// Verified caller identity bound at HTTP/WS entry.
+    pub caller: VerifiedCaller,
     /// Canonical public origin configured on the listener, if remote TCP.
     pub public_origin: Option<Arc<crate::AssetOrigin>>,
     /// Accepted TCP socket peer address, if remote TCP.
@@ -67,6 +148,17 @@ pub struct ApplicationRequestContext {
     pub retired: CancellationToken,
     /// Runtime execution handle for bounded background tasks.
     pub execution: rsi_meta::Execution,
+    /// Immutable route binding returned once at entry by [`ApplicationHandler::bind_public_route`]
+    /// or [`ApplicationHandler::bind_authenticated_route`].
+    pub bound_route: Option<BoundApplicationRoute>,
+}
+
+impl ApplicationRequestContext {
+    /// True only when the verified caller is the authenticated Host owner.
+    #[must_use]
+    pub const fn is_owner(&self) -> bool {
+        self.caller.is_owner()
+    }
 }
 
 /// Bounded incoming HTTP request body passed to [`ApplicationHandler::handle_http`].
@@ -172,9 +264,29 @@ impl futures_util::Sink<Message> for ApplicationWebSocket {
 /// In-process handler for authenticated application HTTP routes and WebSocket upgrades.
 #[async_trait::async_trait]
 pub trait ApplicationHandler: std::fmt::Debug + Send + Sync + 'static {
-    /// Returns true only when `path` resolves to an explicitly configured unauthenticated `PublicWebhook` route.
-    fn is_public_webhook(&self, _path: &str) -> bool {
+    /// Returns true if this handler dynamically owns an operator-admitted non-reserved authenticated prefix for `path`.
+    fn owns_authenticated_prefix(&self, _path: &str) -> bool {
         false
+    }
+
+    /// Atomically resolves and binds an unauthenticated public route ONCE at ingress before body collection.
+    fn bind_public_route(
+        &self,
+        _method: &Method,
+        _path: &str,
+    ) -> Option<BoundApplicationRoute> {
+        None
+    }
+
+    /// Atomically resolves and binds an authenticated HTTP/WS route ONCE at ingress before body collection or upgrade.
+    fn bind_authenticated_route(
+        &self,
+        _caller: &VerifiedCaller,
+        _method: &Method,
+        _path: &str,
+        _upgrade: bool,
+    ) -> Result<Option<BoundApplicationRoute>> {
+        Ok(None)
     }
 
     /// Handles a non-upgrade HTTP request under the admitted application slot.
@@ -664,12 +776,30 @@ impl ApplicationUpstream {
         }
         let published = self.endpoint.borrow();
         let prefixes = published.as_ref().map_or(&self.prefixes, |(_, p)| p);
-        prefixes.iter().any(|p| {
+        if prefixes.iter().any(|p| {
             path == p
                 || path
                     .strip_prefix(p)
                     .is_some_and(|tail| tail.starts_with('/'))
-        })
+        }) {
+            return true;
+        }
+        if let Some((EndpointTarget::InProcess(handler), _)) = published.as_ref() {
+            let hits_reserved = RESERVED_NATIVE_PREFIXES.iter().any(|reserved| {
+                if *reserved == "/" {
+                    path == "/"
+                } else {
+                    path == *reserved
+                        || path
+                            .strip_prefix(reserved)
+                            .is_some_and(|tail| tail.starts_with('/'))
+                }
+            });
+            if !hits_reserved && handler.owns_authenticated_prefix(path) {
+                return true;
+            }
+        }
+        false
     }
     fn sanitize_headers(headers: &mut HeaderMap) {
         headers.remove("cookie");
@@ -769,37 +899,42 @@ impl ApplicationUpstream {
             .as_ref()
             .map(|(target, _)| target.clone());
         let published = match published {
-            Some(EndpointTarget::InProcess(handler))
-                if !upgrade && handler.is_public_webhook(incoming.uri().path()) =>
-            {
-                if self.retired.is_cancelled() {
-                    return Err(ApiError::ShuttingDown);
+            Some(EndpointTarget::InProcess(handler)) if !upgrade => {
+                if let Some(bound_route) =
+                    handler.bind_public_route(incoming.method(), incoming.uri().path())
+                {
+                    if self.retired.is_cancelled() {
+                        return Err(ApiError::ShuttingDown);
+                    }
+                    let permit = self
+                        .slots
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| ApiError::Capacity)?;
+                    self.active_http
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    let slot = Arc::new(ApplicationCallback {
+                        id: String::new(),
+                        requests: self.requests.clone(),
+                        active_http: Some(self.active_http.clone()),
+                        _permit: permit,
+                    });
+                    delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
+                    return self
+                        .forward_in_process(
+                            state,
+                            incoming,
+                            peer,
+                            false,
+                            safe_read,
+                            VerifiedCaller::Anonymous,
+                            Some(bound_route),
+                            slot,
+                            handler,
+                        )
+                        .await;
                 }
-                let permit = self
-                    .slots
-                    .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| ApiError::Capacity)?;
-                self.active_http
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                let slot = Arc::new(ApplicationCallback {
-                    id: String::new(),
-                    requests: self.requests.clone(),
-                    active_http: Some(self.active_http.clone()),
-                    _permit: permit,
-                });
-                delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
-                let principal = state.browser_principal().await?;
-                let device = AuthenticatedDevice {
-                    id: principal.clone(),
-                    revoked: CancellationToken::new(),
-                };
-                return self
-                    .forward_in_process(
-                        state, incoming, peer, false, safe_read, device, principal, false, slot,
-                        handler,
-                    )
-                    .await;
+                Some(EndpointTarget::InProcess(handler))
             }
             target => target,
         };
@@ -833,8 +968,26 @@ impl ApplicationUpstream {
         };
         match target {
             EndpointTarget::InProcess(handler) => {
+                let caller = VerifiedCaller::Authenticated {
+                    device,
+                    domain_principal: principal,
+                    is_owner,
+                };
+                let bound_route = handler.bind_authenticated_route(
+                    &caller,
+                    incoming.method(),
+                    incoming.uri().path(),
+                    upgrade,
+                )?;
                 self.forward_in_process(
-                    state, incoming, peer, upgrade, safe_read, device, principal, is_owner, slot,
+                    state,
+                    incoming,
+                    peer,
+                    upgrade,
+                    safe_read,
+                    caller,
+                    bound_route,
+                    slot,
                     handler,
                 )
                 .await
@@ -856,9 +1009,8 @@ impl ApplicationUpstream {
         peer: Option<SocketAddr>,
         upgrade: bool,
         safe_read: bool,
-        device: AuthenticatedDevice,
-        principal: rsi_api_protocol::DeviceId,
-        is_owner: bool,
+        caller: VerifiedCaller,
+        bound_route: Option<BoundApplicationRoute>,
         slot: Arc<ApplicationCallback>,
         handler: Arc<dyn ApplicationHandler>,
     ) -> Result<Response<Body>> {
@@ -867,15 +1019,15 @@ impl ApplicationUpstream {
             #[cfg(any(unix, windows))]
             crate::access::Access::Local(_) => None,
         };
+        let revoked = caller.revoked_token();
         let context = ApplicationRequestContext {
             request_id: slot.id.clone(),
-            device: device.clone(),
-            domain_principal: principal,
-            is_owner,
+            caller,
             public_origin,
             peer,
             retired: self.retired.clone(),
             execution: state.execution.clone(),
+            bound_route,
         };
         if upgrade {
             for header in [
@@ -908,7 +1060,6 @@ impl ApplicationUpstream {
                 .headers_mut()
                 .insert("upgrade", HeaderValue::from_static("websocket"));
             let retired = self.retired.clone();
-            let revoked = device.revoked;
             state.execution.spawn_detached(async move {
                 let _slot = slot;
                 tokio::select! {
@@ -939,12 +1090,12 @@ impl ApplicationUpstream {
         let req_body = ApplicationRequestBody {
             body: Limited::new(body, MAX_BODY),
             retired: self.retired.clone(),
-            revoked: device.revoked.clone(),
+            revoked: revoked.clone(),
         };
         let mut response = tokio::select! {
             biased;
             () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
-            () = device.revoked.cancelled() => return Err(ApiError::Unauthorized),
+            () = revoked.cancelled() => return Err(ApiError::Unauthorized),
             reply = handler.handle_http(context, parts, req_body) => reply?,
         };
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -952,7 +1103,6 @@ impl ApplicationUpstream {
         }
         prepare_response(&mut response, safe_read)?;
         let retired = self.retired.clone();
-        let revoked = device.revoked;
         Ok(response.map(|mut body| {
             let stream = async_stream::stream! {
                 let _slot = slot;

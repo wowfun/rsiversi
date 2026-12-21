@@ -52,6 +52,7 @@ impl Fixture {
             &CallOrigin::Local,
             test_read(),
         )
+        .unwrap()
     }
 }
 
@@ -396,7 +397,8 @@ async fn expired_owners_recover_capacity_after_lost_release() {
         target.clone(),
         &origin,
         test_read(),
-    );
+    )
+    .unwrap();
     for _ in 0..3 {
         for _ in 0..MAXIMUM_FILE_TOKENS {
             view.open(
@@ -447,7 +449,8 @@ async fn expired_owners_recover_capacity_after_lost_release() {
         target,
         &CallOrigin::Local,
         test_read(),
-    );
+    )
+    .unwrap();
     let opened = next
         .open(
             binding.clone(),
@@ -636,7 +639,8 @@ async fn a_foreign_principal_cannot_describe_or_release_an_owned_token() {
         fixture.target.clone(),
         &foreign,
         test_read(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         foreign_view.describe(&fixture.binding, &opened.token),
         Err(FilesError::Binding)
@@ -672,7 +676,7 @@ async fn admitted_open_keeps_capacity_after_waiter_loss_and_cannot_publish_after
         .unwrap();
         let read = test_read();
         let weak = Arc::downgrade(&read);
-        let view = FilesView::new(owners.clone(), lease, target, &CallOrigin::Local, read);
+        let view = FilesView::new(owners.clone(), lease, target, &CallOrigin::Local, read).unwrap();
         let (entered, entering) = oneshot::channel();
         let (finish, finishing) = oneshot::channel();
         *backend.pause.lock().unwrap() = Some((entered, finishing));
@@ -750,7 +754,8 @@ async fn idle_file_token_retains_only_the_read_fence() {
         fixture.target.clone(),
         &CallOrigin::Local,
         read,
-    );
+    )
+    .unwrap();
     let opened = view
         .open(
             fixture.binding.clone(),
@@ -801,7 +806,8 @@ async fn abandoned_continuations_keep_the_fresh_read_until_provider_completion()
             fixture.target.clone(),
             &CallOrigin::Local,
             read,
-        );
+        )
+        .unwrap();
         let (entered, entering) = oneshot::channel();
         let (finish, finishing) = oneshot::channel();
         *fixture.backend.pause.lock().unwrap() = Some((entered, finishing));

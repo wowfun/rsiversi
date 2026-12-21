@@ -451,6 +451,7 @@ fn principal_request(origin: &CallOrigin, request: &str) -> String {
     let principal = match origin {
         CallOrigin::Local => "local".to_owned(),
         CallOrigin::Device(device) => format!("device:{}", device.id.as_str()),
+        CallOrigin::Ingress(ingress) => ingress.provenance_label(),
     };
     hex::encode(Sha256::digest(format!("{principal}:{request}")))
 }

@@ -1,6 +1,6 @@
 use crate::{
-    ApiError, ApiStream, AuthenticatedDevice, ByteBudget, ByteReservation, MAXIMUM_API_BYTES,
-    OperationClass, OperationEffect, OperationId, Result, RetainedBytes,
+    ApiError, ApiStream, AuthenticatedDevice, ByteBudget, ByteReservation, IngressPrincipal,
+    MAXIMUM_API_BYTES, OperationClass, OperationEffect, OperationId, Result, RetainedBytes,
 };
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
@@ -33,8 +33,15 @@ pub enum OperationAccess {
 
 impl OperationAccess {
     /// Checks the trusted transport origin, never an untrusted request field.
+    /// `CallOrigin::Ingress` is default-denied across all standard API operations;
+    /// admitted ingress submissions use dedicated Session-owned local contracts.
     pub fn permits(self, origin: &CallOrigin) -> bool {
-        self != Self::Local || matches!(origin, CallOrigin::Local)
+        match self {
+            Self::Local => matches!(origin, CallOrigin::Local),
+            Self::Credential | Self::Authenticated => {
+                matches!(origin, CallOrigin::Local | CallOrigin::Device(_))
+            }
+        }
     }
 }
 
@@ -97,6 +104,33 @@ pub enum CallOrigin {
     Local,
     /// Authenticated device identity for per-device admission.
     Device(AuthenticatedDevice),
+    /// Non-owner, revocable ingress identity for operator-admitted external routes.
+    Ingress(IngressPrincipal),
+}
+
+impl CallOrigin {
+    /// Returns the revocation token for revocable origins (`Device` or `Ingress`).
+    #[must_use]
+    pub const fn revoked_token(&self) -> Option<&CancellationToken> {
+        match self {
+            Self::Local => None,
+            Self::Device(device) => Some(&device.revoked),
+            Self::Ingress(ingress) => Some(&ingress.revoked),
+        }
+    }
+
+    /// True when this origin carries a cancelled revocation token.
+    #[must_use]
+    pub fn is_revoked(&self) -> bool {
+        self.revoked_token()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// True when this origin is an external non-owner ingress principal.
+    #[must_use]
+    pub const fn is_ingress(&self) -> bool {
+        matches!(self, Self::Ingress(_))
+    }
 }
 
 /// Invocation context supplied to a domain handler after admission.

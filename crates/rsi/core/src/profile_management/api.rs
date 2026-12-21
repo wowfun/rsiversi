@@ -97,6 +97,8 @@ pub(super) fn register(
 fn require_local(origin: &rsi_api_protocol::CallOrigin) -> Result<()> {
     match origin {
         rsi_api_protocol::CallOrigin::Local => Ok(()),
-        rsi_api_protocol::CallOrigin::Device(_) => Err(rsi_api_protocol::ApiError::Unauthorized),
+        rsi_api_protocol::CallOrigin::Device(_) | rsi_api_protocol::CallOrigin::Ingress(_) => {
+            Err(rsi_api_protocol::ApiError::Unauthorized)
+        }
     }
 }

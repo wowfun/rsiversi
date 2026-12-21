@@ -292,6 +292,7 @@ impl Manager {
         let principal = match origin {
             CallOrigin::Local => Principal::Local,
             CallOrigin::Device(device) => Principal::Device(device.id.clone()),
+            CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
         };
         Ok((principal, lease))
     }
@@ -359,6 +360,7 @@ impl Manager {
                 })
                 .ok_or(ApiError::Unauthorized)
             }
+            CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
         }
     }
     async fn close(&self) {

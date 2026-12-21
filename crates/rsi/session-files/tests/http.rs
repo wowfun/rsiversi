@@ -43,9 +43,7 @@ impl ExecutionResolver for Resolver {
         _: &ExecutionLocation,
         _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
-        if !self.allowed.load(Ordering::SeqCst)
-            || matches!(origin, CallOrigin::Device(device) if device.revoked.is_cancelled())
-        {
+        if !self.allowed.load(Ordering::SeqCst) || origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         Ok(ExecutionOperation::new(()))
@@ -64,6 +62,7 @@ impl ExecutionResolver for Resolver {
                 revoked: match origin {
                     CallOrigin::Local => CancellationToken::new(),
                     CallOrigin::Device(device) => device.revoked,
+                    CallOrigin::Ingress(ingress) => ingress.revoked,
                 },
             }))
             .map_err(|_| ApiError::Unauthorized)

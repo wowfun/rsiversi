@@ -115,7 +115,11 @@ impl LocalSessionHandle {
         let (shell, launch, coordinates) = self
             .prepare_terminal(&terminals, size, shell.as_deref(), Some(sandbox))
             .await?;
-        let identity = (self.session_id.clone(), self.terminal_owner().cloned(), key);
+        let identity = (
+            self.session_id.clone(),
+            self.terminal_owner()?.cloned(),
+            key,
+        );
         let authority = Arc::new(Authority {
             owner: self,
             coordinates,

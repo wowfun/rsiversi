@@ -42,7 +42,7 @@ impl ExecutionResolver for Access {
             {
                 Ok(ExecutionOperation::new(()))
             }
-            CallOrigin::Device(_) => Err(ApiError::Unauthorized),
+            CallOrigin::Device(_) | CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
         }
     }
     fn lease(&self, _: CallOrigin, _: &ExecutionLocation) -> Result<ExecutionLease> {

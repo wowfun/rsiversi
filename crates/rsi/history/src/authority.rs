@@ -16,6 +16,7 @@ pub enum HistoryAuthority {
 pub(super) enum Principal {
     Local,
     Device(rsi_api_protocol::DeviceId),
+    Ingress(String),
     Agent(rsi_agent_session_protocol::SessionId),
 }
 
@@ -26,6 +27,7 @@ impl Principal {
         let (prefix, id) = match self {
             Self::Local => ("local", ""),
             Self::Device(id) => ("device:", id.as_str()),
+            Self::Ingress(label) => ("ingress:", label.as_str()),
             Self::Agent(id) => ("agent:", id.as_str()),
         };
         hex::encode(
@@ -42,6 +44,9 @@ impl HistoryAuthority {
         match self {
             Self::Caller(CallOrigin::Local) => Principal::Local,
             Self::Caller(CallOrigin::Device(device)) => Principal::Device(device.id.clone()),
+            Self::Caller(CallOrigin::Ingress(ingress)) => {
+                Principal::Ingress(ingress.provenance_label())
+            }
             Self::Agent(caller) => Principal::Agent(caller.session_id().clone()),
         }
     }
@@ -67,8 +72,8 @@ impl HistoryAuthority {
     }
     pub(super) fn check_revocation(&self) -> Result<()> {
         rsi_counters::observe!(Verification);
-        if let Self::Caller(CallOrigin::Device(device)) = self
-            && device.revoked.is_cancelled()
+        if let Self::Caller(origin) = self
+            && origin.is_revoked()
         {
             return Err(ApiError::Unauthorized);
         }

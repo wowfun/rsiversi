@@ -217,10 +217,7 @@ impl LocalSessionService {
             .watch_edited_domain(rsi_agent_schedule::SCHEDULE_DOMAIN)
             .map_err(map_turn_error)?;
         let mut visibility = self.visibility_changes();
-        let revoked = match &self.origin {
-            rsi_api_protocol::CallOrigin::Local => None,
-            rsi_api_protocol::CallOrigin::Device(device) => Some(device.revoked.clone()),
-        };
+        let revoked = self.origin.revoked_token().cloned();
         let stopped = self.projection_stopped.clone();
         let cancelled = async move {
             match revoked {

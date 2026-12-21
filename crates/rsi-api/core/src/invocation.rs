@@ -5,7 +5,7 @@ use futures_util::{
 };
 use rsi_api_protocol::{
     ApiAdmission, ApiContext, ApiError, ApiInvocation, ApiOutput, ApiResponseCapacity, ByteBudget,
-    CallOrigin, OperationClass, OperationEffect, OperationSpec, Result, RetainedBytes,
+    OperationClass, OperationEffect, OperationSpec, Result, RetainedBytes,
 };
 use rsi_meta::Execution;
 use std::panic::AssertUnwindSafe;
@@ -34,9 +34,7 @@ impl ApiInvocation for Invocation {
         ApiAdmission::new(self.owner.quota.clone())
     }
     fn invoke(self: Box<Self>, input: RetainedBytes) -> BoxFuture<'static, Result<ApiOutput>> {
-        if let CallOrigin::Device(device) = self.owner.origin()
-            && device.revoked.is_cancelled()
-        {
+        if self.owner.origin().is_revoked() {
             return Box::pin(async { Err(ApiError::Unauthorized) });
         }
         if input.len() > self.spec().maximum_request_bytes {
@@ -83,10 +81,7 @@ impl Invocation {
         mut sender: oneshot::Sender<Result<ApiOutput>>,
     ) {
         let entry = &owner.entry;
-        let revoked = match owner.origin() {
-            CallOrigin::Local => None,
-            CallOrigin::Device(device) => Some(&device.revoked),
-        };
+        let revoked = owner.origin().revoked_token();
         let context = ApiContext {
             origin: owner.origin().clone(),
             credential_id: owner.credential_id.clone(),

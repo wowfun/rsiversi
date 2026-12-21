@@ -3,6 +3,10 @@
 An operation registered with credential access receives the authenticated device
 identity, including for browser cookies. Shared browser ownership applies to
 ordinary authenticated operations. Trusted local calls retain their local origin.
+Admitted external webhook/ingress submissions carry `CallOrigin::Ingress(IngressPrincipal)`,
+a non-owner, non-local, revocable provenance bound to `(host_id, ingress_id, route_generation)`
+that is default-denied across all `OperationAccess` levels (`Local`, `Credential`, and
+`Authenticated`) and enters the host only through narrow Session-owned local contracts.
 The operation owner checks any further role or resource requirement.
 
 Single-key discovery (`connection.operation`, a required `OperationsQuery.key`)

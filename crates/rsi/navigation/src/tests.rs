@@ -1818,7 +1818,7 @@ impl rsi_execution::ExecutionResolver for Visibility {
         let permit = self.admit(origin, &rsi_execution::ExecutionLocation::Local)?;
         let locations = match origin {
             CallOrigin::Local => rsi_execution::ExecutionLocations::all(),
-            CallOrigin::Device(_) => {
+            CallOrigin::Device(_) | CallOrigin::Ingress(_) => {
                 rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
                     rsi_execution::ExecutionLocation::Local,
                 ]))

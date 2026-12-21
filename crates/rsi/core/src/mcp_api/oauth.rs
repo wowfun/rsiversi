@@ -66,10 +66,11 @@ pub(super) struct Flows {
     pub(super) stop: CancellationToken,
 }
 
-fn device(context: &ApiContext) -> Option<&DeviceId> {
+fn device(context: &ApiContext) -> Result<Option<&DeviceId>> {
     match &context.origin {
-        CallOrigin::Device(caller) => Some(&caller.id),
-        CallOrigin::Local => None,
+        CallOrigin::Device(caller) => Ok(Some(&caller.id)),
+        CallOrigin::Local => Ok(None),
+        CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
     }
 }
 
@@ -81,9 +82,9 @@ async fn authorize(
 ) -> std::result::Result<SecretValue, Outcome> {
     rsi_counters::observe!(Verification);
     let disconnected = async {
-        match caller {
-            CallOrigin::Device(device) => device.revoked.cancelled().await,
-            CallOrigin::Local => std::future::pending().await,
+        match caller.revoked_token() {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending().await,
         }
     };
     tokio::select! {
@@ -136,6 +137,7 @@ impl Flows {
         let (flow, authorization_url) = Authorization::begin(&server, &config.client, &config.url)
             .await
             .map_err(|_| ApiError::Unavailable)?;
+        let caller_device = device(&context)?.cloned();
         let (completed, result) = watch::channel(None);
         let cancel = self.stop.child_token();
         {
@@ -146,7 +148,7 @@ impl Flows {
                 return Err(ApiError::Capacity);
             };
             entry.insert(Pending {
-                device: device(&context).cloned(),
+                device: caller_device,
                 nonce: request_nonce,
                 cancel: cancel.clone(),
                 result,
@@ -210,13 +212,14 @@ impl Flows {
         request: Request,
         cancel: bool,
     ) -> Result<Outcome> {
+        let caller_device = device(context)?;
         let mut result = {
             rsi_counters::observe!(Locking);
             let pending = self.pending.lock().expect("connector attempts");
             let attempt = pending
                 .get(&request.server)
                 .filter(|attempt| {
-                    attempt.device.as_ref() == device(context)
+                    attempt.device.as_ref() == caller_device
                         && attempt.nonce == request.request_nonce
                 })
                 .ok_or(ApiError::Unauthorized)?;

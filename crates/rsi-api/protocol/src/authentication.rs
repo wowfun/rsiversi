@@ -50,6 +50,30 @@ pub struct AuthenticatedDevice {
     pub revoked: CancellationToken,
 }
 
+/// Revocable non-owner ingress principal bound to an operator-admitted public route generation.
+#[derive(Clone, Debug)]
+pub struct IngressPrincipal {
+    /// Owning plugin host identifier.
+    pub host_id: String,
+    /// Operator-admitted ingress identifier.
+    pub ingress_id: String,
+    /// Monotonic route table generation at admission time.
+    pub route_generation: u64,
+    /// Cancels immediately when the admitted route changes/removes or the host generation retires.
+    pub revoked: CancellationToken,
+}
+
+impl IngressPrincipal {
+    /// Canonical provenance label surfaced to Kernel and UI (`ingress:<host_id>:<ingress_id>:<gen>`).
+    #[must_use]
+    pub fn provenance_label(&self) -> String {
+        format!(
+            "ingress:{}:{}:{}",
+            self.host_id, self.ingress_id, self.route_generation
+        )
+    }
+}
+
 /// Read-only device authentication, independent of credential administration.
 pub trait DeviceAuthentication: fmt::Debug + Send + Sync + 'static {
     /// Verifies one bounded token and returns its revocable authenticated identity.
@@ -69,6 +93,10 @@ pub trait DeviceAdministration: fmt::Debug + Send + Sync + 'static {
             crate::CallOrigin::Device(device) => Ok(self
                 .managed_device(slot)?
                 .is_some_and(|owner| owner == device.id)),
+            crate::CallOrigin::Ingress(ingress) if ingress.revoked.is_cancelled() => {
+                Err(ApiError::Unauthorized)
+            }
+            crate::CallOrigin::Ingress(_) => Ok(false),
         }
     }
     /// Durably registers a device and returns its new secret once.

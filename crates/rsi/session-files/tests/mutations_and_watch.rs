@@ -91,7 +91,7 @@ impl ExecutionResolver for TestResolver {
         _: &ExecutionLocation,
         _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
-        if matches!(origin, CallOrigin::Device(device) if device.revoked.is_cancelled()) {
+        if origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         Ok(ExecutionOperation::new(()))
@@ -105,6 +105,7 @@ impl ExecutionResolver for TestResolver {
         let revoked = match origin {
             CallOrigin::Local => CancellationToken::new(),
             CallOrigin::Device(device) => device.revoked,
+            CallOrigin::Ingress(ingress) => ingress.revoked,
         };
         let provider = match location {
             ExecutionLocation::Local => &self.local,
@@ -190,7 +191,7 @@ impl SessionReads for TestReads {
         origin: CallOrigin,
         session_id: &SessionId,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
-        if matches!(&origin, CallOrigin::Device(device) if device.revoked.is_cancelled()) {
+        if origin.is_revoked() {
             return Err(SessionError::Api(ApiError::Unauthorized));
         }
         let entry = self
@@ -203,6 +204,7 @@ impl SessionReads for TestReads {
         let activity = entry.1.attach()?.read()?;
         let protection = match origin {
             CallOrigin::Device(device) => Some(device.revoked),
+            CallOrigin::Ingress(ingress) => Some(ingress.revoked),
             CallOrigin::Local => None,
         };
         Ok(SessionReadLease::new(

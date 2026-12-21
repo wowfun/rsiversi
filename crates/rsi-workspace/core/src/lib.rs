@@ -805,9 +805,7 @@ impl Service {
         if self.closed.load(Ordering::Acquire) {
             return Err(WorkspaceError::Api(ApiError::ShuttingDown));
         }
-        if let CallOrigin::Device(device) = &self.origin
-            && device.revoked.is_cancelled()
-        {
+        if self.origin.is_revoked() {
             return Err(WorkspaceError::Api(ApiError::Unauthorized));
         }
         self.domain.ensure_available().map_err(storage_error)

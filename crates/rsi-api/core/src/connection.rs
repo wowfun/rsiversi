@@ -165,6 +165,7 @@ impl ApiHandler for Caller {
             CallOrigin::Device(device) => CallerIdentity::Device {
                 device_id: device.id,
             },
+            CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
         };
         let reservation = output.into_finite()?;
         Ok(ApiOutput::Reply(ApiMessage {

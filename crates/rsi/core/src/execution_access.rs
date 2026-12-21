@@ -188,9 +188,7 @@ impl ExecutionSlots {
         if self.scopes.is_closed() {
             return Err(rsi_process::ProcessError::ShuttingDown);
         }
-        if let CallOrigin::Device(device) = origin
-            && device.revoked.is_cancelled()
-        {
+        if origin.is_revoked() {
             return Err(rsi_process::ProcessError::Api(ApiError::Unauthorized));
         }
         Ok(())

@@ -394,8 +394,14 @@ A preparing application may declare prefixes before publishing its loopback
 endpoint or in-process handler. Waiting requests consume the same per-process capacity and stop
 on device revocation or retirement. The published endpoint or handler must own each
 forwarded path. Public webhook recognition starts when the in-process handler
-publishes its routes. A request uses the same published handler for route recognition
-and dispatch. Requests arriving during preparation require a browser credential.
+publishes its routes. A request atomically binds its caller (`VerifiedCaller::Anonymous`
+for admitted public routes, never synthesizing a placeholder `AuthenticatedDevice`, or
+`VerifiedCaller::Authenticated { device, domain_principal, is_owner }`) and immutable
+route binding once at entry, passing that exact binding through body collection,
+HTTP forwarding, and WebSocket upgrade without re-querying mutable route tables.
+Extra operator-admitted authenticated prefixes are validated against
+`RESERVED_NATIVE_PREFIXES` (`/`, `/api`, `/api/v2`, `/document`, `/plugins-http`,
+`/auth`, `/health`) before registration. Requests arriving during preparation require a browser credential.
 An authenticated user may open an application document directly from the
 location bar. The read-only navigation carries Fetch Metadata with site
 `none`, mode `navigate` and destination `document`.

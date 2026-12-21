@@ -113,10 +113,11 @@ impl FileOwners {
         target: &SessionId,
         token: &FileToken,
     ) -> Result<()> {
+        let caller = principal(origin)?;
         let mut entries = self.entries();
         if let Some(entry) = entries.get(token)
             && entry.expires > Instant::now()
-            && (entry.target != *target || entry.principal != principal(origin))
+            && (entry.target != *target || entry.principal != caller)
         {
             return Err(FilesError::Binding);
         }
@@ -131,10 +132,11 @@ impl FileOwners {
         drop(removed);
     }
 }
-fn principal(origin: &CallOrigin) -> Option<DeviceId> {
+fn principal(origin: &CallOrigin) -> Result<Option<DeviceId>> {
     match origin {
-        CallOrigin::Local => None,
-        CallOrigin::Device(device) => Some(device.id.clone()),
+        CallOrigin::Local => Ok(None),
+        CallOrigin::Device(device) => Ok(Some(device.id.clone())),
+        CallOrigin::Ingress(_) => Err(FilesError::Binding),
     }
 }
 #[derive(Debug)]
@@ -177,14 +179,14 @@ impl FilesView {
         target: SessionId,
         origin: &CallOrigin,
         read: Arc<rsi_session_protocol::SessionReadLease>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             read,
             owners,
             lease,
             target,
-            principal: principal(origin),
-        }
+            principal: principal(origin)?,
+        })
     }
     fn entry(&self, token: &FileToken) -> Result<Arc<Entry>> {
         let mut entries = self.owners.entries();

@@ -672,10 +672,7 @@ impl LocalSessionService {
             None => published_preset(self.store.as_ref(), &source).await?.1,
         };
         workflow::require_preset(self.workflow.as_deref(), &preset)?;
-        let caller_revoked = match &self.origin {
-            rsi_api_protocol::CallOrigin::Local => tokio_util::sync::CancellationToken::new(),
-            rsi_api_protocol::CallOrigin::Device(device) => device.revoked.clone(),
-        };
+        let caller_revoked = self.origin.revoked_token().cloned().unwrap_or_default();
         let prepared = self
             .turns
             .prepare_fork(rsi_agent_turn_protocol::PrepareFork {

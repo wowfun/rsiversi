@@ -301,6 +301,7 @@ impl PolicyOwner {
         }
         match origin {
             CallOrigin::Local => Ok(inner.1.entry("local".into()).or_default().clone()),
+            CallOrigin::Ingress(_) => Err(AdmissionError::Unauthorized),
             CallOrigin::Device(device) => {
                 if device.revoked.is_cancelled() {
                     return Err(AdmissionError::Unauthorized);

@@ -73,6 +73,7 @@ impl UploadQuotas {
         }
         let device = match credential_origin {
             CallOrigin::Local => None,
+            CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
             CallOrigin::Device(dev) => {
                 if guard
                     .devices

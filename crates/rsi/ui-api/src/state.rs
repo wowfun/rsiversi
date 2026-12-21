@@ -10,14 +10,13 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) type Key = (Option<DeviceId>, String);
-pub(crate) fn key(origin: &CallOrigin, application: &str) -> Key {
-    (
-        match origin {
-            CallOrigin::Local => None,
-            CallOrigin::Device(device) => Some(device.id.clone()),
-        },
-        application.into(),
-    )
+pub(crate) fn key(origin: &CallOrigin, application: &str) -> Result<Key> {
+    let device = match origin {
+        CallOrigin::Local => None,
+        CallOrigin::Device(device) => Some(device.id.clone()),
+        CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
+    };
+    Ok((device, application.into()))
 }
 pub(crate) fn name(value: &str) -> Result<()> {
     if !rsi_ui::name_valid(value) {
@@ -95,11 +94,12 @@ impl State {
         if self.stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
+        let session_key = key(&context.origin, application)?;
         let session = self
             .sessions
             .lock()
             .expect("UI applications poisoned")
-            .get(&key(&context.origin, application))
+            .get(&session_key)
             .and_then(Weak::upgrade)
             .ok_or(ApiError::Unavailable)?;
         if session.stop.is_cancelled() {

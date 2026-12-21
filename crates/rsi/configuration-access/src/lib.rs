@@ -91,7 +91,7 @@ impl Admission {
             CallOrigin::Device(device) if !device.revoked.is_cancelled() => {
                 self.devices.get(&device.id)?
             }
-            CallOrigin::Device(_) => return None,
+            CallOrigin::Device(_) | CallOrigin::Ingress(_) => return None,
         };
         (!gate.operations.is_closed()).then_some(gate)
     }

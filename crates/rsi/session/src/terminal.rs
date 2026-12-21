@@ -239,10 +239,13 @@ impl LocalSessionHandle {
             })?;
         Ok(Box::new(creation::Held { scope, attachment }))
     }
-    fn terminal_owner(&self) -> Option<&rsi_api_protocol::DeviceId> {
+    fn terminal_owner(&self) -> Result<Option<&rsi_api_protocol::DeviceId>> {
         match &self.origin {
-            rsi_api_protocol::CallOrigin::Local => None,
-            rsi_api_protocol::CallOrigin::Device(device) => Some(&device.id),
+            rsi_api_protocol::CallOrigin::Local => Ok(None),
+            rsi_api_protocol::CallOrigin::Device(device) => Ok(Some(&device.id)),
+            rsi_api_protocol::CallOrigin::Ingress(_) => {
+                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
+            }
         }
     }
     pub(super) async fn read_terminal_catalog(
@@ -268,7 +271,7 @@ impl LocalSessionHandle {
         let shells: Vec<_> = shell_options(local, root.as_deref())?.collect();
         let default_shell = &shells[0];
         let bindings = terminals
-            .bindings(&self.session_id, self.terminal_owner())
+            .bindings(&self.session_id, self.terminal_owner()?)
             .await?;
         Ok(rsi_session_protocol::terminal::Catalog {
             location,
@@ -290,7 +293,7 @@ impl LocalSessionHandle {
         terminals
             .wait_key_closed((
                 self.session_id.clone(),
-                self.terminal_owner().cloned(),
+                self.terminal_owner()?.cloned(),
                 key.into(),
             ))
             .await
@@ -313,11 +316,12 @@ impl LocalSessionHandle {
                 .read_until_retired(terminals.operate(&self.session_id, operation, None))
                 .await;
         }
+        let owner = self.terminal_owner()?.cloned();
         let guards = (admission, self.begin_activity()?);
         let binding = |key| {
             (
                 terminals.clone(),
-                (self.session_id.clone(), self.terminal_owner().cloned(), key),
+                (self.session_id.clone(), owner.clone(), key),
             )
         };
         match request {

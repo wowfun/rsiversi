@@ -1420,7 +1420,7 @@ fn finish_scope(origin: &CallOrigin, leases: &[tokio_util::sync::CancellationTok
     if leases
         .iter()
         .any(tokio_util::sync::CancellationToken::is_cancelled)
-        || matches!(origin,CallOrigin::Device(d)if d.revoked.is_cancelled())
+        || origin.is_revoked()
     {
         Err(ApiError::Unauthorized)
     } else {
@@ -1444,6 +1444,7 @@ impl CursorBook {
         match origin {
             CallOrigin::Local => "local".into(),
             CallOrigin::Device(d) => d.id.as_str().into(),
+            CallOrigin::Ingress(ingress) => ingress.provenance_label(),
         }
     }
     #[expect(

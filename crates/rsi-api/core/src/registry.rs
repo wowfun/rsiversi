@@ -46,6 +46,7 @@ pub(crate) struct Shared {
     routes: RwLock<Routes>,
     calls: Quota,
     devices: RwLock<HashMap<DeviceId, Arc<Quota>>>,
+    ingresses: RwLock<HashMap<(String, String), Arc<Quota>>>,
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +119,31 @@ impl Shared {
             map.retain(|_, quota| Arc::strong_count(quota) > 1);
         }
         map.entry(id.clone()).or_default().clone()
+    }
+
+    fn ingress_quota(&self, host_id: &str, ingress_id: &str) -> Arc<Quota> {
+        {
+            let map = self
+                .ingresses
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(quota) = map
+                .iter()
+                .find_map(|((h, i), q)| (h == host_id && i == ingress_id).then_some(q))
+            {
+                return quota.clone();
+            }
+        }
+        let mut map = self
+            .ingresses
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= DEVICE_PRUNE_THRESHOLD {
+            map.retain(|_, quota| Arc::strong_count(quota) > 1);
+        }
+        map.entry((host_id.to_owned(), ingress_id.to_owned()))
+            .or_default()
+            .clone()
     }
 }
 
@@ -237,9 +263,7 @@ impl ApiDispatch for ApiRegistry {
         mut origin: CallOrigin,
         browser_owner: Option<rsi_api_protocol::DeviceId>,
     ) -> Result<Box<dyn ApiInvocation>> {
-        if let CallOrigin::Device(device) = &origin
-            && device.revoked.is_cancelled()
-        {
+        if origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         let routes = self.state.open_routes()?;
@@ -272,6 +296,16 @@ impl ApiDispatch for ApiRegistry {
         let device_quota = match &origin {
             CallOrigin::Device(device) => {
                 let quota = self.state.device_quota(&device.id);
+                if !quota.try_acquire(lane, DEVICE_CALLS[lane]) {
+                    self.state.calls.release(lane);
+                    return Err(ApiError::Capacity);
+                }
+                Some(quota)
+            }
+            CallOrigin::Ingress(ingress) => {
+                let quota = self
+                    .state
+                    .ingress_quota(&ingress.host_id, &ingress.ingress_id);
                 if !quota.try_acquire(lane, DEVICE_CALLS[lane]) {
                     self.state.calls.release(lane);
                     return Err(ApiError::Capacity);

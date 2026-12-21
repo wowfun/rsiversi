@@ -59,7 +59,7 @@ impl SettingsMutationPolicy for LocalSettingsPolicy {
     ) -> Result<Box<dyn SettingsMutationLease>> {
         match origin {
             CallOrigin::Local => Ok(Box::new(())),
-            CallOrigin::Device(_) => Err(ApiError::Unauthorized),
+            CallOrigin::Device(_) | CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
         }
     }
 }

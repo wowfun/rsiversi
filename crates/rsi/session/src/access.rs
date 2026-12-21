@@ -59,9 +59,7 @@ impl LocalSessionService {
 
     pub(super) fn check_origin(&self) -> Result<()> {
         rsi_counters::observe!(Verification);
-        if let rsi_api_protocol::CallOrigin::Device(device) = &self.origin
-            && device.revoked.is_cancelled()
-        {
+        if self.origin.is_revoked() {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
         Ok(())
@@ -194,9 +192,7 @@ pub(super) fn admit_execution(
     location: &rsi_workspace_protocol::ExecutionLocation,
 ) -> Result<Option<rsi_execution::ExecutionOperation>> {
     rsi_counters::observe!(Verification);
-    if let rsi_api_protocol::CallOrigin::Device(device) = origin
-        && device.revoked.is_cancelled()
-    {
+    if origin.is_revoked() {
         return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
     }
     match resolver {
@@ -380,10 +376,7 @@ impl LocalSessionHandle {
                 Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
             }));
         };
-        let revoked = match &origin {
-            rsi_api_protocol::CallOrigin::Local => None,
-            rsi_api_protocol::CallOrigin::Device(device) => Some(device.revoked.clone()),
-        };
+        let revoked = origin.revoked_token().cloned();
         let activity = match rsi_counters::observe!(Locking, self.lifecycle.read()) {
             Ok(activity) => activity,
             Err(error) => return Box::pin(futures_util::stream::once(async { Err(error) })),
@@ -470,10 +463,15 @@ struct RecentCut {
     expires: tokio::time::Instant,
 }
 impl RecentCursors {
-    fn principal(origin: &rsi_api_protocol::CallOrigin) -> Option<&rsi_api_protocol::DeviceId> {
+    fn principal(
+        origin: &rsi_api_protocol::CallOrigin,
+    ) -> Result<Option<&rsi_api_protocol::DeviceId>> {
         match origin {
-            rsi_api_protocol::CallOrigin::Local => None,
-            rsi_api_protocol::CallOrigin::Device(d) => Some(&d.id),
+            rsi_api_protocol::CallOrigin::Local => Ok(None),
+            rsi_api_protocol::CallOrigin::Device(d) => Ok(Some(&d.id)),
+            rsi_api_protocol::CallOrigin::Ingress(_) => {
+                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
+            }
         }
     }
     fn read(
@@ -492,7 +490,7 @@ impl RecentCursors {
         cursor: &super::RecentSessionCursor,
         edited_domain: Option<&str>,
     ) -> Result<usize> {
-        let principal = Self::principal(origin);
+        let principal = Self::principal(origin)?;
         self.cuts
             .iter()
             .position(|c| {
@@ -512,7 +510,9 @@ impl RecentCursors {
         origin: &rsi_api_protocol::CallOrigin,
         cursor: &super::RecentSessionCursor,
     ) {
-        let principal = Self::principal(origin);
+        let Ok(principal) = Self::principal(origin) else {
+            return;
+        };
         self.cuts
             .retain(|cut| cut.principal.as_ref() != principal || &cut.issued != cursor);
     }
@@ -526,7 +526,7 @@ impl RecentCursors {
     ) -> Result<super::RecentSessionCursor> {
         let now = tokio::time::Instant::now();
         self.cuts.retain(|c| c.expires > now);
-        let principal = Self::principal(origin);
+        let principal = Self::principal(origin)?;
         let replace = if let Some(cursor) = predecessor {
             Some(self.lookup(origin, cursor, edited_domain)?)
         } else {

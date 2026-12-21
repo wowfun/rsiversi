@@ -27,8 +27,10 @@ impl Manager {
         if state.closed {
             return Err(ApiError::ShuttingDown);
         }
-        let CallOrigin::Device(device) = origin else {
-            return Ok(self.tasks.token());
+        let device = match origin {
+            CallOrigin::Local => return Ok(self.tasks.token()),
+            CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
+            CallOrigin::Device(device) => device,
         };
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
@@ -78,11 +80,26 @@ impl Manager {
         if state.closed {
             return Err(ApiError::ShuttingDown);
         }
-        let CallOrigin::Device(device) = origin else {
-            return Ok(ExecutionVisibility::new(
-                ExecutionLocations::all(),
-                ExecutionOperation::new((scopes, self.tasks.token())),
-            ));
+        let device = match origin {
+            CallOrigin::Local => {
+                return Ok(ExecutionVisibility::new(
+                    ExecutionLocations::all(),
+                    ExecutionOperation::new((scopes, self.tasks.token())),
+                ));
+            }
+            CallOrigin::Ingress(ingress) => {
+                if ingress.revoked.is_cancelled() {
+                    return Err(ApiError::Unauthorized);
+                }
+                return Ok(ExecutionVisibility::new(
+                    ExecutionLocations::only(std::collections::BTreeSet::from([
+                        ExecutionLocation::Local,
+                    ]))
+                    .map_err(|_| ApiError::Capacity)?,
+                    ExecutionOperation::new((scopes, self.tasks.token())),
+                ));
+            }
+            CallOrigin::Device(device) => device,
         };
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);

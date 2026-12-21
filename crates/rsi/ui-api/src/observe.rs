@@ -5,7 +5,7 @@ use crate::{
 };
 use futures_util::{FutureExt as _, Stream, StreamExt as _, stream::FuturesUnordered};
 use rsi_api_protocol::{
-    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, CallOrigin, Result,
+    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, Result,
 };
 use std::{
     collections::BTreeSet,
@@ -45,7 +45,7 @@ impl State {
             changed: tokio::sync::Notify::new(),
             stop: self.stop.child_token(),
         });
-        let key = key(&context.origin, &request.application);
+        let key = key(&context.origin, &request.application)?;
         {
             let mut sessions = self.sessions.lock().expect("UI applications poisoned");
             if self.stop.is_cancelled() {
@@ -72,7 +72,7 @@ impl State {
         self.execution.spawn_detached(async move {
             let (_slot, _token): (OwnedSemaphorePermit, _) = (slot, token);
             let mut bindings = Vec::new();
-            let revoked = match &context.origin { CallOrigin::Local => CancellationToken::new(), CallOrigin::Device(device) => device.revoked.clone() };
+            let revoked = context.origin.revoked_token().cloned().unwrap_or_default();
             let mut result = tokio::select! {
                 biased;
                 () = session.stop.cancelled() => Ok(()),

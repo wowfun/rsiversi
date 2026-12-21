@@ -125,9 +125,9 @@ fn release(owners: Arc<FileOwners>) -> Arc<dyn ApiHandler> {
     })
 }
 async fn revoked(origin: &CallOrigin) {
-    match origin {
-        CallOrigin::Device(device) => device.revoked.cancelled().await,
-        CallOrigin::Local => std::future::pending().await,
+    match origin.revoked_token() {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -142,15 +142,15 @@ struct Read<'a> {
 }
 
 impl Read<'_> {
-    fn into_view(self) -> (FilesView, FilesBinding, CancellationToken) {
+    fn into_view(self) -> FilesResult<(FilesView, FilesBinding, CancellationToken)> {
         let view = FilesView::new(
             self.services.owners.clone(),
             self.execution,
             self.target.clone(),
             self.origin,
             self.lease.clone(),
-        );
-        (view, self.binding, self.cancellation)
+        )?;
+        Ok((view, self.binding, self.cancellation))
     }
 
     fn workspace(&self) -> FilesResult<impl rsi_files_protocol::Files + use<>> {
@@ -168,7 +168,7 @@ trait FiniteRead: Input + Serialize + DeserializeOwned + Send + Sync + 'static {
 impl FiniteRead for wire::Open {
     type Body = rsi_files_protocol::OpenedFile;
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
-        let (view, binding, cancellation) = read.into_view();
+        let (view, binding, cancellation) = read.into_view()?;
         view.open(binding, self.path.clone(), self.kind, cancellation)
             .await
     }
@@ -177,7 +177,7 @@ impl FiniteRead for wire::Open {
 impl FiniteRead for wire::Read {
     type Body = rsi_files_protocol::FilePage;
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
-        let (view, binding, cancellation) = read.into_view();
+        let (view, binding, cancellation) = read.into_view()?;
         if view.describe(&binding, &self.file.token)? != self.file {
             return Err(FilesError::Binding);
         }
@@ -200,7 +200,7 @@ impl FiniteRead for wire::Read {
 impl FiniteRead for wire::List {
     type Body = rsi_files_protocol::DirectoryPage;
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
-        let (view, binding, cancellation) = read.into_view();
+        let (view, binding, cancellation) = read.into_view()?;
         if view.describe(&binding, &self.file.token)? != self.file {
             return Err(FilesError::Binding);
         }

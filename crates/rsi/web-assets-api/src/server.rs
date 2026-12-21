@@ -162,10 +162,12 @@ impl ApiHandler for Handler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        let credential = context.credential_id.or(match context.origin {
+        let origin_device = match context.origin {
             CallOrigin::Local => None,
             CallOrigin::Device(device) => Some(device.id),
-        });
+            CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
+        };
+        let credential = context.credential_id.or(origin_device);
         match output {
             ApiResponseCapacity::Finite(capacity) => {
                 let request: Commit =

@@ -19,7 +19,8 @@ pub use assets::{
 pub use upstream::{
     ApplicationBody, ApplicationCallback, ApplicationHandler, ApplicationRequestBody,
     ApplicationRequestContext, ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket,
-    application_body_bytes, application_body_empty, application_body_stream,
+    BoundApplicationRoute, RESERVED_NATIVE_PREFIXES, VerifiedCaller, application_body_bytes,
+    application_body_empty, application_body_stream, validate_authenticated_prefix,
 };
 mod bounded_io;
 mod browser_description;

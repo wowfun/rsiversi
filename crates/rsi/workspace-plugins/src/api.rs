@@ -164,7 +164,7 @@ impl ApiHandler for ListHandler {
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
         let capacity = output.into_finite()?;
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+        if context.origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         let req: ListWorkspacePluginsRequest = serde_json::from_slice(input.as_bytes())
@@ -272,7 +272,7 @@ impl ApiHandler for LoadHandler {
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
         let capacity = output.into_finite()?;
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+        if context.origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         let req: LoadWorkspacePluginRequest = serde_json::from_slice(input.as_bytes())
@@ -345,7 +345,7 @@ impl ApiHandler for SetApprovalHandler {
             };
             return Err(ApiError::Domain(capacity.encode(&err)?));
         };
-        if matches!(&cred_origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+        if cred_origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         match self
@@ -450,7 +450,7 @@ impl ApiHandler for GraduateHandler {
         if lease.is_retiring() {
             return Err(ApiError::Unavailable);
         }
-        if matches!(&cred_origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+        if cred_origin.is_revoked() {
             return Err(ApiError::Unauthorized);
         }
         let root_path = PathBuf::from(ws_record.coordinates.path());
