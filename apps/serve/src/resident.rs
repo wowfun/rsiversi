@@ -148,6 +148,10 @@ impl PluginFactory for ManagerFactory {
         });
         let stop = CancellationToken::new();
         let guard = stop.clone().drop_guard();
+        let modules_changed = crate::workbench::on_plugin_web_modules_changed(plan.context(), {
+            let manager = Arc::clone(&manager);
+            move |trusted_inline_styles| manager.sync_plugin_web_modules(trusted_inline_styles)
+        });
         let task = plan.context().runtime().execution().spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
             loop {
@@ -178,6 +182,7 @@ impl PluginFactory for ManagerFactory {
             "drain resident Web listeners",
             Box::new(move || {
                 Box::pin(async move {
+                    drop(modules_changed);
                     drop(guard);
                     task.await.map_err(|_| "Web manager failed".to_owned())?
                 })
@@ -429,6 +434,31 @@ impl Manager {
             .as_ref()
             .map_or(Reply::Stopped {}, |active| active.ready(None)))
     }
+    fn sync_plugin_web_modules(&self, trusted_inline_styles: bool) {
+        let listeners = {
+            rsi_counters::observe!(Locking);
+            let mut assets = self.assets.lock().expect("listener assets");
+            assets.retain(|value| value.strong_count() != 0);
+            assets
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        for active in listeners {
+            let _ = active.control.reconfigure_inline_styles(trusted_inline_styles);
+            let ctx = self.context.clone();
+            let control = Arc::clone(&active.control);
+            let workbench = active.workbench.clone();
+            let _ = self.context.runtime().execution().spawn(async move {
+                // Reconcile against the committed local contract once `activate()` finishes
+                // promoting its supplies from `Loading` to `Active`.
+                crate::workbench::sync_host_inline_styles(&ctx, &control);
+                if let Some(workbench) = workbench {
+                    let _ = workbench.refresh(None).await;
+                }
+            });
+        }
+    }
     async fn refresh(&self, package: &str) -> rsi_meta::Result<Reply> {
         let listeners = {
             rsi_counters::observe!(Locking);
@@ -441,6 +471,7 @@ impl Manager {
         };
         let mut restart_required = false;
         for active in listeners {
+            crate::workbench::sync_host_inline_styles(&self.context, &active.control);
             if let Assets::Package {
                 package: name,
                 export,
@@ -516,6 +547,7 @@ impl Manager {
         if let Some(config) = &config {
             config.validate().map_err(failure)?;
         }
+        crate::workbench::wait_for_plugin_host_if_loading(&self.context).await;
         let (directory, package) = match &source {
             Some(Assets::Directory { path })
                 if path.is_absolute()
@@ -892,6 +924,7 @@ impl PluginFactory for ListenerFactory {
             let assets = context
                 .lookup_local::<WebAssetControlContract>()
                 .ok_or_else(|| failure("missing assets owner"))?;
+            crate::workbench::sync_host_inline_styles(&context, &assets);
             context = crate::web::prepare(
                 &mut plan,
                 context,

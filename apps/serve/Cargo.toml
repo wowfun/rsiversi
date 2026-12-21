@@ -55,6 +55,9 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+rsi-agent-turn-protocol = { path = "../../crates/rsi-agent/turn-protocol" }
+rsi-plugin-receipts = { path = "../../crates/rsi/plugin-receipts" }
+rsi-session-protocol = { path = "../../crates/rsi/session-protocol" }
 rsi-tools = { path = "../../crates/rsi-tools/core" }
 rsi-agent-testkit = { path = "../../crates/rsi-agent/testkit" }
 tempfile.workspace = true

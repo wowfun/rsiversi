@@ -65,6 +65,47 @@ impl LocalBrowserAdministration for StubBrowserAdmin {
 }
 
 #[derive(Debug)]
+struct StubBrowserOwner {
+    device: DeviceId,
+}
+
+#[async_trait]
+impl rsi_api_http::BrowserOwner for StubBrowserOwner {
+    async fn owner_id(&self) -> rsi_api_protocol::Result<DeviceId> {
+        Ok(self.device.clone())
+    }
+}
+
+#[derive(Debug)]
+struct StubSessionTurnIngress;
+
+#[async_trait]
+impl rsi_session_protocol::SessionTurnIngress for StubSessionTurnIngress {
+    async fn submit_ingress_turn(
+        &self,
+        origin: rsi_api_protocol::CallOrigin,
+        policy: &rsi_session_protocol::IngressTurnPolicy,
+        submission: rsi_session_protocol::IngressTurnSubmission,
+    ) -> rsi_session_protocol::Result<rsi_agent_turn_protocol::MessageReceipt> {
+        if !matches!(origin, rsi_api_protocol::CallOrigin::Ingress(_))
+            || origin.is_revoked()
+            || !policy.allowed_workspaces.contains(&submission.workspace)
+        {
+            return Err(rsi_session_protocol::SessionError::Api(
+                rsi_api_protocol::ApiError::Unauthorized,
+            ));
+        }
+        Ok(rsi_agent_turn_protocol::MessageReceipt {
+            session_id: submission.session_id,
+            message_id: submission.message_id,
+            accepted_control_seq: 1,
+            observed_fact_seq: 0,
+            state: rsi_agent_turn_protocol::MessageState::Pending,
+        })
+    }
+}
+
+#[derive(Debug)]
 struct StubResidentDeps {
     epoch: HostEpoch,
     endpoint_id: EndpointId,
@@ -88,6 +129,9 @@ impl PluginFactory for StubResidentDeps {
         let auth: Arc<dyn DeviceAuthentication> = Arc::new(StubAuth {
             device: device.clone(),
         });
+        let owner: Arc<dyn rsi_api_http::BrowserOwner> = Arc::new(StubBrowserOwner {
+            device: device.clone(),
+        });
         let admin: Arc<dyn LocalBrowserAdministration> = Arc::new(StubBrowserAdmin { device });
 
         let s1 = plan
@@ -102,11 +146,21 @@ impl PluginFactory for StubResidentDeps {
         let s4 = plan
             .context()
             .provide_local::<LocalBrowserAdministrationContract>(admin)?;
+        let s5 = plan
+            .context()
+            .provide_local::<rsi_api_http::BrowserOwnerContract>(owner)
+            .ok();
+        let s6 = plan
+            .context()
+            .provide_local::<rsi_session_protocol::SessionTurnIngressContract>(Arc::new(
+                StubSessionTurnIngress,
+            ))
+            .ok();
         plan.defer(
             "drop stub resident supplies",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((s1, s2, s3, s4));
+                    drop((s1, s2, s3, s4, s5, s6));
                     Ok(())
                 })
             }),
@@ -271,6 +325,9 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         .unwrap();
     builder
         .register_local_contract::<LocalBrowserAdministrationContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_api_http::BrowserOwnerContract>()
         .unwrap();
 
     builder
@@ -585,12 +642,23 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({
       kind: 'reply',
       id,
-      result: { status: 'ok', value: { routes: { hook: 'public_webhook' } } },
+      result: {
+        status: 'ok',
+        value: {
+          routes: { hook: 'public_webhook' },
+          authenticated_prefixes: ['/custom-panel'],
+        },
+      },
     });
     return;
   }
   if (method === 'plugin_host.http_request') {
-    const out = Buffer.from(JSON.stringify({ ok: true, path: payload.path })).toString('base64');
+    const out = Buffer.from(JSON.stringify({
+      ok: true,
+      plugin: payload.plugin,
+      path: payload.path,
+      headers: payload.headers,
+    })).toString('base64');
     send({
       kind: 'reply',
       id,
@@ -811,6 +879,9 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         .register_local_contract::<LocalBrowserAdministrationContract>()
         .unwrap();
     builder
+        .register_local_contract::<rsi_api_http::BrowserOwnerContract>()
+        .unwrap();
+    builder
         .register_local_contract::<rsi_process::ProcessContract>()
         .unwrap();
     builder
@@ -832,6 +903,12 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         .register_local_contract::<rsi_plugin_host::PluginWebModulesContract>()
         .unwrap();
     builder
+        .register_local_event::<rsi_plugin_host::PluginWebModulesChanged>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_plugin_host::PluginHostRuntimeContract>()
+        .unwrap();
+    builder
         .register_local_contract::<rsi_plugin_host::PluginToolReceiptReaderContract>()
         .unwrap();
     builder
@@ -839,6 +916,9 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         .unwrap();
     builder
         .register_local_contract::<rsi_plugin_host::DeepSeekFieldSourceContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_session_protocol::SessionTurnIngressContract>()
         .unwrap();
 
     builder
@@ -922,8 +1002,22 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         rsi_plugin_host::PLUGIN_HOST_ID,
         serde_json::from_value(json!({
             "host_id": "default",
-            "enabled_bundles": ["ext.live"],
-            "enabled_web_modules": []
+            "runtime": {
+                "package": "ext.live",
+                "process_export": "extension",
+                "process_config": {
+                    "internal_secret": "never-sent-to-browser"
+                }
+            },
+            "admitted_public_routes": [{
+                "slug": "hook",
+                "grant": {
+                    "ingress_id": "hook-live",
+                    "allowed_workspaces": ["/ws-live"],
+                    "max_turns_per_hour": 16
+                }
+            }],
+            "admitted_authenticated_prefixes": ["/custom-panel"]
         }))
         .unwrap(),
     ));
@@ -934,14 +1028,30 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         rsi_plugin_host::PLUGIN_HOST_ID,
         serde_json::from_value(json!({
             "host_id": "default",
-            "enabled_bundles": ["ext.live"],
-            "enabled_web_modules": [{
+            "runtime": {
                 "package": "ext.live",
-                "export": "web",
-                "abi": "rsi-esm-v1",
-                "entry": "index.js",
-                "styles": ["style.css"]
-            }]
+                "process_export": "extension",
+                "process_config": {
+                    "internal_secret": "never-sent-to-browser"
+                },
+                "web_export": {
+                    "export": "web",
+                    "entry": "index.js",
+                    "styles": ["style.css"],
+                    "web_public_config": {
+                        "public_marker": "browser-safe-config"
+                    }
+                }
+            },
+            "admitted_public_routes": [{
+                "slug": "hook",
+                "grant": {
+                    "ingress_id": "hook-live",
+                    "allowed_workspaces": ["/ws-live"],
+                    "max_turns_per_hour": 16
+                }
+            }],
+            "admitted_authenticated_prefixes": ["/custom-panel"]
         }))
         .unwrap(),
     ));
@@ -988,7 +1098,7 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     let mut sock = tokio::net::TcpStream::connect(api_addr).await.unwrap();
     sock.write_all(
         format!(
-            "POST /plugins-http/default/hook/ping HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            "POST /plugins-http/default/hook/ping HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: rsi_session=must-be-stripped\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
             api_addr.port()
         )
         .as_bytes(),
@@ -999,8 +1109,10 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     sock.read_to_end(&mut raw_http).await.unwrap();
     let http_str = String::from_utf8_lossy(&raw_http);
     assert!(
-        http_str.starts_with("HTTP/1.1 200") && http_str.contains(r#""path":"/ping""#),
-        "API-only Serve must forward PublicWebhook /plugins-http to real Node host, got: {http_str}"
+        http_str.starts_with("HTTP/1.1 200")
+            && http_str.contains(r#""path":"/ping""#)
+            && !http_str.contains("must-be-stripped"),
+        "API-only Serve must forward PublicWebhook /plugins-http AND strip Cookie in Rust, got: {http_str}"
     );
 
     // Non-PublicWebhook `/plugins-http` route without credentials still fails closed with 401!
@@ -1091,15 +1203,28 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         String::from_utf8_lossy(&buf).into_owned()
     }
 
+    // Headless runtime (web_export == None) MUST NOT relax browser inline-style CSP on `/` or `/document/`!
+    let root_page = fetch_get(web_addr, "/", &cookie).await;
+    assert!(
+        root_page.starts_with("HTTP/1.1 200")
+            && root_page.contains("style-src 'self'")
+            && !root_page.contains("unsafe-inline")
+            && root_page.contains("script-src 'self' 'wasm-unsafe-eval'"),
+        "headless external runtime without web_export must keep strict style-src 'self' on /: {root_page}"
+    );
     let doc_before = fetch_get(web_addr, "/document/", &cookie).await;
     assert!(
         doc_before.starts_with("HTTP/1.1 200")
+            && doc_before.contains("style-src 'self'")
+            && !doc_before.contains("unsafe-inline")
+            && doc_before.contains("script-src 'self' 'wasm-unsafe-eval'")
             && doc_before.contains(r#""reload_required":false"#)
             && !doc_before.contains("ext.live"),
-        "fresh boot without enabled_web_modules should not list ext.live: {doc_before}"
+        "fresh boot without web_export must keep strict CSP and not list ext.live: {doc_before}"
     );
 
-    // Reapply profile enabling `ext.live` web module, then send `Command::Refresh`!
+    // Reapply profile enabling `ext.live` web module!
+    // `PluginWebModulesChanged` immediately reconfigures `/` CSP even BEFORE `Command::Refresh`.
     let updater = running.updater();
     let update_ticket = updater
         .submit(updater.input_revision(), updated_input)
@@ -1107,6 +1232,16 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     let reload_out = update_ticket.wait().await.unwrap();
     assert!(matches!(reload_out, rsi_host::ReloadOutcome::Applied(_)));
 
+    let root_immediate = fetch_get(web_addr, "/", &cookie).await;
+    assert!(
+        root_immediate.starts_with("HTTP/1.1 200")
+            && root_immediate.contains("style-src-elem 'self' 'unsafe-inline'")
+            && root_immediate.contains("script-src 'self' 'wasm-unsafe-eval'"),
+        "PluginWebModulesChanged must synchronize / CSP immediately on profile reload without waiting for Command::Refresh: {root_immediate}"
+    );
+
+    // Explicit `Command::Refresh` converges `/document/` cleanly (whether or not the reactive
+    // background refresh already won the race), and a subsequent refresh reports `restart_required: false`.
     let (_, refresh_reply) = rsi_serve::request_listener(
         &owner,
         Command::Refresh {
@@ -1116,21 +1251,73 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     .await
     .unwrap();
     assert!(
+        matches!(refresh_reply, Reply::Refreshed { .. }),
+        "expected Refreshed reply, got {refresh_reply:?}"
+    );
+
+    let (_, refresh_again) = rsi_serve::request_listener(
+        &owner,
+        Command::Refresh {
+            package: "ext.live".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
         matches!(
-            refresh_reply,
+            refresh_again,
             Reply::Refreshed {
                 restart_required: false
             }
         ),
-        "expected Refreshed {{ restart_required: false }}, got {refresh_reply:?}"
+        "expected Refreshed {{ restart_required: false }} when CSP is unchanged, got {refresh_again:?}"
     );
 
+    // Enabling `web_export` transitions BOTH `/` and `/document/` to host-owned TrustedExtensionApplication CSP!
+    let root_after = fetch_get(web_addr, "/", &cookie).await;
+    assert!(
+        root_after.starts_with("HTTP/1.1 200")
+            && root_after.contains("style-src-elem 'self' 'unsafe-inline'")
+            && root_after.contains("script-src 'self' 'wasm-unsafe-eval'"),
+        "after enabling web_export, / must grant TrustedExtensionApplication style CSP without relaxing script-src: {root_after}"
+    );
     let doc_after = fetch_get(web_addr, "/document/", &cookie).await;
     assert!(
         doc_after.starts_with("HTTP/1.1 200")
+            && doc_after.contains("style-src-elem 'self' 'unsafe-inline'")
+            && doc_after.contains("script-src 'self' 'wasm-unsafe-eval'")
             && doc_after.contains("ext.live")
+            && doc_after.contains("browser-safe-config")
+            && !doc_after.contains("never-sent-to-browser")
             && doc_after.contains(r#""reload_required":false"#),
-        "after Command::Refresh, /document/ must serve ext.live in WebModuleGraph with reload_required=false: {doc_after}"
+        "after Command::Refresh, /document/ must serve ext.live + TrustedExtensionApplication CSP + web_public_config without leaking process_config: {doc_after}"
+    );
+
+    // Verify operator-admitted extra authenticated prefix (`/custom-panel/status`) requires auth (401 unauth, 200 owner)!
+    let mut unauth_pfx = tokio::net::TcpStream::connect(web_addr).await.unwrap();
+    unauth_pfx
+        .write_all(
+            format!(
+                "GET /custom-panel/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                web_addr.port()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut unauth_pfx_raw = Vec::new();
+    unauth_pfx.read_to_end(&mut unauth_pfx_raw).await.unwrap();
+    let unauth_pfx_str = String::from_utf8_lossy(&unauth_pfx_raw);
+    assert!(
+        unauth_pfx_str.starts_with("HTTP/1.1 401") || unauth_pfx_str.starts_with("HTTP/1.1 403"),
+        "admitted extra authenticated prefix must reject unauthenticated requests, got: {unauth_pfx_str}"
+    );
+    let auth_pfx = fetch_get(web_addr, "/custom-panel/status", &cookie).await;
+    assert!(
+        auth_pfx.starts_with("HTTP/1.1 200")
+            && auth_pfx.contains(r#""plugin":"/custom-panel""#)
+            && auth_pfx.contains(r#""path":"/status""#),
+        "admitted extra authenticated prefix must forward authenticated owner requests, got: {auth_pfx}"
     );
 
     // Verify legacy `rsi-web-assets-api` v4 caller is rejected with `protocol_mismatch` (409)!
@@ -1174,6 +1361,242 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     assert!(
         v4_str.contains("protocol_mismatch"),
         "legacy rsi-web-assets-api v4 caller must receive protocol_mismatch, got: {v4_str}"
+    );
+
+    drop(web_stream);
+    let _ = rsi_serve::request_listener(&owner, Command::Stop {}).await;
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_profile_cold_start_has_zero_node_zero_routes_zero_plugin_bytes() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let temp = tempfile::Builder::new()
+        .prefix("rsi-cold-zero-")
+        .tempdir()
+        .unwrap();
+    let config = temp.path().join("cfg");
+    let data = temp.path().join("dat");
+    let state = temp.path().join("st");
+    let cache = temp.path().join("cch");
+    let scratch = temp.path().join("tmp");
+    for d in [&config, &data, &state, &cache, &scratch] {
+        rsi_files_native_fs::create_absolute_directory_no_follow(d).unwrap();
+    }
+    let paths = HostPaths::new(config, data.clone(), state.clone(), cache, scratch).unwrap();
+    install_v4_web_and_plugin_packages(&paths, temp.path());
+
+    let sh_paths = ServiceHostPaths::from_host_paths(&paths).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(sh_paths.runtime_directory()).unwrap();
+        std::fs::set_permissions(
+            sh_paths.runtime_directory(),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let epoch = HostEpoch::from_bytes([11; 16]);
+    let endpoint_id = EndpointId::from_bytes([12; 16]);
+    let owner_lease = Arc::new(HostOwnerLease::try_acquire(sh_paths.clone()).unwrap());
+    let mut owner_meta = HostOwnerMetadata::current(
+        HostOwnerMode::Daemon,
+        "c".repeat(64),
+        epoch.clone(),
+        endpoint_id.clone(),
+        Some(sh_paths.socket().to_path_buf()),
+    )
+    .unwrap();
+    owner_lease.publish(&mut owner_meta).unwrap();
+
+    // Notice: we do NOT even register or start `node-runtime`!
+    // Default unenabled `rsi.plugin.host` (`ConfigValue::Null`) MUST activate cleanly with 0 Node processes,
+    // 0 plugin HTTP routes, strict `style-src 'self'`, and 0 browser plugin bytes!
+    let mut builder = HostBuilder::new(paths.clone());
+    builder
+        .register_local_contract::<HostGenerationContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<ServiceOwnerContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<ApiDispatchContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<ConnectionDescriptionContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<DeviceAuthenticationContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<LocalBrowserAdministrationContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_api_http::BrowserOwnerContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_plugin_host::PluginHttpIngressContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_plugin_host::PluginWebModulesContract>()
+        .unwrap();
+    builder
+        .register_local_event::<rsi_plugin_host::PluginWebModulesChanged>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_plugin_host::PluginHostRuntimeContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<rsi_plugin_host::PluginToolReceiptReaderContract>()
+        .unwrap();
+    builder
+        .register_linked(
+            "rsi.service.owner",
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(ServiceOwnerFactory::new(owner_lease, epoch.clone())),
+        )
+        .unwrap();
+    builder
+        .register_linked(
+            "stub.deps",
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(StubResidentDeps { epoch, endpoint_id }),
+        )
+        .unwrap();
+    builder
+        .register_linked(
+            rsi_plugin_receipts::PLUGIN_RECEIPTS_ID,
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(rsi_plugin_receipts::PluginReceiptsFactory::new(&state)),
+        )
+        .unwrap();
+    builder
+        .register_linked(
+            rsi_plugin_host::PLUGIN_HOST_ID,
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(rsi_plugin_host::PluginHostFactory::with_packages(
+                state,
+                data.join("packages"),
+            )),
+        )
+        .unwrap();
+    let addons = rsi_serve::service_addons(paths).unwrap();
+    addons
+        .register_into(&mut builder, AddonScope::Service)
+        .unwrap();
+
+    let entries = vec![
+        ProfileEntry::new("owner", "rsi.service.owner", ConfigValue::Null),
+        ProfileEntry::new("deps", "stub.deps", ConfigValue::Null),
+        ProfileEntry::new(
+            "plugin-receipts",
+            rsi_plugin_receipts::PLUGIN_RECEIPTS_ID,
+            ConfigValue::Null,
+        ),
+        ProfileEntry::new("plugin-host", rsi_plugin_host::PLUGIN_HOST_ID, ConfigValue::Null),
+    ];
+
+    let host = builder.build().unwrap();
+    let running = host.start(Profile::new(entries)).await.unwrap();
+    assert!(
+        running.profile_status().diagnostic().is_none(),
+        "default unenabled profile must start cleanly without node-runtime: {:?}",
+        running.profile_status()
+    );
+    let owner = sh_paths.read_metadata().unwrap().unwrap();
+    let (web_stream, web_reply) = rsi_serve::request_listener(
+        &owner,
+        Command::Launch {
+            port: Some(0),
+            assets: Some(Assets::Package {
+                package: "web".into(),
+                export: "web".into(),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let Reply::Ready {
+        address: web_addr,
+        ticket: Some(launch_ticket),
+        ..
+    } = web_reply
+    else {
+        panic!("expected Ready with ticket, got {web_reply:?}");
+    };
+
+    // Exchange ticket for authenticated browser cookie.
+    let mut boot_sock = tokio::net::TcpStream::connect(web_addr).await.unwrap();
+    boot_sock
+        .write_all(
+            format!(
+                "POST /api/v2/browser-bootstrap HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nx-rsi-csrf: 1\r\nx-rsi-launch-ticket: {launch_ticket}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                web_addr.port(),
+                web_addr.port()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut boot_raw = Vec::new();
+    boot_sock.read_to_end(&mut boot_raw).await.unwrap();
+    let boot_str = String::from_utf8_lossy(&boot_raw);
+    let cookie = boot_str
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("set-cookie")
+                .then(|| v.trim().split(';').next().unwrap().to_owned())
+        })
+        .expect("set-cookie header");
+
+    async fn get_http(addr: std::net::SocketAddr, path: &str, cookie: &str) -> String {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n",
+                addr.port()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    // 1. Root `/` has strict `style-src 'self'` (ZERO unsafe-inline!) and ZERO plugin bytes!
+    let root_resp = get_http(web_addr, "/", &cookie).await;
+    assert!(
+        root_resp.starts_with("HTTP/1.1 200")
+            && root_resp.contains("style-src 'self'")
+            && !root_resp.contains("unsafe-inline"),
+        "default profile / must enforce strict style-src 'self': {root_resp}"
+    );
+
+    // 2. `/document/` has strict `style-src 'self'`, `trusted_inline_styles: false`, and `"modules":[]`!
+    let doc_resp = get_http(web_addr, "/document/", &cookie).await;
+    assert!(
+        doc_resp.starts_with("HTTP/1.1 200")
+            && doc_resp.contains("style-src 'self'")
+            && !doc_resp.contains("unsafe-inline")
+            && doc_resp.contains(r#""trusted_inline_styles":false"#)
+            && doc_resp.contains(r#""modules":[]"#),
+        "default profile /document/ must have 0 plugin modules and strict CSP: {doc_resp}"
+    );
+
+    // 3. `/plugins-http/default/hook/ping` returns 404 (0 active plugin HTTP routes)!
+    let plugin_resp = get_http(web_addr, "/plugins-http/default/hook/ping", &cookie).await;
+    assert!(
+        plugin_resp.starts_with("HTTP/1.1 404"),
+        "default profile must expose 0 plugin HTTP routes, got: {plugin_resp}"
     );
 
     drop(web_stream);

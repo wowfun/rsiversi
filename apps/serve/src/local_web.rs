@@ -187,10 +187,15 @@ impl PluginFactory for LocalWebAssetsFactory {
             .map_err(|error| self.0.failure(error))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let context = plan.context().clone();
         rsi_web_assets::VerifiedWebAssetsFactory.activate(plan).await.map_err(|error| {
             let path = self.0.options().map(|o| o.assets.display().to_string()).unwrap_or_default();
             self.0.failure(format!("Web bundle unavailable at {path}: {error}. Install it with `rsi plugin install web`, or select a complete local bundle with `rsi web --assets ABSOLUTE_DIRECTORY`"))
-        })
+        })?;
+        if let Some(assets) = context.lookup_local::<rsi_web_assets::WebAssetControlContract>() {
+            crate::workbench::sync_host_inline_styles(&context, &assets);
+        }
+        Ok(())
     }
 }
 

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use http::{HeaderMap, Method, Response, StatusCode};
 use rsi_api_http::{
     ApplicationBody, ApplicationHandler, ApplicationRequestBody, ApplicationRequestContext,
-    ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket, application_body_empty,
-    application_body_stream, http_asset_response,
+    ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket, BoundApplicationRoute,
+    VerifiedCaller, application_body_empty, application_body_stream, http_asset_response,
 };
 use rsi_api_protocol::{ApiError, Result};
 use rsi_host::HostPaths;
@@ -96,10 +96,124 @@ pub(crate) struct WorkbenchDocumentHandler {
     retry_running: AtomicBool,
 }
 
-fn active_enabled_web_modules(context: &Context) -> Vec<EnabledWebModuleSpec> {
+fn active_enabled_web_modules(context: &Context) -> (Vec<EnabledWebModuleSpec>, bool) {
     context
         .lookup_local::<PluginWebModulesContract>()
-        .map_or_else(Vec::new, |mods| mods.0.clone())
+        .map_or_else(
+            || (Vec::new(), false),
+            |mods| (mods.modules.clone(), mods.trusted_inline_styles),
+        )
+}
+
+/// Applies the active plugin-host browser inline-style policy to a staged `WebAssetControl`
+/// by reconfiguring its immutable `/index.html` bundle policy when it changed.
+pub(crate) fn sync_host_inline_styles(
+    context: &Context,
+    assets: &rsi_web_assets::WebAssetControl,
+) {
+    let trusted_inline_styles = context
+        .lookup_local::<PluginWebModulesContract>()
+        .is_some_and(|mods| mods.trusted_inline_styles);
+    let _ = assets.reconfigure_inline_styles(trusted_inline_styles);
+}
+
+fn plugin_host_is_loading(context: &Context) -> bool {
+    if context.lookup_local::<PluginWebModulesContract>().is_some() {
+        return false;
+    }
+    let Some(control) = context.lookup_local::<rsi_host::ProfileControlContract>() else {
+        return false;
+    };
+    control.status().observed().iter().any(|node| {
+        let matches_host = matches!(
+            node.factory(),
+            rsi_meta::FactoryIdentity::Linked { plugin, .. }
+                | rsi_meta::FactoryIdentity::Native { plugin, .. }
+                if plugin.as_str() == rsi_plugin_host::PLUGIN_HOST_ID
+        );
+        matches_host
+            && matches!(
+                node.state(),
+                rsi_host::ProfileInstanceState::Pending(_)
+                    | rsi_host::ProfileInstanceState::Loading
+            )
+    })
+}
+
+/// Waits briefly for an enabled, actively-loading `rsi.plugin.host` leaf to publish its
+/// initial `PluginWebModulesContract` / `PluginHttpIngressContract` before exposing a
+/// cold-booted Web listener. Returns immediately when `rsi.plugin.host` is already active,
+/// disabled, absent, or failed.
+pub(crate) async fn wait_for_plugin_host_if_loading(context: &Context) {
+    if !plugin_host_is_loading(context) {
+        return;
+    }
+    #[derive(Debug)]
+    struct Wake(Arc<tokio::sync::Notify>);
+    impl rsi_meta::ContainedEmitEventHandler<rsi_plugin_host::PluginWebModulesChanged> for Wake {
+        fn handle(&self, _value: &bool) {
+            self.0.notify_waiters();
+        }
+    }
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let _subscription = context
+        .on_contained_emit::<rsi_plugin_host::PluginWebModulesChanged, _>(
+            Arc::new(Wake(Arc::clone(&notify))),
+            rsi_meta::LocalEventOptions::default(),
+        )
+        .ok();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while plugin_host_is_loading(context) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let notified = notify.notified();
+        if !plugin_host_is_loading(context) {
+            break;
+        }
+        let _ = tokio::time::timeout(
+            remaining.min(std::time::Duration::from_millis(50)),
+            notified,
+        )
+        .await;
+    }
+}
+
+/// Subscribes to `PluginWebModulesChanged` if registered on `context`, invoking `callback`
+/// with the announced `trusted_inline_styles` flag whenever `rsi.plugin.host` publishes or
+/// withdraws its browser module and style policy.
+pub(crate) fn on_plugin_web_modules_changed<F>(
+    context: &Context,
+    callback: F,
+) -> Option<rsi_meta::LocalEventHandle>
+where
+    F: Fn(bool) + Send + Sync + 'static,
+{
+    struct Callback<F>(F);
+    impl<F> std::fmt::Debug for Callback<F> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("PluginWebModulesChangedCallback")
+        }
+    }
+    impl<F: Fn(bool) + Send + Sync + 'static>
+        rsi_meta::ContainedEmitEventHandler<rsi_plugin_host::PluginWebModulesChanged>
+        for Callback<F>
+    {
+        fn handle(&self, value: &bool) {
+            (self.0)(*value);
+        }
+    }
+    context
+        .on_contained_emit::<rsi_plugin_host::PluginWebModulesChanged, _>(
+            Arc::new(Callback(callback)),
+            rsi_meta::LocalEventOptions::default(),
+        )
+        .ok()
+}
+
+fn is_plugin_http_path(path: &str) -> bool {
+    path == "/plugins-http" || path.starts_with("/plugins-http/")
 }
 
 impl WorkbenchDocumentHandler {
@@ -249,6 +363,7 @@ impl WorkbenchDocumentHandler {
             return true;
         }
         active_enabled_web_modules(&self.context)
+            .0
             .iter()
             .any(|spec| spec.package == package)
     }
@@ -272,9 +387,10 @@ impl WorkbenchDocumentHandler {
         };
 
         let store_path = self.paths.data().join("packages");
-        let enabled_specs = active_enabled_web_modules(&self.context);
+        let (enabled_specs, plugin_trusted_inline_styles) =
+            active_enabled_web_modules(&self.context);
         let graph = Arc::clone(&self.graph);
-        let trusted_inline_styles = self.trusted_inline_styles;
+        let trusted_inline_styles = self.trusted_inline_styles || plugin_trusted_inline_styles;
 
         tokio::task::spawn_blocking(move || {
             let store = if store_path.is_dir() || !enabled_specs.is_empty() {
@@ -359,12 +475,33 @@ pub(crate) fn plugin_ingress_upstream(
 
 #[async_trait]
 impl ApplicationHandler for PluginIngressOnlyHandler {
-    fn is_public_webhook(&self, path: &str) -> bool {
-        (path == "/plugins-http" || path.starts_with("/plugins-http/"))
-            && self
-                .context
-                .lookup_local::<PluginHttpIngressContract>()
-                .is_some_and(|ingress| ingress.is_public_webhook(path))
+    fn owns_authenticated_prefix(&self, path: &str) -> bool {
+        self.context
+            .lookup_local::<PluginHttpIngressContract>()
+            .is_some_and(|ingress| ingress.owns_authenticated_prefix(path))
+    }
+
+    fn bind_public_route(&self, method: &Method, path: &str) -> Option<BoundApplicationRoute> {
+        is_plugin_http_path(path)
+            .then(|| self.context.lookup_local::<PluginHttpIngressContract>())
+            .flatten()
+            .and_then(|ingress| ingress.bind_public_route(method, path))
+    }
+
+    fn bind_authenticated_route(
+        &self,
+        caller: &VerifiedCaller,
+        method: &Method,
+        path: &str,
+        upgrade: bool,
+    ) -> Result<Option<BoundApplicationRoute>> {
+        let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>() else {
+            return Ok(None);
+        };
+        if is_plugin_http_path(path) || ingress.owns_authenticated_prefix(path) {
+            return ingress.bind_authenticated_route(caller, method, path, upgrade);
+        }
+        Ok(None)
     }
 
     async fn handle_http(
@@ -374,7 +511,7 @@ impl ApplicationHandler for PluginIngressOnlyHandler {
         body: ApplicationRequestBody,
     ) -> Result<Response<ApplicationBody>> {
         let path = parts.uri.path();
-        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+        if (context.bound_route.is_some() || is_plugin_http_path(path))
             && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
         {
             return ingress.handle_http(context, parts, body).await;
@@ -391,7 +528,7 @@ impl ApplicationHandler for PluginIngressOnlyHandler {
         parts: &http::request::Parts,
     ) -> Result<HeaderMap> {
         let path = parts.uri.path();
-        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+        if (context.bound_route.is_some() || is_plugin_http_path(path))
             && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
         {
             return ingress.prepare_websocket(context, parts);
@@ -408,7 +545,7 @@ impl ApplicationHandler for PluginIngressOnlyHandler {
         socket: ApplicationWebSocket,
     ) {
         let path = parts.uri.path();
-        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+        if (context.bound_route.is_some() || is_plugin_http_path(path))
             && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
         {
             ingress.handle_websocket(context, parts, socket).await;
@@ -442,12 +579,37 @@ impl rsi_api_http::BrowserSessionBootstrap for WorkbenchDocumentHandler {
 
 #[async_trait]
 impl ApplicationHandler for WorkbenchDocumentHandler {
-    fn is_public_webhook(&self, path: &str) -> bool {
-        (path == "/plugins-http" || path.starts_with("/plugins-http/"))
-            && self
-                .context
-                .lookup_local::<PluginHttpIngressContract>()
-                .is_some_and(|ingress| ingress.is_public_webhook(path))
+    fn owns_authenticated_prefix(&self, path: &str) -> bool {
+        self.context
+            .lookup_local::<PluginHttpIngressContract>()
+            .is_some_and(|ingress| ingress.owns_authenticated_prefix(path))
+    }
+
+    fn bind_public_route(&self, method: &Method, path: &str) -> Option<BoundApplicationRoute> {
+        is_plugin_http_path(path)
+            .then(|| self.context.lookup_local::<PluginHttpIngressContract>())
+            .flatten()
+            .and_then(|ingress| ingress.bind_public_route(method, path))
+    }
+
+    fn bind_authenticated_route(
+        &self,
+        caller: &VerifiedCaller,
+        method: &Method,
+        path: &str,
+        upgrade: bool,
+    ) -> Result<Option<BoundApplicationRoute>> {
+        let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>() else {
+            return Ok(None);
+        };
+        if is_plugin_http_path(path) {
+            return ingress.bind_authenticated_route(caller, method, path, upgrade);
+        }
+        let effective_path = path.strip_prefix("/document").unwrap_or(path);
+        if ingress.owns_authenticated_prefix(effective_path) {
+            return ingress.bind_authenticated_route(caller, method, effective_path, upgrade);
+        }
+        Ok(None)
     }
 
     async fn handle_http(
@@ -457,7 +619,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
         body: ApplicationRequestBody,
     ) -> Result<Response<ApplicationBody>> {
         let path = parts.uri.path();
-        if path == "/plugins-http" || path.starts_with("/plugins-http/") {
+        if context.bound_route.is_some() || is_plugin_http_path(path) {
             if let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>() {
                 return ingress.handle_http(context, parts, body).await;
             }
@@ -538,7 +700,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
         parts: &http::request::Parts,
     ) -> Result<HeaderMap> {
         let path = parts.uri.path();
-        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+        if (context.bound_route.is_some() || is_plugin_http_path(path))
             && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
         {
             return ingress.prepare_websocket(context, parts);
@@ -555,7 +717,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
         socket: ApplicationWebSocket,
     ) {
         let path = parts.uri.path();
-        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+        if (context.bound_route.is_some() || is_plugin_http_path(path))
             && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
         {
             ingress.handle_websocket(context, parts, socket).await;

@@ -228,7 +228,12 @@ impl PluginFactory for ServeFactory {
             .web_assets
             .then(|| plan.local::<rsi_web_assets::WebAssetControlContract>())
             .transpose()?;
+        if assets.is_some() {
+            workbench::wait_for_plugin_host_if_loading(&context).await;
+        }
+        let mut workbench_handler = None;
         let upstream = if let Some(assets_control) = &assets {
+            workbench::sync_host_inline_styles(&context, assets_control);
             if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
                 Some(application.upstream.clone())
             } else {
@@ -253,6 +258,7 @@ impl PluginFactory for ServeFactory {
                     Ok(Some(handler)) => {
                         module_graph = Some(handler.graph_owner());
                         session_bootstrap = Some(handler.clone());
+                        workbench_handler = Some(Arc::clone(&handler));
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(
                             handler,
                             workbench::WorkbenchDocumentHandler::route_prefixes(),
@@ -304,6 +310,35 @@ impl PluginFactory for ServeFactory {
             )?;
             Some(routes)
         };
+        if let Some(assets_control) = &assets {
+            let watch_ctx = context.clone();
+            let watch_assets = Arc::clone(assets_control);
+            let watch_wb = workbench_handler.clone();
+            if let Some(handle) =
+                workbench::on_plugin_web_modules_changed(&context, move |trusted_inline_styles| {
+                    let _ = watch_assets.reconfigure_inline_styles(trusted_inline_styles);
+                    let ctx = watch_ctx.clone();
+                    let control = Arc::clone(&watch_assets);
+                    let wb = watch_wb.clone();
+                    let _ = watch_ctx.runtime().execution().spawn(async move {
+                        workbench::sync_host_inline_styles(&ctx, &control);
+                        if let Some(wb) = wb {
+                            let _ = wb.refresh(None).await;
+                        }
+                    });
+                })
+            {
+                plan.defer(
+                    "withdraw Serve plugin web modules subscription",
+                    Box::new(move || {
+                        Box::pin(async move {
+                            drop(handle);
+                            Ok(())
+                        })
+                    }),
+                )?;
+            }
+        }
         let context = if let Some(assets) = assets {
             web::prepare(
                 &mut plan,
