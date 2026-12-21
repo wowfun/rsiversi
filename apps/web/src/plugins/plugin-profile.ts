@@ -1,5 +1,15 @@
+import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import type { ProfileCatalogPage, SetupController } from "../models/setup-store.ts";
+
+function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
+  return (
+    plugin === "rsi.plugin.host" ||
+    plugin === "rsi.node.runtime" ||
+    leaf === "rsi-plugin-host" ||
+    leaf === "node-runtime"
+  );
+}
 
 export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
   const doc = panel.ownerDocument;
@@ -26,7 +36,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
   save.hidden = true;
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  const changed = new Map<ProfileCatalogPage["leaves"][number]["target"], boolean>();
+  const changed = new Map<ProfileCatalogPage["leaves"][number]["target"], { enabled: boolean; plugin: string }>();
 
   // Keep the continuation beside its own control. Each click requests one page.
   function pager(textKey: string) {
@@ -101,7 +111,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
           box.addEventListener("change", () => {
             tell();
             if (box.checked === enabled) changed.delete(target);
-            else changed.set(target, box.checked);
+            else changed.set(target, { enabled: box.checked, plugin });
             save.disabled = !changed.size;
           }, {signal});
         }
@@ -150,13 +160,37 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
   }
 
   save.onclick = async () => {
+    const enablingRuntime = [...changed.entries()].some(
+      ([target, change]) => change.enabled && requiresOsRuntimeDisclosure(target.leaf, change.plugin),
+    );
+    if (enablingRuntime) {
+      const confirmed = await new Promise<boolean>(resolve => {
+        showConfirmation(
+          doc,
+          {
+            action: "confirm-external-runtime",
+            title: t("plugins.runtimeTrustTitle"),
+            message: t("plugins.runtimeTrustMessage"),
+            items: [
+              t("plugins.runtimeTrustCreds"),
+              t("plugins.runtimeTrustFs"),
+              t("plugins.runtimeTrustExec"),
+            ],
+            confirm: t("plugins.runtimeTrustConfirm"),
+            danger: true,
+          },
+          resolve,
+        );
+      });
+      if (!confirmed || selection.signal.aborted) return;
+    }
     leaves.disabled = select.disabled = save.disabled = true;
     tell(() => t("pluginSettings.saving"));
     const signal = selection.signal;
     try {
       let synced = true;
       let application = "";
-      for (const [target, enabled] of changed) {
+      for (const [target, { enabled }] of changed) {
         const outcome = await setup.setProfileLeaf(target, enabled, signal);
         if (signal.aborted) return;
         if (outcome.state !== "saved") {

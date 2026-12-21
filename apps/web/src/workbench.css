@@ -7664,7 +7664,19 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 }
 .rsi-permission-label { font-weight: 600; font-size: 0.88rem; }
 .rsi-permission-desc { overflow-wrap: anywhere; font-size: 0.78rem; color: var(--rsi-text-muted); }
+dialog:modal {
+  overscroll-behavior: contain;
+}
 .rsi-risk-dialog h2 { margin: 0; font-size: 1.125rem; }
+.rsi-risk-list {
+  margin: 0 0 12px;
+  padding-inline-start: 1.25rem;
+  font-size: 0.86rem;
+  color: var(--rsi-text-muted);
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
 @media (pointer: coarse) {
   .rsi-risk-dialog button { min-height: 44px; min-width: 44px; }
 }
@@ -7696,8 +7708,6 @@ dialog.rsi-image-lightbox:modal {
 }
 dialog.rsi-image-lightbox::backdrop {
   background: rgb(0 0 0 / 78%);
-  overflow: hidden;
-  overscroll-behavior: contain;
 }
 .rsi-lightbox-toolbar {
   display: inline-flex;
