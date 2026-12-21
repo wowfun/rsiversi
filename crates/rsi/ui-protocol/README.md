@@ -4,8 +4,8 @@ Renderer-neutral UI data has a named schema, explicit schema version, a renderer
 identity, bounded JSON model, displayed actions and source descriptors. A model
 may include a standard declarative view for renderers that support those elements.
 The model never chooses an executable module URL. Renderer manifests and governed
-`WebBootManifest` module-graph entries (`WebModuleAbi`: `rsi-esm-v1` or
-`rsi-cjs-v1`, content `entry_sha256`, `module_digest`-addressed
+`WebBootManifest` module-graph entries (`WebModuleAbi::RsiEsmV1` (`rsi-esm-v1`),
+content `entry_sha256`, `module_digest`-addressed
 `/document/modules/<module_digest>/<id>/...` URLs, and `core_sha256`) are
 admitted separately by the presentation and asset owners. Immutable boot entries
 can be shared across in-process generations and serialize as plain module objects.

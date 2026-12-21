@@ -168,9 +168,9 @@ type AssetDirectory = PathBuf;
 
 mod module_graph;
 pub use module_graph::{
-    EnabledWebModuleSpec, MAX_RETIRING_GENERATIONS, ModuleGraphCandidate, ModuleGraphGeneration,
-    ModuleGraphLease, PublishedModuleGraph, WebBootManifest, WebBootModuleEntry, WebModuleAbi,
-    WebModuleGraph, WorkbenchSource,
+    EnabledWebModuleSpec, MAX_RETIRING_GENERATIONS, MAXIMUM_WEB_PUBLIC_CONFIG_BYTES,
+    ModuleGraphCandidate, ModuleGraphGeneration, ModuleGraphLease, PublishedModuleGraph,
+    WebBootManifest, WebBootModuleEntry, WebModuleAbi, WebModuleGraph, WorkbenchSource,
 };
 mod pairing;
 pub use pairing::{

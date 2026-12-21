@@ -144,9 +144,6 @@ pub enum WebModuleAbi {
     /// Native `RSIversi` ES module (`abi: "rsi-esm-v1"`).
     #[serde(rename = "rsi-esm-v1")]
     RsiEsmV1,
-    /// Synchronous `CommonJS` shim for external client modules (`abi: "rsi-cjs-v1"`).
-    #[serde(rename = "rsi-cjs-v1")]
-    SyncCjsV1,
 }
 
 /// Serialized boot entry inside `<script id="rsi-web-boot" type="application/json">` and live module offers.

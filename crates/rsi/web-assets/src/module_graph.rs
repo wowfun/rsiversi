@@ -26,6 +26,31 @@ const MAXIMUM_TRAVERSED_ENTRIES: usize = 8192;
 const MAXIMUM_DIRECTORY_DEPTH: usize = 32;
 const MAXIMUM_ENABLED_MODULES: usize = 512;
 const MAXIMUM_MODULE_STYLES: usize = 64;
+/// Maximum encoded UTF-8 JSON bytes for a browser `web_public_config` payload (`16 KiB`).
+pub const MAXIMUM_WEB_PUBLIC_CONFIG_BYTES: usize = 16 * 1024;
+const MAXIMUM_WEB_PUBLIC_CONFIG_DEPTH: usize = 8;
+
+fn validate_json_depth(value: &Value, depth: usize) -> AssetResult<()> {
+    if depth > MAXIMUM_WEB_PUBLIC_CONFIG_DEPTH {
+        return Err(AssetError::Invalid(
+            "web_public_config exceeds maximum nesting depth".into(),
+        ));
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                validate_json_depth(item, depth + 1)?;
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                validate_json_depth(item, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
 
 /// Maximum leased predecessor generations retained simultaneously alongside `current`.
 pub const MAX_RETIRING_GENERATIONS: usize = 2;
@@ -38,16 +63,19 @@ pub struct EnabledWebModuleSpec {
     pub package: String,
     /// Named `web_assets` export inside the package manifest.
     pub export: String,
-    /// Client module ABI (`rsi-esm-v1` or `rsi-cjs-v1`).
+    /// Client module ABI (`rsi-esm-v1`).
     pub abi: WebModuleAbi,
     /// Relative JavaScript entry path inside the `web_assets` export directory.
     pub entry: String,
     /// Optional relative CSS stylesheet paths inside the `web_assets` export directory.
     #[serde(default)]
     pub styles: Vec<String>,
-    /// Optional bounded JSON configuration injected into the client module.
+    /// Optional bounded public JSON configuration injected into the client module (`<= 16 KiB`, depth `<= 8`).
     #[serde(default)]
     pub config: Option<Value>,
+    /// Optional SHA-256 package digest pinned by the outer runtime resolver (fail-closed mismatch guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_digest: Option<String>,
 }
 
 /// Workbench input source staged into [`WebModuleGraph`].
@@ -622,7 +650,6 @@ fn compute_module_digest(
     hasher.update(b"rsi-web-module-entry-v2\0");
     let abi_tag = match abi {
         WebModuleAbi::RsiEsmV1 => b"rsi-esm-v1".as_slice(),
-        WebModuleAbi::SyncCjsV1 => b"rsi-cjs-v1".as_slice(),
     };
     hasher.update((abi_tag.len() as u64).to_le_bytes());
     hasher.update(abi_tag);
@@ -696,13 +723,14 @@ fn validate_module_spec(spec: &EnabledWebModuleSpec) -> AssetResult<Option<Vec<u
     }
     match &spec.config {
         Some(cfg) => {
+            validate_json_depth(cfg, 1)?;
             rsi_counters::observe!(Serialization);
             let encoded = serde_json::to_vec(cfg)
-                .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
+                .map_err(|_| AssetError::Invalid("invalid web_public_config".into()))?;
             rsi_counters::observe!(Budgets);
-            if encoded.len() > 256 * 1024 {
+            if encoded.len() > MAXIMUM_WEB_PUBLIC_CONFIG_BYTES {
                 return Err(AssetError::Invalid(
-                    "web_module config exceeds 256 KiB".into(),
+                    "web_public_config exceeds 16 KiB ceiling".into(),
                 ));
             }
             Ok(Some(encoded))
@@ -816,6 +844,16 @@ fn load_enabled_modules(
                 .acquire(&spec.package)
                 .map_err(|e| AssetError::Invalid(format!("acquire {}: {e}", spec.package)))?,
         );
+        if let Some(pinned) = &spec.pinned_digest
+            && rsi_counters::observe!(Verification, lease.digest() != pinned.as_str())
+        {
+            return Err(AssetError::Invalid(format!(
+                "web_module package {} digest mismatch: pinned {}, active {}",
+                spec.package,
+                pinned,
+                lease.digest()
+            )));
+        }
         let prev_mod = previous_gen.and_then(|g| g.modules.get(&spec.package));
         if let Some(pm) = prev_mod
             && rsi_counters::observe!(Verification, pm.lease_digest == lease.digest())

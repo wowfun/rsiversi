@@ -176,12 +176,13 @@ impl Fixture {
             .publish(&expected)
             .unwrap()
     }
-    fn exists(&self, revision: &str) -> bool {
+    async fn exists(&self, revision: &str) -> bool {
         self.runtime
             .root()
             .lookup_local::<HttpAssetsContract>()
             .unwrap()
             .get(&format!("/rsi-renderers/{revision}/lazy.js"))
+            .await
             .unwrap()
             .is_some()
     }
@@ -232,8 +233,8 @@ async fn exact_commit_releases_old_lazy_imports_and_never_accepts_another_origin
     let b = fixture.publish(b'b').await;
     let offer = next(&mut stream).await;
     assert_eq!(offer.revision, b);
-    assert!(fixture.exists(&a.revision));
-    assert!(fixture.exists(&b));
+    assert!(fixture.exists(&a.revision).await);
+    assert!(fixture.exists(&b).await);
     assert!(fixture.commit(device(2), &b, true).await.is_err());
     assert!(
         fixture
@@ -241,9 +242,9 @@ async fn exact_commit_releases_old_lazy_imports_and_never_accepts_another_origin
             .await
             .is_err()
     );
-    assert!(fixture.exists(&a.revision));
+    assert!(fixture.exists(&a.revision).await);
     fixture.commit(origin.clone(), &b, true).await.unwrap();
-    assert!(!fixture.exists(&a.revision));
+    assert!(!fixture.exists(&a.revision).await);
     assert!(fixture.commit(origin, &b, true).await.is_err());
     drop(stream);
     fixture.close().await;
@@ -282,7 +283,7 @@ async fn shared_browser_owner_cannot_commit_a_peers_offer_and_close_releases_unr
         .await
         .unwrap();
     fixture.publish(b'b').await;
-    assert!(fixture.exists(&first.revision));
+    assert!(fixture.exists(&first.revision).await);
     fixture.close().await;
     assert!(matches!(
         stream.next().await,
@@ -310,7 +311,7 @@ async fn failed_mount_preserves_displayed_generation_until_observer_revocation()
         .commit(origin.clone(), &b.revision, false)
         .await
         .unwrap();
-    assert!(fixture.exists(&a.revision));
+    assert!(fixture.exists(&a.revision).await);
     device.revoked.cancel();
     assert!(
         tokio::time::timeout(Duration::from_secs(2), stream.next())
@@ -318,7 +319,7 @@ async fn failed_mount_preserves_displayed_generation_until_observer_revocation()
             .unwrap()
             .is_none_or(|result| result.is_err())
     );
-    assert!(!fixture.exists(&a.revision));
+    assert!(!fixture.exists(&a.revision).await);
     drop(stream);
     fixture.close().await;
 }

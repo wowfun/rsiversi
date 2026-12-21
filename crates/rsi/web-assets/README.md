@@ -87,6 +87,10 @@ returning any bytes. Missing or changed data fails that request. Concurrent
 lookups share a successful load within the generation and every retained copy
 consumes the same pool budget as startup assets. No publication lock spans I/O.
 The HTML, renderer catalog, entry scripts and enabled modules remain resident.
+When an `EnabledWebModuleSpec` supplies `pinned_digest`, `WebModuleGraph` verifies
+`lease.digest() == pinned_digest` fail-closed before loading or reusing module assets,
+and validates any public module `config` (`web_public_config`) against strict depth
+(`<= 8`) and encoded byte (`<= 16 KiB`) ceilings.
 Within that activation, `WebAssetControl` stages and compare-and-swap publishes
 renderer-only generations through the same `Arc<HttpAssets>`. A publication
 changes no listener, Worker or bootstrap bytes.
@@ -192,7 +196,7 @@ an open `<assets>/document/` directory (`WorkbenchSource::Directory`), an
 installed `PackageLease`'s `workbench` `web_assets` export (or legacy
 `PayloadTree` archive, `WorkbenchSource::LeasedPackage`), or an `RSITREE1`
 archive file—together with explicitly enabled `HostProfile` `web_module`
-package exports (`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular
+package exports (`abi: "rsi-esm-v1"`), admitting all regular
 module files, stylesheets, chunks, and static assets under each export
 directory. Directory staging bounds visited entries and nesting depth, opens
 files without following symlinks, and reserves `ByteBudget` capacity from file

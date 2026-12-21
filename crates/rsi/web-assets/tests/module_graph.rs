@@ -305,6 +305,7 @@ async fn module_graph_lease_failure_rollback_and_reload_fence() {
         entry: "index.js".into(),
         styles: vec!["style.css".into()],
         config: Some(json!({"slot": "sidebar", "label": "<!--<script>雪</script>"})),
+        pinned_digest: None,
     };
     let pub1 = graph
         .stage_workbench(
@@ -401,27 +402,28 @@ async fn module_graph_lease_failure_rollback_and_reload_fence() {
         "Gen 1 must remain completely live after candidate failure"
     );
 
-    // 3. Additive module (`pkg.cjs` with `abi: "rsi-cjs-v1"`) publishes without requiring reload (`reload_required == false`).
-    let _cjs_digest = install_web_module_package(
+    // 3. Additive module (`pkg.addon` with `abi: "rsi-esm-v1"`) publishes without requiring reload (`reload_required == false`).
+    let _addon_digest = install_web_module_package(
         &store,
         temp.path(),
-        "pkg.cjs",
-        b"window.__ModuleLoader__.load({ id: 'pkg.cjs', factory() { return {}; } });\n",
+        "pkg.addon",
+        b"export function activate() {}\n",
         None,
     );
-    let spec_cjs = EnabledWebModuleSpec {
-        package: "pkg.cjs".into(),
+    let spec_addon = EnabledWebModuleSpec {
+        package: "pkg.addon".into(),
         export: "client".into(),
-        abi: WebModuleAbi::SyncCjsV1,
+        abi: WebModuleAbi::RsiEsmV1,
         entry: "index.js".into(),
         styles: vec![],
         config: None,
+        pinned_digest: None,
     };
     let pub2 = graph
         .stage_workbench(
             WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
-            &[spec_enabled.clone(), spec_cjs.clone()],
+            &[spec_enabled.clone(), spec_addon.clone()],
             false,
         )
         .unwrap()
@@ -462,7 +464,7 @@ async fn module_graph_lease_failure_rollback_and_reload_fence() {
         .stage_workbench(
             WorkbenchSource::Archive(&tree_file(&workbench)),
             Some(&store),
-            std::slice::from_ref(&spec_cjs),
+            std::slice::from_ref(&spec_addon),
             false,
         )
         .unwrap()
@@ -497,7 +499,7 @@ async fn module_graph_lease_failure_rollback_and_reload_fence() {
     // a 3rd leased retirement (Gen 4) is rejected with Capacity while keeping all 3 readable!
     let spec_cjs_cfg = EnabledWebModuleSpec {
         config: Some(json!({"fast": true})),
-        ..spec_cjs.clone()
+        ..spec_addon.clone()
     };
     let blocked_cand = graph
         .stage_workbench(
@@ -735,6 +737,7 @@ async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_kee
         entry: "index.js".into(),
         styles: vec!["a.css".into(), "b.css".into()],
         config: None,
+        pinned_digest: None,
     };
     let pub_ab = graph
         .stage_workbench(
@@ -1025,6 +1028,7 @@ async fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards
         entry: "index.js".into(),
         styles: vec![],
         config: None,
+        pinned_digest: None,
     };
     let spec_beta_v1 = EnabledWebModuleSpec {
         package: "pkg.beta".into(),
@@ -1033,6 +1037,7 @@ async fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards
         entry: "index.js".into(),
         styles: vec![],
         config: Some(json!({"step": 1})),
+        pinned_digest: None,
     };
 
     let pub1 = graph
@@ -1465,4 +1470,108 @@ async fn archive_keeps_cold_ranges_pinned_and_bounds_the_header_before_allocatin
     );
     assert_eq!(first.unwrap().unwrap().bytes.as_bytes(), xls);
     assert_eq!(second.unwrap().unwrap().bytes.as_bytes(), map);
+}
+
+#[test]
+fn pinned_digest_enforces_exact_outer_package_match_and_bounds_web_public_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(&temp.path().join("packages")).unwrap();
+    let real_digest = install_web_module_package(
+        &store,
+        temp.path(),
+        "pkg.pinned",
+        b"export function mount() {}",
+        None,
+    );
+    let workbench = pack_workbench_tree(&[
+        ("index.html", b"<html><body></body></html>"),
+        ("assets/workbench.js", b"export const ok = true;"),
+    ]);
+    let graph = Arc::new(
+        WebModuleGraph::new(ProtocolDescriptor {
+            name: "rsi.desktop.bridge".into(),
+            version: 11,
+        })
+        .unwrap(),
+    );
+
+    // 1. Matching `pinned_digest` succeeds.
+    let ok_spec = EnabledWebModuleSpec {
+        package: "pkg.pinned".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::RsiEsmV1,
+        entry: "index.js".into(),
+        styles: vec![],
+        config: Some(json!({ "hostId": "default", "nested": { "flag": true } })),
+        pinned_digest: Some(real_digest),
+    };
+    let pub_ok = graph
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
+            Some(&store),
+            std::slice::from_ref(&ok_spec),
+            false,
+        )
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    assert!(!pub_ok.revision.is_empty());
+
+    // 2. Mismatched `pinned_digest` fails closed!
+    let wrong_digest_spec = EnabledWebModuleSpec {
+        pinned_digest: Some("0".repeat(64)),
+        ..ok_spec.clone()
+    };
+    let err = graph
+        .stage_workbench(
+            WorkbenchSource::Archive(&tree_file(&workbench)),
+            Some(&store),
+            std::slice::from_ref(&wrong_digest_spec),
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, AssetError::Invalid(ref msg) if msg.contains("digest mismatch")),
+        "expected digest mismatch rejection, got {err:?}"
+    );
+
+    // 3. `web_public_config` nesting depth > 8 fails closed!
+    let mut deep = json!("leaf");
+    for _ in 0..10 {
+        deep = json!({ "next": deep });
+    }
+    let deep_spec = EnabledWebModuleSpec {
+        config: Some(deep),
+        ..ok_spec.clone()
+    };
+    assert!(
+        matches!(
+            graph.stage_workbench(
+                WorkbenchSource::Archive(&tree_file(&workbench)),
+                Some(&store),
+                std::slice::from_ref(&deep_spec),
+                false,
+            ),
+            Err(AssetError::Invalid(_))
+        ),
+        "web_public_config exceeding depth 8 must be rejected"
+    );
+
+    // 4. `web_public_config` byte length > 16 KiB fails closed!
+    let huge_spec = EnabledWebModuleSpec {
+        config: Some(json!({ "blob": "a".repeat(17 * 1024) })),
+        ..ok_spec
+    };
+    assert!(
+        matches!(
+            graph.stage_workbench(
+                WorkbenchSource::Archive(&tree_file(&workbench)),
+                Some(&store),
+                std::slice::from_ref(&huge_spec),
+                false,
+            ),
+            Err(AssetError::Invalid(_))
+        ),
+        "web_public_config exceeding 16 KiB must be rejected"
+    );
 }
