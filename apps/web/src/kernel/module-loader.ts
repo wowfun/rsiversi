@@ -2,12 +2,18 @@ import { MuxCallError, type MuxClient, randomHex } from "./mux-client.ts";
 import type { SlotRegistrar, SlotRegistry } from "./slots.ts";
 import { createStore } from "./store.ts";
 
-export type WebModuleAbi = "rsi-esm-v1" | "rsi-cjs-v1";
+export type WebModuleAbi = "rsi-esm-v1";
 
 export const WEB_ASSETS_OBSERVE_MODULES_PATH =
   "/api/v2/rsi-web-assets-api/5/web-assets/observe-modules/1/stream";
 export const WEB_ASSETS_COMMIT_MODULES_PATH =
   "/api/v2/rsi-web-assets-api/5/web-assets/commit-modules/1/mutation";
+export const PLUGIN_HOST_QUERY_PATH =
+  "/api/v2/rsi-plugin-host-api/1/plugin-host/query/1/read";
+export const PLUGIN_HOST_INVOKE_PATH =
+  "/api/v2/rsi-plugin-host-api/1/plugin-host/invoke/1/mutation";
+export const PLUGIN_HOST_OBSERVE_PATH =
+  "/api/v2/rsi-plugin-host-api/1/plugin-host/observe/1/stream";
 
 export interface WebBootModuleEntry {
   id: string;
@@ -37,41 +43,69 @@ export interface ModuleGraphOfferWire {
   manifest: WebBootManifest;
 }
 
+export interface PluginSessionFacade {
+  activeSessionId(): string | null;
+  subscribe(listener: (sessionId: string | null) => void): () => void;
+}
+
+export interface PluginPanelsFacade {
+  isRightDockOpen(): boolean;
+  openRightDock(): void;
+  closeRightDock(): void;
+}
+
+export interface PluginHostReplyWire<T = unknown> {
+  host_generation: string;
+  result: T;
+}
+
+export interface PluginHostObserveEventWire<T = unknown> {
+  host_generation: string;
+  event: T;
+}
+
+export interface PluginHostRpcFacade {
+  query<T = unknown>(endpoint: string, payload?: unknown, sessionId?: string): Promise<PluginHostReplyWire<T>>;
+  invoke<T = unknown>(endpoint: string, payload?: unknown, sessionId?: string): Promise<PluginHostReplyWire<T>>;
+  observe<T = unknown>(
+    topic: string,
+    handlers: {
+      onEvent(event: T, hostGeneration: string): void;
+      onError?(err: unknown): void;
+      onEnd?(): void;
+    },
+    options?: { payload?: unknown; cursor?: string },
+  ): () => void;
+  call<T = unknown>(path: string, body?: unknown): Promise<T>;
+  subscribe<T = unknown>(
+    path: string,
+    body: unknown,
+    handlers: {
+      onItem(item: T): void;
+      onError?(err: unknown): void;
+      onEnd?(): void;
+    },
+  ): () => void;
+}
+
 export interface PluginClientContext {
   slots: SlotRegistry;
-  [key: string]: unknown;
+  sessions?: PluginSessionFacade;
+  panels?: PluginPanelsFacade;
+  mux?: MuxClient;
 }
 
 export interface ScopedPluginClientContext {
-  slots: SlotRegistrar;
-  pluginId: string;
-  pluginGenerationId: string;
-  [key: string]: unknown;
+  readonly slots: SlotRegistrar;
+  readonly pluginId: string;
+  readonly pluginGenerationId: string;
+  readonly signal: AbortSignal;
+  readonly sessions: PluginSessionFacade;
+  readonly panels: PluginPanelsFacade;
+  readonly hostRpc: PluginHostRpcFacade;
 }
 
 export type ModuleDisposeFn = () => void;
-
-export interface SyncCjsModuleDescriptor {
-  id: string;
-  factory: (
-    requireFn: (specifier: string) => unknown,
-    moduleObj: { exports: unknown },
-    exportsObj: Record<string, unknown>,
-  ) => unknown;
-}
-
-export interface GlobalModuleLoaderShim {
-  define(id: string, exportsValue: unknown): void;
-  require(id: string): unknown;
-  load(descriptor: SyncCjsModuleDescriptor): unknown;
-  has(id: string): boolean;
-}
-
-declare global {
-  interface Window {
-    __ModuleLoader__?: GlobalModuleLoaderShim;
-  }
-}
 
 export function readBootManifestFromDocument(doc: Document = document): WebBootManifest | null {
   const el = doc.getElementById("rsi-web-boot");
@@ -84,14 +118,14 @@ interface LoadedModuleRecord {
   moduleDigest: string;
   styleKeys: string[];
   generationId: string;
+  abort: AbortController;
+  cleanups: Set<() => void>;
   dispose?: ModuleDisposeFn;
 }
 
 interface CandidateActivation {
   id: string;
   record: LoadedModuleRecord;
-  previousCjsHad: boolean;
-  previousCjsValue: unknown;
 }
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
@@ -102,12 +136,9 @@ function isUnchangedModule(prevMod: LoadedModuleRecord, nextMod: WebBootModuleEn
 
 export class GovernedModuleLoader {
   readonly #context: PluginClientContext | undefined;
-  readonly #cjsRegistry = new Map<string, unknown>();
   readonly #loadedModules = new Map<string, LoadedModuleRecord>();
   readonly #styleElements = new Map<string, HTMLLinkElement>();
   readonly #importer: (url: string) => Promise<unknown>;
-  readonly #scriptLoader: ((src: string) => Promise<void>) | undefined;
-  #activeCjsContext: ScopedPluginClientContext | PluginClientContext | undefined;
   #bootedTrustedInlineStyles: boolean | null = null;
   #bootedCoreSha256: string | null = null;
   #generationSeq = 0;
@@ -129,49 +160,11 @@ export class GovernedModuleLoader {
     context?: PluginClientContext,
     options?: {
       importer?: (url: string) => Promise<unknown>;
-      scriptLoader?: (src: string) => Promise<void>;
     },
   ) {
     this.#context = context;
     this.#importer =
       options?.importer ?? ((url: string) => import(/* @vite-ignore */ url));
-    this.#scriptLoader = options?.scriptLoader;
-  }
-
-  installCjsShim(targetWindow: Window = window): GlobalModuleLoaderShim {
-    const shim: GlobalModuleLoaderShim = {
-      define: (id: string, exportsValue: unknown) => {
-        if (this.#cjsRegistry.has(id)) {
-          throw new Error(`Duplicate module '${id}' in __ModuleLoader__`);
-        }
-        this.#cjsRegistry.set(id, exportsValue);
-      },
-      has: (id: string) => this.#cjsRegistry.has(id),
-      require: (id: string) => {
-        if (id === "@rsiversi/client") {
-          const ctx = this.#activeCjsContext ?? this.#context;
-          if (ctx) return ctx;
-        }
-        if (!this.#cjsRegistry.has(id)) {
-          throw new Error(`Module '${id}' is not registered in __ModuleLoader__`);
-        }
-        return this.#cjsRegistry.get(id);
-      },
-      load: (descriptor: SyncCjsModuleDescriptor) => {
-        if (this.#cjsRegistry.has(descriptor.id)) {
-          throw new Error(`Duplicate module '${descriptor.id}' in __ModuleLoader__`);
-        }
-        const initialExports: Record<string, unknown> = {};
-        const moduleObj: { exports: unknown } = { exports: initialExports };
-        const ret = descriptor.factory(shim.require, moduleObj, initialExports);
-        const resolved =
-          moduleObj.exports !== initialExports || ret === undefined ? moduleObj.exports : ret;
-        this.#cjsRegistry.set(descriptor.id, resolved);
-        return resolved;
-      },
-    };
-    targetWindow.__ModuleLoader__ = shim;
-    return shim;
   }
 
   applyBootManifest(
@@ -190,16 +183,17 @@ export class GovernedModuleLoader {
     onActivate?: ActivationProgress,
   ): Promise<void> {
     const nextById = new Map<string, WebBootModuleEntry>();
-    let hasCjsModules = false;
     for (const mod of manifest.modules) {
       if (nextById.has(mod.id)) {
         throw new Error(`Duplicate module id '${mod.id}' in boot manifest`);
+      }
+      if (mod.abi !== "rsi-esm-v1") {
+        throw new Error(`Unsupported module ABI '${String(mod.abi)}' for '${mod.id}'`);
       }
       if (typeof mod.module_digest !== "string" || !HEX_64_RE.test(mod.module_digest)) {
         throw new Error(`Invalid or missing v5 module_digest for '${mod.id}'`);
       }
       nextById.set(mod.id, mod);
-      if (mod.abi === "rsi-cjs-v1") hasCjsModules = true;
     }
 
     const prevRevision = this.state.getSnapshot().revision;
@@ -222,10 +216,6 @@ export class GovernedModuleLoader {
       return;
     }
 
-    if (hasCjsModules && typeof window !== "undefined" && !window.__ModuleLoader__) {
-      this.installCjsShim(window);
-    }
-
     const candidates: CandidateActivation[] = [];
 
     try {
@@ -246,61 +236,40 @@ export class GovernedModuleLoader {
           this.#ensureStylesheet(styleKey, styleUrl);
         }
 
-        const previousCjsHad = this.#cjsRegistry.has(mod.id);
-        const previousCjsValue = this.#cjsRegistry.get(mod.id);
-        if (mod.abi === "rsi-cjs-v1" && previousCjsHad) {
-          this.#cjsRegistry.delete(mod.id);
-        }
-
+        const abort = new AbortController();
+        const cleanups = new Set<() => void>();
         const candidateRecord: LoadedModuleRecord = {
           abi: mod.abi,
           moduleDigest: mod.module_digest,
           styleKeys,
           generationId,
+          abort,
+          cleanups,
         };
         candidates.push({
           id: mod.id,
           record: candidateRecord,
-          previousCjsHad,
-          previousCjsValue,
         });
 
-        const scopedContext = this.#createScopedContext(mod.id, generationId);
-        if (mod.abi === "rsi-esm-v1") {
-          const ns = (await this.#importer(mod.entry_url)) as {
-            activate?: (
-              ctxOrConfig: unknown,
-              maybeConfig?: unknown,
-            ) => void | ModuleDisposeFn | Promise<void | ModuleDisposeFn>;
-          };
-          if (typeof ns.activate === "function") {
-            const out = scopedContext
-              ? await ns.activate(scopedContext, mod.config)
-              : await ns.activate(mod.config);
-            if (typeof out === "function") {
-              candidateRecord.dispose = out;
-            }
-          }
-        } else {
-          this.#activeCjsContext = scopedContext;
-          try {
-            await this.#loadScriptElement(mod.entry_url);
-          } finally {
-            this.#activeCjsContext = undefined;
+        const scopedContext = this.#createScopedContext(mod.id, generationId, abort.signal, cleanups);
+        const ns = (await this.#importer(mod.entry_url)) as {
+          activate?: (
+            ctxOrConfig: unknown,
+            maybeConfig?: unknown,
+          ) => void | ModuleDisposeFn | Promise<void | ModuleDisposeFn>;
+        };
+        if (typeof ns.activate === "function") {
+          const out = scopedContext
+            ? await ns.activate(scopedContext, mod.config)
+            : await ns.activate(mod.config);
+          if (typeof out === "function") {
+            candidateRecord.dispose = out;
           }
         }
       }
     } catch (err) {
       for (let i = candidates.length - 1; i >= 0; i -= 1) {
-        const cand = candidates[i]!;
-        this.#disposeRecord(cand.record);
-        if (cand.record.abi === "rsi-cjs-v1") {
-          if (cand.previousCjsHad) {
-            this.#cjsRegistry.set(cand.id, cand.previousCjsValue);
-          } else {
-            this.#cjsRegistry.delete(cand.id);
-          }
-        }
+        this.#disposeRecord(candidates[i]!.record);
       }
       throw err;
     }
@@ -310,9 +279,6 @@ export class GovernedModuleLoader {
       const nextMod = nextById.get(id);
       if (!nextMod || !isUnchangedModule(prevMod, nextMod)) {
         this.#loadedModules.delete(id);
-        if (!nextMod || nextMod.abi !== "rsi-cjs-v1") {
-          this.#cjsRegistry.delete(id);
-        }
         this.#disposeRecord(prevMod);
       }
     }
@@ -464,18 +430,118 @@ export class GovernedModuleLoader {
   #createScopedContext(
     pluginId: string,
     generationId: string,
+    signal: AbortSignal,
+    cleanups: Set<() => void>,
   ): ScopedPluginClientContext | undefined {
     if (!this.#context) return undefined;
-    const { slots, ...rest } = this.#context;
-    return {
-      ...rest,
+    const { slots, sessions: baseSessions, panels: basePanels, mux } = this.#context;
+    const track = (stop: () => void) => {
+      let stopped = false;
+      const wrapped = () => {
+        if (stopped) return;
+        stopped = true;
+        cleanups.delete(wrapped);
+        try { stop(); } catch { /* isolate teardown */ }
+      };
+      cleanups.add(wrapped);
+      return wrapped;
+    };
+    const sessions: PluginSessionFacade = {
+      activeSessionId: () => baseSessions?.activeSessionId() ?? slots.activeSessionId,
+      subscribe(listener) {
+        if (signal.aborted || !baseSessions) return () => {};
+        return track(baseSessions.subscribe(id => {
+          if (!signal.aborted) listener(id);
+        }));
+      },
+    };
+    const panels: PluginPanelsFacade = {
+      isRightDockOpen: () => basePanels?.isRightDockOpen() ?? false,
+      openRightDock: () => { if (!signal.aborted) basePanels?.openRightDock(); },
+      closeRightDock: () => { if (!signal.aborted) basePanels?.closeRightDock(); },
+    };
+    const requireMux = () => {
+      if (!mux) throw new Error("Plugin hostRpc is unavailable in this environment");
+      if (signal.aborted) throw new Error(`Plugin generation '${generationId}' is retired`);
+      return mux;
+    };
+    const hostRpc: PluginHostRpcFacade = {
+      async query<T = unknown>(endpoint: string, payload: unknown = {}, sessionId?: string) {
+        return requireMux().call<PluginHostReplyWire<T>>(
+          PLUGIN_HOST_QUERY_PATH,
+          sessionId !== undefined ? { endpoint, payload, session_id: sessionId } : { endpoint, payload },
+          signal,
+        );
+      },
+      async invoke<T = unknown>(endpoint: string, payload: unknown = {}, sessionId?: string) {
+        return requireMux().call<PluginHostReplyWire<T>>(
+          PLUGIN_HOST_INVOKE_PATH,
+          sessionId !== undefined ? { endpoint, payload, session_id: sessionId } : { endpoint, payload },
+          signal,
+        );
+      },
+      observe<T = unknown>(
+        topic: string,
+        handlers: {
+          onEvent(event: T, hostGeneration: string): void;
+          onError?(err: unknown): void;
+          onEnd?(): void;
+        },
+        options?: { payload?: unknown; cursor?: string },
+      ) {
+        const client = requireMux();
+        return track(client.subscribe<PluginHostObserveEventWire<T>>(
+          PLUGIN_HOST_OBSERVE_PATH,
+          {
+            topic,
+            payload: options?.payload ?? {},
+            ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
+          },
+          {
+            onItem: item => { if (!signal.aborted) handlers.onEvent(item.event, item.host_generation); },
+            onError: err => { if (!signal.aborted) handlers.onError?.(err); },
+            onEnd: () => { if (!signal.aborted) handlers.onEnd?.(); },
+          },
+        ));
+      },
+      async call<T = unknown>(path: string, body?: unknown) {
+        return requireMux().call<T>(path, body, signal);
+      },
+      subscribe<T = unknown>(
+        path: string,
+        body: unknown,
+        handlers: {
+          onItem(item: T): void;
+          onError?(err: unknown): void;
+          onEnd?(): void;
+        },
+      ) {
+        const client = requireMux();
+        return track(client.subscribe<T>(path, body, {
+          onItem: item => { if (!signal.aborted) handlers.onItem(item); },
+          onError: err => { if (!signal.aborted) handlers.onError?.(err); },
+          onEnd: () => { if (!signal.aborted) handlers.onEnd?.(); },
+        }));
+      },
+    };
+    return Object.freeze({
       slots: slots.forGeneration(generationId, pluginId),
       pluginId,
       pluginGenerationId: generationId,
-    };
+      signal,
+      sessions,
+      panels,
+      hostRpc,
+    });
   }
 
   #disposeRecord(record: LoadedModuleRecord): void {
+    record.abort.abort();
+    const pending = Array.from(record.cleanups);
+    record.cleanups.clear();
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      pending[i]!();
+    }
     this.#context?.slots.discardGeneration(record.generationId);
     if (typeof record.dispose === "function") {
       try {
@@ -500,21 +566,5 @@ export class GovernedModuleLoader {
     link.href = href;
     document.head.appendChild(link);
     this.#styleElements.set(key, link);
-  }
-
-  #loadScriptElement(src: string): Promise<void> {
-    if (this.#scriptLoader) {
-      return this.#scriptLoader(src);
-    }
-    return new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = src;
-      script.async = false;
-      script.addEventListener("load", () => resolve(), { once: true });
-      script.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), {
-        once: true,
-      });
-      document.head.appendChild(script);
-    });
   }
 }

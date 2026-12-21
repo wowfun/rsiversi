@@ -33,15 +33,45 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
   const root = document.getElementById("root") ?? document.body;
   let mounted: ReturnType<typeof mountWorkbenchApp> | undefined;
   try {
-    mounted = mountWorkbenchApp(root, {controller});
+    const app = mountWorkbenchApp(root, {controller});
+    mounted = app;
     progress?.mounted();
     await controller.initialize();
 
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
-    const loader = new GovernedModuleLoader({slots:mounted.slots, controller, mux, bridge:mounted.bridge});
+    const loader = new GovernedModuleLoader({
+      slots: app.slots,
+      mux,
+      sessions: {
+        activeSessionId: () => controller.store.getSnapshot().activeSessionId,
+        subscribe(listener) {
+          let last = controller.store.getSnapshot().activeSessionId;
+          return controller.store.subscribe(() => {
+            const next = controller.store.getSnapshot().activeSessionId;
+            if (next !== last) {
+              last = next;
+              listener(next);
+            }
+          });
+        },
+      },
+      panels: {
+        isRightDockOpen: () => app.dock.store.getSnapshot().rightOpen,
+        openRightDock() {
+          if (!app.dock.store.getSnapshot().rightOpen) {
+            app.dock.toggleRight();
+          }
+        },
+        closeRightDock() {
+          if (app.dock.store.getSnapshot().rightOpen) {
+            app.dock.toggleRight();
+          }
+        },
+      },
+    });
     if (bootManifest) await loader.applyBootManifest(bootManifest, undefined, progress?.activating);
     const stopModuleObservation = loader.startLiveObservation(mux);
-    mounted.bridge.onBeforeClose(async () => { stopModuleObservation(); });
+    app.bridge.onBeforeClose(async () => { stopModuleObservation(); });
   } catch (error) {
     if (mounted) mounted.dispose();
     else controller.dispose();

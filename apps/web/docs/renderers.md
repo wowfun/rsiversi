@@ -11,16 +11,23 @@ The root workbench uses the same graph from its
 
 Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
 graph under immutable `/document/modules/<module_digest>/<package>/<file>` URLs
-(`abi: "rsi-esm-v1"` or synchronous `abi: "rsi-cjs-v1"` with 3-argument CommonJS
-`factory(require, module, module.exports)` support). Module IDs must be unique
+(`abi: "rsi-esm-v1"`). Module IDs must be unique
 within a boot or replacement manifest. The loader checks every ID and module
 digest before loading a stylesheet or activating a candidate module.
 `GovernedModuleLoader` serializes `applyBootManifest` transitions in a FIFO queue, preserves already
 mounted modules whose `abi` and content `module_digest` are unchanged across
 generation revisions, and tags each candidate module activation with a fresh
-`pluginGenerationId` so any `register-then-throw` failure rolls back partial
+`pluginGenerationId` and converged typed `ScopedPluginClientContext` facade
+(`pluginId`, `pluginGenerationId`, `signal`, `slots`, `sessions`, `panels`,
+`hostRpc` over `/api/v2/mux`, with automatic subscription and RPC cancellation
+on generation disposal) so any `register-then-throw` failure rolls back partial
 `SlotRegistry` contributions (`slots.discardGeneration`) and candidate
 `<link rel="stylesheet">` tags before sending `commit-modules(accept: false)`.
+Overriding `rightbar` or `rightbar.session` never intercepts native turn
+execution or approval cards; if an overlay unmounts or crashes mid-turn, its
+mount `AbortSignal` aborts immediately, keyboard focus recovers to a valid
+workbench control (even after plugin DOM detachment), and the native right
+inspector remounts losslessly from live controller state.
 `SlotRegistry` keys contributions by `(pluginGenerationId, contributionId)`.
 Registering the same key replaces its previous contribution. Each disposer
 owns only its registration or mount. Calling it again leaves a replacement

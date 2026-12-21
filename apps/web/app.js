@@ -206,7 +206,8 @@ async function enterWorkbench(bootstrap) {
       },
     });
     launcherShell.hidden = true;
-  } catch {
+  } catch (error) {
+    console.error("[rsi] workbench activation failed", plugin || "(boot)", error);
     workbenchMounted = false;
     document.body.dataset.rsiLauncher = "1";
     delete launcherShell.dataset.connecting;

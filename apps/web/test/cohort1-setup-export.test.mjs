@@ -489,7 +489,7 @@ test("request identifiers encode each random byte as two lowercase hex digits", 
   assert.match(randomHex(5),/^[0-9a-f]{10}$/);
 });
 
-test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS work without page reload", async () => {
+test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap work without page reload", async () => {
   for (const sample of ["", "abc", "RSIversi live capability 🚀\n".repeat(50)]) {
     const raw = Buffer.from(sample, "utf8");
     const expected = createHash("sha256").update(raw).digest("hex");
@@ -503,19 +503,6 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
 
   const slots = new SlotRegistry();
   const loader = new GovernedModuleLoader({ slots });
-  const fakeWin = {};
-  const shim = loader.installCjsShim(fakeWin);
-
-  // 3-arg CJS whole-export reassignment + duplicate ID rejection!
-  const cjsExport = shim.load({
-    id: "pkg/reassigned",
-    factory: (_req, module) => {
-      module.exports = { answer: 42 };
-    },
-  });
-  assert.deepEqual(cjsExport, { answer: 42 });
-  assert.equal(shim.require("@rsiversi/client").slots, slots);
-  assert.throws(() => shim.define("pkg/reassigned", {}), /Duplicate module/);
 
   // Live ESM plugin activation + hot-disposal without reload!
   let disposedCount = 0;

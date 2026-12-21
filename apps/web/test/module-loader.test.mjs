@@ -338,3 +338,91 @@ test("boot progress names only modules entering activation and rollback keeps th
   assert.deepEqual(progress,[["first",0,3],["second",1,3]]);
   assert.deepEqual(disposed,["/first.js"]);
 });
+
+test("ScopedPluginClientContext converges to typed facade and auto-aborts subscriptions on generation disposal", async () => {
+  const slots = new SlotRegistry();
+  let unsubMuxCount = 0;
+  let unsubSessionCount = 0;
+  let capturedCtx = null;
+  let sessionListener = null;
+  let receivedEvents = 0;
+  let receivedSessions = 0;
+
+  const fakeMux = {
+    async call(path, body, signal) {
+      return { host_generation: "gen-1", result: { path, body, aborted: signal?.aborted ?? false } };
+    },
+    subscribe(_path, _body, handlers) {
+      handlers.onItem({ host_generation: "gen-1", event: { seq: 1 } });
+      return () => {
+        unsubMuxCount += 1;
+      };
+    },
+  };
+
+  const loader = new GovernedModuleLoader(
+    {
+      slots,
+      mux: fakeMux,
+      sessions: {
+        activeSessionId: () => "sess-A",
+        subscribe(fn) {
+          sessionListener = fn;
+          return () => {
+            unsubSessionCount += 1;
+          };
+        },
+      },
+      panels: {
+        isRightDockOpen: () => true,
+        openRightDock() {},
+        closeRightDock() {},
+      },
+    },
+    {
+      importer: async () => ({
+        async activate(ctx) {
+          capturedCtx = ctx;
+          assert.ok(Object.isFrozen(ctx));
+          assert.deepEqual(
+            Object.keys(ctx).sort(),
+            ["hostRpc", "panels", "pluginGenerationId", "pluginId", "sessions", "signal", "slots"],
+          );
+          const reply = await ctx.hostRpc.query("catalog/list", { q: "demo" });
+          assert.equal(reply.host_generation, "gen-1");
+          ctx.hostRpc.observe("events/live", {
+            onEvent() { receivedEvents += 1; },
+          });
+          ctx.sessions.subscribe(() => { receivedSessions += 1; });
+        },
+      }),
+    },
+  );
+
+  await loader.applyBootManifest(
+    makeManifest(DIGEST_A, [
+      {
+        id: "demo.ext",
+        abi: "rsi-esm-v1",
+        entry_url: "/demo/entry.js",
+        entry_sha256: DIGEST_A,
+        module_digest: DIGEST_A,
+        style_urls: [],
+      },
+    ]),
+  );
+
+  assert.equal(receivedEvents, 1);
+  assert.equal(capturedCtx.signal.aborted, false);
+  sessionListener("sess-B");
+  assert.equal(receivedSessions, 1);
+
+  // Removing the module automatically aborts its signal and disposes all tracked subscriptions!
+  await loader.applyBootManifest(makeManifest(DIGEST_B, []));
+  assert.equal(capturedCtx.signal.aborted, true);
+  assert.equal(unsubMuxCount, 1);
+  assert.equal(unsubSessionCount, 1);
+  sessionListener("sess-C");
+  assert.equal(receivedSessions, 1, "retired generation listener must never fire after disposal");
+  await assert.rejects(() => capturedCtx.hostRpc.query("catalog/list"), /retired/i);
+});
