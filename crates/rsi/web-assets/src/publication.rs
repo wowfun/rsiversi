@@ -178,6 +178,42 @@ impl WebAssetControl {
             diagnostic: Mutex::new(None),
         })
     }
+    /// Atomically publishes a new immutable bundle with `/index.html`'s inline-style CSP updated
+    /// when `enabled` differs from the current bundle's policy, keeping `inline_styles()`,
+    /// `Bundle.revision`, and `lookup()` strictly consistent without read-time mutation.
+    ///
+    /// # Panics
+    /// Panics if the asset state mutex was poisoned by an earlier panic.
+    pub fn reconfigure_inline_styles(&self, enabled: bool) -> AssetResult<bool> {
+        rsi_counters::observe!(Locking);
+        let mut state = self.state.lock().expect("Web assets poisoned");
+        if self.stop.is_cancelled() {
+            return Err(AssetError::Closed);
+        }
+        let current = state.current.as_ref().ok_or(AssetError::Closed)?;
+        let current_enabled = current.files.get("/index.html").is_some_and(|asset| {
+            matches!(
+                asset.policy,
+                rsi_api_http::DocumentPolicy::TrustedExtensionApplication { .. }
+            )
+        });
+        if current_enabled == enabled {
+            return Ok(false);
+        }
+        let mut files = current.files.clone();
+        if let Some(index) = files.get_mut("/index.html") {
+            index.policy = super::workbench_policy("index.html", enabled);
+        } else {
+            return Ok(false);
+        }
+        let next = Bundle::new(files, current.desktop_bridge.clone())?;
+        let revision = next.revision.clone();
+        state.retiring = Some(Arc::downgrade(current));
+        state.current = Some(next);
+        drop(state);
+        self.changed.send_replace(revision);
+        Ok(true)
+    }
     /// Shared byte pool and content-addressed seed table backing this control owner.
     #[must_use]
     pub fn shared_pool(&self) -> SharedAssetPool {
