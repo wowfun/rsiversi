@@ -4705,6 +4705,8 @@ dependencies = [
  "rsi-packages",
  "rsi-persistence-testkit",
  "rsi-plugin-host",
+ "rsi-plugin-host-api",
+ "rsi-plugin-receipts",
  "rsi-process",
  "rsi-process-local",
  "rsi-pty",
@@ -7436,17 +7438,18 @@ dependencies = [
  "rsi-api-contract-build",
  "rsi-api-http",
  "rsi-api-protocol",
+ "rsi-credentials-protocol",
  "rsi-extension",
- "rsi-files-native-fs",
  "rsi-meta",
  "rsi-packages",
+ "rsi-plugin-receipts",
  "rsi-process",
  "rsi-sandbox",
+ "rsi-session-protocol",
  "rsi-storage",
  "rsi-storage-sqlite",
  "rsi-tools-protocol",
  "rsi-web-assets",
- "rustix 1.1.4",
  "serde",
  "serde_json",
  "sha2",
@@ -7455,6 +7458,47 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+]
+
+[[package]]
+name = "rsi-plugin-host-api"
+version = "0.0.1"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hex",
+ "rsi-api",
+ "rsi-api-auth",
+ "rsi-api-contract-build",
+ "rsi-api-protocol",
+ "rsi-credentials-protocol",
+ "rsi-extension",
+ "rsi-meta",
+ "rsi-plugin-host",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-plugin-receipts"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rsi-agent-kernel",
+ "rsi-agent-session-protocol",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-tools-protocol",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -7648,6 +7692,7 @@ dependencies = [
  "http-body-util",
  "rsi",
  "rsi-agent-testkit",
+ "rsi-agent-turn-protocol",
  "rsi-api",
  "rsi-api-http",
  "rsi-api-protocol",
@@ -7662,11 +7707,13 @@ dependencies = [
  "rsi-meta",
  "rsi-packages",
  "rsi-plugin-host",
+ "rsi-plugin-receipts",
  "rsi-process",
  "rsi-process-local",
  "rsi-sandbox",
  "rsi-sandbox-local",
  "rsi-service-host",
+ "rsi-session-protocol",
  "rsi-settings-protocol",
  "rsi-tools",
  "rsi-web-assets",

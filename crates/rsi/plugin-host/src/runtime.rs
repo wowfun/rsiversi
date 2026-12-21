@@ -1,11 +1,11 @@
 //! Supervised `rsi.extension.transport` v3 host activation and `RequestToolSource` bridge.
 
 use crate::{
-    PluginHostConfig,
-    drain::{CapturedStepView, HostGeneration},
-    http_ingress::{PluginBodyStore, PluginRouteAccess},
-    receipts::ColdReceiptStore,
+    PluginHostConfig, RuntimePackageBinding,
+    drain::{CapturedStepView, CounterGuard, HostGeneration},
+    http_ingress::{HostReverseRouter, PluginBodyStore, PluginRouteAccess, PluginWsHub},
 };
+use rsi_plugin_receipts::ColdReceiptStore;
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     AgentCompositionError, NamedPromptSection, RequestCallbacks, RequestInputContext,
@@ -27,7 +27,8 @@ use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode};
 use rsi_tools_protocol::{
     ColdToolReceiptSink, PendingToolApproval, ToolCatalogProvider, ToolContent, ToolContextMessage,
     ToolDecision, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolGate, ToolInvocation,
-    ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult, ToolRunPolicy,
+    ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult, ToolResultIdentity,
+    ToolRunPolicy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,14 +48,20 @@ use tokio_util::sync::CancellationToken;
 struct ActivateReply {
     #[serde(default)]
     routes: BTreeMap<String, PluginRouteAccess>,
+    #[serde(default)]
+    authenticated_prefixes: Vec<String>,
 }
 
 /// Active resources started by [`activate_host_generation`].
 #[derive(Debug)]
 pub(crate) struct ActivatedPluginHost {
     pub generation: Arc<HostGeneration>,
+    pub runtime_digest: String,
     pub body_store: Arc<PluginBodyStore>,
+    pub ws_hub: Arc<PluginWsHub>,
+    pub reverse_router: Arc<HostReverseRouter>,
     pub routes: BTreeMap<String, PluginRouteAccess>,
+    pub authenticated_prefixes: Vec<String>,
     pub cold_store: Arc<ColdReceiptStore>,
 }
 
@@ -63,116 +70,119 @@ fn meta_err(error: impl std::fmt::Display) -> MetaError {
 }
 
 #[derive(Debug)]
-struct BundleLaunchPlan {
+struct RuntimeLaunchPlan {
     generation_id: String,
+    runtime_digest: String,
     cwd: PathBuf,
     arguments: Vec<String>,
     leases: Vec<Arc<PackageLease>>,
-    descriptors: Vec<Value>,
+    descriptor: Value,
 }
 
-fn resolve_enabled_bundles_blocking(
+fn resolve_runtime_binding_blocking(
     packages_root: &Path,
-    enabled_bundles: &[String],
-) -> Result<BundleLaunchPlan, MetaError> {
+    binding: &RuntimePackageBinding,
+) -> Result<RuntimeLaunchPlan, MetaError> {
     let mut entropy = [0_u8; 8];
     getrandom::fill(&mut entropy).map_err(meta_err)?;
     let store = PackageStore::open(packages_root).map_err(meta_err)?;
     let resolution = store.resolution().map_err(meta_err)?;
 
-    let first_name = enabled_bundles
-        .first()
-        .ok_or_else(|| meta_err("enabled_bundles cannot be empty"))?;
-    let first_sel = resolution.packages.get(first_name).ok_or_else(|| {
+    let selected = resolution.packages.get(&binding.package).ok_or_else(|| {
         meta_err(format!(
-            "enabled plugin package `{first_name}` is not installed"
+            "enabled runtime package `{}` is not installed",
+            binding.package
         ))
     })?;
-    let generation_id = format!("{}-{}", &first_sel.digest[..16], hex::encode(entropy));
+    let runtime_digest = selected.digest.clone();
+    let generation_id = format!("{}-{}", &runtime_digest[..16], hex::encode(entropy));
 
-    let mut primary_cwd: Option<PathBuf> = None;
-    let mut primary_args: Option<Vec<String>> = None;
-    let mut leases = Vec::with_capacity(enabled_bundles.len());
-    let mut descriptors = Vec::with_capacity(enabled_bundles.len());
-
-    for bundle_name in enabled_bundles {
-        let selected = resolution.packages.get(bundle_name).ok_or_else(|| {
+    let lease = Arc::new(store.acquire(&binding.package).map_err(meta_err)?);
+    if lease.digest() != runtime_digest {
+        return Err(meta_err(format!(
+            "runtime package `{}` changed concurrently during resolution",
+            binding.package
+        )));
+    }
+    let manifest = lease.manifest();
+    let process_export = manifest
+        .exports
+        .get(&binding.process_export)
+        .ok_or_else(|| {
             meta_err(format!(
-                "enabled plugin package `{bundle_name}` is not installed"
+                "runtime package `{}` is missing process export `{}`",
+                binding.package, binding.process_export
             ))
         })?;
-        let lease = Arc::new(store.acquire(bundle_name).map_err(meta_err)?);
-        let manifest = lease.manifest();
-
-        if primary_args.is_none()
-            && let Some((export_name, _)) = manifest
-                .exports
-                .iter()
-                .find(|(_, exp)| exp.kind == ExportKind::ProcessExtension)
-        {
-            let resolved = store
-                .process_extension(bundle_name, &selected.digest, export_name, &generation_id)
-                .map_err(meta_err)?;
-            primary_cwd = Some(resolved.cwd);
-            primary_args = Some(resolved.arguments);
-            leases.push(resolved.package);
-        }
-
-        let mut exported_paths = serde_json::Map::new();
-        for (exp_name, exp) in &manifest.exports {
-            let resolved_path = if exp.kind == ExportKind::PayloadTree {
-                lease
-                    .payload(exp_name)
-                    .map_err(meta_err)?
-                    .path()
-                    .to_path_buf()
-            } else {
-                lease.export(exp_name, exp.kind).map_err(meta_err)?
-            };
-            exported_paths.insert(exp_name.clone(), json!(resolved_path));
-        }
-
-        descriptors.push(json!({
-            "name": bundle_name,
-            "version": manifest.version,
-            "digest": selected.digest,
-            "exports": exported_paths,
-        }));
-        leases.push(lease);
+    if process_export.kind != ExportKind::ProcessExtension {
+        return Err(meta_err(format!(
+            "export `{}` on package `{}` is not a process_extension",
+            binding.process_export, binding.package
+        )));
     }
 
-    let (Some(cwd), Some(arguments)) = (primary_cwd, primary_args) else {
-        return Err(meta_err(
-            "enabled plugin bundles must include a process_extension export",
-        ));
-    };
+    let resolved = store
+        .process_extension(
+            &binding.package,
+            &runtime_digest,
+            &binding.process_export,
+            &generation_id,
+        )
+        .map_err(meta_err)?;
 
-    Ok(BundleLaunchPlan {
+    let mut exported_paths = serde_json::Map::new();
+    for (exp_name, exp) in &manifest.exports {
+        let resolved_path = if exp.kind == ExportKind::PayloadTree {
+            lease
+                .payload(exp_name)
+                .map_err(meta_err)?
+                .path()
+                .to_path_buf()
+        } else {
+            lease.export(exp_name, exp.kind).map_err(meta_err)?
+        };
+        exported_paths.insert(exp_name.clone(), json!(resolved_path));
+    }
+
+    let descriptor = json!({
+        "name": binding.package,
+        "version": manifest.version,
+        "digest": runtime_digest,
+        "process_export": binding.process_export,
+        "exports": exported_paths,
+    });
+
+    Ok(RuntimeLaunchPlan {
         generation_id,
-        cwd,
-        arguments,
-        leases,
-        descriptors,
+        runtime_digest,
+        cwd: resolved.cwd,
+        arguments: resolved.arguments,
+        leases: vec![resolved.package, lease],
+        descriptor,
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) async fn activate_host_generation(
     state_root: &Path,
     packages_root: &Path,
     config: &PluginHostConfig,
+    binding: &RuntimePackageBinding,
     node: &NodeRuntime,
     sandbox: &Arc<dyn Sandbox>,
     duplex: &Arc<dyn DuplexProcess>,
+    credentials: Option<Arc<dyn rsi_credentials_protocol::CredentialsResolve>>,
+    authorized_credentials: std::collections::BTreeSet<rsi_credentials_protocol::CredentialRef>,
 ) -> Result<ActivatedPluginHost, MetaError> {
     let cold_store =
         Arc::new(ColdReceiptStore::new(state_root, &config.host_id).map_err(meta_err)?);
     let pkg_root = packages_root.to_path_buf();
-    let bundles = config.enabled_bundles.clone();
-    let plan =
-        tokio::task::spawn_blocking(move || resolve_enabled_bundles_blocking(&pkg_root, &bundles))
-            .await
-            .map_err(meta_err)??;
+    let binding_clone = binding.clone();
+    let plan = tokio::task::spawn_blocking(move || {
+        resolve_runtime_binding_blocking(&pkg_root, &binding_clone)
+    })
+    .await
+    .map_err(meta_err)??;
 
     let confined = sandbox
         .confine(ProcessRequest {
@@ -204,8 +214,15 @@ pub(crate) async fn activate_host_generation(
         .map_err(meta_err)?;
 
     let body_store = Arc::new(PluginBodyStore::default());
+    let ws_hub = Arc::new(PluginWsHub::default());
+    let reverse_router = Arc::new(HostReverseRouter::with_credentials(
+        Arc::clone(&body_store),
+        Arc::clone(&ws_hub),
+        credentials,
+        authorized_credentials,
+    ));
     let connection = Arc::new(
-        Connection::new(process, plan.generation_id.clone(), body_store.clone())
+        Connection::new(process, plan.generation_id.clone(), reverse_router.clone())
             .map_err(meta_err)?,
     );
 
@@ -242,7 +259,10 @@ pub(crate) async fn activate_host_generation(
             json!({
                 "host_id": config.host_id,
                 "generation": plan.generation_id,
-                "bundles": plan.descriptors,
+                "runtime": plan.descriptor,
+                "process_config": binding.process_config,
+                "admitted_public_routes": config.admitted_public_routes,
+                "admitted_authenticated_prefixes": config.admitted_authenticated_prefixes,
             }),
             CancellationToken::new(),
         ),
@@ -263,6 +283,7 @@ pub(crate) async fn activate_host_generation(
     let parsed: ActivateReply = if activate_reply.is_null() {
         ActivateReply {
             routes: BTreeMap::new(),
+            authenticated_prefixes: Vec::new(),
         }
     } else {
         match serde_json::from_value(activate_reply) {
@@ -276,17 +297,16 @@ pub(crate) async fn activate_host_generation(
         }
     };
 
-    let generation = HostGeneration::new(
-        plan.generation_id,
-        connection,
-        config.enabled_bundles.len(),
-        plan.leases,
-    );
+    let generation = HostGeneration::new(plan.generation_id, connection, 1, plan.leases);
 
     Ok(ActivatedPluginHost {
         generation,
+        runtime_digest: plan.runtime_digest,
         body_store,
+        ws_hub,
+        reverse_router,
         routes: parsed.routes,
+        authenticated_prefixes: parsed.authenticated_prefixes,
         cold_store,
     })
 }

@@ -3,15 +3,103 @@
 Service-level out-of-process plugin host (`rsi.plugin.host` v1) shared by all
 RSIversi entrypoints (`cli`, `tui`, `headless`, `acp`, `web`, `desktop`, `serve`).
 Default activation is off: both `null` and `{}` prepare `host_id = "default"`
-with `enabled_bundles = []`, spawning zero `node` subprocesses and exchanging
-zero IPC frames while still publishing `PluginHostReceiptReader`. When
-`enabled_bundles` is non-empty, `PluginHostFactory::activate` resolves the
-admitted packages from `{data}/packages`, launches a supervised Node child
-process over `rsi.extension.transport` v3 (`plugin_host.activate`), pins all
-`Arc<PackageLease>`s inside `HostGeneration`, and publishes
-`PluginHttpIngressContract`, `DeepSeekFieldSourceContract`, and
-`RequestToolSourceContract`; retirement runs `drain_and_retire` so the child
-process settles and exits cleanly.
+with `runtime = None`, spawning zero `node` subprocesses and
+exchanging zero IPC frames. Cold tool-receipt recovery is owned independently by
+[`rsi-plugin-receipts`](../plugin-receipts/README.md) (`rsi.plugin.receipts`),
+registered before `rsi-agent-kernel` so recovery remains available even when
+`rsi.plugin.host` is disabled or fails activation. When
+`runtime` (`RuntimePackageBinding`) is present, `PluginHostFactory::activate`
+resolves the outer package **once** from `{data}/packages`, locks its exact
+`digest` into `HostGeneration` and any `web_export` (`EnabledWebModuleSpec::pinned_digest`),
+passes `process_config` exclusively to `plugin_host.activate` (physically isolated
+from `web_export.web_public_config`), launches the supervised Node child process
+over `rsi.extension.transport` v3, and publishes `PluginHttpIngressContract`,
+`PluginWebModulesContract` (signaling host-owned `trusted_inline_styles = true`
+only when `runtime.web_export` is configured; headless runtimes never relax
+browser style CSP, and `PluginWebModulesChanged` synchronizes active Web
+listeners and workbench graphs on every publication and withdrawal),
+`DeepSeekFieldSourceContract`, and
+`RequestToolSourceContract`; retirement runs `drain_and_retire` so pending
+approvals withdraw on generation retirement, active WebSockets close with
+`1012 Service Restart`, and the child process settles and exits cleanly.
+
+## Ingress Capabilities & Route Binding
+
+- Unauthenticated public routes are never auto-exposed by child metadata; they
+  must be operator-admitted in `PluginHostConfig.admitted_public_routes` with an
+  admission-time closed `SubmitIngressTurnGrant` (`slug`, `grant`) bound to
+  `(host_generation_id, route_generation_id, bound_route_id, ingress_id)`.
+  Configuration validation rejects duplicate `slug` or `ingress_id`, empty
+  `allowed_workspaces`, `max_turns_per_hour == 0`, or
+  `max_sandbox == danger-full-access`. Async post-HTTP submissions enter the
+  Session owner directly via `SessionTurnIngressContract` (never through general
+  `ApiDispatch`) under `CallOrigin::Ingress`, where the Session owner enforces
+  registered local workspace containment, optional preset binding, and real
+  effective non-`DangerFullAccess` sandbox policy.
+- Extra authenticated `OwnerOnly` prefixes (for example `/sidebar`) must be
+  operator-admitted in `PluginHostConfig.admitted_authenticated_prefixes` and
+  pass `RESERVED_NATIVE_PREFIXES` validation (including `/modules` and `/assets`
+  so `/document/` subpaths cannot be shadowed) prior to child registration.
+- `PluginHttpIngress` binds each incoming request or WebSocket upgrade atomically
+  once (`ResolvedPluginDispatch`), diffs dynamic `plugin.routes.update` swaps
+  under serialization (preserving unchanged routes and capability windows while
+  immediately revoking removed or policy-changed entries), and splits WebSocket
+  reading/writing concurrently so outbound server pushes never head-of-line block
+  behind in-flight `plugin_host.ws_frame` RPCs (`1013 Try Again Later` on slot
+  exhaustion, `1012 Service Restart` on retirement).
+- `HostReverseRouter` also hosts bounded observation streams (`PluginStreamHub`
+  via `plugin.stream.emit` / `plugin.stream.end`, max 64 concurrent streams, 64
+  queued events per stream) for [`rsi-plugin-host-api`](../plugin-host-api/README.md)
+  and explicit per-item host-mediated credential reads (`plugin.credentials.read`,
+  requiring both an active owner `request_id` and pre-validated membership in
+  `PluginHostConfig.authorized_credentials`, empty by default; note this enforces
+  cooperative least-privilege and non-owner denial at the Host API boundary,
+  while the OS process trust boundary remains documented in `SAFETY.md`).
+- `PluginHostConfig` optionally declares `public_read_endpoints` and
+  `public_observe_topics` (both empty by default) for non-owner read-only
+  admission in `rsi-plugin-host-api`; every unlisted endpoint or topic defaults
+  to owner-only in Rust before entering the child process.
+
+## Extension Transport v3 Frame Contract
+
+All Rust↔Node frames travel over one `rsi.extension.transport` v3 duplex
+connection (`1 MiB` frame cap; payloads above `128 KiB` spill to
+`plugin.body.read` in `<= 512 KiB` fragments). Unknown methods return an
+extension remote error; request payloads use closed JSON (`deny_unknown_fields`).
+
+### Rust → Node (`plugin_host.*` and `deepseek.fields.*`)
+
+| Method | Request payload | Reply payload | Notes |
+|---|---|---|---|
+| `plugin_host.activate` | `{ host_id, generation, runtime, process_config, admitted_public_routes, admitted_authenticated_prefixes }` | `{ routes?: { <slug>: "owner_only" \| "authenticated_device" \| "public_webhook" }, authenticated_prefixes?: string[] }` | `10s` timeout; child declarations are intersected against operator allowlists |
+| `plugin_host.capture_view` | `{ view_id, session_id, cwd, agent_preset, model, reserved_tools }` | `{ tools, prompt_sections?, instructions?, merge_prompt_sections?, middleware?, middleware_applies_to_application_tools?, has_turn_stopping? }` | Captures per-step tool/middleware snapshot pinned by `DrainCounters` |
+| `plugin_host.release_view` | `{ view_id }` | `{ ok: true }` | Idempotent release retried at `50ms`, `200ms`, `1s` up to `5s` drain grace |
+| `plugin_host.tool_policy` | `{ view_id, session_id, effect_id, tool_name, arguments, request_sha256 }` | `{ decision: "proceed" \| "deny" \| "require_approval" \| "short_circuit", ... }` | Fenced to `(generation, view_id)`; approvals withdraw on retirement |
+| `plugin_host.invoke_tool` | `{ view_id, registration, arguments }` | structured tool outcome or plain JSON | Writes cold receipt before returning to executor |
+| `plugin_host.turn_stopping` | `{ view_id, session_id }` | `{ ok: true }` | Optional turn-stopping callback |
+| `plugin_host.http_request` | `{ plugin, method, path, query, headers, is_owner, bound_route_id, route_generation, ingress_id, body_base64 \| body_paged }` | `{ status, headers?, body_base64? \| body_paged? }` | `Cookie` stripped on `public_webhook`; `1 MiB` webhook / `8 MiB` regular body cap |
+| `plugin_host.ws_open` | `{ ws_id, plugin, path, query, headers, is_owner, bound_route_id, route_generation }` | `{ ok?: true }` | Best-effort open notification |
+| `plugin_host.ws_frame` | `{ ws_id, plugin, path, text \| binary_base64 }` | `{ reply_text? }` | Runs concurrently with outbound `plugin.ws.send` pushes |
+| `plugin_host.ws_close` | `{ ws_id, plugin, path, restart }` | `{ ok?: true }` | `200ms` best-effort close notification |
+| `plugin_host.api_query` | `{ request_id, host_generation, endpoint, payload, session_id, is_owner }` | JSON value | `120s` timeout; cancels on caller revocation |
+| `plugin_host.api_invoke` | `{ request_id, host_generation, endpoint, payload, session_id, is_owner }` | JSON value | Owner-only in Rust; `120s` timeout (`OutcomeUnknown` on expiry) |
+| `plugin_host.api_observe_open` | `{ stream_id, host_generation, topic, payload, cursor, is_owner }` | `{ initial_events?: Value[], done?: bool }` | `15s` timeout; paired with `plugin.stream.emit`/`end` |
+| `plugin_host.api_observe_close` | `{ stream_id }` | `{ ok?: true }` | `200ms` best-effort notification sent on stream end or drop |
+| `deepseek.fields.prepare` / `accept` / `abandon` | provider request field preparation / HTTP 2xx accept / abandon | accepted field patch or `{ ok: true }` | Bound to active generation |
+
+### Node → Rust (`plugin.*`)
+
+| Method | Request payload | Reply payload | Notes |
+|---|---|---|---|
+| `plugin.body.read` | `{ token, offset }` | `{ offset, data }` (base64, `<= 512 KiB`) | Pulls staged HTTP request bodies above `128 KiB` |
+| `plugin.ws.send` | `{ ws_id, text \| binary_base64 }` | `{ ok: true }` | Bounded 64-item outbound queue per socket |
+| `plugin.ws.close` | `{ ws_id, code?, reason? }` | `{ ok: true }` | Default code `1000` |
+| `plugin.routes.update` | `{ routes?, prefixes? }` | `{ route_generation }` | Serialized diffing swap intersected against operator allowlists |
+| `plugin.ingress.submit` | `{ host_generation, route_generation, bound_route_id, ingress_id, workspace, session_id, message_id, text, agent_preset_id? }` | `{ ok: true, receipt }` | Dispatched via `SessionTurnIngressContract` under `CallOrigin::Ingress` |
+| `plugin.stream.emit` | `{ stream_id, event }` | `{ ok: true }` | Backpressured into `PluginStreamHub` (64-item channel) |
+| `plugin.stream.end` | `{ stream_id }` | `{ ok: true }` | Closes and unregisters observation stream |
+| `plugin.credentials.read` | `{ owner, slot, request_id }` | `{ secret, source }` | Requires active owner `request_id` AND authorized `CredentialRef` |
+| `plugin.host.reverse_call` | `{ request_id, operation, shape, payload }` | `{ ok: true, result }` | Scoped to active `RequestScopedHandle`; enforces owner-only config mutation fence |
 
 ## Principal Isolation
 
@@ -73,13 +161,12 @@ digest for local approval. The worker independently receives the digest of
 the canonical argument text alone, excluding the Tool name.
 
 - Settled external plugin tool invocations and pre-intent `ShortCircuit`
-  outcomes write bounded JSON receipts under
-  `{state}/plugin-receipts/<host_id>/<sha256([session_id, effect_id])>.json`
-  using no-follow directory handles (`rsi_files_native_fs`). `ColdReceiptStore`
-  issues explicit `registration_sink` and `unregistered_sink` handles, and
-  `PluginHostReceiptReader` requires exact `stored.registration == expected`
-  equality so `AgentKernel` recovers exact settled outcomes on cold restart even
-  when all plugins are disabled while refusing incomplete or mismatched
+  outcomes write bounded JSON receipts via [`rsi-plugin-receipts`](../plugin-receipts/README.md)
+  (`ColdReceiptStore` under `{state}/plugin-receipts/<host_id>/<sha256([session_id, effect_id])>.json`).
+  `ColdReceiptReader` is registered permanently before `rsi-agent-kernel` and
+  requires exact `stored.registration == expected` equality so `AgentKernel`
+  recovers exact settled outcomes on cold restart even when all plugins are
+  disabled or Node is absent while refusing incomplete or mismatched
   registrations (preserving uncertain outcomes without re-executing side effects).
 - `PluginHostFieldSource` implements `DeepSeekFieldSource` over the existing
   `rsi.extension.transport` v3 connection (`deepseek.fields.prepare` /

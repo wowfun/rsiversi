@@ -34,8 +34,8 @@ use rsi_packages::{
     Export, ExportKind, FileRecord, InstallSource, Interface, Manifest, PackageStore, Provenance,
 };
 use rsi_plugin_host::{
-    BackgroundOwnerHandle, ColdReceiptStore, DrainError, HostGeneration, HostPeer,
-    PluginHostFieldSource, PluginHostReceiptReader, PluginHttpIngress, PluginRouteAccess,
+    BackgroundOwnerHandle, ColdReceiptReader, ColdReceiptStore, DrainError, HostGeneration, HostPeer,
+    PluginHostFieldSource, PluginHttpIngress, PluginRouteAccess,
     RequestScopedHandle, ScopedReaderHandle, expect_reply_message,
 };
 use rsi_sandbox::SandboxMode;
@@ -79,6 +79,7 @@ impl ApiHandler for EchoApiHandler {
         let principal = match &context.origin {
             CallOrigin::Local => "local".to_owned(),
             CallOrigin::Device(dev) => format!("device:{}", dev.id.as_str()),
+            CallOrigin::Ingress(ing) => format!("ingress:{}:{}", ing.host_id, ing.ingress_id),
         };
         let encoded = output
             .into_finite()?
@@ -781,8 +782,8 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         )
         .unwrap();
 
-    // Reboot Kernel with ALL plugins disabled (DisabledPluginsComposition), supplying PluginHostReceiptReader.
-    let receipt_reader = PluginHostReceiptReader::new(&state_root);
+    // Reboot Kernel with ALL plugins disabled (DisabledPluginsComposition), supplying ColdReceiptReader.
+    let receipt_reader = ColdReceiptReader::new(&state_root);
     let kernel = AgentKernel::recover_with_plugin_tool_receipts(
         Arc::clone(&store),
         Arc::new(DisabledPluginsComposition),
@@ -1206,7 +1207,7 @@ async fn cold_receipt_reader_enforces_exact_registration_and_rejects_unregistere
     use rsi_agent_kernel::{PluginToolReceiptQuery, PluginToolReceiptReader as _};
     let temp = tempfile::tempdir().unwrap();
     let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
-    let reader = PluginHostReceiptReader::new(temp.path());
+    let reader = ColdReceiptReader::new(temp.path());
 
     let reg_sink = cold_store.registration_sink("reg-alpha").unwrap();
     let unreg_sink = cold_store.unregistered_sink();
@@ -1937,4 +1938,665 @@ async fn captured_plugin_tools_retain_leases_across_stage_seal() {
     drop(catalog);
     let _ = host_conn.shutdown().await;
     let _ = plugin_conn.shutdown().await;
+}
+
+#[tokio::test]
+async fn ingress_capability_enforces_rust_boundary_containment_and_attribution() {
+    use rsi_agent_session_protocol::{AgentPresetId, MessageId, SessionId};
+    use rsi_agent_turn_protocol::MessageReceipt;
+    use rsi_plugin_host::{IngressCapabilityHandle, SubmitIngressTurnGrant};
+    use rsi_session_protocol::{
+        IngressTurnPolicy, IngressTurnSubmission, SessionError, SessionInput, SessionTurnIngress,
+        ValidatedSessionInput,
+    };
+
+    #[derive(Debug, Default)]
+    struct MockSessionTurnIngress {
+        calls: AtomicUsize,
+        last_origin: std::sync::Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl SessionTurnIngress for MockSessionTurnIngress {
+        async fn submit_ingress_turn(
+            &self,
+            origin: CallOrigin,
+            policy: &IngressTurnPolicy,
+            submission: IngressTurnSubmission,
+        ) -> rsi_session_protocol::Result<MessageReceipt> {
+            let CallOrigin::Ingress(ing) = origin else {
+                return Err(SessionError::Api(ApiError::Unauthorized));
+            };
+            if ing.revoked.is_cancelled()
+                || policy.allowed_workspaces.is_empty()
+                || !policy.allowed_workspaces.contains(&submission.workspace)
+                || policy.max_sandbox == SandboxMode::DangerFullAccess
+            {
+                return Err(SessionError::Api(ApiError::Unauthorized));
+            }
+            if let (Some(required), Some(requested)) =
+                (&policy.required_preset, &submission.agent_preset_id)
+                && required != requested
+            {
+                return Err(SessionError::Api(ApiError::Unauthorized));
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_origin.lock().unwrap() = Some(format!("ingress:{}:{}", ing.host_id, ing.ingress_id));
+            Ok(MessageReceipt {
+                session_id: submission.session_id,
+                message_id: submission.message_id,
+                accepted_control_seq: 1,
+                observed_fact_seq: 0,
+                state: rsi_agent_turn_protocol::MessageState::Pending,
+            })
+        }
+    }
+
+    let mock_session = Arc::new(MockSessionTurnIngress::default());
+    let route_revoked = CancellationToken::new();
+    let host_retired = CancellationToken::new();
+    let handle = IngressCapabilityHandle::new(
+        mock_session.clone(),
+        "default",
+        "gen-ing-1",
+        1,
+        42,
+        SubmitIngressTurnGrant {
+            ingress_id: "github-pr-review".into(),
+            allowed_workspaces: std::collections::BTreeSet::from(["ws-allowed".to_owned()]),
+            max_turns_per_hour: 2,
+            agent_preset: Some("standard".into()),
+            max_sandbox: SandboxMode::WorkspaceWrite,
+        },
+        route_revoked.clone(),
+        host_retired.clone(),
+    );
+
+    let make_submission = |ws: &str, msg: &str, preset: Option<&str>| IngressTurnSubmission {
+        workspace: ws.into(),
+        session_id: SessionId::new("sess-ingress-1").unwrap(),
+        message_id: MessageId::new(msg).unwrap(),
+        content: ValidatedSessionInput::try_from(vec![SessionInput::Text {
+            text: "Review PR #42".into(),
+        }])
+        .unwrap(),
+        agent_preset_id: preset.map(|p| AgentPresetId::new(p).unwrap()),
+        attribution: None,
+    };
+
+    // 1. Valid turn submission into allowed workspace succeeds and attributes `CallOrigin::Ingress`.
+    let receipt = handle
+        .submit_turn(make_submission("ws-allowed", "msg-1", Some("standard")), None)
+        .await
+        .unwrap();
+    assert_eq!(receipt.session_id.as_str(), "sess-ingress-1");
+    assert_eq!(
+        mock_session.last_origin.lock().unwrap().as_deref(),
+        Some("ingress:default:github-pr-review")
+    );
+    assert_eq!(mock_session.calls.load(Ordering::SeqCst), 1);
+
+    // 2. Out-of-workspace submission and mismatched preset are denied.
+    assert!(matches!(
+        handle
+            .submit_turn(make_submission("ws-forbidden", "msg-2", Some("standard")), None)
+            .await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(matches!(
+        handle
+            .submit_turn(make_submission("ws-allowed", "msg-3", Some("other")), None)
+            .await,
+        Err(ApiError::Unauthorized)
+    ));
+
+    // 3. Hourly rate cap (`max_turns_per_hour = 2`) permits the 2nd valid turn and blocks the 3rd.
+    handle
+        .submit_turn(make_submission("ws-allowed", "msg-3b", Some("standard")), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .submit_turn(make_submission("ws-allowed", "msg-4", Some("standard")), None)
+            .await,
+        Err(ApiError::Capacity)
+    ));
+
+    // 4. Route revocation immediately invalidates handle binding and subsequent calls.
+    route_revoked.cancel();
+    assert!(!handle.matches_binding("gen-ing-1", 1, 42, "github-pr-review"));
+    assert!(matches!(
+        handle
+            .submit_turn(make_submission("ws-allowed", "msg-5", Some("standard")), None)
+            .await,
+        Err(ApiError::Unauthorized)
+    ));
+
+    // 5. DangerFullAccess grant is rejected fail-closed even if constructed directly.
+    let danger_handle = IngressCapabilityHandle::new(
+        mock_session.clone(),
+        "default",
+        "gen-ing-2",
+        1,
+        43,
+        SubmitIngressTurnGrant {
+            ingress_id: "danger".into(),
+            allowed_workspaces: std::collections::BTreeSet::from(["ws-allowed".to_owned()]),
+            max_turns_per_hour: 10,
+            agent_preset: None,
+            max_sandbox: SandboxMode::DangerFullAccess,
+        },
+        CancellationToken::new(),
+        CancellationToken::new(),
+    );
+    assert!(matches!(
+        danger_handle
+            .submit_turn(make_submission("ws-allowed", "msg-6", None), None)
+            .await,
+        Err(ApiError::Unauthorized)
+    ));
+}
+
+#[tokio::test]
+async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
+    use rsi_api_http::{ApplicationHandler as _, validate_authenticated_prefix};
+    use rsi_plugin_host::{PluginBodyStore, PluginWsHub};
+
+    // Reserved native prefixes (including `/modules` and `/assets` under `/document/`) are always rejected;
+    // non-reserved prefixes like `/sidebar` succeed.
+    for reserved in [
+        "/",
+        "/api",
+        "/api/v2",
+        "/api/v2/extra",
+        "/document",
+        "/document/x",
+        "/plugins-http",
+        "/auth",
+        "/health",
+        "/modules",
+        "/modules/ext",
+        "/assets",
+        "/assets/main.js",
+    ] {
+        assert!(
+            validate_authenticated_prefix(reserved).is_err(),
+            "reserved native prefix `{reserved}` must be rejected"
+        );
+    }
+    assert!(validate_authenticated_prefix("/sidebar").is_ok());
+
+    #[derive(Debug)]
+    struct EchoHttp;
+    #[async_trait]
+    impl HostPeer for EchoHttp {
+        async fn request(
+            &self,
+            _method: &str,
+            payload: Value,
+            _cancellation: CancellationToken,
+        ) -> Result<Value, RequestFailure> {
+            Ok(json!({
+                "status": 200,
+                "headers": [["content-type", "application/json"]],
+                "body_base64": base64::engine::general_purpose::STANDARD.encode(payload.to_string()),
+            }))
+        }
+
+        async fn shutdown(&self) -> rsi_extension::Result<()> {
+            Ok(())
+        }
+    }
+
+    let generation = HostGeneration::new("gen-swap-1", Arc::new(EchoHttp), 1, vec![]);
+    let mut initial = BTreeMap::new();
+    initial.insert("hook".into(), PluginRouteAccess::PublicWebhook);
+    initial.insert("stable".into(), PluginRouteAccess::OwnerOnly);
+    let ingress = PluginHttpIngress::with_admission(
+        "default",
+        generation,
+        Arc::new(PluginBodyStore::default()),
+        Arc::new(PluginWsHub::default()),
+        initial,
+        vec![rsi_plugin_host::AdmittedPublicRoute {
+            slug: "hook".into(),
+            grant: rsi_plugin_host::SubmitIngressTurnGrant {
+                ingress_id: "swap-hook".into(),
+                allowed_workspaces: std::collections::BTreeSet::from(["/ws".to_owned()]),
+                max_turns_per_hour: 4,
+                agent_preset: None,
+                max_sandbox: SandboxMode::WorkspaceWrite,
+            },
+        }],
+        vec!["/sidebar".into()],
+        vec!["/sidebar".into()],
+        None,
+        None,
+    );
+
+    assert!(ingress.owns_authenticated_prefix("/sidebar/ws/main"));
+    assert!(!ingress.owns_authenticated_prefix("/api/v2/session"));
+
+    // Bind routes atomically at generation 1 BEFORE hot-swap.
+    let bound_v1 = ingress
+        .bind_public_route(&http::Method::POST, "/plugins-http/default/hook/events")
+        .expect("route bound in generation 1");
+    let dispatch_v1 = bound_v1
+        .downcast_ref::<rsi_plugin_host::ResolvedPluginDispatch>()
+        .expect("ResolvedPluginDispatch");
+    let stable_v1 = ingress
+        .resolve_dispatch("/plugins-http/default/stable/info")
+        .expect("stable route bound in generation 1");
+    assert_eq!(dispatch_v1.route_generation, 1);
+    assert!(!dispatch_v1.route_revoked.is_cancelled());
+    assert!(!stable_v1.route_revoked.is_cancelled());
+
+    // Concurrently hot-swap route snapshot to generation 2 (changing `hook` to OwnerOnly, keeping `stable` unchanged).
+    let mut swapped = BTreeMap::new();
+    swapped.insert("hook".into(), PluginRouteAccess::OwnerOnly);
+    swapped.insert("stable".into(), PluginRouteAccess::OwnerOnly);
+    let next_gen = ingress.update_routes(swapped, vec![]).unwrap();
+    assert_eq!(next_gen, 2);
+    assert!(
+        dispatch_v1.route_revoked.is_cancelled(),
+        "hot-swap must immediately revoke changed bound route token"
+    );
+    assert!(
+        !stable_v1.route_revoked.is_cancelled(),
+        "unchanged routes must NOT be revoked during unrelated route updates"
+    );
+    let stable_v2 = ingress
+        .resolve_dispatch("/plugins-http/default/stable/info")
+        .expect("stable route still present");
+    assert_eq!(stable_v2.bound_route_id, stable_v1.bound_route_id);
+    assert_eq!(stable_v2.route_generation, stable_v1.route_generation);
+    assert!(!ingress.owns_authenticated_prefix("/sidebar/ws/main"));
+
+    // Dispatching the stale `dispatch_v1` binding fails closed instead of silently forwarding!
+    let (parts, _) = http::Request::builder()
+        .method(http::Method::POST)
+        .uri("/plugins-http/default/hook/events")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let err = ingress
+        .forward_bound_http(
+            dispatch_v1,
+            false,
+            None,
+            &parts,
+            bytes::Bytes::from_static(b"{}"),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ApiError::ShuttingDown),
+        "revoked bound route must fail closed with ShuttingDown, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() {
+    use rsi_agent_composition_protocol::RequestToolSource as _;
+    use rsi_agent_session_protocol::ModelSelection;
+    use rsi_plugin_host::{PluginHostConfig, PluginHostRequestToolSource};
+    use rsi_tools_protocol::{
+        PreparedToolCall, RetainedToolResult, ToolBatchLease, ToolCatalogProvider,
+        ToolCatalogStage, ToolDefinition, ToolError, ToolGate, ToolInvocation, ToolLease,
+        ToolRegistrar, ToolRegistration, ToolScheduling,
+    };
+
+    #[derive(Debug)]
+    struct ApprovalPeer;
+    #[async_trait]
+    impl HostPeer for ApprovalPeer {
+        async fn request(
+            &self,
+            method: &str,
+            _payload: Value,
+            _cancellation: CancellationToken,
+        ) -> Result<Value, RequestFailure> {
+            match method {
+                "plugin_host.capture_view" => Ok(json!({
+                    "tools": [{
+                        "registration": "reg-app-1",
+                        "name": "ext_gated_tool",
+                        "description": "Gated tool",
+                        "parameters": { "type": "object", "properties": {} }
+                    }],
+                    "middleware": true
+                })),
+                "plugin_host.tool_policy" => Ok(json!({
+                    "decision": "require_approval",
+                    "reason": "Confirm gated tool"
+                })),
+                _ => Ok(json!({ "ok": true })),
+            }
+        }
+
+        async fn shutdown(&self) -> rsi_extension::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct SimpleStageInner {
+        defs: BTreeMap<String, ToolDefinition>,
+    }
+    #[derive(Debug)]
+    struct SimpleRegistrar(Arc<std::sync::Mutex<SimpleStageInner>>);
+    impl ToolRegistrar for SimpleRegistrar {
+        fn register(
+            &self,
+            registration: ToolRegistration,
+        ) -> rsi_tools_protocol::Result<ToolLease> {
+            Ok(ToolLease::new(self.register_batch(vec![registration])?))
+        }
+        fn register_batch(
+            &self,
+            registrations: Vec<ToolRegistration>,
+        ) -> rsi_tools_protocol::Result<ToolBatchLease> {
+            let mut inner = self.0.lock().unwrap();
+            for reg in registrations {
+                inner
+                    .defs
+                    .insert(reg.definition.name().to_owned(), reg.definition);
+            }
+            Ok(ToolBatchLease::new(|| {}))
+        }
+    }
+    #[derive(Debug)]
+    struct SimpleRuntime(BTreeMap<String, ToolDefinition>);
+    #[async_trait]
+    impl ToolRuntime for SimpleRuntime {
+        fn registration_owner(&self, name: &str) -> Option<&str> {
+            self.0.get(name).map(|_| "owner")
+        }
+        fn visit_definitions(&self, visitor: &mut dyn FnMut(&ToolDefinition)) {
+            for def in self.0.values() {
+                visitor(def);
+            }
+        }
+        fn definition(&self, name: &str) -> Option<ToolDefinition> {
+            self.0.get(name).cloned()
+        }
+        fn scheduling(&self, name: &str) -> Option<ToolScheduling> {
+            self.0.get(name).map(ToolDefinition::scheduling)
+        }
+        fn program_role(&self, name: &str) -> Option<ToolProgramRole> {
+            self.0.get(name).map(ToolDefinition::program_role)
+        }
+        fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
+            BTreeMap::new()
+        }
+        fn prepare(
+            &self,
+            invocation: ToolInvocation,
+        ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
+            Err(ToolError::Unknown(invocation.into_call().name))
+        }
+        fn query(
+            &self,
+            _identity: &ToolResultIdentity,
+        ) -> rsi_tools_protocol::Result<RetainedToolResult> {
+            Ok(RetainedToolResult::Absent)
+        }
+        async fn wait(
+            &self,
+            _identity: &ToolResultIdentity,
+            _cancellation: CancellationToken,
+        ) -> rsi_tools_protocol::Result<RetainedToolResult> {
+            Ok(RetainedToolResult::Absent)
+        }
+        fn commit(&self, _identity: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+            Ok(())
+        }
+    }
+    #[derive(Debug)]
+    struct SimpleStage(Arc<std::sync::Mutex<SimpleStageInner>>);
+    impl ToolCatalogStage for SimpleStage {
+        fn registrar(&self) -> Arc<dyn ToolRegistrar> {
+            Arc::new(SimpleRegistrar(Arc::clone(&self.0)))
+        }
+        fn seal(self: Box<Self>) -> rsi_tools_protocol::Result<Arc<dyn ToolRuntime>> {
+            Ok(Arc::new(SimpleRuntime(self.0.lock().unwrap().defs.clone())))
+        }
+    }
+    #[derive(Debug)]
+    struct SimpleCatalog;
+    impl ToolCatalogProvider for SimpleCatalog {
+        fn begin_stage(&self) -> rsi_tools_protocol::Result<Box<dyn ToolCatalogStage>> {
+            Ok(Box::new(SimpleStage(Arc::default())))
+        }
+    }
+
+    let generation = HostGeneration::new("gen-appr-1", Arc::new(ApprovalPeer), 1, vec![]);
+    let temp = tempfile::tempdir().unwrap();
+    let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
+    let source = PluginHostRequestToolSource::new(
+        PluginHostConfig::default(),
+        generation.clone(),
+        cold_store,
+        Arc::new(SimpleCatalog),
+    );
+    let settings = FrozenAgentSettings::new(
+        "default",
+        "",
+        ModelRef::new("fixture", "fixture-model").unwrap(),
+        SandboxMode::WorkspaceWrite,
+        false,
+    )
+    .unwrap();
+    let header = SessionHeader::new_local(
+        SessionId::new("sess-appr-1").unwrap(),
+        1_000,
+        "/workspace",
+        AgentPresetId::new("standard").unwrap(),
+        settings.clone(),
+    )
+    .unwrap();
+    let catalog = source
+        .capture(
+            &header,
+            &ModelSelection::baseline(&settings),
+            &std::collections::BTreeSet::new(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let middleware = catalog.middleware.expect("middleware enabled");
+
+    let invocation = ToolInvocation::new(
+        "eff-1",
+        ToolCall {
+            id: "tc-1".into(),
+            name: "ext_gated_tool".into(),
+            arguments: json!({}),
+        },
+    )
+    .unwrap();
+    let gate = middleware
+        .prepare(&invocation, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    let ToolGate::Ask { mut pending, .. } = gate else {
+        panic!("expected ToolGate::Ask");
+    };
+
+    // Unresolved approval holds `unresolved_operations` > 0 until dropped/settled.
+    assert_eq!(generation.snapshot().2.unresolved_operations, 1);
+
+    // Retiring the generation immediately resolves `withdrawn()`.
+    generation.begin_drain();
+    generation.retired_token().cancel();
+    tokio::time::timeout(Duration::from_secs(1), pending.withdrawn())
+        .await
+        .expect("withdrawn() must fire promptly on generation retirement");
+
+    // Answering a withdrawn/retired approval fails closed with `ToolError::Execution`.
+    let answer_res = pending.answer(true, &CancellationToken::new()).await;
+    assert!(
+        matches!(answer_res, Err(ToolError::Execution(_))),
+        "retired approval must fail closed, got {answer_res:?}"
+    );
+    assert_eq!(
+        generation.snapshot().2.unresolved_operations,
+        0,
+        "dropping settled/failed approval must release unresolved_operations counter"
+    );
+}
+
+#[tokio::test]
+async fn host_generation_drops_cleanly_without_arc_cycle_after_attach_ingress() {
+    use rsi_plugin_host::{HostReverseRouter, PluginBodyStore, PluginWsHub};
+
+    #[derive(Debug)]
+    struct CyclePeer {
+        _router: Arc<HostReverseRouter>,
+    }
+    #[async_trait]
+    impl HostPeer for CyclePeer {
+        async fn request(
+            &self,
+            _method: &str,
+            _payload: Value,
+            _cancellation: CancellationToken,
+        ) -> Result<Value, RequestFailure> {
+            Ok(json!({ "ok": true }))
+        }
+        async fn shutdown(&self) -> rsi_extension::Result<()> {
+            Ok(())
+        }
+    }
+
+    let body_store = Arc::new(PluginBodyStore::default());
+    let ws_hub = Arc::new(PluginWsHub::default());
+    let router = Arc::new(HostReverseRouter::new(body_store.clone(), ws_hub.clone()));
+    let generation = HostGeneration::new(
+        "gen-no-cycle",
+        Arc::new(CyclePeer {
+            _router: Arc::clone(&router),
+        }),
+        1,
+        vec![],
+    );
+    let weak_gen = Arc::downgrade(&generation);
+    let ingress = Arc::new(PluginHttpIngress::with_admission(
+        "default",
+        Arc::clone(&generation),
+        body_store,
+        ws_hub,
+        BTreeMap::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Some(Arc::clone(&router)),
+        None,
+    ));
+    router.attach_ingress(&ingress);
+    let weak_ingress = Arc::downgrade(&ingress);
+
+    assert!(
+        generation
+            .drain_and_retire(Duration::from_secs(1))
+            .await
+    );
+    drop(ingress);
+    drop(router);
+    drop(generation);
+
+    assert!(
+        weak_ingress.upgrade().is_none(),
+        "PluginHttpIngress must drop without Arc cycle"
+    );
+    assert!(
+        weak_gen.upgrade().is_none(),
+        "HostGeneration (and its PackageLeases) must drop cleanly on retirement"
+    );
+}
+
+#[test]
+fn plugin_host_config_rejects_invalid_ingress_and_web_styles() {
+    use rsi_plugin_host::{
+        AdmittedPublicRoute, PluginHostConfig, RuntimePackageBinding, RuntimeWebExport,
+        SubmitIngressTurnGrant,
+    };
+
+    // Duplicate ingress_id rejected
+    let dup = PluginHostConfig {
+        admitted_public_routes: vec![
+            AdmittedPublicRoute {
+                slug: "hook-a".into(),
+                grant: SubmitIngressTurnGrant {
+                    ingress_id: "same-id".into(),
+                    allowed_workspaces: std::collections::BTreeSet::from(["/ws".to_owned()]),
+                    max_turns_per_hour: 5,
+                    agent_preset: None,
+                    max_sandbox: SandboxMode::WorkspaceWrite,
+                },
+            },
+            AdmittedPublicRoute {
+                slug: "hook-b".into(),
+                grant: SubmitIngressTurnGrant {
+                    ingress_id: "same-id".into(),
+                    allowed_workspaces: std::collections::BTreeSet::from(["/ws".to_owned()]),
+                    max_turns_per_hour: 5,
+                    agent_preset: None,
+                    max_sandbox: SandboxMode::WorkspaceWrite,
+                },
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(dup.validate().is_err());
+
+    // Empty allowed_workspaces rejected
+    let empty_ws = PluginHostConfig {
+        admitted_public_routes: vec![AdmittedPublicRoute {
+            slug: "hook".into(),
+            grant: SubmitIngressTurnGrant {
+                ingress_id: "hook-1".into(),
+                allowed_workspaces: std::collections::BTreeSet::new(),
+                max_turns_per_hour: 5,
+                agent_preset: None,
+                max_sandbox: SandboxMode::WorkspaceWrite,
+            },
+        }],
+        ..Default::default()
+    };
+    assert!(empty_ws.validate().is_err());
+
+    // DangerFullAccess rejected
+    let danger = PluginHostConfig {
+        admitted_public_routes: vec![AdmittedPublicRoute {
+            slug: "hook".into(),
+            grant: SubmitIngressTurnGrant {
+                ingress_id: "hook-1".into(),
+                allowed_workspaces: std::collections::BTreeSet::from(["/ws".to_owned()]),
+                max_turns_per_hour: 5,
+                agent_preset: None,
+                max_sandbox: SandboxMode::DangerFullAccess,
+            },
+        }],
+        ..Default::default()
+    };
+    assert!(danger.validate().is_err());
+
+    // Traversal in web_export.styles rejected
+    let bad_style = PluginHostConfig {
+        runtime: Some(RuntimePackageBinding {
+            package: "ext.demo".into(),
+            process_export: "extension".into(),
+            web_export: Some(RuntimeWebExport {
+                export: "web".into(),
+                entry: "index.js".into(),
+                styles: vec!["../escape.css".into()],
+                web_public_config: None,
+            }),
+            process_config: None,
+        }),
+        ..Default::default()
+    };
+    assert!(bad_style.validate().is_err());
 }

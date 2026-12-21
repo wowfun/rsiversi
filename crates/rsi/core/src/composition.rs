@@ -1524,8 +1524,26 @@ impl StandardComposition {
                 )),
             ],
         ))?;
+        register(
+            &mut builder,
+            rsi_plugin_receipts::PLUGIN_RECEIPTS_ID,
+            UpdateMode::RestartRequired,
+            rsi_plugin_receipts::PluginReceiptsFactory::new(paths.state()),
+        )?;
+        builder.register_fragment(ProfileFragment::new(
+            "rsi.standard.plugin-receipts",
+            [ProfileEntry::new(
+                "rsi-plugin-receipts",
+                rsi_plugin_receipts::PLUGIN_RECEIPTS_ID,
+                Value::Null,
+            )],
+        ))?;
         builder.register_local_contract::<rsi_plugin_host::PluginHttpIngressContract>()?;
         builder.register_local_contract::<rsi_plugin_host::PluginWebModulesContract>()?;
+        builder.register_local_event_at::<rsi_plugin_host::PluginWebModulesChanged>(
+            AddonScope::Service,
+        )?;
+        builder.register_local_contract::<rsi_plugin_host::PluginHostRuntimeContract>()?;
         register(
             &mut builder,
             rsi_plugin_host::PLUGIN_HOST_ID,
@@ -1535,14 +1553,6 @@ impl StandardComposition {
                 paths.data().join("packages"),
             ),
         )?;
-        builder.register_fragment(ProfileFragment::new(
-            "rsi.standard.plugin-host",
-            [ProfileEntry::new(
-                "rsi-plugin-host",
-                rsi_plugin_host::PLUGIN_HOST_ID,
-                Value::Null,
-            )],
-        ))?;
         let agent = SessionAgentConfig::new(paths.state().join("agent"))
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
             .with_blank_backend("base")
@@ -1561,6 +1571,14 @@ impl StandardComposition {
                 ),
                 ProfileEntry::new("rsi-session", SESSION_FACTORY, Value::Null),
             ],
+        ))?;
+        builder.register_fragment(ProfileFragment::new(
+            "rsi.standard.plugin-host",
+            [ProfileEntry::new(
+                "rsi-plugin-host",
+                rsi_plugin_host::PLUGIN_HOST_ID,
+                Value::Null,
+            )],
         ))?;
         crate::api_composition::register(
             &mut builder,

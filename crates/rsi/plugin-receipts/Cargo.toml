@@ -1,0 +1,28 @@
+[package]
+name = "rsi-plugin-receipts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+rsi-meta = { path = "../../rsi-meta/core" }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

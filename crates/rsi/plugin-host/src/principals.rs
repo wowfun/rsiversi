@@ -1,24 +1,36 @@
 //! Isolated reverse-call principal handles (`RequestScopedHandle`, `BackgroundOwnerHandle`, `ScopedReaderHandle`).
 
 use futures_util::future::OptionFuture;
-use rsi_agent_session_protocol::SessionId;
+use rsi_agent_session_protocol::{AgentPresetId, SessionId};
+use rsi_agent_turn_protocol::MessageReceipt;
 use rsi_api_protocol::{
     ApiDispatch, ApiError, ApiInvocation, ApiMessage, ApiOutput, ApiStream, AuthenticatedDevice,
-    CallOrigin, CallShape, DeviceId, OperationCall, RequestEncoding, Result,
+    CallOrigin, CallShape, DeviceId, IngressPrincipal, OperationCall, RequestEncoding, Result,
 };
-use serde::Deserialize;
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use rsi_sandbox::SandboxMode;
+use rsi_session_protocol::{
+    IngressTurnPolicy, IngressTurnSubmission, SessionError, SessionTurnIngress,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio_util::sync::CancellationToken;
 
 fn is_owner_only_configuration_mutation(call: &OperationCall) -> bool {
     call.shape == CallShape::Mutation
         && (matches!(
             call.key.protocol.name.as_str(),
-            "rsi.configuration.api"
-                | "rsi.device.api"
-                | "rsi.native.addons"
-                | "rsi.native-addons.api"
-                | "rsi.settings.api"
+            "rsi-configuration-api"
+                | "rsi-api-device-api"
+                | "rsi-native-addons-api"
+                | "rsi-settings-api"
+                | "rsi-plugin-host-api"
+                | "rsi-workspace-plugins-api"
+                | "rsi-workspace-default-api"
         ) || matches!(
             call.key.id.domain(),
             "provider-credentials"
@@ -69,7 +81,7 @@ impl RequestScopedHandle {
         let is_owner = match (&origin, &browser_owner) {
             (CallOrigin::Local, _) => true,
             (CallOrigin::Device(device), Some(owner)) => device.id == *owner,
-            (CallOrigin::Device(_), None) => false,
+            (CallOrigin::Device(_), None) | (CallOrigin::Ingress(_), _) => false,
         };
         Self {
             dispatch,
@@ -299,5 +311,259 @@ pub fn expect_reply_message(output: ApiOutput) -> Result<ApiMessage> {
     match output {
         ApiOutput::Reply(msg) => Ok(msg),
         ApiOutput::Stream(_) => Err(ApiError::CallShapeMismatch),
+    }
+}
+
+const fn default_ingress_max_turns_per_hour() -> u32 {
+    60
+}
+
+const fn default_ingress_max_sandbox() -> SandboxMode {
+    SandboxMode::WorkspaceWrite
+}
+
+/// Closed admission-time grant permitting bounded native session input submission from a public route.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitIngressTurnGrant {
+    /// Operator-chosen identifier attributed in `CallOrigin::Ingress` provenance.
+    pub ingress_id: String,
+    /// Exact registered `WorkspaceId`s or canonical local workspace paths admitted for this route
+    /// (must be non-empty).
+    pub allowed_workspaces: BTreeSet<String>,
+    /// Maximum admitted turns per sliding 60-minute window (`>= 1`).
+    #[serde(default = "default_ingress_max_turns_per_hour")]
+    pub max_turns_per_hour: u32,
+    /// Optional required Agent preset enforced on ingress turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_preset: Option<String>,
+    /// Maximum permitted Session sandbox mode (defaults to `workspace-write`; `danger-full-access` is always rejected).
+    #[serde(default = "default_ingress_max_sandbox")]
+    pub max_sandbox: SandboxMode,
+}
+
+/// One operator-admitted unauthenticated public route declared on `PluginHostConfig`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdmittedPublicRoute {
+    /// Route slug exposed under `/plugins-http/<host_id>/<slug>`.
+    pub slug: String,
+    /// Closed admission-time turn-submission grant bound to `(host_generation_id, route_generation, bound_route_id, ingress_id)`.
+    pub grant: SubmitIngressTurnGrant,
+}
+
+/// Admission-time capability handle for an admitted public webhook route.
+///
+/// Bound to `(host_generation_id, route_generation, bound_route_id, ingress_id)` rather than
+/// a single HTTP response lifetime so post-`202` asynchronous input submissions succeed while
+/// still revoking immediately on route removal/swap or host generation retirement.
+#[derive(Clone)]
+pub struct IngressCapabilityHandle {
+    session_ingress: Arc<dyn SessionTurnIngress>,
+    host_id: String,
+    host_generation_id: String,
+    route_generation: u64,
+    bound_route_id: u64,
+    grant: SubmitIngressTurnGrant,
+    route_revoked: CancellationToken,
+    host_retired: CancellationToken,
+    hourly_hits: Arc<Mutex<VecDeque<Instant>>>,
+}
+
+impl fmt::Debug for IngressCapabilityHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IngressCapabilityHandle")
+            .field("host_id", &self.host_id)
+            .field("host_generation_id", &self.host_generation_id)
+            .field("route_generation", &self.route_generation)
+            .field("bound_route_id", &self.bound_route_id)
+            .field("ingress_id", &self.grant.ingress_id)
+            .finish_non_exhaustive()
+    }
+}
+
+fn map_session_ingress_error(error: SessionError) -> ApiError {
+    match error {
+        SessionError::Api(api) => api,
+        SessionError::Invalid(msg) => ApiError::Invalid(msg),
+        SessionError::NotFound(_) => ApiError::Unavailable,
+        SessionError::Capacity => ApiError::Capacity,
+        SessionError::ShuttingDown => ApiError::ShuttingDown,
+        SessionError::MessageOutcomeUnknown { .. }
+        | SessionError::CommandOutcomeUnknown { .. }
+        | SessionError::QueueOutcomeUnknown { .. } => ApiError::OutcomeUnknown,
+        other => ApiError::Backend(other.to_string()),
+    }
+}
+
+impl IngressCapabilityHandle {
+    /// Creates an admission-bound ingress capability handle backed by the Session owner.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn new(
+        session_ingress: Arc<dyn SessionTurnIngress>,
+        host_id: impl Into<String>,
+        host_generation_id: impl Into<String>,
+        route_generation: u64,
+        bound_route_id: u64,
+        grant: SubmitIngressTurnGrant,
+        route_revoked: CancellationToken,
+        host_retired: CancellationToken,
+    ) -> Self {
+        Self {
+            session_ingress,
+            host_id: host_id.into(),
+            host_generation_id: host_generation_id.into(),
+            route_generation,
+            bound_route_id,
+            grant,
+            route_revoked,
+            host_retired,
+            hourly_hits: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    /// Exact `CallOrigin::Ingress` principal attributed to accepted submissions.
+    #[must_use]
+    pub fn origin(&self) -> CallOrigin {
+        CallOrigin::Ingress(IngressPrincipal {
+            host_id: self.host_id.clone(),
+            ingress_id: self.grant.ingress_id.clone(),
+            route_generation: self.route_generation,
+            revoked: self.route_revoked.clone(),
+        })
+    }
+
+    /// Checks whether this handle matches the exact bound route identity and is still live.
+    #[must_use]
+    pub fn matches_binding(
+        &self,
+        host_generation_id: &str,
+        route_generation: u64,
+        bound_route_id: u64,
+        ingress_id: &str,
+    ) -> bool {
+        !self.host_retired.is_cancelled()
+            && !self.route_revoked.is_cancelled()
+            && self.host_generation_id == host_generation_id
+            && self.route_generation == route_generation
+            && self.bound_route_id == bound_route_id
+            && self.grant.ingress_id == ingress_id
+    }
+
+    /// Submits one bounded native Session turn input under `CallOrigin::Ingress`.
+    ///
+    /// Strictly enforces at the Rust host + Session boundaries:
+    /// - route & generation liveness (`route_revoked`, `host_retired`)
+    /// - non-empty workspace allowlist and non-`DangerFullAccess` sandbox policy
+    /// - per-hour sliding-window rate cap (`max_turns_per_hour`)
+    /// - direct dispatch into `SessionTurnIngress` (never through general `ApiDispatch`)
+    pub async fn submit_turn(
+        &self,
+        submission: IngressTurnSubmission,
+        peer_disconnected: Option<&CancellationToken>,
+    ) -> Result<MessageReceipt> {
+        if self.host_retired.is_cancelled() {
+            return Err(ApiError::ShuttingDown);
+        }
+        if self.route_revoked.is_cancelled() {
+            return Err(ApiError::Unauthorized);
+        }
+        if peer_disconnected.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ApiError::ShuttingDown);
+        }
+        if self.grant.allowed_workspaces.is_empty()
+            || self.grant.max_sandbox == SandboxMode::DangerFullAccess
+        {
+            return Err(ApiError::Unauthorized);
+        }
+        let required_preset = self
+            .grant
+            .agent_preset
+            .as_deref()
+            .map(|preset| AgentPresetId::new(preset).map_err(|_| ApiError::Unauthorized))
+            .transpose()?;
+        if let (Some(required), Some(requested)) = (&required_preset, &submission.agent_preset_id)
+            && required != requested
+        {
+            return Err(ApiError::Unauthorized);
+        }
+        let hit_ts = Instant::now();
+        {
+            let mut hits = self
+                .hourly_hits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while hits
+                .front()
+                .is_some_and(|ts| hit_ts.duration_since(*ts) >= Duration::from_hours(1))
+            {
+                hits.pop_front();
+            }
+            if hits.len() >= self.grant.max_turns_per_hour as usize {
+                return Err(ApiError::Capacity);
+            }
+            hits.push_back(hit_ts);
+        }
+        let policy = IngressTurnPolicy {
+            allowed_workspaces: self.grant.allowed_workspaces.clone(),
+            required_preset,
+            max_sandbox: self.grant.max_sandbox,
+        };
+        let origin = self.origin();
+        let fut = self
+            .session_ingress
+            .submit_ingress_turn(origin, &policy, submission);
+        let result = tokio::select! {
+            biased;
+            result = fut => result.map_err(map_session_ingress_error),
+            Some(()) = OptionFuture::from(peer_disconnected.map(CancellationToken::cancelled)) => {
+                Err(ApiError::OutcomeUnknown)
+            }
+        };
+        if matches!(result, Err(ApiError::Unauthorized | ApiError::Invalid(_))) {
+            let mut hits = self
+                .hourly_hits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(pos) = hits.iter().rposition(|ts| *ts == hit_ts) {
+                hits.remove(pos);
+            }
+        }
+        result
+    }
+}
+
+/// Host-owned registry of active request-scoped handles (keyed by opaque `(host_gen, request_id)`).
+#[derive(Debug, Default)]
+pub struct RequestHandleTable {
+    handles: Mutex<BTreeMap<String, RequestScopedHandle>>,
+}
+
+impl RequestHandleTable {
+    /// Registers an active host-issued request handle until dropped.
+    pub fn insert(&self, request_id: String, handle: RequestScopedHandle) {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request_id, handle);
+    }
+
+    /// Removes a completed or cancelled request handle.
+    pub fn remove(&self, request_id: &str) {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(request_id);
+    }
+
+    /// Looks up an active request handle (returns `None` after revocation/completion).
+    #[must_use]
+    pub fn get(&self, request_id: &str) -> Option<RequestScopedHandle> {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(request_id)
+            .cloned()
     }
 }
