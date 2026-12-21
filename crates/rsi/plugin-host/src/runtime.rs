@@ -453,6 +453,8 @@ impl RequestToolSource for PluginHostRequestToolSource {
         let mut leases = Vec::with_capacity(reply.tools.len());
         let mut registrations = BTreeMap::new();
         let mut parallel_safe_regs = BTreeSet::new();
+        let recorded_receipts: Arc<std::sync::Mutex<BTreeMap<ToolResultIdentity, (String, String)>>> =
+            Arc::default();
         for tool in reply.tools {
             if reserved.contains(&tool.name) {
                 continue;
@@ -474,6 +476,7 @@ impl RequestToolSource for PluginHostRequestToolSource {
                 name: tool.name.clone(),
                 registration: tool.registration.clone(),
                 cold_sink: sink,
+                recorded_receipts: Arc::clone(&recorded_receipts),
             });
             let lease = stage
                 .registrar()
@@ -495,11 +498,16 @@ impl RequestToolSource for PluginHostRequestToolSource {
             }
             registrations.insert(tool.name, tool.registration);
         }
-        let runtime = stage.seal().map_err(|e| {
+        let inner_runtime = stage.seal().map_err(|e| {
             captured_view.release();
             AgentCompositionError::InvalidInput(e.to_string())
         })?;
         drop(leases);
+        let runtime: Arc<dyn rsi_tools_protocol::ToolRuntime> = Arc::new(ReceiptReleasingRuntime {
+            inner: inner_runtime,
+            cold_store: Arc::clone(&self.cold_store),
+            recorded_receipts,
+        });
 
         let mut named_sections = Vec::with_capacity(reply.prompt_sections.len());
         for sec in reply.prompt_sections {
@@ -551,11 +559,72 @@ impl RequestToolSource for PluginHostRequestToolSource {
 }
 
 #[derive(Debug)]
+struct ReceiptReleasingRuntime {
+    inner: Arc<dyn rsi_tools_protocol::ToolRuntime>,
+    cold_store: Arc<ColdReceiptStore>,
+    recorded_receipts: Arc<std::sync::Mutex<BTreeMap<ToolResultIdentity, (String, String)>>>,
+}
+
+#[async_trait]
+impl rsi_tools_protocol::ToolRuntime for ReceiptReleasingRuntime {
+    fn registration_owner(&self, name: &str) -> Option<&str> {
+        self.inner.registration_owner(name)
+    }
+    fn visit_definitions(&self, visitor: &mut dyn FnMut(&ToolDefinition)) {
+        self.inner.visit_definitions(visitor);
+    }
+    fn definition(&self, name: &str) -> Option<ToolDefinition> {
+        self.inner.definition(name)
+    }
+    fn scheduling(&self, name: &str) -> Option<rsi_tools_protocol::ToolScheduling> {
+        self.inner.scheduling(name)
+    }
+    fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
+        self.inner.program_role(name)
+    }
+    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
+        self.inner.program_roles()
+    }
+    fn prepare(
+        &self,
+        invocation: ToolInvocation,
+    ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
+        self.inner.prepare(invocation)
+    }
+    fn query(
+        &self,
+        identity: &ToolResultIdentity,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+        self.inner.query(identity)
+    }
+    async fn wait(
+        &self,
+        identity: &ToolResultIdentity,
+        cancellation: CancellationToken,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+        self.inner.wait(identity, cancellation).await
+    }
+    fn commit(&self, identity: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+        self.inner.commit(identity)?;
+        if let Some((session_id, effect_id)) = self
+            .recorded_receipts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(identity)
+        {
+            self.cold_store.remove_blocking(&session_id, &effect_id);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
 struct PluginCapturedToolExecutor {
     view: CapturedStepView,
     name: String,
     registration: String,
     cold_sink: Arc<dyn ColdToolReceiptSink>,
+    recorded_receipts: Arc<std::sync::Mutex<BTreeMap<ToolResultIdentity, (String, String)>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -642,6 +711,10 @@ impl ToolExecutor for PluginCapturedToolExecutor {
             self.cold_sink
                 .record(&session_id, &effect_id, &identity, &result)
                 .await?;
+            self.recorded_receipts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(identity, (session_id, effect_id));
         }
         Ok(result)
     }

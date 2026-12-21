@@ -211,6 +211,9 @@ pub trait PluginToolReceiptReader: fmt::Debug + Send + Sync + 'static {
         &self,
         query: &PluginToolReceiptQuery,
     ) -> Result<Option<rsi_tools_protocol::ToolResult>>;
+
+    /// Best-effort cleanup of one recovered cold receipt after durable Store commit.
+    async fn release_settled(&self, _session_id: &str, _effect_id: &str) {}
 }
 
 /// Optional Local contract supplying [`PluginToolReceiptReader`] to [`KernelFactory`].

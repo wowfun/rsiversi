@@ -1044,6 +1044,9 @@ pub trait ColdToolReceiptSink: fmt::Debug + Send + Sync + 'static {
         identity: &ToolResultIdentity,
         result: &ToolResult,
     ) -> Result<()>;
+
+    /// Best-effort removal of a receipt once its `ToolResult` is durably committed to the Store.
+    async fn release(&self, _session_id: &str, _effect_id: &str) {}
 }
 
 /// Terminal preparation decision before publishing a Tool intent.

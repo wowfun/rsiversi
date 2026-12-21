@@ -225,6 +225,13 @@ pub(super) async fn repair_unfinished_session(
             })?;
         durable_seq = watermark.durable_fact_seq;
         durable_control_seq = watermark.durable_control_seq;
+        if let Some(reader) = plugin_receipts {
+            for effect_id in &recovered_tools {
+                reader
+                    .release_settled(session_id.as_str(), effect_id.as_str())
+                    .await;
+            }
+        }
     }
     Ok(())
 }

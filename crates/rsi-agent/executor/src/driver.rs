@@ -1746,7 +1746,7 @@ impl Driver {
             result,
             cold_receipt,
         } = short;
-        if let Some(sink) = cold_receipt {
+        if let Some(sink) = cold_receipt.as_ref() {
             policy_stage(sink.record(
                 claim.session_id().as_str(),
                 effect_id.as_str(),
@@ -1773,7 +1773,7 @@ impl Driver {
                     },
                     SessionFactBody::ToolStarted {
                         turn_id: claim.turn_id().clone(),
-                        effect_id,
+                        effect_id: effect_id.clone(),
                         identity,
                     },
                 ],
@@ -1784,8 +1784,14 @@ impl Driver {
             .into_iter()
             .next()
             .expect("one short-circuit Tool intent");
-        self.publish_tool_result_with_mode(claim, composition, fold, intent, result, false)
-            .await
+        let fact = self
+            .publish_tool_result_with_mode(claim, composition, fold, intent, result, false)
+            .await?;
+        if let Some(sink) = cold_receipt {
+            sink.release(claim.session_id().as_str(), effect_id.as_str())
+                .await;
+        }
+        Ok(fact)
     }
 
     pub(super) async fn publish_tool_result(
