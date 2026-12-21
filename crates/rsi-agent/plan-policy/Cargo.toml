@@ -21,6 +21,8 @@ serde_json.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 tokio.workspace = true
@@ -33,8 +35,8 @@ rsi-agent-store-protocol = { path = "../store-protocol" }
 rsi-meta-profile = { path = "../../rsi-meta/profile" }
 rsi-meta-scope = { path = "../../rsi-meta/scope" }
 rsi-tools = { path = "../../rsi-tools/core" }
-rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 tempfile.workspace = true
 
 [lints]

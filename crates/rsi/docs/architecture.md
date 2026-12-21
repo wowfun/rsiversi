@@ -66,8 +66,12 @@ product protection scope. Reopening an application or reading history issues no
 standing execution authority.
 
 The [installation library](../installation/README.md) owns fixed-layout maintenance
-records, upgrade recovery, PATH receipts and offline deletion. It consumes the
-Service Host owner for stop/lease coordination and the package owner for package
-usage exclusion. The independent [uninstall application](../../../apps/uninstall/README.md)
-parses maintenance requests without linking standard application composition;
+records, upgrade recovery, PATH receipts and offline deletion. It consumes
+[`rsi-service-lifecycle`](../service-lifecycle/README.md) for process ownership,
+stop/lease coordination and stopped-endpoint cleanup (without linking
+`rsi-service-host` HTTP servers or `rsi-host` composition),
+[`rsi-host-paths`](../../rsi-host/paths/README.md) for `HostPaths`, and the
+package owner for package usage exclusion. The independent
+[uninstall application](../../../apps/uninstall/README.md) parses maintenance
+requests without linking standard application composition;
 [devtools](../../../apps/devtools/README.md) delivers its versioned tool and launcher.

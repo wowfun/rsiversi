@@ -29,7 +29,8 @@ pub const MAXIMUM_AUDIO_DESCRIPTOR_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAXIMUM_IMAGE_DIMENSION: u32 = 65_535;
 
 /// Media class whose durable bytes travel separately from semantic JSON.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKind {
     /// Still-image bytes with an `image/` MIME type.
@@ -39,7 +40,8 @@ pub enum MediaKind {
 }
 
 /// Locator-free durable identity and bounded metadata for one media body.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MediaDescriptor {
     kind: MediaKind,
@@ -227,7 +229,8 @@ impl MediaDescriptor {
 }
 
 /// Lowercase SHA-256 identity of canonical media bytes.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct MediaId(String);
 
@@ -270,7 +273,8 @@ impl fmt::Display for MediaId {
 }
 
 /// Display metadata for one image occurrence, independent of its content identity.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImagePresentation {
     /// Publisher-selected display name with local path components removed.
@@ -309,7 +313,8 @@ fn image_display_name<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Positive source pixel dimensions supplied for display.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageDimensions {
     /// Width after orientation.
@@ -319,7 +324,8 @@ pub struct ImageDimensions {
 }
 
 /// Immutable canonical image reference.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MediaRef {
     /// Content identity of final canonical bytes.
@@ -497,7 +503,8 @@ impl LocalContract for MediaBackendContract {
 }
 
 /// Bounded image normalization and durable reference service.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageImportOptions {
     /// Caller-tightened bound on canonical PNG bytes, enforced before publication.

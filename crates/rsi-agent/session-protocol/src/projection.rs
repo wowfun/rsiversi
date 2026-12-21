@@ -12,7 +12,8 @@ pub const MAXIMUM_PROJECTION_VALUE_BYTES: usize = 64 * 1024;
 pub const MAXIMUM_SESSION_PROJECTION_BYTES: usize = 5 * 1024 * 1024;
 
 /// Exact captured draft revision or simultaneous durable watermarks.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectionCursor {
     /// An unpublished draft's actual initial values.
@@ -50,7 +51,8 @@ impl ProjectionCursor {
 }
 
 /// Validated opaque complete JSON view; shared values are immutable.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ProjectionValue(DomainStateValue);
 impl ProjectionValue {
@@ -87,7 +89,8 @@ impl<'de> Deserialize<'de> for ProjectionValue {
     }
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Content {
     Value { value: ProjectionValue },
@@ -95,7 +98,8 @@ enum Content {
 }
 
 /// A single producer's complete value or isolated failure.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionEntry {
     producer: ContributionId,
@@ -170,7 +174,8 @@ impl<'de> Deserialize<'de> for ProjectionEntry {
 }
 
 /// Complete disposable extension state bound to one Header and generation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionProjectionSnapshot {
     session_id: SessionId,
@@ -183,7 +188,7 @@ pub struct SessionProjectionSnapshot {
     cursor: ProjectionCursor,
     generation_rejection: Option<String>,
     generation_rebuilding: bool,
-    #[schemars(with = "Vec<ProjectionEntry>")]
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<ProjectionEntry>"))]
     entries: Arc<[ProjectionEntry]>,
     #[serde(skip)]
     initial_bytes: usize,

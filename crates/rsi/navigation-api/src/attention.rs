@@ -14,7 +14,7 @@ pub const MAXIMUM_PAGE_BYTES: usize = 256 * 1024;
 /// Exact visible source cut, independent of execution authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct Position {
     /// Native or external source owner.
     pub conversation: ConversationIdentity,

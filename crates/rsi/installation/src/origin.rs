@@ -1,5 +1,5 @@
 use crate::{Layout, Result, error, filesystem as fs};
-use rsi_service_host::InstallationOrigin;
+use rsi_service_lifecycle::InstallationOrigin;
 use std::path::Path;
 
 /// Admits the running executable from its own installation prefix.

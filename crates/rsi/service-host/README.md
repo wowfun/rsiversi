@@ -11,8 +11,15 @@ without provenance and require explicit consent before assuming its origin.
 Reusable graceful-stop coordination fences the process start token, never silently
 escalates to force, and reports PID and operating-system recovery guidance.
 
-This package owns native process ownership and local API publication for the
-standard product. One HostOwnerLease exclusively protects configuration, data and
+This package owns the upper local API publication, HTTP diagnostics, Meta
+ownership/lifecycle plugin factories, and approval/question brokers for the
+standard product. It depends downward on
+[`rsi-service-lifecycle`](../service-lifecycle/README.md) — the sole
+authoritative owner of `owner.json` schema 4, `HostOwnerLease` /
+`HostStartupLease`, local endpoint naming, stale-endpoint cleanup, and the
+typed Lifecycle v1 control protocol — and re-exports those lifecycle types so
+product callers retain one import surface while offline maintenance tools avoid
+linking HTTP or Host composition. One HostOwnerLease exclusively protects configuration, data and
 state homes for embedded and daemon execution. Each home retains its own
 `session-host/owner.lock`; changing only one home cannot open another writer for
 the shared home. Acquisition orders canonical directory identities and releases

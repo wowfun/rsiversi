@@ -4,7 +4,8 @@ use crate::{Result, SessionError};
 use serde::{Deserialize, Serialize};
 
 /// Caller-supplied presentation identity, independent of native execution provenance.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct MessageAttribution {
     /// Original message identity.
     pub id: String,

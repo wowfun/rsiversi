@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
 /// Rating of one assistant message.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum FeedbackRating {
     /// The message was helpful.
@@ -16,7 +17,8 @@ pub enum FeedbackRating {
 }
 
 /// Optional reason for an operator's rating.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum FeedbackCategory {
     /// Quality of the outcome.
@@ -36,7 +38,8 @@ pub enum FeedbackCategory {
 }
 
 /// Nonblank operator text, preserved verbatim.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(try_from = "String")]
 pub struct FeedbackNote(String);
 
@@ -59,7 +62,8 @@ impl TryFrom<String> for FeedbackNote {
 }
 
 /// Complete current rating. Omitting a category or note clears the previous value.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MessageFeedback {
     /// Operator judgment.
@@ -73,7 +77,8 @@ pub struct MessageFeedback {
 }
 
 /// Compare-and-set on a local assistant answer. A missing value retracts its rating.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MessageFeedbackChange {
     /// Fact sequence of the answer in the owning Session.
@@ -85,7 +90,8 @@ pub struct MessageFeedbackChange {
 }
 
 /// Latest live rating and the version used for a subsequent update.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SavedMessageFeedback {
     /// Sequence of the control that stored this value.

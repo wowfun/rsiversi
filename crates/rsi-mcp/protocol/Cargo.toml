@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-agent-session-protocol/schema", "rsi-ai-protocol/schema", "rsi-credentials-protocol/schema", "rsi-tools-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-execution = { path = "../../rsi-execution/core" }
 base64.workspace = true
 iri-string.workspace = true
@@ -24,4 +27,9 @@ url.workspace = true
 workspace = true
 
 [dev-dependencies]
+schemars.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }

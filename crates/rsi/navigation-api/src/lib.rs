@@ -20,7 +20,8 @@ pub use order::{
 };
 
 /// Host-owned title, archive and pin state.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionMetadata {
     /// Saved title on writes. Directory reads can supply the first-prompt display title.

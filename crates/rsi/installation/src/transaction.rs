@@ -4,7 +4,7 @@ use crate::{
     record::{Layout, PENDING, Phase, Role, hex},
 };
 use rsi_files_native_fs as native;
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::path::{Path, PathBuf};

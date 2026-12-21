@@ -22,6 +22,9 @@ tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-configuration-api = { path = "../configuration-api", features = ["schema"] }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-storage-testkit = { path = "../../rsi-storage/testkit" }

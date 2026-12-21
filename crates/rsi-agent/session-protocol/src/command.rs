@@ -17,7 +17,8 @@ pub const MAXIMUM_COMMAND_INPUTS: usize = 64;
 pub const MAXIMUM_COMMAND_INPUT_BYTES: usize = 256 * 1024;
 
 /// Exact mailbox input bound to a domain publication, before active-Turn routing.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CommandMessage {
     /// Immutable command source, identity and typed content.
@@ -128,7 +129,8 @@ impl CommandMessage {
 }
 
 /// Immutable provenance assigned by a command owner, never a dispatch credential.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CommandMessageSource {
     /// Registered producer identity.
@@ -199,7 +201,8 @@ impl CommandMessageSource {
 }
 
 /// Exact predecessor in either the process-local draft or durable control stream.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommandRevision {
     /// Draft-local revision; zero is the newly created payload.
@@ -215,7 +218,8 @@ pub enum CommandRevision {
 }
 
 /// Closed command arguments, bounded before callback dispatch or durable retention.
-#[derive(schemars::JsonSchema, Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct CommandArguments(std::sync::Arc<serde_json::Value>);
 
@@ -274,7 +278,8 @@ impl<'de> Deserialize<'de> for CommandArguments {
 }
 
 /// Immutable logical invocation retained across retries, including its expected revision.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCommandInvocation {
     /// Exact registered contribution identity; presentation names do not select execution.
@@ -340,7 +345,8 @@ impl From<CommandAttachment> for crate::AgentMessageContent {
 }
 
 /// Composer input declaration, independent of structured execution arguments.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ComposerCommandInput {
     /// Execute without changing unrelated editor content.
@@ -356,7 +362,8 @@ pub enum ComposerCommandInput {
 }
 
 /// Bounded discovery metadata; selecting a command still uses its contribution identity.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCommandDescriptor {
     id: ContributionId,
@@ -454,7 +461,8 @@ impl<'de> Deserialize<'de> for SessionCommandDescriptor {
 }
 
 /// One bounded discovery snapshot tied to the caller-visible predecessor.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCommandsView {
     revision: CommandRevision,

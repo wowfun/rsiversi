@@ -1,5 +1,5 @@
 use crate::{Result, error};
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use std::path::{Path, PathBuf};
 
 /// Explicit final roots; absent entries retain ordinary platform defaults.

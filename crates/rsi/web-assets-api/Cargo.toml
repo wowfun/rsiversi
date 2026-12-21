@@ -32,5 +32,3 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 [lints]
 workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }

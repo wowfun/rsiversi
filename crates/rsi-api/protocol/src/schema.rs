@@ -28,17 +28,23 @@ impl ProtocolDescriptor {
         Ok(())
     }
 }
-/// Uses the invoking crate's generated owning wire contract.
+/// Re-exported compile-time `wire-contract.json` parser shared with `verify-protocols`.
+#[doc(hidden)]
+pub use rsi_api_contract_build::parse_wire_contract_const;
+
+/// Uses the invoking crate's owning `wire-contract.json` parsed at compile time.
 #[macro_export]
 macro_rules! wire_contract {
-    () => {
+    () => {{
+        const PARSED: (&str, u32) = $crate::parse_wire_contract_const(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/wire-contract.json"
+        )));
         $crate::ProtocolDescriptor {
-            name: env!("RSI_WIRE_NAME").into(),
-            version: env!("RSI_WIRE_VERSION")
-                .parse()
-                .expect("generated protocol version"),
+            name: PARSED.0.into(),
+            version: PARSED.1,
         }
-    };
+    }};
 }
 /// Foundation connection/framing contract, also suitable for isolated transport fixtures.
 pub fn connection_protocol() -> ProtocolDescriptor {

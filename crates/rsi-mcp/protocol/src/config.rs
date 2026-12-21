@@ -8,7 +8,7 @@ use std::{
 /// Explicit settings; no servers are enabled by default.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct McpConfig {
     /// Complete configured server set.
     #[serde(default)]
@@ -17,7 +17,7 @@ pub struct McpConfig {
 /// One explicit connection identity and selected raw Tool names.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ServerConfig<T = TransportConfig> {
     /// Stable local namespace, independent of the server-reported name.
     pub id: String,
@@ -34,7 +34,8 @@ pub struct ServerConfig<T = TransportConfig> {
     pub transport: T,
 }
 /// Operator-selected endpoints of a public OAuth client.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OAuthClient {
     /// Browser authorization endpoint.
@@ -80,7 +81,7 @@ impl OAuthClient {
 /// Non-secret configuration for an exact transport target.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub enum TransportConfig {
     /// MCP Streamable HTTP with per-request credential resolution.
     StreamableHttp {
@@ -113,7 +114,8 @@ pub enum TransportConfig {
 pub type SshServer = ServerConfig<SshStdio>;
 
 /// Target program, arguments and environment with no local executable fallback.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SshStdio {
     /// Exact target identity, never a hostname alias.
@@ -132,7 +134,7 @@ pub struct SshStdio {
 /// Explicit literal value or owner-local secret reference for child environment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub enum EnvironmentValue {
     /// Non-secret configuration text.
     Literal {

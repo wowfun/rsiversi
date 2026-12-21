@@ -31,7 +31,8 @@ pub const MAXIMUM_PROGRAM_PHASE_BYTES: usize = 256;
 pub const RUN_WORKFLOW_TOOL_NAME: &str = "run_workflow";
 
 /// Non-authorizing locator returned by the Workflow coordinator.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRunLocator {
     /// Exact owning Session.
@@ -40,7 +41,8 @@ pub struct WorkflowRunLocator {
     pub run_id: ProgramRunId,
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum InvocationStatus {
     Running,
@@ -48,7 +50,8 @@ enum InvocationStatus {
 
 /// Coordinator return value shared by the producer and history presentation.
 /// `T` lets readers ignore curated JSON without allocating another owned copy.
-#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowInvocationResult<T = serde_json::Value> {
     run: WorkflowRunLocator,
@@ -113,7 +116,8 @@ impl WorkflowInvocationResult {
 }
 
 /// Execution ownership is independent of inherited history and tree presentation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)]
 pub enum ExecutionOwner {
@@ -138,7 +142,8 @@ pub enum ExecutionOwner {
 }
 
 /// A plugin delegation performed within this exact started model Tool.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginToolOrigin {
     /// Turn that started the tool.
@@ -172,7 +177,8 @@ impl ExecutionOwner {
     }
 }
 /// Fixed completed-parent interval reused by every initial child in one run.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramForkBoundary {
@@ -195,7 +201,8 @@ impl ProgramForkBoundary {
     }
 }
 /// Immutable CAS binding for a script or final curated JSON result.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramBlob {
@@ -214,7 +221,8 @@ impl ProgramBlob {
     }
 }
 /// Frozen durable authorization facts. This value alone is never live authority.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramRunDescriptor {
@@ -260,7 +268,8 @@ impl ProgramRunDescriptor {
     }
 }
 /// Digest-bound output receipt, excluding the display preview's repeated bytes.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramResultBinding {
@@ -280,7 +289,8 @@ impl ProgramResultBinding {
     }
 }
 /// Terminal child receipt written only by exact initial-activation settlement.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramChildReceipt {
@@ -291,7 +301,8 @@ pub struct ProgramChildReceipt {
     pub result: Option<ProgramResultBinding>,
 }
 /// Closed run/child outcome. Interruptions never authorize replay.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)]
 pub enum ProgramOutcome {
@@ -338,7 +349,8 @@ fn invalid(message: &str) -> SessionError {
 }
 
 /// One append-only run event. External execution and replay decisions remain Kernel-owned.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)]
 pub enum ProgramRunEvent {
@@ -426,7 +438,8 @@ impl ProgramRunEvent {
 }
 
 /// Exact optional policy snapshot whose mutation revokes live run admission.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramDomainGuard {
@@ -445,7 +458,8 @@ impl ProgramDomainGuard {
     }
 }
 /// One bounded notification coordinate, claimable only in its live Kernel generation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct ProgramCompletionSource {

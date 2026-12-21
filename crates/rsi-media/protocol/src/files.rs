@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
 /// Immutable verbatim file identity, independent of its storage location.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct FileRef {
     id: MediaId,
     name: String,
@@ -96,7 +97,8 @@ pub const MAXIMUM_FILE_ATTACHMENT_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAXIMUM_FILE_ATTACHMENT_OBJECTS: usize = 4_096;
 
 /// Metadata supplied when publishing a verbatim file attachment.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FilePublishOptions {
     /// Portable leaf filename for display and storage.

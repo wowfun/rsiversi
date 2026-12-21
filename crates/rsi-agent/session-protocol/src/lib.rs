@@ -208,11 +208,10 @@ pub const MAXIMUM_RUNNING_AGENT_TREE_NODES: usize = 8;
 macro_rules! string_identity {
     ($name:ident, $kind:literal) => {
         #[doc = concat!("Validated ", $kind, " identity.")]
-        #[derive(
-            schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
-        )]
+        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+        #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
         #[serde(transparent)]
-        pub struct $name(#[schemars(with = "String")] SmolStr);
+        pub struct $name(#[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr);
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -277,7 +276,8 @@ impl From<DomainRequestId> for EffectId {
 }
 
 /// Stable path from an Agent-tree root to one descendant.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct AgentPath(Vec<u16>);
 
@@ -325,7 +325,8 @@ impl AgentPath {
 }
 
 /// Requested completed-turn selection for one subagent fork.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ForkTurnSelection {
     /// Start without parent turns.
@@ -333,7 +334,7 @@ pub enum ForkTurnSelection {
     /// Retain every available completed parent turn.
     All,
     /// Retain at most the newest positive number of completed turns.
-    Last(#[schemars(with = "u64")] NonZeroU64),
+    Last(#[cfg_attr(any(test, feature = "schema"), schemars(with = "u64"))] NonZeroU64),
 }
 
 impl ForkTurnSelection {
@@ -372,7 +373,8 @@ impl ForkTurnSelection {
 }
 
 /// Model-visible durable content in one accepted mailbox message.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Variant prose defines these transparent payload fields as one contract.
 pub enum AgentMessageContent {
@@ -393,7 +395,8 @@ pub enum AgentMessageContent {
 }
 
 /// Authority-neutral origin of one queued message.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Variant prose defines each source payload as one closed contract.
 pub enum AgentMessageSource {
@@ -426,7 +429,8 @@ pub enum AgentMessageSource {
 }
 
 /// Authority-neutral classification of an accepted message source.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMessageSourceKind {
     /// Input emitted by an admitted Session command.
@@ -465,7 +469,8 @@ impl AgentMessageSource {
 }
 
 /// Delivery horizon for one accepted message.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MessageTarget {
     /// Enter a newly claimed Turn.
@@ -475,7 +480,8 @@ pub enum MessageTarget {
 }
 
 /// Immutable caller intent, retained independently of later message promotion.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDelivery {
     /// Queue a waking next Turn.
@@ -535,7 +541,8 @@ impl MessageDelivery {
 }
 
 /// Optional execution controls which can only enter a newly claimed Turn.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MessageOptions {
     /// Optional exact invocation route.
@@ -547,7 +554,8 @@ pub struct MessageOptions {
 }
 
 /// One validated message retained by the Agent control plane.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessage {
     /// Caller-preallocated durable identity.
@@ -779,7 +787,8 @@ fn validate_input_content(
 }
 
 /// Durable reason an accepted mailbox message will never be claimed.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDiscardReason {
     /// Human input was replaced or converted by an atomic queue mutation.
@@ -795,7 +804,8 @@ pub enum MessageDiscardReason {
 }
 
 /// Model-visible durable source of one entered input message.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Variant prose defines each source payload as one closed contract.
 pub enum InputMessageSource {
@@ -862,7 +872,8 @@ pub enum InputMessageSource {
 }
 
 /// Source coordinates of one message retained in an original `ToolResult`.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolContextOrigin {
     /// Original Session, including on independently forked histories.
@@ -881,7 +892,8 @@ pub struct ToolContextOrigin {
 pub const TOOL_CONTEXT_PRODUCER: &str = "rsi.tools.context";
 
 /// A deferred tool message and its durable position within the originating result.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SettledToolContext {
     /// Originating Session, including across a fork boundary.
@@ -999,7 +1011,8 @@ impl InputMessageSource {
 }
 
 /// Terminal result of one model Step within a Turn.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Variant prose defines each outcome payload.
 pub enum StepOutcome {
@@ -1022,7 +1035,8 @@ impl StepOutcome {
 }
 
 /// Final state of one complete Agent activation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Variant prose defines each closed outcome payload.
 pub enum ActivationOutcome {
@@ -1035,7 +1049,8 @@ pub enum ActivationOutcome {
 }
 
 /// Winning cause which resumed one parked wait.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WaitResumeCause {
     /// The synchronous human interaction settled and execution admission returned.
@@ -1051,7 +1066,8 @@ pub enum WaitResumeCause {
 }
 
 /// Scheduling reason for a durable activation park.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
     /// Bounded Agent progress wait; execution elapsed time continues.
@@ -1061,7 +1077,8 @@ pub enum WaitKind {
 }
 
 /// Append-only non-Fact Agent control transition.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)] // Transition-level prose is the authoritative field contract.
 pub enum AgentControlRecordBody {
@@ -1304,7 +1321,8 @@ impl AgentControlRecordBody {
 }
 
 /// One sequenced durable Agent-control record.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentControlRecord {
     seq: u64,
@@ -1428,9 +1446,10 @@ impl AgentControlRecord {
 /// The lowercase alphanumeric-and-dash grammar is safe to use as one preset
 /// directory segment. Filesystem resolution must still remain beneath the
 /// preset provider's separately validated root.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct AgentPresetId(#[schemars(with = "String")] SmolStr);
+pub struct AgentPresetId(#[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr);
 
 impl<'de> Deserialize<'de> for AgentPresetId {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -1480,7 +1499,8 @@ impl AsRef<str> for AgentPresetId {
     }
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(untagged)]
 enum FrozenFilePolicy {
     Sandbox(SandboxMode),
@@ -1497,7 +1517,8 @@ impl FrozenFilePolicy {
 }
 
 /// Immutable redacted settings captured when one session becomes durable.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSettings {
     settings_id: String,
@@ -1668,7 +1689,8 @@ impl FrozenAgentSettings {
 }
 
 /// Immutable product-owned protection identity; this data conveys no live authority.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionProtectionScope {
     namespace: String,
@@ -1731,18 +1753,20 @@ impl PartialEq for CachedFingerprint {
 impl Eq for CachedFingerprint {}
 
 /// Immutable durable session header written with the first durable admission.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct SessionHeader {
     data: std::sync::Arc<HeaderData>,
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-#[schemars(inline)]
+#[cfg_attr(any(test, feature = "schema"), schemars(inline))]
 struct HeaderData {
     #[serde(default)]
-    #[schemars(!default)]
+    #[cfg_attr(any(test, feature = "schema"), schemars(!default))]
     format_version: u32,
     session_id: SessionId,
     created_at_ms: u64,
@@ -1753,7 +1777,7 @@ struct HeaderData {
         deserialize_with = "deserialize_creation_cwd",
         serialize_with = "serialize_creation_cwd"
     )]
-    #[schemars(with = "Option<String>")]
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "Option<String>"))]
     creation_cwd: Option<ExecutionCoordinates>,
     agent_preset_id: AgentPresetId,
     settings: FrozenAgentSettings,
@@ -1767,7 +1791,7 @@ struct HeaderData {
     spawn_role: Option<SpawnRoleRecord>,
     initial_output: Option<InitialOutputContract>,
     #[serde(skip)]
-    #[schemars(skip)]
+    #[cfg_attr(any(test, feature = "schema"), schemars(skip))]
     cached_fingerprint: CachedFingerprint,
     #[serde(skip)]
     encoded_len: usize,
@@ -2408,7 +2432,8 @@ impl SessionHeader {
 }
 
 /// External effect family used in interrupted outcomes.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum EffectKind {
     /// Language model effect.
@@ -2420,7 +2445,8 @@ pub enum EffectKind {
 }
 
 /// Evidence supplied by the caller that first requests Turn cancellation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum CancelReason {
     /// A native caller's diagnostic without structured origin.
@@ -2430,7 +2456,8 @@ pub enum CancelReason {
 }
 
 /// Origin of a cancellation requested through the Agent contract.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCancelCause {
     /// The user stopped this Agent.
@@ -2464,7 +2491,8 @@ impl From<&str> for CancelReason {
 }
 
 /// Single terminal outcome of one accepted turn.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TurnOutcome {
     /// The request completed normally, including an initially empty input decision.
@@ -2554,7 +2582,8 @@ impl TurnOutcome {
 pub const MAXIMUM_IMPORTED_TITLE_BYTES: usize = 80;
 
 /// Historical assistant content, never a locally issued model call.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImportedReply {
     /// The source completed a readable answer.
@@ -2583,7 +2612,8 @@ impl TurnId {
 }
 
 /// Append-only semantic body of one durable or speculative Fact.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // Fact pages bound both count and bytes; keep owned semantic payloads inline.
 pub enum SessionFactBody {
@@ -3417,7 +3447,8 @@ fn validate_tool_intent(
 }
 
 /// Durable proof of the producer of one Tool call.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolOrigin {
     /// One exact call produced by a completed Conversation response.
@@ -3435,7 +3466,8 @@ pub enum ToolOrigin {
 }
 
 /// One sequenced append-only session Fact.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionFact {
     seq: u64,

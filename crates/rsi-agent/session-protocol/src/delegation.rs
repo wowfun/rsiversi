@@ -10,7 +10,8 @@ pub const MAXIMUM_DELEGATION_PERSONA_BYTES: usize = 32 * 1024;
 pub const MAXIMUM_DELEGATION_TOOLS: usize = 1_024;
 
 /// Trusted configuration selected by a model-facing role name.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DelegationRole {
     /// Stable configured role identity.
@@ -41,7 +42,8 @@ impl DelegationRole {
 }
 
 /// Durable effective restriction, independent of future configuration changes.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DelegationPolicy {
     role: Option<String>,

@@ -1,6 +1,6 @@
 //! Reset/import archive formats shared with their producers; filenames confer no authority.
 use crate::{Result, error, filesystem as fs, record::hex};
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf};
 

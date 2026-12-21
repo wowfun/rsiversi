@@ -34,7 +34,8 @@ pub const MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES: usize = 1024 * 1024;
 pub const MAXIMUM_APPEND_PLUGIN_RECORDS: usize = 512;
 
 /// One plugin-owned event anchored to the Session's native Fact sequence.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginRecord {
     /// Non-decreasing native Fact sequence at or before commit (`0` before the first Turn).
@@ -42,7 +43,7 @@ pub struct PluginRecord {
     /// Producer-namespaced record kind (e.g. `"action-cards/decision"`, `"feedback/record"`).
     pub kind: String,
     /// Bounded structured JSON payload without implicit Agent CAS/Session edges.
-    #[schemars(with = "serde_json::Value")]
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "serde_json::Value"))]
     pub payload: serde_json::Value,
 }
 
@@ -107,7 +108,8 @@ pub fn decode_plugin_record_segment(
 }
 
 /// Immutable CAS segment metadata for one producer's contiguous record range.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginRecordSegment {
     /// First zero-based record index in this producer's stream.
@@ -125,7 +127,8 @@ pub struct PluginRecordSegment {
 }
 
 /// Per-producer state inside [`PluginRecords`].
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProducerPluginRecords {
     /// Ordered contiguous CAS segments for this producer.
@@ -157,7 +160,8 @@ impl ProducerPluginRecords {
 }
 
 /// Built-in multi-producer CAS-backed domain state (`rsi.plugin-records` v1).
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginRecords {
     /// Sorted map of producer journals (`<= 16` producers).

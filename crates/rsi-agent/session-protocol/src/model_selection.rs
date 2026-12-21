@@ -5,7 +5,8 @@ use rsi_ai_protocol::{ModelRef, ReasoningEffortId};
 use serde::{Deserialize, Serialize};
 
 /// One exact route and optional adapter-owned reasoning choice.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
     /// Exact provider deployment and model.

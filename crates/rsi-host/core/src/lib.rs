@@ -7,14 +7,13 @@
 mod builder;
 mod error;
 mod host;
-mod paths;
 
 pub use builder::{HostBuilder, HostLimits};
 pub use error::{HostError, Result};
 pub use host::{
     Host, HostProfileEditPreview, HostProfilePreview, HostProfilePreviewLeaf, RunningHost,
 };
-pub use paths::HostPaths;
+pub use rsi_host_paths::{HostPathError, HostPaths};
 pub use rsi_meta_profile::{
     Profile, ProfileBootstrap, ProfileBundle, ProfileControl, ProfileControlContract, ProfileEntry,
     ProfileError, ProfileFileSource, ProfileFragment, ProfileGroup, ProfileHealth, ProfileInput,

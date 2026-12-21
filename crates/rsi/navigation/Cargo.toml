@@ -40,6 +40,11 @@ tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-conversation = { path = "../conversation", features = ["schema"] }
+rsi-navigation-api = { path = "../navigation-api", features = ["schema"] }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["schema"] }
 sha2.workspace = true
 jsonschema.workspace = true
 schemars.workspace = true
@@ -49,8 +54,8 @@ rsi-storage-testkit = { path = "../../rsi-storage/testkit" }
 rsi-agent-store-sqlite = { path = "../../rsi-agent/store-sqlite" }
 tempfile.workspace = true
 rsi-agent-testkit = { path = "../../rsi-agent/testkit" }
-rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "test-util"] }
 
 [lints]

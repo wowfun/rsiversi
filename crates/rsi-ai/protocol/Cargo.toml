@@ -10,8 +10,11 @@ publish = false
 path = "src/lib.rs"
 doctest = false
 
+[features]
+schema = ["dep:schemars", "rsi-api-protocol/schema", "rsi-credentials-protocol/schema", "rsi-media-protocol/schema", "rsi-tools-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 async-trait.workspace = true
 futures-util.workspace = true
 hex.workspace = true
@@ -27,6 +30,11 @@ thiserror.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+schemars.workspace = true
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
+rsi-media-protocol = { path = "../../rsi-media/protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 jsonschema.workspace = true
 
 [lints]

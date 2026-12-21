@@ -4,9 +4,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 
 /// How to resolve an actual approval requirement in this Session.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalPromptPolicy {
     /// Consult the configured approval answerers.
@@ -17,7 +16,8 @@ pub enum ApprovalPromptPolicy {
 }
 
 /// The knobs and preset identity selected together by the Session owner.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionPermission {
     /// Public name from the contributing permission preset catalog.
@@ -126,7 +126,8 @@ fn permission_value(snapshot: &DomainSnapshot) -> Result<&serde_json::Value> {
 }
 
 /// A single exact prepared action. Its digest comes from Tool admission.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionScope {
     /// Registered Tool, never a prefix or pattern.
@@ -188,7 +189,8 @@ impl PermissionScope {
 }
 
 /// Persistent policy separate from any one-off approval receipt.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRule {
     /// Exact prepared scope.
@@ -198,7 +200,8 @@ pub struct PermissionRule {
 }
 
 /// Optional per-Session policy. No fields are copied into Host defaults.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionState {
     /// Independent selection of ordinary preset knobs.

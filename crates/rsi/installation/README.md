@@ -2,9 +2,12 @@
 
 This lightweight product library owns the fixed native installation layout,
 bounded installation records, PATH receipts, recoverable installation updates
-and offline removal policy. It does not compose applications or execute the
-installed program during removal. Applications parse invocations; the maintenance owner presents the fixed plan and consent;
-Service Host owns process identity, startup coordination and graceful stopping.
+and offline removal policy. It does not compose applications, link `rsi-host`
+or HTTP servers, or execute the installed program during removal. Applications
+parse invocations; the maintenance owner presents the fixed plan and consent;
+[`rsi-service-lifecycle`](../service-lifecycle/README.md) owns process
+identity, startup/owner leases, endpoint cleanup and graceful stopping, while
+[`rsi-host-paths`](../../rsi-host/paths/README.md) supplies `HostPaths`.
 
 ## Installation authority
 

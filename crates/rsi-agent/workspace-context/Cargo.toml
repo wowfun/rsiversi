@@ -34,6 +34,8 @@ libc.workspace = true
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-files-protocol = { path = "../../rsi-files/protocol" }
@@ -46,8 +48,8 @@ rsi-agent-store-sqlite = { path = "../store-sqlite" }
 rsi-meta-profile = { path = "../../rsi-meta/profile" }
 rsi-meta-scope = { path = "../../rsi-meta/scope" }
 rsi-tools = { path = "../../rsi-tools/core" }
-rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 tempfile.workspace = true
 
 [lints]

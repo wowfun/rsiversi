@@ -73,8 +73,9 @@ pub fn safe_tool_text(bytes: &[u8]) -> String {
 }
 
 /// Provider-neutral tool declaration shared by Tools, AI, and Agent.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
-#[schemars(with = "WireDefinition")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "WireDefinition"))]
 pub struct ToolDefinition {
     wire: Arc<WireDefinition>,
     input_nodes: usize,
@@ -84,7 +85,8 @@ pub struct ToolDefinition {
     requires_full_access: bool,
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename = "ToolDefinition")]
 struct WireDefinition {
     name: String,
@@ -222,9 +224,8 @@ impl ToolDefinition {
 }
 
 /// Trusted program-dispatch role, recorded by Agent for cold provenance validation.
-#[derive(
-    schemars::JsonSchema, Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolProgramRole {
     /// Cannot participate in internal program dispatch.
@@ -252,7 +253,8 @@ pub enum ToolScheduling {
 }
 
 /// Bounded provider-neutral freeform grammar attached to one tool.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FreeformToolDefinition {
     format: FreeformFormat,
@@ -279,7 +281,8 @@ impl<'de> Deserialize<'de> for FreeformToolDefinition {
 }
 
 /// Closed freeform grammar families understood by provider adapters.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FreeformFormat {
     /// Lark grammar used by Responses custom tools.
@@ -317,7 +320,8 @@ impl FreeformToolDefinition {
 }
 
 /// Exact sandbox inputs pinned by the orchestrator before Tool execution.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolExecutionPolicy {
     /// Exact resolved sandbox mode.
@@ -662,7 +666,8 @@ impl ToolEnforcement {
 }
 
 /// Model-facing ordered content.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolContent {
     /// UTF-8 text.
@@ -678,7 +683,8 @@ pub enum ToolContent {
 }
 
 /// Complete bounded tool outcome suitable for durable Agent Facts.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolResult {
     /// Best-effort complete text references, independent of Media lifetime.
@@ -704,7 +710,8 @@ pub struct ToolResult {
 }
 
 /// One plugin-authored message. Metadata describes its source without granting input authority.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolContextMessage {
     /// Source message identity.
@@ -1154,7 +1161,8 @@ impl fmt::Debug for ToolRegistration {
 }
 
 /// One model-produced tool call.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolCall {
     /// Exact call identity.
@@ -1316,7 +1324,8 @@ impl Serialize for Canonical<'_> {
 }
 
 /// Exact retained-result identity frozen before Tool execution starts.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolResultIdentity {
     owner_id: String,

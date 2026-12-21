@@ -18,8 +18,9 @@ pub const MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES: usize = 64 * 1024;
 pub const MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
 /// Immutable successful-output contract. Construction and decoding validate it.
-#[derive(schemars::JsonSchema, Clone)]
-#[schemars(with = "WireDeclaration")]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "WireDeclaration"))]
 pub struct ToolOutputDeclaration(Arc<Declaration>);
 
 struct Declaration {
@@ -29,7 +30,8 @@ struct Declaration {
     encoded_len: usize,
 }
 
-#[derive(schemars::JsonSchema, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WireDeclaration {
     contract_id: String,

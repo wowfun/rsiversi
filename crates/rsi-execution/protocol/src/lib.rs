@@ -40,7 +40,8 @@ impl ExecutionLocations {
 }
 
 /// Stable identity assigned by the target owner, independent of connection epochs.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ExecutionTargetId(String);
 
@@ -79,7 +80,8 @@ impl<'de> Deserialize<'de> for ExecutionTargetId {
 }
 
 /// Filesystem and execution location, without permission to use it.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExecutionLocation {
     /// The Service machine, regardless of the connecting client's platform.
@@ -110,7 +112,8 @@ impl<'de> Deserialize<'de> for ExecutionLocation {
 }
 
 /// A target-owned canonical directory spelling, without filesystem or grant authority.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ExecutionCoordinates {
     location: ExecutionLocation,
     path: String,

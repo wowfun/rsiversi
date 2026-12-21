@@ -13,9 +13,6 @@ rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 serde.workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }
-
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 

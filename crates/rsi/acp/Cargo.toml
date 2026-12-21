@@ -25,8 +25,5 @@ hex.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "macros"] }
 tokio-util.workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }
-
 [lints]
 workspace = true

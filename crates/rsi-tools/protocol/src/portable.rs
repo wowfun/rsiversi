@@ -17,7 +17,8 @@ pub const MAXIMUM_FRAME_BYTES: usize = 256 * 1024;
 pub const MAXIMUM_CONFINE_REQUESTS: usize = 256;
 
 /// Owner-declared execution overlap; never taken from model arguments.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Scheduling {
     /// Runs alone.
@@ -29,7 +30,8 @@ pub enum Scheduling {
 }
 
 /// One declaration in the atomic Describe batch.
-#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     /// Bounded model-visible declaration.
@@ -45,7 +47,8 @@ pub struct Definition {
 }
 
 /// Host-to-provider messages, in the exact phase order described by the contract.
-#[derive(schemars::JsonSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     /// Reads one immutable batch without granting execution authority.
@@ -65,7 +68,8 @@ pub enum Request {
 }
 
 /// Provider-to-host messages. Result must be followed by clean terminal.
-#[derive(schemars::JsonSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
     /// Complete atomic Describe result.
@@ -88,7 +92,8 @@ pub enum Response {
 }
 
 /// Lossless same-platform OS string for a native process plan.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "platform",
     content = "units",
@@ -141,7 +146,8 @@ impl OsValue {
 }
 
 /// Actual host-confined invocation; policy and enforcement remain host-owned.
-#[derive(schemars::JsonSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProcessPlan {
     /// Program selected by Sandbox.

@@ -28,6 +28,7 @@ axum = { version = "0.8", features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 bytes = { version = "1.10", features = ["serde"] }
 brotli = "8.0"
+brotli-decompressor = "5.0.3"
 encoding_rs = "0.8"
 flate2 = "1.1"
 html5ever = "0.38"
@@ -59,12 +60,12 @@ pulldown-cmark = { path = "vendor/pulldown-cmark", version = "=0.13.6" }
 portable-pty = "0.9"
 filedescriptor = "0.8.3"
 vt100 = "0.16.2"
-ratatui = "0.30.2"
+ratatui = { version = "0.30.2", default-features = false }
 # Repository CST checks depend on this unstable 0.0.x syntax API and token behavior.
 ra_ap_syntax = "=0.0.349"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 ring = "0.17.14"
-rhai = { version = "1.23", features = ["serde", "sync"] }
+rhai = { version = "1.23", features = ["serde", "sync", "only_i64", "no_time", "no_custom_syntax", "no_module", "no_position"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 same-file = "1.0"
@@ -123,6 +124,13 @@ must_use_candidate = { level = "allow", priority = 0 }
 opt-level = 2
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+opt-level = "s"
+lto = "off"
+codegen-units = 16
 strip = "symbols"
+
+[profile.dist]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 4

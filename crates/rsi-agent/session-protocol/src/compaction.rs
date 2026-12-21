@@ -4,7 +4,8 @@ use crate::{EffectId, Result, SessionError, SessionId, TurnId, validate_sha256};
 use serde::{Deserialize, Serialize};
 
 /// A trusted application's replacement for an inclusive span of the current model input.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginCheckpoint {
     /// Enabled plugin whose summarizer produced the replacement.
@@ -65,7 +66,8 @@ impl PluginCheckpoint {
 
 /// A paid compaction owned by an explicit command on an idle session.
 /// The session fact envelope supplies ordering and time for each transition.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ManualCompactionEvent {
     /// Exact source selection and prepared provider request, before dispatch.
@@ -82,9 +84,10 @@ pub enum ManualCompactionEvent {
 }
 
 /// Frozen request and source selection for one idle summary.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-#[schemars(inline)]
+#[cfg_attr(any(test, feature = "schema"), schemars(inline))]
 pub struct PreparedManualCompaction {
     /// Exact executable composition that selected the context builder.
     pub generation: crate::GenerationSelection,
@@ -225,7 +228,8 @@ impl crate::SessionFactBody {
 pub const MAXIMUM_COMPACTION_PLAN_BYTES: usize = 256 * 1024;
 
 /// Purpose of one serial model effect, fixed before provider I/O.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "plan",
@@ -240,7 +244,8 @@ pub enum ModelPurpose {
 }
 
 /// Self-contained interpretation for a model event in a partial history page.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelEventPurpose {
     /// Ordinary assistant output.
@@ -281,7 +286,8 @@ impl ModelPurpose {
 }
 
 /// Exact builder implementation and normalized configuration binding.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactionBuilder {
     /// Stable contribution identity.
@@ -293,7 +299,8 @@ pub struct CompactionBuilder {
 }
 
 /// Complete visible Facts of one Turn inside an exact source interval.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactionSource {
     /// Originating Session, including a selected fork parent.
@@ -307,7 +314,8 @@ pub struct CompactionSource {
 }
 
 /// Contiguous complete messages selected from one current projected Turn.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactionSelection {
     /// Exact source Session; Turn identities are Session-local.
@@ -321,7 +329,8 @@ pub struct CompactionSelection {
 }
 
 /// Prior installed summary included in the new summary's input.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactionPrior {
     /// Originating Session; inherited sequence numbers stay in that Session.
@@ -335,7 +344,8 @@ pub struct CompactionPrior {
 }
 
 /// Evidence that caused one pressure event.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompactionTrigger {
     /// An explicit request to compact eligible history in an idle Session.
@@ -363,7 +373,8 @@ pub enum CompactionTrigger {
 }
 
 /// Frozen versioned input and installation predicate for one summary effect.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ContextCompactionPlan {
     /// Session in which this model effect was planned.

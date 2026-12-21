@@ -18,7 +18,7 @@ does not invent storage authority for a path-free application.
 [`rsi-meta`](../rsi-meta/README.md) and
 [`rsi-meta-profile`](../rsi-meta/profile/README.md). It owns an explicit per-Host
 resolved factory catalog, stable Local marker registration, frozen Profile
-environment, Host paths, and the authority to start exactly one top-level
+environment, re-exported [`HostPaths`](paths/README.md), and the authority to start exactly one top-level
 Profile bootstrap. It does not own Profile parsing or convergence, a second
 runtime, product implementations, package discovery, or live remote control.
 

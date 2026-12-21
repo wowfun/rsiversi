@@ -43,7 +43,7 @@ impl Upgrade {
         executable: &Path,
         candidate: &Path,
         digest: &str,
-        paths: &rsi_host::HostPaths,
+        paths: &rsi_host_paths::HostPaths,
         running: bool,
         package: &rsi_packages::PackageLease,
     ) -> Result<Self> {
@@ -115,7 +115,7 @@ impl Upgrade {
         .map(|value| Self(UpgradeKind::Managed(value)))
         .map_err(error)
     }
-    pub fn recover(bin: &Path, paths: &rsi_host::HostPaths) -> Result<Self> {
+    pub fn recover(bin: &Path, paths: &rsi_host_paths::HostPaths) -> Result<Self> {
         let layout = Layout::new(
             bin.parent()
                 .ok_or_else(|| error("missing installation prefix"))?,

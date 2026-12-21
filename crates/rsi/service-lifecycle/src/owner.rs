@@ -1,6 +1,6 @@
 use getrandom::fill;
 use rsi_api_protocol::{EndpointId, HostEpoch};
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 #[cfg(not(windows))]
@@ -242,7 +242,8 @@ pub(crate) fn validate_process_identity(pid: u32, token: &str) -> Result<(), Ser
     Ok(())
 }
 
-pub(crate) fn validate_launch_key(value: &str) -> Result<(), ServiceHostError> {
+/// Validates a bounded local launch key or canonical home authority.
+pub fn validate_launch_key(value: &str) -> Result<(), ServiceHostError> {
     rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
@@ -517,7 +518,8 @@ impl ServiceHostPaths {
         &self.socket
     }
 
-    pub(crate) fn lifecycle(&self) -> Self {
+    /// Derives the sibling Lifecycle v1 endpoint paths for this Host.
+    pub fn lifecycle(&self) -> Self {
         let mut paths = self.clone();
         paths.socket = lifecycle_endpoint(&self.socket);
         paths
@@ -725,6 +727,13 @@ impl HostOwnerLease {
         &self.home_authority
     }
 
+    /// Pinned endpoint identity slot serialized under this exclusive owner lease.
+    pub fn endpoint_slot(
+        &self,
+    ) -> &tokio::sync::Mutex<Option<(String, rsi_api_protocol::EndpointId)>> {
+        &self.endpoint
+    }
+
     /// Returns the exact paths protected by this owner lease.
     pub fn paths(&self) -> &ServiceHostPaths {
         &self.paths
@@ -912,20 +921,23 @@ pub enum ServiceHostError {
     Unsupported,
 }
 
+/// Returns the native process creation-time token for the current process.
 #[cfg(target_os = "linux")]
-pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
+pub fn current_process_start_token() -> Result<String, ServiceHostError> {
     live_process_start_token(std::process::id())?.ok_or_else(|| {
         ServiceHostError::Io("current process disappeared while reading its start token".into())
     })
 }
 
+/// Returns the native process creation-time token for the current process.
 #[cfg(windows)]
-pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
+pub fn current_process_start_token() -> Result<String, ServiceHostError> {
     rsi_process_native::current_process_start_token().map_err(io_error)
 }
 
+/// Returns a fallback process token for embedded-only unsupported platforms.
 #[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
+pub fn current_process_start_token() -> Result<String, ServiceHostError> {
     Ok(format!("process-{}", std::process::id()))
 }
 

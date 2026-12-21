@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 hex.workspace = true
+rsi-host-paths = { path = "../paths" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-meta-profile = { path = "../../rsi-meta/profile" }
 sha2.workspace = true

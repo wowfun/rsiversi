@@ -83,7 +83,7 @@ impl ByteBudget {
                 "API accumulator maximum exceeds 64 MiB".into(),
             ));
         }
-        let mut writer = AccumulatorWriter {
+        let mut sink = JsonSink::Accumulate(AccumulatorWriter {
             budget: self,
             maximum,
             pool_limit: self.limit(),
@@ -92,9 +92,13 @@ impl ByteBudget {
             written: 0,
             accumulator: None,
             error: None,
-        };
+        });
         rsi_counters::observe!(Serialization);
-        if let Err(err) = serde_json::to_writer(&mut writer, value) {
+        let encoded = serde_json::to_writer(&mut sink, value);
+        let JsonSink::Accumulate(mut writer) = sink else {
+            unreachable!("accumulate sink variant");
+        };
+        if let Err(err) = encoded {
             return Err(writer
                 .error
                 .take()
@@ -282,15 +286,18 @@ impl ByteReservation {
     /// Encodes in a single pass under the original reservation and retains the allocated capacity.
     pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
         rsi_counters::observe!(Budgets);
-        let mut writer = Encoder {
+        let mut sink = JsonSink::Encode(Encoder {
             stack: [0u8; ENCODE_STACK_BUFFER_BYTES],
             buffered: 0,
             bytes: Vec::new(),
             maximum: self.bytes,
-        };
+        });
         rsi_counters::observe!(Serialization);
-        serde_json::to_writer(&mut writer, value)
+        serde_json::to_writer(&mut sink, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
+        let JsonSink::Encode(writer) = sink else {
+            unreachable!("encode sink variant");
+        };
         let bytes = writer.finish();
         if bytes.capacity() <= self.bytes {
             self.retain_vec(bytes)
@@ -315,10 +322,13 @@ pub fn measure_json<T: Serialize + ?Sized>(value: &T, maximum: usize) -> Result<
             "encoded API maximum exceeds 64 MiB".into(),
         ));
     }
-    let mut count = Counter { bytes: 0, maximum };
+    let mut sink = JsonSink::Count(Counter { bytes: 0, maximum });
     rsi_counters::observe!(Serialization);
-    serde_json::to_writer(&mut count, value)
+    serde_json::to_writer(&mut sink, value)
         .map_err(|error| ApiError::Invalid(error.to_string()))?;
+    let JsonSink::Count(count) = sink else {
+        unreachable!("count sink variant");
+    };
     Ok(count.bytes)
 }
 
@@ -575,21 +585,36 @@ impl fmt::Debug for RetainedBytes {
     }
 }
 
+enum JsonSink<'a> {
+    Accumulate(AccumulatorWriter<'a>),
+    Encode(Encoder),
+    Count(Counter),
+}
+impl Write for JsonSink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Accumulate(writer) => writer.write_chunk(bytes),
+            Self::Encode(writer) => writer.write_chunk(bytes),
+            Self::Count(writer) => writer.write_chunk(bytes),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Counter {
     bytes: usize,
     maximum: usize,
 }
-impl Write for Counter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl Counter {
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes = self
             .bytes
             .checked_add(bytes.len())
             .filter(|next| *next <= self.maximum)
             .ok_or_else(|| io::Error::other("encoded API payload exceeds its bound"))?;
         Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 const ENCODE_STACK_BUFFER_BYTES: usize = 4096;
@@ -637,8 +662,8 @@ impl AccumulatorWriter<'_> {
         }
     }
 }
-impl Write for AccumulatorWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl AccumulatorWriter<'_> {
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let Some(next) = self.written.checked_add(bytes.len()) else {
             self.error = Some(ApiError::Invalid(
                 "received API payload exceeds its maximum".into(),
@@ -685,9 +710,6 @@ impl Write for AccumulatorWriter<'_> {
         self.written = next;
         Ok(bytes.len())
     }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 struct Encoder {
     stack: [u8; ENCODE_STACK_BUFFER_BYTES],
@@ -727,8 +749,8 @@ impl Encoder {
         self.bytes
     }
 }
-impl Write for Encoder {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl Encoder {
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let used = self.bytes.len() + self.buffered;
         if bytes.len() > self.maximum.saturating_sub(used) {
             return Err(io::Error::other(
@@ -753,8 +775,5 @@ impl Write for Encoder {
             self.push_vec(bytes);
         }
         Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }

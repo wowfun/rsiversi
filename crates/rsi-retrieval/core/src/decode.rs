@@ -52,7 +52,7 @@ fn decoded_bytes<'a>(body: &'a Body, stop: &CancellationToken) -> Result<Cow<'a,
             stop,
         )?),
         "br" => Cow::Owned(bounded_read(
-            brotli::Decompressor::new(body.bytes.as_slice(), 8192),
+            brotli_decompressor::Decompressor::new(body.bytes.as_slice(), 8192),
             stop,
         )?),
         _ => return Err(Error::UnsupportedContent),

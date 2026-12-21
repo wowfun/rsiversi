@@ -11,7 +11,8 @@ use crate::{
 pub const MAX_IMAGE_OUTPUTS: u8 = 10;
 
 /// One bounded image generation request.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageRequest {
     prompt: String,

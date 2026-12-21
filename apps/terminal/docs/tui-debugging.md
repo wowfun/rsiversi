@@ -88,7 +88,7 @@ tui_rsi run dev-tui --cwd "$tui_dev/workspace" --resume tui-dev \
 Daemon diagnostics go through
 [`host_cli.rs`](../../cli/src/host_cli.rs). A detached daemon redirects
 stdout/stderr to its owner log, whose location is derived by
-[`ServiceHostPaths::owner_log`](../../../crates/rsi/service-host/src/owner.rs).
+[`ServiceHostPaths::owner_log`](../../../crates/rsi/service-lifecycle/src/owner.rs).
 `host serve --profile dev` keeps foreground diagnostics visible; run it in a
 separate terminal with the same isolated environment. Do not mix daemon
 diagnostics with an active fullscreen client's terminal output.

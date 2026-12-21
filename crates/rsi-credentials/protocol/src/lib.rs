@@ -19,10 +19,10 @@ pub const MAXIMUM_SECRET_BYTES: usize = 64 * 1024;
 /// Stable, non-secret credential address.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct CredentialRef {
     /// Stable owner plugin identity.
-    #[schemars(with = "String")]
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))]
     owner: PluginId,
     /// Owner-local slot.
     slot: String,
@@ -100,7 +100,8 @@ impl fmt::Debug for SecretValue {
 }
 
 /// Non-secret provenance of one resolution.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CredentialSource {
     /// Historical OS keyring provenance in durable call facts.

@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Exact live deployment and model selection.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelRef {
     deployment: String,
@@ -70,7 +71,8 @@ impl ModelRef {
 }
 
 /// Public AI capability attached to a prepared snapshot.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AiCapability {
     /// Text, multimodal understanding, reasoning, and tool calls.
@@ -80,7 +82,8 @@ pub enum AiCapability {
 }
 
 /// Finite retry facts interpreted only by a durable orchestrator.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RetryPolicy {
     max_retries: u8,
@@ -226,7 +229,8 @@ impl Default for RetryPolicy {
 }
 
 /// Redacted, persistable facts frozen before external provider I/O.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PreparedCallSnapshot {
     /// Caller-visible call identity unique within the router generation.
@@ -359,7 +363,8 @@ pub type LanguageStream =
 pub type ImageStream = Pin<Box<dyn Stream<Item = Result<ImageEvent, AiError>> + Send + 'static>>;
 
 /// Current provider-side state of one explicitly deferred language response.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DeferredStatus {
     /// Accepted remotely but not yet executing.
@@ -382,8 +387,9 @@ impl DeferredStatus {
 }
 
 /// Persistable cursor for a provider-managed background language response.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
-#[schemars(with = "DeferredCheckpointWire<'static>")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "DeferredCheckpointWire<'static>"))]
 pub struct DeferredLanguageCheckpoint {
     identity: Arc<DeferredLanguageIdentity>,
     status: DeferredStatus,
@@ -398,7 +404,8 @@ struct DeferredLanguageIdentity {
     operation_id: String,
 }
 
-#[derive(schemars::JsonSchema, Serialize)]
+#[derive(Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 struct DeferredCheckpointWire<'a> {
     call: &'a PreparedCallSnapshot,
     operation_id: &'a str,
@@ -688,7 +695,8 @@ pub trait PreparedImageCall: fmt::Debug + Send + 'static {
 }
 
 /// Exact-route Language router service.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageModelPage {
     /// Exact models in strict ascending order, after the requested exclusive cursor.

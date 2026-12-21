@@ -130,7 +130,7 @@ fn catalog_markers_fragments_defines_and_profile_identity_freeze_before_build() 
 fn path_and_collection_bounds_fail_before_runtime_construction() {
     assert!(matches!(
         HostPaths::new("relative", "/data", "/state", "/cache", "/tmp"),
-        Err(HostError::PathNotAbsolute { kind: "config", .. })
+        Err(rsi_host::HostPathError { kind: "config", .. })
     ));
     let limits = HostLimits {
         maximum_factories: 0,

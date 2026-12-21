@@ -1,0 +1,43 @@
+[package]
+name = "rsi-service-lifecycle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+parity-counters = [
+    "rsi-counters/enabled",
+    "rsi-api-protocol/parity-counters",
+]
+
+[dependencies]
+rsi-counters.workspace = true
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-host-paths = { path = "../../rsi-host/paths" }
+getrandom.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+libc.workspace = true
+rustix = { workspace = true, features = ["net", "process", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+rsi-api-local-transport = { path = "../../rsi-api/local-transport" }
+rsi-process-native = { path = "../../rsi-process/native" }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
+
+[lints]
+workspace = true

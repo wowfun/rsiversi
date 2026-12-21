@@ -86,15 +86,19 @@ where
         drop(input);
         let reservation = output.into_finite()?;
         match (self.call)(context, request).await? {
-            Ok(reply) => Ok(ApiOutput::Reply(ApiMessage {
-                json: reservation.encode(&reply).map_err(encoding_failed)?,
-                binary: None,
-            })),
-            Err(error) => Err(ApiError::Domain(
-                reservation.encode(&error).map_err(encoding_failed)?,
-            )),
+            Ok(reply) => wrap_reply(reservation.encode(&reply)),
+            Err(error) => wrap_domain_error(reservation.encode(&error)),
         }
     }
+}
+fn wrap_reply(encoded: Result<RetainedBytes>) -> Result<ApiOutput> {
+    Ok(ApiOutput::Reply(ApiMessage {
+        json: encoded.map_err(encoding_failed)?,
+        binary: None,
+    }))
+}
+fn wrap_domain_error(encoded: Result<RetainedBytes>) -> Result<ApiOutput> {
+    Err(ApiError::Domain(encoded.map_err(encoding_failed)?))
 }
 fn encoding_failed(error: ApiError) -> ApiError {
     if error == ApiError::Capacity {

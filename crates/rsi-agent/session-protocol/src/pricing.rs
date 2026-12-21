@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Result, SessionError};
 
 /// One exact deployment/endpoint/model tariff in currency billionths per token.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(try_from = "QuoteWire")]
 pub struct PriceQuote {
     model: ModelRef,
@@ -20,7 +21,8 @@ pub struct PriceQuote {
     cache_write_nanos: Option<u64>,
 }
 
-#[derive(schemars::JsonSchema, Deserialize)]
+#[derive(Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct QuoteWire {
     model: ModelRef,
@@ -116,7 +118,8 @@ pub enum PriceError {
 }
 
 /// Bounded immutable Session price table; empty means unconfigured.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(try_from = "Vec<PriceQuote>")]
 pub struct PriceTable(Vec<PriceQuote>);
 

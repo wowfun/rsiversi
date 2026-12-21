@@ -26,7 +26,7 @@ pub use call::*;
 pub use client::*;
 pub use identity::{DeviceId, EndpointId, HostEpoch, LocalCompatibilityKey};
 pub use json::{call_json, call_with_bytes, finite_handler, json_handler, parse_decimal_u64};
-pub use schema::{ProtocolDescriptor, connection_protocol};
+pub use schema::{ProtocolDescriptor, connection_protocol, parse_wire_contract_const};
 pub use service::*;
 pub use stream::{ApiStream, supervised_stream};
 pub use upload::*;

@@ -27,6 +27,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-agent-testkit = { path = "../../rsi-agent/testkit" }

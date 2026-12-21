@@ -5,7 +5,7 @@ use crate::{
     uninstall::{Options, uninstall},
 };
 use rsi_files_native_fs as native;
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use std::io::Write as _;
 use std::path::PathBuf;
 

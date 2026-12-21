@@ -18,8 +18,9 @@ pub const MAXIMUM_COMPLETION_MESSAGE_BYTES: usize = 8 * 1024;
 pub const REPORT_RESULT_TOOL: &str = "report_result";
 
 /// Validated finite, local-only Draft 7 object schema.
-#[derive(schemars::JsonSchema, Clone)]
-#[schemars(with = "Value")]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "Value"))]
 pub struct OutputContract(std::sync::Arc<CompiledOutput>);
 struct CompiledOutput {
     schema: Value,
@@ -130,7 +131,8 @@ impl OutputContract {
 }
 
 /// Initial spawn input carrying the contract; follow-ups never inherit it.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InitialOutputContract {
     /// Exact initial accepted spawn message.
@@ -140,7 +142,8 @@ pub struct InitialOutputContract {
 }
 
 /// Small descriptor of a value held only in its `ToolResult` Fact.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StructuredResultSummary {
     /// Frozen schema SHA-256.
@@ -165,7 +168,8 @@ impl StructuredResultSummary {
 }
 
 /// Pure Tool settlement request, authoritative only after Kernel publication.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolConclusion {
     /// Optional schema-validated output descriptor.
@@ -182,7 +186,8 @@ impl ToolConclusion {
 }
 
 /// Exact immutable output locator, never a latest-result query.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentResultRef {
     /// Child which owns the result.
@@ -459,7 +464,8 @@ fn scalar(kind: Option<&str>, value: &Value) -> Result<()> {
 }
 
 /// Small model-facing coordinates for reading a settled result.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentResultLocator {
     /// Exact child Session.

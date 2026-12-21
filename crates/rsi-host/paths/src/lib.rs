@@ -1,5 +1,20 @@
-use crate::{HostError, Result};
+//! Frozen five-root filesystem authority shared by composition hosts and offline maintenance.
+
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+#![allow(clippy::missing_errors_doc)]
+
 use std::path::{Path, PathBuf};
+
+/// Failure validating one required Host root path.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{kind} path `{path}` is not absolute")]
+pub struct HostPathError {
+    /// Logical path role.
+    pub kind: &'static str,
+    /// Rejected path.
+    pub path: PathBuf,
+}
 
 /// Frozen filesystem authority supplied to one Host.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,7 +34,7 @@ impl HostPaths {
         state: impl Into<PathBuf>,
         cache: impl Into<PathBuf>,
         tmp: impl Into<PathBuf>,
-    ) -> Result<Self> {
+    ) -> Result<Self, HostPathError> {
         let config = absolute("config", config.into())?;
         let data = absolute("data", data.into())?;
         let state = absolute("state", state.into())?;
@@ -60,10 +75,26 @@ impl HostPaths {
     }
 }
 
-fn absolute(kind: &'static str, path: PathBuf) -> Result<PathBuf> {
+fn absolute(kind: &'static str, path: PathBuf) -> Result<PathBuf, HostPathError> {
     if path.is_absolute() {
         Ok(path)
     } else {
-        Err(HostError::PathNotAbsolute { kind, path })
+        Err(HostPathError { kind, path })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_relative_roots_without_filesystem_io() {
+        assert_eq!(
+            HostPaths::new("relative", "/data", "/state", "/cache", "/tmp").unwrap_err(),
+            HostPathError {
+                kind: "config",
+                path: PathBuf::from("relative"),
+            }
+        );
     }
 }

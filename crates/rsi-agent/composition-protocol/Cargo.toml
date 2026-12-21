@@ -27,6 +27,11 @@ thiserror.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-media-protocol = { path = "../../rsi-media/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-files-protocol = { path = "../../rsi-files/protocol" }

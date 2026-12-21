@@ -4,8 +4,8 @@ use crate::{
     record::{Layout, Phase, Record, Role},
 };
 use rsi_files_native_fs::{self as native, Directory, EntryKind};
-use rsi_host::HostPaths;
-use rsi_service_host::{HostOwnerLease, HostStartupLease, ServiceHostPaths};
+use rsi_host_paths::HostPaths;
+use rsi_service_lifecycle::{HostOwnerLease, HostStartupLease, ServiceHostPaths};
 use std::{
     collections::BTreeSet,
     io::{IsTerminal, Write},
@@ -511,7 +511,7 @@ pub async fn uninstall(options: Options) -> Result<()> {
                     options.yes,
                 )?;
             }
-            rsi_service_host::stop_gracefully(owner)
+            rsi_service_lifecycle::stop_gracefully(owner)
                 .await
                 .map_err(error)?;
         } else {
@@ -571,7 +571,7 @@ pub async fn uninstall(options: Options) -> Result<()> {
     }
     if options.purge {
         if let (Some(owner), Some(lease)) = (&observed_owner, &home_owner) {
-            rsi_service_host::cleanup_stopped_endpoints(owner, lease).map_err(error)?;
+            rsi_service_lifecycle::cleanup_stopped_endpoints(owner, lease).map_err(error)?;
         }
         if let Some(packages) = packages {
             packages.purge().map_err(error)?;

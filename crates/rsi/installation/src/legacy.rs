@@ -1,7 +1,7 @@
 //! Recoverable executable promotion. Process stop/start stays with the launcher.
 use crate::{Result, filesystem as fs, record::PENDING};
 use rsi_files_native_fs::EntryKind;
-use rsi_host::HostPaths;
+use rsi_host_paths::HostPaths;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,

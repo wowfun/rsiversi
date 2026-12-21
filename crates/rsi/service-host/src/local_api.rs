@@ -1,6 +1,6 @@
-use crate::owner::validate_launch_key;
 #[cfg(unix)]
-use crate::socket::PublishedSocket;
+use rsi_service_lifecycle::PublishedSocket;
+use rsi_service_lifecycle::{SERVICE_HOST_DRAIN_TIMEOUT, validate_launch_key};
 use crate::{HostOwnerLease, ServiceHostDiagnostics, ServiceHostError, ServiceOwnerContract};
 use async_trait::async_trait;
 use rsi_api_http::LocalHttpService;
@@ -24,9 +24,6 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-
-/// Maximum time graceful native listener shutdown waits for connection tasks.
-pub const SERVICE_HOST_DRAIN_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Derives an exact local deployment gate without treating it as authentication.
 pub fn local_compatibility_key(

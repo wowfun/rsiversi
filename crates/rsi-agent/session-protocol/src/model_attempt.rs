@@ -139,7 +139,8 @@ fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
 }
 
 /// One packed UTF-8 JSON record inside a version-2 durable or prefix model stream.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "k", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelStreamRecord {
     /// Consecutive text deltas for one content block index.
@@ -152,7 +153,7 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 text fragments preserving exact stream boundaries.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// Consecutive reasoning deltas for one content block index.
@@ -165,7 +166,7 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 reasoning fragments preserving exact stream boundaries.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// Consecutive tool-argument deltas for one content block index.
@@ -178,7 +179,7 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 argument fragments preserving exact stream boundaries.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// One non-delta structural `LanguageEvent` and its elapsed millisecond offset.
@@ -224,7 +225,8 @@ impl ModelStreamRecord {
 }
 
 /// One typed UTF-8 JSON record carried inline inside a live `ModelLivePage`.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "k", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelLiveRecord {
     /// Complete consecutive text deltas for one content block index.
@@ -237,7 +239,7 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 text fragments.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// Complete consecutive reasoning deltas for one content block index.
@@ -250,7 +252,7 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 reasoning fragments.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// Complete consecutive tool-argument deltas for one content block index.
@@ -263,7 +265,7 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 argument fragments.
-        #[schemars(with = "Vec<String>")]
+        #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
         s: Vec<SmolStr>,
     },
     /// One UTF-8 piece of a single oversized text delta split across live pages.
@@ -317,7 +319,8 @@ pub enum ModelLiveRecord {
     },
 }
 
-#[derive(schemars::JsonSchema, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct StreamData {
     v: u8,
@@ -328,7 +331,8 @@ struct StreamData {
 }
 
 /// Decision made by the executor before waiting for a provider retry.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledModelRetry {
     /// Identity reserved for the next attempt, even if the wait is cancelled.
@@ -340,8 +344,9 @@ pub struct ScheduledModelRetry {
 }
 
 /// Validated complete attempt. Clones share immutable packed records.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
-#[schemars(with = "StreamData")]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "StreamData"))]
 pub struct ModelAttemptLog(Arc<IndexedStream>);
 
 #[derive(Debug, PartialEq)]
@@ -784,7 +789,8 @@ fn events_after<'a>(
     })
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 struct PrefixRecord {
     #[serde(skip)]
@@ -883,12 +889,13 @@ impl LivePages {
 }
 
 /// Immutable event-aligned live prefix. Sealed packed records are shared via `Arc`.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ModelAttemptPrefix {
     records: Vec<Arc<PrefixRecord>>,
     events: u64,
     #[serde(skip)]
-    #[schemars(skip)]
+    #[cfg_attr(any(test, feature = "schema"), schemars(skip))]
     records_json_bytes: usize,
 }
 

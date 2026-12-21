@@ -5,8 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+[features]
+schema = ["dep:schemars", "rsi-agent-session-protocol/schema", "rsi-api-protocol/schema", "rsi-conversation/schema", "rsi-workspace-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-conversation = { path = "../conversation" }
@@ -14,9 +17,12 @@ rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 serde.workspace = true
 
 [dev-dependencies]
+schemars.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-conversation = { path = "../conversation", features = ["schema"] }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["schema"] }
 serde_json.workspace = true
 [lints]
 workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }

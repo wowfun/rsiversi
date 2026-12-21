@@ -230,7 +230,8 @@ fn encoded_json_len(value: &impl Serialize) -> Result<usize> {
 }
 
 /// Closed approval choice.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     /// Permit this one request.
@@ -240,7 +241,8 @@ pub enum ApprovalDecision {
 }
 
 /// Decision with durable-safe provenance.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalOutcome {
     /// Final decision.

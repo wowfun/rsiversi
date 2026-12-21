@@ -6,20 +6,26 @@ import { fileURLToPath } from 'node:url';
 import { assemble, localPackageVersion } from './packages.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const usage = 'Usage: node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE [--debug] [--replace]';
+const usage = 'Usage: node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE [--debug | --profile dist] [--replace]';
 export function parse(args) {
   if (args.some(arg => ['--help', '-h'].includes(arg))) return null;
   const [kind, output, ...rest] = args;
   if (!['core', 'web', 'desktop', 'ssh-helper'].includes(kind) || !output || !isAbsolute(output))
     throw new Error(usage);
-  let debug = false, replace = false;
+  let debug = false, replace = false, profile = null;
   for (let index = 0; index < rest.length; index++) {
-    if (rest[index] === '--debug' && !debug) debug = true;
+    if (rest[index] === '--debug' && !debug && profile === null) debug = true;
+    else if (rest[index] === '--profile' && !debug && profile === null && index + 1 < rest.length) {
+      const candidate = rest[++index];
+      if (!['release', 'dist'].includes(candidate)) throw new Error(usage);
+      profile = candidate;
+    }
     else if (rest[index] === '--replace' && !replace) replace = true;
     else throw new Error(usage);
   }
   if (kind === 'ssh-helper' && process.platform !== 'linux') throw new Error('Build the SSH helper on Linux.');
-  return {kind, output, debug, replace};
+  if (kind === 'web' && profile !== null) throw new Error(usage);
+  return {kind, output, debug, replace, profile: debug ? 'debug' : (profile ?? 'release')};
 }
 export function parseEnvironmentDeclaration(declaration) {
   const match = /^([A-Za-z_][A-Za-z0-9_()]*)(?:=([a-z0-9_-]+(?:\/[a-z0-9_-]+)*))?$/.exec(declaration);
@@ -60,6 +66,7 @@ function run(program, args, environment) {
 }
 export async function build(options) {
   const {kind, output, debug, replace} = options;
+  const profile = options.profile ?? (debug ? 'debug' : 'release');
   try {
     const info = await lstat(output);
     if (!replace || !info.isDirectory() || info.isSymbolicLink()) throw new Error('Output must be a new or explicitly replaceable ordinary directory.');
@@ -68,7 +75,6 @@ export async function build(options) {
   await mkdir(dirname(output), {recursive:true});
   const target = resolve(root, process.env.CARGO_TARGET_DIR || 'target');
   const environment = await buildEnvironment();
-  const profile = debug ? 'debug' : 'release';
   let input, temporary;
   try {
     temporary = await mkdtemp(join(dirname(output), '.rsi-package-build-'));
@@ -83,7 +89,8 @@ export async function build(options) {
       const triple = kind === 'ssh-helper'
         ? ({x64:'x86_64-unknown-linux-musl', arm64:'aarch64-unknown-linux-musl'}[process.arch]) : null;
       if (kind === 'ssh-helper' && !triple) throw new Error('Unsupported SSH helper CPU.');
-      await run('cargo', ['build', '--locked', '-p', packageName, ...(debug ? [] : ['--release']),
+      const profileFlags = profile === 'debug' ? [] : profile === 'release' ? ['--release'] : ['--profile', profile];
+      await run('cargo', ['build', '--locked', '-p', packageName, ...profileFlags,
         ...(kind === 'core' ? ['-p', 'rsi-uninstall'] : []),
         ...(triple ? ['--target', triple] : [])], environment);
       input = join(target, ...(triple ? [triple] : []), profile, name + (process.platform === 'win32' ? '.exe' : ''));

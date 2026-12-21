@@ -75,7 +75,7 @@ mod tests {
     async fn endpoint_cleanup_requires_home_authority_and_never_scans_the_runtime_root() {
         // The explicit external runtime must accommodate the state digest in sockaddr_un.
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let homes = rsi_host::HostPaths::new(
+        let homes = rsi_host_paths::HostPaths::new(
             root.path().join("config"),
             root.path().join("data"),
             root.path().join("state"),

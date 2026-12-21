@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-agent-session-protocol/schema", "rsi-ai-protocol/schema", "rsi-media-protocol/schema", "rsi-spill/schema", "rsi-tools-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-spill = { path = "../../rsi-spill/core" }
 rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }
 rsi-acp-protocol = { path = "../../rsi-acp/protocol" }
@@ -20,7 +23,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
+schemars.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-media-protocol = { path = "../../rsi-media/protocol", features = ["schema"] }
+rsi-spill = { path = "../../rsi-spill/core", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 
 [lints]
 workspace = true

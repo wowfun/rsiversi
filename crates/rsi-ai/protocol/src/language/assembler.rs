@@ -9,7 +9,8 @@ use super::{
 /// Collects output after applying the shared stream grammar.
 /// Serialization exposes diagnostic state, not a resumable checkpoint. Restore
 /// reconstructs an assembler only by applying validated events.
-#[derive(schemars::JsonSchema, Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct LanguageAssembler {
     #[serde(skip)]
     grammar: LanguageStreamValidator,

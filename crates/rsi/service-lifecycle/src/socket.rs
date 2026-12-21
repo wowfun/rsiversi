@@ -9,15 +9,17 @@ use std::{
 };
 use tokio::net::UnixListener;
 
+/// Staged native Unix socket bound under an exclusive Host owner lease.
 #[derive(Debug)]
-pub(crate) struct PublishedSocket {
+pub struct PublishedSocket {
     path: PathBuf,
     device: u64,
     inode: u64,
 }
 
 impl PublishedSocket {
-    pub(crate) fn bind(paths: &ServiceHostPaths) -> Result<(UnixListener, Self), ServiceHostError> {
+    /// Stages and hard-links the private owner-only Unix socket into place.
+    pub fn bind(paths: &ServiceHostPaths) -> Result<(UnixListener, Self), ServiceHostError> {
         create_private_runtime_directory(paths.runtime_directory())?;
         remove_stale_socket_after_failed_probe(paths.socket())?;
         // Keep this name shorter than `host.sock`: a public path at the Unix
@@ -198,7 +200,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config");
         let state = home.path().join("s".repeat(120));
-        let homes = rsi_host::HostPaths::new(
+        let homes = rsi_host_paths::HostPaths::new(
             &config,
             home.path().join("data"),
             state.clone(),

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-#[derive(schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub enum ConversationIdentity {
     /// Durable native Agent Session.
     Native(SessionId),

@@ -13,8 +13,5 @@ rsi-session-protocol = { path = "../session-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }
-
 [lints]
 workspace = true

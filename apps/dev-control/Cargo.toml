@@ -15,8 +15,5 @@ tokio = { workspace = true, features = ["io-util"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../crates/rsi-api/contract-build" }
-
 [lints]
 workspace = true

@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-execution-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-execution-protocol = { path = "../../rsi-execution/protocol" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
 async-trait.workspace = true
@@ -17,6 +20,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
+schemars.workspace = true
+rsi-execution-protocol = { path = "../../rsi-execution/protocol", features = ["schema"] }
 
 [lints]
 workspace = true

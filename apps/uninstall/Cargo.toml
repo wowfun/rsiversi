@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 rsi-installation = { path = "../../crates/rsi/installation" }
-rsi-host = { path = "../../crates/rsi-host/core" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

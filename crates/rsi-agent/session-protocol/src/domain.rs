@@ -24,10 +24,11 @@ pub const MAXIMUM_DOMAIN_BASELINE_BYTES: usize = 1024 * 1024;
 pub const MAXIMUM_DOMAIN_CONTROL_BYTES: usize = 2 * 1024 * 1024;
 
 /// Exact domain name and semantic state codec version.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DomainIdentity {
-    #[schemars(with = "String")]
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))]
     id: SmolStr,
     version: u32,
 }
@@ -72,19 +73,8 @@ impl<'de> Deserialize<'de> for DomainIdentity {
 }
 
 /// Checked per-domain revision. Zero denotes absence; initial generation uses one.
-#[derive(
-    schemars::JsonSchema,
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Deserialize,
-    Eq,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Serialize,
-)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct DomainRevision(u64);
 
@@ -107,8 +97,9 @@ impl DomainRevision {
 }
 
 /// Complete bounded JSON value. Null is a value, never an absent-state sentinel.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq)]
-#[schemars(with = "serde_json::Value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "serde_json::Value"))]
 pub struct DomainStateValue {
     value: std::sync::Arc<serde_json::Value>,
     encoded_len: usize,
@@ -179,7 +170,8 @@ impl<'de> Deserialize<'de> for DomainStateValue {
 }
 
 /// Opaque complete state paired with the codec required for typed interpretation.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DomainSnapshot {
     identity: DomainIdentity,
@@ -232,7 +224,8 @@ impl DomainSnapshot {
 }
 
 /// Durable provenance assigned by Kernel admission, never by a typed proposal.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DomainMutationSource {
     /// Frozen complete initial domain set in the fresh Session commit.
@@ -366,7 +359,8 @@ impl DomainMutationSource {
 }
 
 /// Complete replacement at one exact predecessor revision.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DomainStateUpdate {
     expected_revision: DomainRevision,
@@ -450,7 +444,8 @@ impl<'de> Deserialize<'de> for DomainStateUpdate {
 }
 
 /// Exact contiguous canonical Facts belonging to a mixed domain request.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DomainFactSpan {
     first_seq: u64,
@@ -585,12 +580,14 @@ impl<'de> Deserialize<'de> for DomainFactSpan {
 }
 
 /// One bounded canonical domain request; all replacements and its receipt commit together.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-#[schemars(with = "DomainRequest")]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "DomainRequest"))]
 pub struct DomainStateCommit(std::sync::Arc<DomainRequest>);
 
-#[derive(schemars::JsonSchema, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct DomainRequest {
     request_id: Option<crate::DomainRequestId>,

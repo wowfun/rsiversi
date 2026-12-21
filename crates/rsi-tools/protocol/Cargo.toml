@@ -6,9 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-media-protocol/schema", "rsi-sandbox/schema", "rsi-spill/schema"]
+
 [dependencies]
 rsi-spill = { path = "../../rsi-spill/core" }
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-files-protocol = { path = "../../rsi-files/protocol" }
@@ -25,6 +28,12 @@ sha2.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
+schemars.workspace = true
+rsi-media-protocol = { path = "../../rsi-media/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
+rsi-spill = { path = "../../rsi-spill/core", features = ["schema"] }
 
 [lints]
 workspace = true

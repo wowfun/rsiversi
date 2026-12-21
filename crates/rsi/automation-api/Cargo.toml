@@ -21,5 +21,3 @@ tokio.workspace = true
 [lints]
 workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }

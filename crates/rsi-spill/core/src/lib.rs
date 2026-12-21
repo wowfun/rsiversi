@@ -20,9 +20,10 @@ pub const DEFAULT_SPILL_READ_BYTES: usize = 16 * 1024;
 pub const MAXIMUM_SPILL_READ_BYTES: usize = 64 * 1024;
 
 /// A caller-owned storage namespace, independent of Session scheduling.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct SpillScope(#[schemars(length(equal = 64), regex(pattern = "^[0-9a-f]{64}$"))] String);
+pub struct SpillScope(#[cfg_attr(any(test, feature = "schema"), schemars(length(equal = 64), regex(pattern = "^[0-9a-f]{64}$")))] String);
 
 impl SpillScope {
     /// Hashes a trusted owner's namespace and identity without embedding paths.
@@ -54,10 +55,11 @@ impl<'de> Deserialize<'de> for SpillScope {
 }
 
 /// Opaque completed object identity; never an arbitrary filesystem path.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct SpillLocator(
-    #[schemars(length(equal = 97), regex(pattern = "^[0-9a-f]{64}-[0-9a-f]{32}$"))] String,
+    #[cfg_attr(any(test, feature = "schema"), schemars(length(equal = 97), regex(pattern = "^[0-9a-f]{64}-[0-9a-f]{32}$")))] String,
 );
 impl SpillLocator {
     /// Constructs a locator from a validated scope and backend-generated entropy.
@@ -109,20 +111,22 @@ fn is_hex(value: &str, length: usize) -> bool {
 }
 
 /// A completed object reference, separate from durable Media references.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, try_from = "Reference")]
 pub struct SpillRef {
     /// Opaque retrieval identity.
     pub locator: SpillLocator,
     /// Exact raw byte length.
-    #[schemars(range(max = 67_108_864))]
+    #[cfg_attr(any(test, feature = "schema"), schemars(range(max = 67_108_864)))]
     pub bytes: u64,
 }
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Reference {
     locator: SpillLocator,
-    #[schemars(range(max = 67_108_864))]
+    #[cfg_attr(any(test, feature = "schema"), schemars(range(max = 67_108_864)))]
     bytes: u64,
 }
 impl TryFrom<Reference> for SpillRef {

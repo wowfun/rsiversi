@@ -49,7 +49,7 @@ base64.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-ratatui.workspace = true
+ratatui = { workspace = true, features = ["crossterm"] }
 hex.workspace = true
 rsi-agent-session-protocol = { path = "../../crates/rsi-agent/session-protocol" }
 rsi-agent-model-selection = { path = "../../crates/rsi-agent/model-selection" }

@@ -14,7 +14,8 @@ pub const MAXIMUM_PREPARED_INPUT_BYTES: usize = 32 * 1024 * 1024;
 ///
 /// This is a coordinate, not authority to read arbitrary Facts. The captured
 /// execution owner resolves membership and ordinal before entering the result.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(untagged, deny_unknown_fields)]
 pub enum InputClaimRef {
     /// Message in an already captured Fact.
@@ -76,7 +77,8 @@ impl InputClaimRef {
 }
 
 /// Roles supplied by input preparation; model and Tool output use their own Facts.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PreparedInputRole {
     /// Ordinary conversation input, including application-authored context.
@@ -86,7 +88,8 @@ pub enum PreparedInputRole {
 }
 
 /// An immutable validated message authored or rewritten during preparation.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct PreparedInputMessage {
     role: PreparedInputRole,
     attribution: MessageAttribution,
@@ -164,7 +167,8 @@ impl<'de> Deserialize<'de> for PreparedInputMessage {
 }
 
 /// One entry in the final ordered list; omission drops an original from model input.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PreparedInput {
     /// Preserve an original body and attribution without copying them into this record.
@@ -187,11 +191,13 @@ pub enum PreparedInput {
 }
 
 /// Validated final input decision, distinct from acceptance and claim consumption.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct StepInputDecision(Decision, #[serde(skip)] usize);
 
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Decision {
     Enter {

@@ -27,7 +27,8 @@ pub const MAX_ACCEPTED_PROVIDER_EXTENSIONS: usize = 64;
 pub const MAX_LANGUAGE_MODEL_PROFILES: usize = 4_096;
 
 /// Provider wire family used to project caller-owned tools and rich results.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolDialect {
     /// `OpenAI` Responses function and custom-tool items.
@@ -37,7 +38,8 @@ pub enum ToolDialect {
 }
 
 /// Provider wire projection for an image-bearing tool result.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageToolResultMode {
     /// Text and image blocks remain in one Responses function-call output.
@@ -47,7 +49,8 @@ pub enum ImageToolResultMode {
 }
 
 /// Whether a generation-pinned language route accepts image tool results.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "support",
     content = "mode",
@@ -65,7 +68,8 @@ pub enum ImageToolResultCapability {
 
 /// Exact token capacities configured for one language-model identifier.
 #[allow(clippy::struct_field_names)] // The repeated suffix is part of the explicit wire unit.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageModelLimits {
     context_window_tokens: u32,
@@ -235,7 +239,8 @@ impl LanguageModelProfiles {
 }
 
 /// Exact namespace and version of provider-private state accepted on replay.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProviderExtensionFormat {
     namespace: String,
@@ -294,7 +299,8 @@ impl ProviderExtensionFormat {
 }
 
 /// Provider-I/O-free capabilities captured before one language request is built.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageProfile {
     context_window_tokens: u32,
@@ -522,7 +528,8 @@ fn validate_language_model_limits(
 }
 
 /// Role attached to one provider-neutral message.
-#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRole {
     /// Product-level instruction with highest request precedence.
@@ -538,7 +545,8 @@ pub enum MessageRole {
 }
 
 /// One rich message block.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "type",
     content = "content",
@@ -583,7 +591,8 @@ pub enum MessageContent {
 }
 
 /// A complete provider-neutral message.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     role: MessageRole,
@@ -815,7 +824,8 @@ fn validate_reasoning_content(text: &str, field: &str) -> Result<(), SemanticErr
 }
 
 /// Function-tool selection policy.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "type",
     content = "name",
@@ -834,7 +844,8 @@ pub enum ToolChoice {
 }
 
 /// A provider-executed tool with shared cross-provider semantics.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostedTool {
     /// Requests provider-hosted web search.
@@ -845,7 +856,8 @@ pub enum HostedTool {
 }
 
 /// Requested language output representation.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResponseFormat {
     /// Ordinary text or tool-call output.
@@ -900,7 +912,8 @@ impl<'de> Deserialize<'de> for ResponseFormat {
 
 /// Optional generation controls. Unsupported controls must be rejected by the
 /// selected adapter during Prepare, never silently omitted.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageSettings {
     max_output_tokens: Option<u32>,
@@ -1313,7 +1326,8 @@ impl LanguageRequestOptions {
 
 // The budget and request use this same wire view; field additions cannot silently
 // omit overhead from one serialization path.
-#[derive(schemars::JsonSchema, Serialize)]
+#[derive(Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 struct LanguageRequestWire<'a> {
     messages: &'a [Message],
     tools: &'a [ToolDefinition],
@@ -1325,8 +1339,9 @@ struct LanguageRequestWire<'a> {
 }
 
 /// One validated language request; cloned requests share immutable backing storage.
-#[derive(schemars::JsonSchema, Clone)]
-#[schemars(with = "LanguageRequestWire<'static>")]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "LanguageRequestWire<'static>"))]
 pub struct LanguageRequest {
     data: std::sync::Arc<LanguageRequestData>,
     retention: Option<std::sync::Arc<Vec<std::sync::Arc<dyn Send + Sync>>>>,

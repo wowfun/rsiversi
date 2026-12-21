@@ -746,6 +746,7 @@ async fn plugin_inspection_opens_the_current_session_preset() {
         header.fingerprint(),
         "b".repeat(64),
         Some(AgentPresetId::new("review").unwrap()),
+        true,
         ProjectionCursor::Durable {
             fact_seq: 0,
             control_seq: 3,

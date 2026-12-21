@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
-rsi-host = { path = "../../rsi-host/core" }
-rsi-service-host = { path = "../service-host" }
+rsi-host-paths = { path = "../../rsi-host/paths" }
+rsi-service-lifecycle = { path = "../service-lifecycle" }
 rsi-packages = { path = "../packages" }
 same-file.workspace = true
 serde.workspace = true

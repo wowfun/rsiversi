@@ -20,5 +20,7 @@ tokio-util.workspace = true
 workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true

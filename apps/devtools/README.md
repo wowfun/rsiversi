@@ -62,7 +62,7 @@ Linux and Windows CI build the native uninstaller before running the installer,
 uninstaller and package behavior suites against isolated prefixes and homes.
 
 `node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE
-[--debug] [--replace]` builds one independent package.
+[--debug | --profile dist] [--replace]` builds one independent package.
 For Web it embeds the package version in the workbench document so General
 Settings can show which client the user opened.
 All native builds use the ordinary shared Cargo target directory. Web builds its
@@ -176,7 +176,7 @@ The legacy fixture distributor retains its capture-scoped private home. Ordinary
 package producers and source installers place private build homes, caches and
 temporary files under `rsi-build` in the selected Cargo target directory.
 
-Build producers share `build-environment.txt` for forwarded tool inputs.
+Build producers share `build-environment.txt` for forwarded tool inputs (including `RUSTC_WRAPPER` for local compilation caches).
 `fixture-path` prints the selected generation's native bundle path.
 Fixture captures resolve their `rsi-app` cache root beneath `CARGO_TARGET_DIR` when set
 (relative values resolve against the checkout root, defaulting to `target/rsi-app`),

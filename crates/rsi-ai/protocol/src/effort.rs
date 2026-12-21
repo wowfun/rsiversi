@@ -8,7 +8,8 @@ use std::{collections::BTreeSet, fmt};
 pub const MAX_REASONING_EFFORT_BYTES: usize = 32;
 
 /// Actual generation-pinned reasoning and capacity facts for one prepared request.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PreparedLanguageSettings {
     /// Explicit caller choice; absent means the adapter default was requested.
@@ -68,9 +69,8 @@ impl PreparedLanguageSettings {
 }
 
 /// An exact adapter-owned identifier, without ordinal or cross-provider semantics.
-#[derive(
-    schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
-)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct ReasoningEffortId(String);
 
@@ -111,7 +111,8 @@ impl fmt::Display for ReasoningEffortId {
 }
 
 /// Complete supported choices and known default from one prepared adapter generation.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReasoningEffortProfile {
     supported: Vec<ReasoningEffortId>,

@@ -79,7 +79,7 @@ async fn load_endpoint(
     backend: &str,
 ) -> rsi_meta::Result<EndpointId> {
     rsi_counters::observe!(Locking);
-    let mut pinned = owner.endpoint.lock().await;
+    let mut pinned = owner.endpoint_slot().lock().await;
     if pinned.as_ref().is_some_and(|(route, _)| route != backend) {
         return Err(MetaError::Activation(
             "service identity cannot switch storage backend in a running owner".into(),

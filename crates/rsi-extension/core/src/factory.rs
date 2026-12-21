@@ -14,10 +14,12 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+const EXTENSION_WIRE_CONTRACT: (&str, u32) =
+    rsi_api_contract_build::parse_wire_contract_const(include_str!("../wire-contract.json"));
 /// Canonical wire contract name owned by `crates/rsi-extension/core/wire-contract.json`.
-pub const EXTENSION_PROTOCOL_NAME: &str = env!("RSI_WIRE_NAME");
+pub const EXTENSION_PROTOCOL_NAME: &str = EXTENSION_WIRE_CONTRACT.0;
 /// Required `extension.hello` protocol version (`3`).
-pub const EXTENSION_PROTOCOL_VERSION: u32 = 3;
+pub const EXTENSION_PROTOCOL_VERSION: u32 = EXTENSION_WIRE_CONTRACT.1;
 
 /// Validates an `extension.hello` reply against `rsi.extension.transport` v3.
 ///
@@ -25,7 +27,7 @@ pub const EXTENSION_PROTOCOL_VERSION: u32 = 3;
 /// Returns an explicit reinstall/upgrade diagnostic when the peer speaks legacy v2 or another protocol.
 pub fn verify_handshake_reply(reply: &serde_json::Value) -> Result<(), String> {
     debug_assert_eq!(EXTENSION_PROTOCOL_NAME, "rsi.extension.transport");
-    debug_assert_eq!(env!("RSI_WIRE_VERSION"), "3");
+    debug_assert_eq!(EXTENSION_PROTOCOL_VERSION, 3);
     if reply == &serde_json::json!({"protocol": EXTENSION_PROTOCOL_VERSION}) {
         return Ok(());
     }

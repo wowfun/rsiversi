@@ -197,10 +197,24 @@ toml_edit.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
+rsi-approval-protocol = { path = "../../rsi-approval/protocol", features = ["schema"] }
+rsi-configuration-api = { path = "../configuration-api", features = ["schema"] }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
+rsi-execution-protocol = { path = "../../rsi-execution/protocol", features = ["schema"] }
+rsi-media-protocol = { path = "../../rsi-media/protocol", features = ["schema"] }
+rsi-navigation-api = { path = "../navigation-api", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
+rsi-spill = { path = "../../rsi-spill/core", features = ["schema"] }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol", features = ["schema"] }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["schema"] }
+rsi-workspace-review-api = { path = "../workspace-review-api", features = ["schema"] }
 rsi-schedule = { path = "../schedule", features = ["test-support"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
-rsi-conversation = { path = "../conversation" }
+rsi-conversation = { path = "../conversation", features = ["schema"] }
 rsi-automation = { path = "../automation", features = ["test-support"] }
 ring.workspace = true
 rsi-meta-native-loader = { path = "../../rsi-meta/native-loader" }

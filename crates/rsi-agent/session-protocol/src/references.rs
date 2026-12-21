@@ -9,9 +9,8 @@ pub const MAXIMUM_RECORD_REFERENCES: usize = 1024;
 const TOO_MANY_REFERENCES: &str = "canonical record exceeds its durable reference limit";
 
 /// A typed durable edge; arbitrary strings and Media addresses are not Agent-CAS roots.
-#[derive(
-    schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize,
-)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "reference",
@@ -31,7 +30,8 @@ pub enum DurableReference {
 }
 
 /// Bounded deduplicating output owned by the canonical record reader.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ReferenceCollector(BTreeSet<DurableReference>);
 impl ReferenceCollector {

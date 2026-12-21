@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// One configured request cap; model capacities do not supply this value.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelOutputBudget {
     /// Exact deployment and model; aliases are not inferred.
@@ -16,7 +17,8 @@ pub struct ModelOutputBudget {
 }
 
 /// Bounded Session-frozen output budgets with unique exact model keys.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct OutputBudgetTable(Vec<ModelOutputBudget>);
 

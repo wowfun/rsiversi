@@ -7,11 +7,13 @@ license.workspace = true
 publish = false
 
 [features]
+schema = ["dep:schemars", "rsi-credentials-protocol/schema"]
 parity-counters = ["rsi-counters/enabled"]
 
 [dependencies]
+rsi-api-contract-build = { path = "../contract-build" }
 rsi-counters.workspace = true
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 async-trait.workspace = true
 futures-util.workspace = true
 rsi-meta-contract = { path = "../../rsi-meta/contract" }
@@ -28,8 +30,10 @@ thiserror.workspace = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom.workspace = true
 
+[dev-dependencies]
+schemars.workspace = true
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
+
 [lints]
 workspace = true
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../contract-build" }

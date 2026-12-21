@@ -24,6 +24,8 @@ tokio-util.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rsi-api-protocol = { path = "../protocol", features = ["schema"] }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-storage-testkit = { path = "../../rsi-storage/testkit" }

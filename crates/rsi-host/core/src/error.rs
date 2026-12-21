@@ -86,3 +86,12 @@ pub enum HostError {
 
 /// Host operation result.
 pub type Result<T> = std::result::Result<T, HostError>;
+
+impl From<rsi_host_paths::HostPathError> for HostError {
+    fn from(error: rsi_host_paths::HostPathError) -> Self {
+        Self::PathNotAbsolute {
+            kind: error.kind,
+            path: error.path,
+        }
+    }
+}

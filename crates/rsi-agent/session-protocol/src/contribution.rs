@@ -15,7 +15,8 @@ pub const MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES: usize = 256 * 1024;
 pub const MAXIMUM_ASSEMBLED_PROMPT_BYTES: usize = 1024 * 1024;
 
 /// One producer's current Step guidance, separate from historical input messages.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StepInstruction {
     /// Framework-assigned registered producer identity.
@@ -25,7 +26,8 @@ pub struct StepInstruction {
 }
 
 /// Resolved system prompt with explicit ownership of immutable Header defaults.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StepPrompt {
     /// Complete prompt, including any defaults chosen by the assembler.
@@ -196,7 +198,8 @@ fn validate_sections(
 }
 
 /// A Tool call was refused before any intent or external execution was admitted.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolRejection {
     /// The exact live approval request was denied.

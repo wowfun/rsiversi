@@ -16,6 +16,8 @@ serde.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-agent-session-protocol = { path = "../session-protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 
 [lints]

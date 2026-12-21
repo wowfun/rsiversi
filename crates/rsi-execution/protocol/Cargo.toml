@@ -6,14 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-api-protocol/schema"]
+
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+schemars.workspace = true
+rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
 serde_json.workspace = true
 
 [lints]

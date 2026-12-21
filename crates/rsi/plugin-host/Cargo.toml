@@ -6,9 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[build-dependencies]
-rsi-api-contract-build = { path = "../../rsi-api/contract-build" }
-
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true

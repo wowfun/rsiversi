@@ -12,7 +12,8 @@ pub const MAXIMUM_RESOURCE_TEXT_BYTES: usize = 256 * 1024;
 pub const MAXIMUM_RESOURCE_ENTRIES: usize = 4_096;
 
 /// One explicitly selected finite read. It grants no execution authority.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)]
 pub enum SessionResourceRequest {
@@ -47,7 +48,8 @@ impl SessionResourceRequest {
 }
 
 /// Human-readable metadata from the owning resource provider.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionResourceDescriptor {
     /// Opaque provider-local coordinate, never ambient filesystem authority.
@@ -76,7 +78,8 @@ impl SessionResourceDescriptor {
 }
 
 /// Complete, bounded result of one resource operation.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs)]
 pub enum SessionResourceValue {
@@ -136,7 +139,8 @@ impl SessionResourceValue {
 }
 
 /// Result bound to the actual selected Header and composition source.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionResourceResponse {
     /// Actual Session identity.

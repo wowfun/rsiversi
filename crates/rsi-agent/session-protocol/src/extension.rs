@@ -12,7 +12,8 @@ pub const MAXIMUM_EXTENSION_JOURNAL_BYTES: usize = 64 * 1024 * 1024;
 pub const EXTENSION_SEGMENT_TARGET_BYTES: usize = 256 * 1024;
 
 /// One immutable contiguous event segment in Agent CAS.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionSegment {
     /// First zero-based event position.
@@ -26,7 +27,8 @@ pub struct ExtensionSegment {
 }
 
 /// Typed bounded journal roots and recovery metadata; publication uses ordinary domains.
-#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionJournal {
     /// Immutable contiguous CAS roots, in event order.
