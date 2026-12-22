@@ -55,6 +55,32 @@ pub struct HostProfileEditPreview {
     pub sources: Vec<rsi_meta_profile::ProfileFileSource>,
 }
 
+/// Compact outcome of dry-preparing one prospective Profile file edit without
+/// re-compiling the prior tree or computing full change diffs.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug)]
+pub struct DryEditPreparation {
+    /// Compiled configuration of the inspected instance when enabled in the proposed tree.
+    pub inspected_config: Option<ConfigValue>,
+    /// Captured native source identities, including the prospective root bytes.
+    pub sources: Vec<rsi_meta_profile::ProfileFileSource>,
+}
+
+/// Failure from dry-preparing one prospective Profile file edit, retaining the
+/// exact leaf whose factory rejected preparation when applicable.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug)]
+pub struct LeafPreparationFailure {
+    /// Instance ID whose factory failed preparation, if failure occurred during factory `prepare`.
+    pub instance_id: Option<String>,
+    /// Plugin factory ID that failed preparation, if failure occurred during factory `prepare`.
+    pub plugin_id: Option<String>,
+    /// Compiled configuration of the inspected instance when it was compiled before failure.
+    pub inspected_config: Option<ConfigValue>,
+    /// Underlying Host error.
+    pub error: HostError,
+}
+
 pub(crate) const PROFILE_PLUGIN_ID: &str = "rsi.meta.profile";
 
 #[derive(Debug)]
@@ -239,13 +265,29 @@ impl Host {
     /// Returns the redacted tree, including disabled nodes, after resolving enabled factories.
     #[cfg(not(target_family = "wasm"))]
     pub fn snapshot_file(&self, path: impl Into<std::path::PathBuf>) -> Result<ProfileSnapshot> {
+        let (snapshot, _) = self.snapshot_file_with_configs(path, &[])?;
+        Ok(snapshot)
+    }
+
+    /// Returns the redacted tree together with compiled configurations for enabled
+    /// leaves matching `inspect_plugins`, in a single compilation pass.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn snapshot_file_with_configs(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+        inspect_plugins: &[&str],
+    ) -> Result<(ProfileSnapshot, BTreeMap<String, ConfigValue>)> {
         let program = self.configured_program(ProfileProgram::from_file(path));
         let candidate = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone())
             .compile(&program)?;
+        let mut configs = BTreeMap::new();
         for leaf in candidate.leaves() {
             self.catalog.resolve(leaf.plugin())?;
+            if inspect_plugins.contains(&leaf.plugin().as_str()) {
+                configs.insert(leaf.id().as_str().to_owned(), leaf.config().clone());
+            }
         }
-        Ok(candidate.snapshot())
+        Ok((candidate.snapshot(), configs))
     }
 
     /// Purely compiles and resolves one explicit immutable source program.
@@ -295,6 +337,78 @@ impl Host {
         contents: &[u8],
     ) -> Result<HostProfileEditPreview> {
         self.edit_preview(path.into(), contents, Some(runtime))
+    }
+
+    /// Dry-prepares one prospective root file edit without re-compiling the prior tree
+    /// or building commit review diffs, attributing any factory preparation failure to
+    /// its exact instance and plugin ID.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn dry_prepare_file_edit(
+        &self,
+        runtime: &Runtime,
+        path: impl Into<std::path::PathBuf>,
+        contents: &[u8],
+        inspect_instance: &str,
+    ) -> std::result::Result<DryEditPreparation, Box<LeafPreparationFailure>> {
+        let program = self.configured_program(ProfileProgram::from_file(path));
+        let compiler = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone());
+        let candidate = compiler
+            .preview_file_edit(&program, contents)
+            .map_err(|error| {
+                Box::new(LeafPreparationFailure {
+                    instance_id: None,
+                    plugin_id: None,
+                    inspected_config: None,
+                    error: error.into(),
+                })
+            })?;
+        let inspected_config = candidate
+            .leaves()
+            .iter()
+            .find(|leaf| leaf.id().as_str() == inspect_instance)
+            .map(|leaf| leaf.config().clone());
+        for leaf in candidate.leaves() {
+            let resolved = self.catalog.resolve(leaf.plugin()).map_err(|error| {
+                Box::new(LeafPreparationFailure {
+                    instance_id: Some(leaf.id().as_str().to_owned()),
+                    plugin_id: Some(leaf.plugin().as_str().to_owned()),
+                    inspected_config: inspected_config.clone(),
+                    error: error.into(),
+                })
+            })?;
+            if let Err(error) = runtime.prepare(resolved, leaf.config().clone()) {
+                return Err(Box::new(LeafPreparationFailure {
+                    instance_id: Some(leaf.id().as_str().to_owned()),
+                    plugin_id: Some(leaf.plugin().as_str().to_owned()),
+                    inspected_config,
+                    error: error.into(),
+                }));
+            }
+        }
+        Ok(DryEditPreparation {
+            inspected_config,
+            sources: candidate.into_file_sources(),
+        })
+    }
+
+    /// Compiles a prospective root file edit without preparing any factory and
+    /// returns the compiled configuration of `inspect_instance` when enabled.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inspect_file_edit_leaf_config(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+        contents: &[u8],
+        inspect_instance: &str,
+    ) -> Option<ConfigValue> {
+        let program = self.configured_program(ProfileProgram::from_file(path));
+        let candidate = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone())
+            .preview_file_edit(&program, contents)
+            .ok()?;
+        candidate
+            .leaves()
+            .iter()
+            .find(|leaf| leaf.id().as_str() == inspect_instance)
+            .map(|leaf| leaf.config().clone())
     }
 
     /// Validates one frozen factory configuration without activating a Fiber.

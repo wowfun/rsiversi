@@ -8,9 +8,7 @@ mod payload;
 mod process;
 mod repository;
 mod store;
-pub use manifest::{
-    CoreEdition, Dependency, Export, ExportKind, FileRecord, Manifest, Provenance,
-};
+pub use manifest::{CoreEdition, Dependency, Export, ExportKind, FileRecord, Manifest, Provenance};
 pub use payload::PayloadHeader;
 pub use process::{PayloadPath, ProcessArgument, ProcessExtension};
 pub use repository::{
@@ -18,8 +16,8 @@ pub use repository::{
 };
 pub use rsi_api_protocol::ProtocolDescriptor as Interface;
 pub use store::{
-    InstallSource, MaterializedPayload, PackageLease, PackagePurge, PackageStore, Resolution,
-    ResolvedProcessExtension, Selection, StagedPackages,
+    InstallSource, MaterializedPayload, PackageLease, PackageObservation, PackagePurge,
+    PackageStore, Resolution, ResolvedProcessExtension, Selection, StagedPackages,
 };
 
 /// Maximum bounded encoded manifest, repository or resolution document.

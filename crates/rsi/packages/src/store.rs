@@ -89,6 +89,18 @@ pub struct InstallSource {
     /// Distinct source provenance.
     pub provenance: Provenance,
 }
+/// Read-only coherent observation of selected and currently leased generations
+/// for a fixed set of target package names. Never creates directories or locks.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PackageObservation {
+    /// Selected package entries from `resolution.json` (filtered to requested names).
+    pub selected: BTreeMap<String, Selection>,
+    /// Sorted unique leased digests currently held per requested package name (bounded to `limit`).
+    pub leased: BTreeMap<String, Vec<String>>,
+    /// Requested package names that had additional leased digests beyond `limit`.
+    pub leased_truncated: BTreeSet<String>,
+}
+
 /// Non-executing storage scoped to one explicit root.
 #[derive(Debug)]
 pub struct PackageStore {
@@ -234,8 +246,79 @@ impl PackageStore {
         self.max_objects = max_objects.clamp(1, MAX_OBJECTS);
         self
     }
-    fn resolution_unlocked(&self) -> Result<Resolution> {
-        let bytes = match self.root.read("resolution.json", MAX_LOCK_DOCUMENT_BYTES) {
+    /// Performs a strictly read-only, coherent observation of `resolution.json`
+    /// and currently held generation leases for `names`, without creating
+    /// directories, lock files, or Windows namespace pin files, and without
+    /// altering directory permissions.
+    ///
+    /// Returns `Ok(None)` when `root` does not exist, `Err(Error::Busy)` when
+    /// another operation holds `writer.lock` (shared or exclusive), and an error
+    /// if `resolution.json` or any held lease's manifest is corrupt.
+    pub fn observe_readonly(
+        root: &Path,
+        names: &[&str],
+        limit_per_package: usize,
+    ) -> Result<Option<PackageObservation>> {
+        let Some(root_dir) = Dir::open_readonly(root)? else {
+            return Ok(None);
+        };
+        let _writer = root_dir.try_lock_existing("writer.lock", false)?;
+        let resolution = Self::read_resolution_from_dir(&root_dir)?;
+        let mut selected = BTreeMap::new();
+        for name in names {
+            if let Some(entry) = resolution.packages.get(*name) {
+                selected.insert((*name).to_owned(), entry.clone());
+            }
+        }
+        let mut leased: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut leased_truncated = BTreeSet::new();
+        if let (Some(leases_dir), Some(objects_dir)) = (
+            root_dir.child_readonly(Path::new("leases"))?,
+            root_dir.child_readonly(Path::new("objects"))?,
+        ) {
+            let mut entries = leases_dir.names(MAX_OBJECTS)?;
+            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for (name, kind) in entries {
+                if kind != EntryKind::File || crate::hash(&name).is_err() {
+                    continue;
+                }
+                if !leases_dir.is_locked(&name)? {
+                    continue;
+                }
+                let Some(obj_dir) = objects_dir.child_readonly(Path::new(&name))? else {
+                    // Orphan lease with no object directory cannot be attributed to a package.
+                    continue;
+                };
+                let bytes = obj_dir.read("manifest.json", crate::MAX_DOCUMENT)?;
+                if crate::digest(&bytes) != name {
+                    return Err(Error::Digest);
+                }
+                let manifest = Manifest::parse(&bytes)?;
+                let pkg_name = manifest.name;
+                if !names.contains(&pkg_name.as_str()) {
+                    continue;
+                }
+                let slot = leased.entry(pkg_name.clone()).or_default();
+                if slot.len() < limit_per_package {
+                    slot.push(name);
+                } else {
+                    leased_truncated.insert(pkg_name);
+                }
+            }
+        } else if !selected.is_empty() {
+            return Err(invalid(
+                "package store is missing objects or leases directory",
+            ));
+        }
+        Ok(Some(PackageObservation {
+            selected,
+            leased,
+            leased_truncated,
+        }))
+    }
+
+    fn read_resolution_from_dir(root_dir: &Dir) -> Result<Resolution> {
+        let bytes = match root_dir.read("resolution.json", MAX_LOCK_DOCUMENT_BYTES) {
             Ok(bytes) => bytes,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Resolution::default());
@@ -264,33 +347,14 @@ impl PackageStore {
         }
         Ok(resolution)
     }
+
+    fn resolution_unlocked(&self) -> Result<Resolution> {
+        Self::read_resolution_from_dir(&self.root)
+    }
     /// Reads the current selected packages under a shared coordinator lease.
     pub fn resolution(&self) -> Result<Resolution> {
         let _writer = self.root.lock("writer.lock", true)?;
         self.resolution_unlocked()
-    }
-    /// Probes currently leased (in-use) generation digests grouped by package name
-    /// without mutating store state. Returns `Err(Error::Busy)` when another
-    /// store writer or acquisition currently holds `writer.lock`.
-    pub fn active_leases_by_package(&self) -> Result<BTreeMap<String, Vec<String>>> {
-        let _writer = self.root.lock("writer.lock", false)?;
-        let mut active: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (name, kind) in self.leases.names(self.max_objects)? {
-            if kind != EntryKind::File || crate::hash(&name).is_err() {
-                continue;
-            }
-            if !self.leases.is_locked(&name)? {
-                continue;
-            }
-            if let Ok((_, manifest)) = self.read_object(&name) {
-                active.entry(manifest.name).or_default().push(name);
-            }
-        }
-        for digests in active.values_mut() {
-            digests.sort();
-            digests.dedup();
-        }
-        Ok(active)
     }
     fn write_resolution(&self, resolution: &Resolution) -> Result<()> {
         if resolution.packages.is_empty() && resolution.trust.is_empty() {

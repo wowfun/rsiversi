@@ -16,6 +16,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
 mod leaf;
 pub use leaf::HostLeafEdit;
+pub(crate) use leaf::{DryToggleResult, WritableHostSource};
 
 #[cfg(unix)]
 pub(super) type EditDirectory = File;

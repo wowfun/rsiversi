@@ -94,11 +94,11 @@ pub(super) fn register(
                     &context.origin,
                 )?;
                 let catalog = owner
-                    .run_value(&principal.clone(), move |owner| {
+                    .run_cancellable_read(&principal.clone(), move |owner, cancel| {
                         Box::pin(async move {
                             let _lease = lease;
                             owner
-                                .enhancements_catalog(principal, is_market_owner)
+                                .enhancements_catalog(principal, is_market_owner, cancel)
                                 .await
                         })
                     })?

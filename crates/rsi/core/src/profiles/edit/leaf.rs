@@ -19,7 +19,128 @@ impl std::fmt::Debug for HostLeafEdit<'_> {
         }
     }
 }
+/// Outcome of dry-preparing a single leaf toggle over an already-admitted
+/// `WritableHostSource`, carrying the inspected leaf's compiled config (when
+/// enabled) and exact failing factory identity on preparation errors.
+pub(crate) enum DryToggleResult {
+    Ready {
+        inspected_config: Option<rsi_meta::ConfigValue>,
+    },
+    DisabledAncestor,
+    PreparationFailed {
+        failed_plugin_id: Option<String>,
+        inspected_config: Option<rsi_meta::ConfigValue>,
+    },
+    Conflict,
+    SourceUnavailable,
+}
+
+/// Admitted writable user Host Profile snapshot + raw root bytes held in memory
+/// so read-only catalog inspection can dry-prepare multiple candidate leaf
+/// toggles over ONE source read and ONE preview Host without hashing commit
+/// review digests.
+pub(crate) struct WritableHostSource {
+    pub path: PathBuf,
+    pub original_bytes: Vec<u8>,
+    pub snapshot: rsi_meta_profile::ProfileSnapshot,
+    pub enabled_configs: std::collections::BTreeMap<String, rsi_meta::ConfigValue>,
+}
+
+impl WritableHostSource {
+    /// Dry-prepares one literal enabled toggle against this already-admitted
+    /// source snapshot without re-compiling the prior tree, computing commit
+    /// review digests, or re-opening the Profile root directory.
+    pub(crate) fn dry_prepare_toggle(
+        &self,
+        host: &Host,
+        runtime: &rsi_meta::Runtime,
+        instance: &str,
+        enabled: bool,
+    ) -> DryToggleResult {
+        if rsi_configuration_api::leaf::validate_leaf(instance).is_err() {
+            return DryToggleResult::SourceUnavailable;
+        }
+        let Some((leaf, blocked)) = find(self.snapshot.nodes(), instance, None) else {
+            return DryToggleResult::SourceUnavailable;
+        };
+        if leaf.plugin().is_none() {
+            return DryToggleResult::SourceUnavailable;
+        }
+        if enabled && blocked.is_some() {
+            return DryToggleResult::DisabledAncestor;
+        }
+        let Ok(proposed) = patch(
+            &self.original_bytes,
+            instance,
+            HostLeafEdit::Enabled(enabled),
+        ) else {
+            return DryToggleResult::SourceUnavailable;
+        };
+        rsi_counters::observe!(Budgets);
+        if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
+            return DryToggleResult::SourceUnavailable;
+        }
+        match host.dry_prepare_file_edit(runtime, &self.path, &proposed, instance) {
+            Ok(prep) => {
+                if !prep.sources.iter().any(|source| {
+                    source.requested == self.path
+                        && same_compiled_root_path(&source.path, &self.path)
+                }) {
+                    return DryToggleResult::Conflict;
+                }
+                DryToggleResult::Ready {
+                    inspected_config: prep.inspected_config,
+                }
+            }
+            Err(failure) => DryToggleResult::PreparationFailed {
+                failed_plugin_id: failure.plugin_id,
+                inspected_config: failure.inspected_config,
+            },
+        }
+    }
+
+    /// Compiles a pure preview of enabling `instance` without invoking factory
+    /// `prepare` so read-only diagnostics can inspect the compiled config of a
+    /// disabled runtime leaf even when the caller lacks a write grant.
+    pub(crate) fn inspect_disabled_leaf_config(
+        &self,
+        host: &Host,
+        instance: &str,
+    ) -> Option<rsi_meta::ConfigValue> {
+        let proposed = patch(&self.original_bytes, instance, HostLeafEdit::Enabled(true)).ok()?;
+        if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
+            return None;
+        }
+        host.inspect_file_edit_leaf_config(&self.path, &proposed, instance)
+    }
+}
+
 impl ProfileCatalog {
+    pub(crate) fn open_writable_host_source(
+        &self,
+        host: &Host,
+        id: &HostProfileId,
+        inspect_plugins: &[&str],
+    ) -> Result<WritableHostSource, ProfileEditError> {
+        reject_builtin_target(
+            "Host Profile",
+            id.as_str(),
+            id.as_str() == STANDARD_HOST_PROFILE,
+        )?;
+        let path = self.host_path(id);
+        let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
+        let directory = open_edit_directory(parent)?;
+        let original = read_root(&directory, &path)?;
+        let (snapshot, enabled_configs) =
+            host.snapshot_file_with_configs(&path, inspect_plugins)?;
+        Ok(WritableHostSource {
+            path,
+            original_bytes: original.bytes,
+            snapshot,
+            enabled_configs,
+        })
+    }
+
     pub(crate) fn host_snapshot(
         &self,
         host: &Host,

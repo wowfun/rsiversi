@@ -10,6 +10,8 @@ mod host;
 
 pub use builder::{HostBuilder, HostLimits};
 pub use error::{HostError, Result};
+#[cfg(not(target_family = "wasm"))]
+pub use host::{DryEditPreparation, LeafPreparationFailure};
 pub use host::{
     Host, HostProfileEditPreview, HostProfilePreview, HostProfilePreviewLeaf, RunningHost,
 };

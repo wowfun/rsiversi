@@ -115,7 +115,9 @@ impl RetrievalProviderInfo {
             || self.description.len() > 512
             || self.description.chars().any(char::is_control)
         {
-            return Err(ApiError::Invalid("invalid retrieval provider metadata".into()));
+            return Err(ApiError::Invalid(
+                "invalid retrieval provider metadata".into(),
+            ));
         }
         Ok(())
     }
@@ -198,13 +200,16 @@ impl ExaClient {
     pub async fn providers(&self) -> Result<RetrievalProviders> {
         #[derive(Debug, Deserialize)]
         enum Never {}
-        let result = call_json::<_, RetrievalProviders, Never>(
+        let result = match call_json::<_, RetrievalProviders, Never>(
             self.api.as_ref(),
             &RetrievalOperation::Providers.spec(),
             &Empty {},
         )
         .await?
-        .expect("infallible provider read");
+        {
+            Ok(result) => result,
+            Err(never) => match never {},
+        };
         result.validate()?;
         Ok(result)
     }

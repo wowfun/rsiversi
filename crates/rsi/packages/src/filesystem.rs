@@ -11,7 +11,7 @@ pub(crate) struct Dir {
     pub path: PathBuf,
     pub directory: Directory,
     #[cfg(windows)]
-    pin: rsi_files_native_fs::NamespaceLease,
+    pin: Option<rsi_files_native_fs::NamespaceLease>,
 }
 
 #[derive(Debug)]
@@ -82,11 +82,47 @@ impl Dir {
         } else {
             directory
         };
-        Self::admit(path, directory)
+        Self::admit(path, directory, true)
     }
-    fn admit(path: &Path, directory: Directory) -> Result<Self> {
+    /// Opens an existing private directory strictly for read-only observation:
+    /// never creates directories, lock files, or Windows namespace pin files,
+    /// and never alters directory permissions.
+    pub fn open_readonly(path: &Path) -> Result<Option<Self>> {
+        let directory = match rsi_files_native_fs::open_absolute_directory_no_follow(path) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Self::admit(path, directory, false).map(Some)
+    }
+    /// Opens an existing relative child directory strictly for read-only observation.
+    pub fn child_readonly(&self, relative: &Path) -> Result<Option<Self>> {
+        let mut directory =
+            rsi_files_native_fs::open_relative_directory_no_follow(&self.directory, Path::new(""))?;
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(invalid("invalid child directory"));
+            };
+            directory = match rsi_files_native_fs::open_relative_directory_no_follow(
+                &directory,
+                Path::new(name),
+            ) {
+                Ok(child) => child,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+        }
+        Self::admit(&self.path.join(relative), directory, false).map(Some)
+    }
+    fn admit(path: &Path, directory: Directory, pin_namespace: bool) -> Result<Self> {
         #[cfg(windows)]
-        let pin = directory.pin_namespace()?;
+        let pin = if pin_namespace {
+            Some(directory.pin_namespace()?)
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let _ = pin_namespace;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
@@ -122,7 +158,7 @@ impl Dir {
                 Err(error) => return Err(error.into()),
             };
         }
-        Self::admit(&self.path.join(relative), directory)
+        Self::admit(&self.path.join(relative), directory, true)
     }
     pub fn read(&self, name: &str, maximum: usize) -> Result<Vec<u8>> {
         let file =
@@ -158,6 +194,8 @@ impl Dir {
     pub fn rename(&self, from: &str, to: &str, kind: EntryKind, replace: bool) -> Result<()> {
         #[cfg(windows)]
         self.pin
+            .as_ref()
+            .ok_or_else(|| invalid("read-only package directory cannot publish"))?
             .publish_child(Path::new(from), Path::new(to), kind, replace)?;
         #[cfg(unix)]
         {
@@ -223,6 +261,39 @@ impl Dir {
             std::fs::TryLockError::Error(error) => Error::Io(error),
         })?;
         Ok(Lock(file))
+    }
+    /// Locks an existing 0-byte lock file without creating it. Returns `Ok(None)`
+    /// if the file does not exist and `Err(Error::Busy)` if contended.
+    pub fn try_lock_existing(&self, name: &str, shared: bool) -> Result<Option<Lock>> {
+        #[cfg(windows)]
+        let opened = rsi_files_native_fs::open_relative_file_read_write_no_follow(
+            &self.directory,
+            Path::new(name),
+        );
+        #[cfg(unix)]
+        let opened =
+            rsi_files_native_fs::open_relative_file_no_follow(&self.directory, Path::new(name));
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != 0 {
+            return Err(invalid("invalid lease file"));
+        }
+        #[cfg(windows)]
+        rsi_files_native_fs::verify_private_file(&file)?;
+        let result = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        result.map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => Error::Busy,
+            std::fs::TryLockError::Error(error) => Error::Io(error),
+        })?;
+        Ok(Some(Lock(file)))
     }
     /// Probes whether an existing lease file is currently held by any live shared
     /// or exclusive lock, without creating or modifying files.

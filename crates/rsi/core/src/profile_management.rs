@@ -21,7 +21,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::Semaphore;
-use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 
 pub(crate) const STORAGE_REQUIREMENT: &str = "Profile grant storage version 4 is required; older rsi.profile-leaves stores require an explicit reset or fresh state";
 pub(crate) const STORAGE_UNAVAILABLE: &str =
@@ -144,6 +147,7 @@ impl PluginFactory for Factory {
                 gates,
             }),
             slots: std::array::from_fn(|_| Arc::new(Semaphore::new(2))),
+            read_slots: std::array::from_fn(|_| Arc::new(Semaphore::new(2))),
             writer: Arc::new(Semaphore::new(1)),
             grant_changes: Arc::new(Semaphore::new(4)),
             tasks: TaskTracker::new(),
@@ -222,6 +226,7 @@ pub(crate) struct Manager {
     domain: Domain,
     state: Mutex<State>,
     slots: [Arc<Semaphore>; 3],
+    read_slots: [Arc<Semaphore>; 3],
     writer: Arc<Semaphore>,
     grant_changes: Arc<Semaphore>,
     tasks: TaskTracker,
@@ -244,26 +249,36 @@ impl Manager {
     fn run<T: Send + 'static>(
         self: &Arc<Self>,
         principal: &Principal,
-        work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, Reply<T>>,
-    ) -> rsi_api_protocol::Result<BoxFuture<'static, Reply<T>>> {
-        self.run_with(&self.slots[Self::capacity_class(principal)], work)
-    }
-    fn run_value<T: Send + 'static>(
-        self: &Arc<Self>,
-        principal: &Principal,
         work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, rsi_api_protocol::Result<T>>,
     ) -> rsi_api_protocol::Result<BoxFuture<'static, rsi_api_protocol::Result<T>>> {
-        self.run_with(&self.slots[Self::capacity_class(principal)], work)
+        self.run_with(&self.slots[Self::capacity_class(principal)], None, work)
+    }
+    fn run_cancellable_read<T: Send + 'static>(
+        self: &Arc<Self>,
+        principal: &Principal,
+        work: impl FnOnce(
+            Arc<Self>,
+            CancellationToken,
+        ) -> BoxFuture<'static, rsi_api_protocol::Result<T>>,
+    ) -> rsi_api_protocol::Result<BoxFuture<'static, rsi_api_protocol::Result<T>>> {
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        self.run_with(
+            &self.read_slots[Self::capacity_class(principal)],
+            Some(cancel),
+            move |owner| work(owner, worker_cancel),
+        )
     }
     fn run_grant<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, Reply<T>>,
     ) -> rsi_api_protocol::Result<BoxFuture<'static, Reply<T>>> {
-        self.run_with(&self.grant_changes, work)
+        self.run_with(&self.grant_changes, None, work)
     }
     fn run_with<T: Send + 'static>(
         self: &Arc<Self>,
         slots: &Arc<Semaphore>,
+        cancel: Option<CancellationToken>,
         work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, rsi_api_protocol::Result<T>>,
     ) -> rsi_api_protocol::Result<BoxFuture<'static, rsi_api_protocol::Result<T>>> {
         self.domain
@@ -289,6 +304,7 @@ impl Manager {
             }));
         drop(state);
         Ok(Box::pin(async move {
+            let _cancel_on_drop = cancel.map(CancellationToken::drop_guard);
             task.await.map_err(|_| ApiError::OutcomeUnknown)?
         }))
     }

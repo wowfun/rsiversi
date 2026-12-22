@@ -13,6 +13,8 @@ use thiserror::Error;
 #[cfg(any(unix, windows))]
 mod edit;
 #[cfg(any(unix, windows))]
+pub(crate) use edit::{DryToggleResult, WritableHostSource};
+#[cfg(any(unix, windows))]
 pub use edit::{HostLeafEdit, ProfileEdit, ProfileEditError, ProfileEditReceipt};
 
 /// Directory containing user-authored Application Profiles.

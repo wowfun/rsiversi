@@ -17,31 +17,47 @@ authorization logic or retaining a secondary lifecycle cache:
    compile-time composition manifest (`edition`: `core` or `full`,
    `compiled`, `platform_supported`, `requires_node_runtime`, and live
    `missing_runtime_config`).
-2. **Installed vs running package (`package`)**: strictly gated by the same
-   managed-slot owner check (`PackageMarket`) as `package-market/*`. Callers
-   without `PackageMarket` ownership receive `package_authority: "owner_only"`
-   and `package: null` on every entry without opening `PackageStore`. Owner
-   reads report the selected digest, exact provenance (`signed` repository
-   authority and sequence, or `local` — a local package never receives an
-   official badge), currently leased running digests, and `pending_restart`.
+2. **Installed vs leased package generations (`package`)**: strictly gated by
+   the same managed-slot owner check (`PackageMarket`) as `package-market/*`.
+   Callers without `PackageMarket` ownership receive
+   `package_authority: "owner_only"` and `package: null` on every entry without
+   touching `PackageStore`. Owner reads perform a purely read-only observation
+   without creating directories, locks, or pin files: under lock contention or
+   unreadable store metadata, the response reports
+   `package_authority: "unavailable"` with a domain-owned
+   `package_unavailable_reason` (never fabricating empty selections or zero
+   leases) while leaving Host Profile rows usable. When available, entries
+   report the selected digest, exact provenance (`signed` with 128-byte
+   repository authority and canonical decimal string `sequence`, or `local` —
+   never badged official), currently leased generation digests
+   (`leased_digests`, bounded with explicit `leased_digests_truncated`), and
+   `stale_lease_present`. Package leases protect bytes from collection and do
+   not alone claim active serving state or a Host-wide restart requirement.
 3. **Configuration readiness (`configuration`)**: directly delegates to the
-   write path's own Profile root check, leaf grant gate (`scope`), and stateless
-   `with_edit` preview preparation. Blocking causes are domain-owned opaque
-   codes (`blocking_reasons`, such as `profile.read_only`,
-   `profile.no_user_root`, `auth.missing_grant`, `edition.not_compiled`,
-   `platform.unsupported`, `runtime.missing_node_config`, `leaf.not_in_profile`,
+   write path's own Profile root check, leaf grant gate (`scope`), and
+   single-pass stateless leaf preparation over one admitted source snapshot.
+   Unreadable or corrupt Profiles report `profile_writable: false` consistently
+   across all entries. Blocking causes are domain-owned opaque codes
+   (`blocking_reasons`, such as `profile.read_only`, `profile.no_user_root`,
+   `auth.missing_grant`, `edition.not_compiled`, `platform.unsupported`,
+   `runtime.missing_node_config`, `leaf.not_in_profile`,
    `leaf.disabled_ancestor`, `leaf.preparation_failed`, `profile.conflict`,
-   `package_market.owner_only`), paired with a structured `next_action` and
-   ordered `guidance_steps` for multi-leaf, preset, or package-backed items.
+   `package_market.owner_only`, `package_store.busy`,
+   `package_store.unreadable`), paired with a structured `next_action` and
+   ordered `guidance_steps` tailored to the current state.
    **Invariant**: whenever an entry reports `status: "ready"` and
    `editable_leaf_mode: "single_leaf"`, immediately invoking
    `profile-leaves/preview/4` on its `target` with `proposed_enabled` succeeds
    unless a concurrent external source edit or grant revocation intervenes.
-4. **Live runtime (`runtime`)**: live Host `desired_enabled`, `observed_state`,
-   `restart_required`, and `session_pinned_note` read directly from
-   `ProfileControlContract`. Source publication never implies runtime
-   activation, static UI descriptions grant zero authority, and lost mutation
-   replies require a fresh read rather than automatic replay.
+4. **Live runtime (`runtime`)**: live Host `desired_enabled`, `observed_state`
+   (`active`, `partial`, `pending`, `loading`, `failed`, `disabled`, `absent`,
+   or `unknown`), item-scoped `restart_required`, and `session_pinned_note`
+   derived by feature plugin identity directly from `ProfileControlContract`
+   (excluding shared base prerequisites such as `rsi.browser.runtime-pool` from
+   feature activation). Host-wide restart state is reported once at the catalog
+   top level. Source publication never implies runtime activation, static UI
+   descriptions grant zero authority, and lost mutation replies require a fresh
+   read rather than automatic replay.
 
 `retrieval/providers/1` is an explicit configuration-authorized read. It takes an
 empty JSON object and returns bounded `search` and `fetch` provider descriptors
