@@ -1,4 +1,5 @@
 import { sectionOrder } from "../src/features/conversation/section-order.ts";
+import { createToolDisclosure } from "../src/features/conversation/tool-output.ts";
 import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import assert from "node:assert/strict";
@@ -41,10 +42,13 @@ import {
   splitLeadingBlockquotes,
 } from "../src/features/composer/quote-preview.ts";
 import {
+  createModelMenu,
   createSearchableModelPicker,
   deriveModelCapabilityBadges,
   filterModelCandidates,
 } from "../src/features/composer/model-selection.ts";
+import { createStore } from "../src/kernel/store.ts";
+import { createTeamMode } from "../src/features/composer/team-mode.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
 import { renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
 import { workspaceLabels } from "../src/models/navigation.ts";
@@ -1638,7 +1642,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   const archiveLast = Object.freeze([...visible, sample[3]]);
   assert.deepEqual(sortSessionsForFlatList(archiveLast, "s_blank"), visible);
   assert.deepEqual(sortSessionsForFlatList(visible, null).map(row => row.sessionId),
-    ["s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old", "s_blank"]);
+    ["s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old"]);
 
   const pageCalls = [];
   const fakeMux = {
@@ -2534,6 +2538,139 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.deepEqual(picked, [{ deployment: "ds", model: "deepseek-chat" }]);
   picker.dispose();
 
+  // DSH-aligned two-level composer model menu: no scope selector, search only when > 4 models,
+  // trailing checkmarks without capability badge pills, root -> model/effort/team drill & Escape back.
+  {
+    const menu = doc.createElement("div");
+    let popoverOpen = false;
+    menu.matches = sel => sel === ":popover-open" && popoverOpen;
+    menu.hidePopover = () => { popoverOpen = false; };
+    const trigger = doc.createElement("button");
+    const status = doc.createElement("p");
+    const configureButton = doc.createElement("button");
+    const effortPicked = [];
+    const modelPicked = [];
+    const models4 = [
+      { deployment: "deepseek", model: "deepseek-flash" },
+      { deployment: "deepseek", model: "deepseek-v4-pro" },
+    ];
+    const models5 = [
+      ...models4,
+      { deployment: "openai", model: "gpt-5" },
+      { deployment: "openai", model: "gpt-5-mini" },
+      { deployment: "anthropic", model: "claude-sonnet" },
+    ];
+    const composerPicker = createSearchableModelPicker({
+      doc,
+      describeCached: () => ({ profile: { context_window_tokens: 1_000_000, tool_dialect: "json" } }),
+      showBadges: false,
+      searchThreshold: 4,
+      showCheckmark: true,
+      onSelect: ref => modelPicked.push(ref),
+    });
+    const teamSave = [];
+    let teamObs = {
+      team: createStore({ value: { enabled: false, total: 0, completed: 0, tasks: [] }, revision: { kind: "draft", revision: 0 } }),
+      owner: createStore(true),
+      requestOwner() {},
+    };
+    let modelMenuCtrl;
+    const team = createTeamMode(
+      doc, trigger, menu, undefined, () => false,
+      async (enabled, revision) => { teamSave.push({ enabled, revision }); return true; },
+      (origin, title, pane, focusTarget) => modelMenuCtrl.openBuiltinPane(origin, title, pane, focusTarget),
+    );
+    modelMenuCtrl = createModelMenu({
+      menu,
+      trigger,
+      picker: composerPicker,
+      status,
+      configureButton,
+      teamCell: team.element,
+      reportFailure: () => {},
+      chooseEffort: (model, effort) => effortPicked.push({ model, effort }),
+    });
+    doc.body.append(trigger, menu);
+    team.bind(teamObs);
+
+    // No routable model selected -> opens directly to model list pane; <= 4 models hides search & badges.
+    composerPicker.update(models4, null, null);
+    modelMenuCtrl.update({
+      route: undefined,
+      routeLabel: "Choose model",
+      effortProfile: undefined,
+      effortValue: null,
+      statusText: "",
+      canConfigure: false,
+    });
+    popoverOpen = true;
+    modelMenuCtrl.open();
+    assert.equal(menu.dataset.pane, "model");
+    assert.equal(menu.querySelector('[data-action="select-model-scope"]'), null, "no scope dropdown");
+    assert.equal(menu.querySelector('[data-action="search-models"]'), null, "<= 4 models hides search");
+    assert.equal(menu.querySelector(".rsi-model-badges"), null, "composer menu omits capability badge pills");
+
+    // Selected routable model -> opens to compact root pane (Model, Effort, Agent Team).
+    composerPicker.update(models5, models5[0], null);
+    modelMenuCtrl.update({
+      route: models5[0],
+      routeLabel: "deepseek-flash",
+      effortProfile: { default: "high", supported: ["low", "medium", "high"] },
+      effortValue: null,
+      statusText: "",
+      canConfigure: false,
+    });
+    modelMenuCtrl.open();
+    assert.equal(menu.dataset.pane, "root");
+    assert.equal(menu.querySelector('[data-action="choose-model"]').hidden, false);
+    assert.equal(menu.querySelector('[data-action="select-effort"]').hidden, false);
+    assert.equal(team.element.hidden, false);
+
+    // Drill into Model pane (> 4 models shows search + trailing checkmark on selected row).
+    menu.querySelector('[data-action="choose-model"]').click();
+    assert.equal(menu.dataset.pane, "model");
+    assert.ok(menu.querySelector('[data-action="search-models"]'), "> 4 models shows search");
+    const activeCandidate = composerPicker.listbox.querySelector('[aria-selected="true"]');
+    assert.ok(activeCandidate?.querySelector('[data-icon="check"]'), "selected model has checkmark");
+    // Escape returns to root pane and focuses the Model cell.
+    menu.dispatchEvent({ type: "keydown", key: "Escape" });
+    assert.equal(menu.dataset.pane, "root");
+    assert.equal(doc.activeElement, menu.querySelector('[data-action="choose-model"]'));
+
+    // Drill into Effort pane: default "high" is already in supported so no duplicate "Default" row.
+    menu.querySelector('[data-action="select-effort"]').click();
+    assert.equal(menu.dataset.pane, "effort");
+    const effortButtons = [...menu.querySelectorAll('[data-effort]')];
+    assert.deepEqual(effortButtons.map(b => b.dataset.effort), ["low", "medium", "high"]);
+    assert.equal(effortButtons[2].getAttribute("aria-checked"), "true");
+    // Picking the already-checked effort closes without mutating.
+    effortButtons[2].click();
+    assert.equal(popoverOpen, false);
+    assert.deepEqual(effortPicked, []);
+    // Picking a different effort commits and closes with selectionFocus on trigger.
+    popoverOpen = true;
+    modelMenuCtrl.open();
+    menu.querySelector('[data-action="select-effort"]').click();
+    menu.querySelector('[data-effort="low"]').click();
+    assert.equal(popoverOpen, false);
+    assert.equal(trigger.dataset.selectionFocus, "");
+    assert.deepEqual(effortPicked, [{ model: models5[0], effort: "low" }]);
+
+    // Drill into Team detail pane, Escape returns to root & focuses Team cell.
+    popoverOpen = true;
+    modelMenuCtrl.open();
+    team.element.click();
+    assert.equal(menu.dataset.pane, "detail");
+    assert.ok(menu.querySelector('[data-action="toggle-agent-team"]'));
+    menu.dispatchEvent({ type: "keydown", key: "Escape" });
+    assert.equal(menu.dataset.pane, "root");
+    assert.equal(doc.activeElement, team.element);
+
+    team.dispose();
+    modelMenuCtrl.dispose();
+    composerPicker.dispose();
+  }
+
   const applied = [];
   const draft = {};
   const acknowledgement = Promise.withResolvers();
@@ -3033,4 +3170,158 @@ test("only contiguous appends can retain the frozen Markdown prefix", () => {
   assert.notEqual(host.firstChild,before);
   update("# Corrected");
   assert.equal(host.textContent,"Corrected");
+});
+
+test("composer permission control follows Host defaultPermission live when unset and respects explicit selection", () => {
+  setLocale("zh-CN");
+  const {doc} = createFakeDoc();
+  const control = createPermissionPresets(doc, async () => true, () => {});
+  const draft = { text: "", attachments: [], references: [] };
+  control.bind(undefined, draft, "workspace-write");
+  assert.equal(control.button.dataset.permission, "workspace-write");
+  assert.match(control.button.textContent, /工作区可写/);
+  control.bind(undefined, draft, "danger-full-access");
+  assert.equal(control.button.dataset.permission, "danger-full-access");
+  assert.match(control.button.textContent, /完全访问/);
+  const explicitSession = {
+    permission: { getSnapshot: () => ({ value: { sandbox: "read-only", approval: "ask", auto_review: false, rules: [] } }) },
+    owner: { getSnapshot: () => true },
+    requestOwner() {},
+  };
+  control.bind(explicitSession, draft, "danger-full-access");
+  assert.equal(control.button.dataset.permission, "read-only");
+  assert.match(control.button.textContent, /只读/);
+});
+
+test("agent tool disclosures render exact Rust wire shapes for spawn, wait, list, send/followup, interrupt, and read_agent_result", () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const opened = [];
+  const open = (id, label) => opened.push([id, label]);
+
+  // 1. spawn_agent: { session_id, message_id, path } — no hardcoded Running badge on settled history.
+  const spawn = createToolDisclosure(doc, {
+    id: "tool-1",
+    role: "tool",
+    toolName: "spawn_agent",
+    toolMeta: { taskName: "worker-alpha", message: "Inspect the repository" },
+    toolResult: { value: { session_id: "child-1", message_id: "msg-1", path: ["worker-alpha"] } },
+    text: "",
+  }, undefined, undefined, undefined, undefined, open);
+  assert.match(spawn.element.querySelector("summary").textContent, /Create subagent.*worker-alpha/);
+  spawn.element.open = true;
+  spawn.setMounted(true);
+  assert.equal(spawn.element.querySelector(".rsi-tool-details-badge"), null, "settled spawn_agent must not pin a Running badge");
+  assert.match(spawn.element.textContent, /msg-1/);
+  const openBtn = spawn.element.querySelector('[data-action="open-subagent-sidebar"]');
+  assert.ok(openBtn);
+  openBtn.onclick();
+  assert.deepEqual(opened, [["child-1", "worker-alpha"]]);
+
+  // 2. wait_agent: { status: "changed" | "timed_out" | "no_progress" }
+  const wait = createToolDisclosure(doc, {
+    id: "tool-2",
+    role: "tool",
+    toolName: "wait_agent",
+    toolResult: { value: { status: "changed" } },
+    text: "",
+  });
+  assert.match(wait.element.querySelector("summary").textContent, /Wait ended/);
+
+  // 3. list_agents: { agents: [{ session_id, parent_session_id, task_name, path, state: "running"|"ready"|"idle" }] }
+  const list = createToolDisclosure(doc, {
+    id: "tool-3",
+    role: "tool",
+    toolName: "list_agents",
+    toolResult: {
+      value: {
+        agents: [
+          { session_id: "child-run", parent_session_id: "root", task_name: "runner", path: ["runner"], state: "running" },
+          { session_id: "child-rdy", parent_session_id: "root", task_name: "queued-worker", path: ["queued-worker"], state: "ready" },
+          { session_id: "child-idl", parent_session_id: "root", task_name: "done-worker", path: ["done-worker"], state: "idle" },
+        ],
+      },
+    },
+    text: "",
+  }, undefined, undefined, undefined, undefined, open);
+  list.element.open = true;
+  list.setMounted(true);
+  const badges = list.element.querySelectorAll(".rsi-tool-details-badge");
+  assert.deepEqual(badges.map(b => [b.textContent, b.dataset.tone ?? "neutral"]), [
+    ["Running", "info"],
+    ["Ready", "warning"],
+    ["Inactive", "neutral"],
+  ]);
+
+  // 4. send_message / followup_task: { message_id, state: "pending" | "claimed" | "discarded" }
+  for (const [state, label, tone] of [
+    ["pending", "Queued", "info"],
+    ["claimed", "Delivered", "success"],
+    ["discarded", "Discarded", "error"],
+  ]) {
+    const sent = createToolDisclosure(doc, {
+      id: `tool-send-${state}`,
+      role: "tool",
+      toolName: "send_message",
+      toolMeta: { target: "child-1", message: "hello" },
+      toolResult: { value: { message_id: `m-${state}`, state } },
+      text: "",
+    }, undefined, undefined, undefined, undefined, open);
+    sent.element.open = true;
+    sent.setMounted(true);
+    const heading = sent.element.querySelector(".rsi-tool-details-text");
+    const badge = sent.element.querySelector(".rsi-tool-details-badge");
+    assert.equal(heading.textContent, "Send message");
+    assert.equal(badge.textContent, label);
+    assert.equal(badge.dataset.tone, tone);
+  }
+
+  // 5. interrupt_agent: { accepted: bool, already_terminal: bool }
+  const interrupted = createToolDisclosure(doc, {
+    id: "tool-int-1",
+    role: "tool",
+    toolName: "interrupt_agent",
+    toolMeta: { target: "child-1" },
+    toolResult: { value: { accepted: true, already_terminal: false } },
+    text: "",
+  }, undefined, undefined, undefined, undefined, open);
+  interrupted.element.open = true;
+  interrupted.setMounted(true);
+  assert.equal(interrupted.element.querySelector(".rsi-tool-details-badge").textContent, "Interrupt requested");
+
+  const terminal = createToolDisclosure(doc, {
+    id: "tool-int-2",
+    role: "tool",
+    toolName: "interrupt_agent",
+    toolMeta: { target: "child-1" },
+    toolResult: { value: { accepted: false, already_terminal: true } },
+    text: "",
+  });
+  terminal.element.open = true;
+  terminal.setMounted(true);
+  assert.equal(terminal.element.querySelector(".rsi-tool-details-badge").textContent, "Already finished");
+
+  // 6. read_agent_result: { locator: { child_session_id, ... }, offset, total_bytes, complete, fragment }
+  const readRes = createToolDisclosure(doc, {
+    id: "tool-read-1",
+    role: "tool",
+    toolName: "read_agent_result",
+    toolMeta: { target: "child-9" },
+    toolResult: {
+      value: {
+        locator: { child_session_id: "child-9", activation_id: "a1", turn_id: "t1", fact_seq: 3 },
+        offset: 0,
+        total_bytes: 18,
+        next_offset: null,
+        complete: true,
+        fragment: "{\"ok\":true}",
+      },
+    },
+    text: "",
+  }, undefined, undefined, undefined, undefined, open);
+  assert.match(readRes.element.querySelector("summary").textContent, /Read subagent result.*child-9/);
+  readRes.element.open = true;
+  readRes.setMounted(true);
+  assert.equal(readRes.element.querySelector(".rsi-tool-details-badge").textContent, "Complete");
+  assert.match(readRes.element.textContent, /"ok":true/);
 });

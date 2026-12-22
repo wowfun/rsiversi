@@ -1,7 +1,7 @@
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
-import { modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
+import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
 import { createSearchableModelPicker } from "./model-selection.ts";
 
 export function createChildComposer(doc: Document, controller: WorkbenchController, target: string) {
@@ -46,10 +46,11 @@ export function createChildComposer(doc: Document, controller: WorkbenchControll
     if (busy) closePicker();
     input.value = draft.text;
     input.readOnly = busy;
-    model.textContent = draft.model?.model ?? t("childChat.model");
+    const setupSnap = controller.setup.store.getSnapshot();
+    model.textContent = draft.model ? modelDisplayName(setupSnap.modelDisplayNames, draft.model) : t("childChat.model");
     model.title = draft.model ? modelRouteKey(draft.model) : t("composer.model.label");
     model.disabled = busy;
-    model.hidden = !controller.setup.store.getSnapshot().configuredModels.length;
+    model.hidden = !setupSnap.configuredModels.length;
     submit.disabled = busy || !/\S/.test(draft.text);
     status.textContent = draft.error ?? "";
   }
@@ -86,13 +87,14 @@ export function createChildComposer(doc: Document, controller: WorkbenchControll
   model.onclick = () => {
     if (picker) return closePicker();
     const setup = controller.setup;
-    const {configuredModels, latestDescription} = setup.store.getSnapshot();
+    const {configuredModels, latestDescription, modelDisplayNames} = setup.store.getSnapshot();
     picker = createSearchableModelPicker({
       doc, id:"rsi-child-model",
       describeCached: ref => setup.cachedDescription(modelRouteKey(ref)),
+      displayNameFor: ref => modelDisplayName(setup.store.getSnapshot().modelDisplayNames, ref),
       onSelect: choose,
     });
-    picker.update(configuredModels, draft.model, latestDescription);
+    picker.update(configuredModels, draft.model, latestDescription, modelDisplayNames);
     if (draft.model) {
       const reset = action(t("childChat.model"));
       reset.onclick = () => choose(null);

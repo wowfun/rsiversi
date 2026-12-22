@@ -2,10 +2,13 @@ import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 
 type ModelOption = HTMLOptionElement & {route?: ModelRefWire};
 
-export function modelOption(doc: Document, route: ModelRefWire): HTMLOptionElement {
+export function modelOption(doc: Document, route: ModelRefWire, displayName?: string): HTMLOptionElement {
   const option: ModelOption = doc.createElement("option");
   option.value = modelRouteKey(route);
-  option.textContent = option.value;
+  const trimmed = displayName?.trim();
+  option.textContent = trimmed && trimmed !== route.model
+    ? `${route.deployment} / ${trimmed}`
+    : option.value;
   option.route = route;
   return option;
 }

@@ -44,6 +44,7 @@ export function createPermissionPresets(
   menu.setAttribute("role", "menu");
   let session: SessionObservations | undefined;
   let composer: Composer | undefined;
+  let defaultPermission: PermissionMode | null = null;
   let confirming: {dialog: HTMLDialogElement; policy: Target} | undefined;
   const currentTarget = () => session ? session.permission.getSnapshot() : composer;
 
@@ -113,8 +114,10 @@ export function createPermissionPresets(
     const policy = session?.permission.getSnapshot()?.value;
     let initial: HTMLButtonElement | undefined;
     for (const [mode, title, detail] of PERMISSION_PRESETS) {
-      const checked = policy?.sandbox === mode && (!policy.preset || policy.preset === mode) &&
-        policy.approval === (mode === "danger-full-access" ? "never" : "ask");
+      const checked = policy
+        ? policy.sandbox === mode && (!policy.preset || policy.preset === mode) &&
+          policy.approval === (mode === "danger-full-access" ? "never" : "ask")
+        : session === undefined && defaultPermission === mode;
       const row = option(t(title), t(detail), "menuitemradio", mode, checked);
       if (!initial || checked) initial = row;
       row.dataset.permissionPreset = mode;
@@ -144,7 +147,7 @@ export function createPermissionPresets(
     button.hidden = session ? !current : !composer;
     if (button.hidden) return;
     const policy = current?.value;
-    const sandbox = policy?.sandbox;
+    const sandbox = session ? policy?.sandbox : defaultPermission ?? undefined;
     const owner = session ? session.owner.getSnapshot() : true;
     const selected = sandbox ? t(sandboxLabels[sandbox]) : t("composer.permission.open");
     const target = owner === false ? null : menu;
@@ -195,7 +198,7 @@ export function createPermissionPresets(
   return {
     button, menu, refreshLabels,
     get confirmation() { return confirming?.dialog; },
-    bind(next: SessionObservations | undefined, draft?: Composer) {
+    bind(next: SessionObservations | undefined, draft?: Composer, nextDefault: PermissionMode | null = null) {
       const current = next ? next.permission.getSnapshot() : draft;
       const changed = next !== session || (!next && draft !== composer);
       const close = changed || !current || next?.owner.getSnapshot() === false;
@@ -206,6 +209,7 @@ export function createPermissionPresets(
       }
       session = next;
       composer = draft;
+      defaultPermission = nextDefault;
       render();
       if (menu.matches(":popover-open")) {
         const index = Array.prototype.indexOf.call(menu.children, doc.activeElement);
@@ -217,6 +221,7 @@ export function createPermissionPresets(
     dispose() {
       session = undefined;
       composer = undefined;
+      defaultPermission = null;
       confirming?.dialog.remove();
       confirming = undefined;
     },

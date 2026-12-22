@@ -261,7 +261,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   `RSI_LIVE_MODEL`, the three DeepSeek token limits, and a fresh `RSI_WEB_REPORT`
   directory as for the other live scenarios.
 - **Domain Acceptance Probes**:
-  - `agent-team-verify.mjs` checks the root Team setting, actual shared tasks, on-demand descriptions and ownership, keyboard control, compact layout, Host restart and disable confirmation. Enter targets the visible Team summary once the root projection arrives. Its isolated provider drives a multi-call task batch. Explicit `--live` requires a real task creation, provider usage and zero mock requests. Both paths inspect the saved conversation and mounted Session panel.
+  - `agent-team-verify.mjs` checks the root Team setting, actual shared tasks, on-demand descriptions and ownership, keyboard control, compact layout, Host restart and disable confirmation. Activation targets the visible Team pane once the root projection arrives. Its isolated provider drives a multi-call task batch. Explicit `--live` requires a real task creation, provider usage and zero mock requests. Both paths inspect the saved conversation and mounted Session panel.
   - `keyboard-shortcuts-verify.mjs` checks unlocked reads across windows,
     including a delayed opening read, edits with stale bindings, removal
     of the last override, keyboard focus and preservation of a corrupt file.

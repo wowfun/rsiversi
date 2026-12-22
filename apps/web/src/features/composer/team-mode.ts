@@ -12,10 +12,39 @@ export function createTeamMode(
   teamIcon: SlotAuthorityHandle | undefined,
   hasRequests: () => boolean,
   save: (enabled: boolean, revision: CommandRevisionWire) => Promise<boolean>,
+  onOpenPane?: (origin: HTMLElement, title: string, pane: HTMLElement, focusTarget: () => HTMLElement | null) => void,
 ) {
-  const element = doc.createElement("details");
-  element.className = "rsi-team-mode";
-  element.hidden = true;
+  const cell = doc.createElement("button");
+  cell.type = "button";
+  cell.setAttribute("role", "menuitem");
+  cell.className = "rsi-model-cell rsi-team-cell";
+  cell.dataset.modelMenuPane = "agent-team";
+  cell.hidden = true;
+  const name = doc.createElement("span");
+  name.className = "rsi-model-cell-label";
+  const state = doc.createElement("span");
+  state.className = "rsi-model-cell-value";
+  const chevron = icon(doc, "chevron-right");
+  chevron.classList.add("rsi-model-cell-chevron");
+  cell.append(name, state, chevron);
+
+  const pane = doc.createElement("div");
+  pane.className = "rsi-team-pane";
+  const row = doc.createElement("label");
+  row.className = "rsi-team-row";
+  const label = doc.createElement("span");
+  label.className = "rsi-team-row-label";
+  const toggle = doc.createElement("input");
+  toggle.type = "checkbox";
+  toggle.setAttribute("role", "switch");
+  toggle.dataset.action = "toggle-agent-team";
+  toggle.setAttribute("aria-describedby", "rsi-team-explanation");
+  const note = doc.createElement("p");
+  note.id = "rsi-team-explanation";
+  note.className = "rsi-team-desc";
+  row.append(label, toggle);
+  pane.append(row, note);
+
   const indicator = doc.createElement("span");
   indicator.className = "rsi-team-indicator";
   indicator.setAttribute("aria-hidden", "true");
@@ -26,23 +55,6 @@ export function createTeamMode(
   const outlet = teamIcon?.mountOutlet(indicator, {
     visible: false, props: {size: 16}, fallback: () => icon(doc, "team"),
   });
-  const summary = doc.createElement("summary");
-  summary.id = "rsi-team-summary";
-  const name = doc.createElement("span");
-  const state = doc.createElement("span");
-  summary.append(name, " ", state);
-  const row = doc.createElement("label");
-  const label = doc.createElement("span");
-  const toggle = doc.createElement("input");
-  toggle.type = "checkbox";
-  toggle.setAttribute("role", "switch");
-  toggle.dataset.action = "toggle-agent-team";
-  toggle.setAttribute("aria-describedby", "rsi-team-explanation");
-  const note = doc.createElement("p");
-  note.id = "rsi-team-explanation";
-  note.className = "rsi-muted-note";
-  row.append(label, toggle);
-  element.append(summary, row, note);
 
   let session: SessionObservations | undefined;
   let saving: ProjectedTeam | undefined;
@@ -53,15 +65,16 @@ export function createTeamMode(
     const enabled = team?.value.enabled === true;
     outlet?.show(enabled);
     badge.textContent = enabled ? t("team.badge") : "";
-    if (enabled) selector.setAttribute("aria-describedby", summary.id);
+    selector.classList.toggle("is-team-mode", enabled);
+    if (enabled) selector.setAttribute("aria-describedby", "rsi-team-summary");
     else selector.removeAttribute("aria-describedby");
-    element.hidden = !team;
+    cell.hidden = !team;
     if (!team) {
-      element.open = false;
       dialog?.close();
       return;
     }
     const owner = session?.owner.getSnapshot();
+    name.id = "rsi-team-summary";
     name.textContent = t("team.label");
     label.textContent = t("team.enable");
     state.textContent = t(team.value.enabled ? "team.on" : "team.off");
@@ -75,7 +88,6 @@ export function createTeamMode(
     render();
     const accepted = await save(!team.value.enabled, team.revision);
     if (saving !== team) return;
-    // A successful receipt can arrive before or after the saved projection.
     if (!accepted || session?.team.getSnapshot() !== team) saving = undefined;
     render();
   }
@@ -96,11 +108,13 @@ export function createTeamMode(
     });
   }
 
-  element.ontoggle = () => {
-    if (!element.open || !session) return;
+  cell.onclick = () => {
+    if (!session) return;
     session.requestOwner();
-    if (!toggle.disabled) toggle.focus();
+    render();
+    onOpenPane?.(cell, t("team.label"), pane, () => (!toggle.disabled ? toggle : null));
   };
+
   toggle.onchange = () => {
     const team = session?.team.getSnapshot();
     if (!team) return;
@@ -110,7 +124,8 @@ export function createTeamMode(
   };
 
   return {
-    element,
+    element: cell,
+    pane,
     indicator,
     badge,
     get confirmation() { return dialog; },
@@ -118,12 +133,11 @@ export function createTeamMode(
       if (session !== next) {
         session = next;
         saving = undefined;
-        element.open = false;
         dialog?.close();
       }
       if (saving && session?.team.getSnapshot() !== saving) saving = undefined;
       render();
-      if (element.open && doc.activeElement === summary && !toggle.disabled) toggle.focus();
+      if (pane.isConnected && doc.activeElement === pane && !toggle.disabled) toggle.focus();
     },
     render,
     dispose() {

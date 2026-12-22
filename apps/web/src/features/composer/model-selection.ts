@@ -1,5 +1,6 @@
 import type {SlotAuthorityHandle, SlotOutletController, SlotRegistry} from "../../kernel/slots.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
+import { icon } from "../../primitives/icon.ts";
 import { formatTokenCount } from "../conversation/session-panel.ts";
 import type {
   LanguageModelDescriptionWire,
@@ -36,170 +37,55 @@ export function deriveModelCapabilityBadges(
 export function filterModelCandidates(
   models: readonly ModelRefWire[],
   query: string,
+  displayNameFor?: (entry: ModelRefWire) => string,
 ): readonly ModelRefWire[] {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return models;
   const terms = trimmed.split(/\s+/);
   return models.filter(entry => {
-    const haystack = `${entry.deployment} ${entry.model}`.toLowerCase();
+    const label = displayNameFor?.(entry) ?? "";
+    const haystack = `${entry.deployment} ${entry.model} ${label}`.toLowerCase();
     return terms.every(term => haystack.includes(term));
   });
 }
 
-/** The catalog stays mounted so a detail pane can give its exact filter and focus back. */
-export function createModelMenu(
-  menu: HTMLElement, trigger: HTMLButtonElement, root: HTMLElement,
-  options: SlotAuthorityHandle | undefined, panes: SlotAuthorityHandle | undefined,
-  reportFailure: (message: string) => void,
-  effort: HTMLButtonElement, chooseEffort: (model: ModelRefWire, value: string | null) => void,
+export function mountModelLabel(
+  handle: SlotAuthorityHandle,
+  target: HTMLElement,
+  entry: ModelRefWire,
+  placement: "trigger" | "menu" | "option",
+  selected: boolean,
+  displayName?: string,
 ) {
-  const doc = menu.ownerDocument;
-  const entries = doc.createElement("div");
-  root.append(entries);
-  menu.append(root);
-  let activePane: {origin: HTMLElement | null; close(restore: boolean): void} | undefined;
-
-  function controls(active: () => boolean) {
-    return {
-      locked: trigger.disabled,
-      dismiss() {
-        if (!active()) return;
-        menu.hidePopover();
-        trigger.focus();
-      },
-      reportFailure(message: string) {
-        if (active()) reportFailure(message);
-      },
-    };
-  }
-
-  function drill(origin: HTMLElement | null, title: string, key?: string) {
-    if (activePane) return;
-    let pane: SlotOutletController | undefined;
-    const detail = doc.createElement("div");
-    detail.setAttribute("role", "group");
-    detail.setAttribute("aria-label", title);
-    const back = doc.createElement("button");
-    back.type = "button";
-    back.className = "rsi-btn-ghost";
-    back.textContent = t("composer.model.back") + " · " + title;
-    const content = doc.createElement("div");
-    detail.append(back, content);
-    root.hidden = true;
-    menu.append(detail);
-    back.focus();
-
-    function close(restore: boolean) {
-      activePane = undefined;
-      back.onclick = detail.onkeydown = null;
-      pane?.dispose();
-      detail.remove();
-      root.hidden = false;
-      if (restore) (origin?.isConnected && !origin.hidden ? origin : trigger).focus();
-    }
-    activePane = {origin, close};
-    back.onclick = () => close(true);
-    detail.onkeydown = event => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (event.key === "Escape" || (event.key === "Tab" && event.shiftKey && event.target === back)) {
-        event.preventDefault();
-        close(true);
-      }
-    };
-    if (key === undefined || !panes) return {content, close};
-    pane = panes.mountOutlet(content, {
-      visible:false, entryKey:key, props:controls,
-      fallback: () => { close(true); return null; },
-      focusOnRemoval: () => back.focus(),
-    });
-    pane.show(true);
-  }
-
-  const actions = options?.mountOutlet(entries, {
-    visible:false,
-    focusOnRemoval: () => trigger.focus(),
-    props: active => ({
-      ...controls(active),
-      openPane({key, title}: {key:string; title:string}) {
-        if (active() && panes) drill(entries.querySelector(`[data-model-menu-pane="${CSS.escape(key)}"]`), title, key);
-      },
-    }),
+  const {deployment, model} = entry;
+  const label = displayName?.trim() || model;
+  const owner = target.closest("button");
+  return handle.mountOutlet(target, {
+    instanceId: placement === "trigger" ? "model-trigger" : placement === "menu" ? "model-menu-value" : owner?.id ?? `model-option-${deployment}-${model}`,
+    props: {
+      provider: {id:deployment, name:deployment},
+      model: {id:model, name:label},
+      placement, selected,
+    },
+    fallback: () => target.ownerDocument.createTextNode(label),
   });
-  let model: ModelRefWire | undefined;
-  let profile: ReasoningEffortProfileWire | undefined;
-  let selected: string | null;
-  effort.onclick = () => {
-    if (!profile || !model) return;
-    const target = model;
-    const detail = drill(effort, t("composer.effort.label"));
-    if (!detail) return;
-    for (const level of [null, ...profile.supported]) {
-      const choice = doc.createElement("button");
-      choice.className = "rsi-btn-ghost";
-      choice.type = "button";
-      choice.dataset.effort = level ?? "";
-      choice.textContent = level ?? t("composer.effort.default") + (profile.default ? ` (${profile.default})` : "");
-      choice.setAttribute("aria-pressed", String(level === selected));
-      choice.onclick = () => {
-        if (!choice.isConnected) return;
-        detail.close(true);
-        if (level !== selected) chooseEffort(target, level);
-      };
-      detail.content.append(choice);
-      if (level === selected) choice.focus();
-    }
-  };
-
-  return {
-    updateEffort(route: ModelRefWire | undefined, options: ReasoningEffortProfileWire | undefined, value: string | null) {
-      effort.hidden = !route || !options?.supported.length;
-      if (route !== model || options !== profile || value !== selected) {
-        if (activePane?.origin === effort) activePane.close(true);
-        model = route;
-        profile = options;
-        selected = value;
-      }
-      if (!effort.hidden) {
-        const current = value ?? options?.default ?? t("composer.effort.default");
-        effort.textContent = t("composer.effort.label") + " · " + current;
-      }
-    },
-    show(open: boolean) {
-      if (!open) {
-        activePane?.close(false);
-        model = profile = undefined;
-      }
-      actions?.show(open);
-    },
-  };
 }
 
 export interface SearchableModelPicker {
   readonly container: HTMLDivElement;
   readonly searchInput: HTMLInputElement;
   readonly listbox: HTMLDivElement;
+  readonly hasSearch: () => boolean;
   update(
     models: readonly ModelRefWire[],
     selected: ModelRefWire | null,
     latest: LanguageModelDescriptionWire | null,
+    displayNames?: Readonly<Record<string, string>>,
   ): void;
+  focusInitial(coarsePointer?: boolean): void;
   reveal(): void;
   close(): void;
   dispose(): void;
-}
-
-export function mountModelLabel(handle: SlotAuthorityHandle, target: HTMLElement,
-    entry: ModelRefWire, placement: "trigger" | "option", selected: boolean) {
-  const {deployment, model} = entry;
-  return handle.mountOutlet(target, {
-    instanceId: placement === "trigger" ? "model-trigger" : target.closest("button")!.id,
-    props: {
-      provider: {id:deployment, name:deployment},
-      model: {id:model, name:model},
-      placement, selected,
-    },
-    fallback: () => target.ownerDocument.createTextNode(model),
-  });
 }
 
 export interface SearchableModelPickerOptions {
@@ -207,26 +93,53 @@ export interface SearchableModelPickerOptions {
   labels?: {slots: SlotRegistry; handle: SlotAuthorityHandle};
   doc: Document;
   describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined;
+  displayNameFor?: (ref: ModelRefWire) => string;
   onSelect: (ref: ModelRefWire) => void;
+  showBadges?: boolean;
+  searchThreshold?: number;
+  showCheckmark?: boolean;
 }
 
 /**
- * Searchable model candidate list with capability badges mounted inside `.rsi-model-menu`.
- * Automatically stays hidden when `models.length === 0` so empty-catalog menus expose
- * zero extra buttons or comboboxes.
+ * Provider-grouped model list with optional search (DSH shows search when > 4 models)
+ * and trailing selection checkmark. Stays hidden when `models.length === 0`.
  */
 export function createSearchableModelPicker(options: SearchableModelPickerOptions): SearchableModelPicker {
-  const { doc, onSelect, describeCached } = options;
+  const {
+    doc,
+    onSelect,
+    describeCached,
+    displayNameFor,
+    showBadges = true,
+    searchThreshold = 0,
+    showCheckmark = false,
+  } = options;
+  const labelFor = (entry: ModelRefWire) => displayNameFor?.(entry) || entry.model;
 
   const container = doc.createElement("div");
   container.className = "rsi-model-picker-enhanced";
   container.hidden = true;
 
+  const searchRow = doc.createElement("div");
+  searchRow.className = "rsi-model-search-row";
   const searchInput = doc.createElement("input");
   searchInput.type = "search";
   searchInput.className = "rsi-input rsi-model-search";
   searchInput.dataset.action = "search-models";
   searchInput.autocomplete = "off";
+
+  const clearButton = doc.createElement("button");
+  clearButton.type = "button";
+  clearButton.className = "rsi-model-search-clear";
+  clearButton.hidden = true;
+  clearButton.append(icon(doc, "close"));
+  clearButton.onclick = () => {
+    searchInput.value = "";
+    navigated = undefined;
+    renderList();
+    searchInput.focus();
+  };
+  searchRow.append(searchInput, clearButton);
 
   const listbox = doc.createElement("div");
   listbox.className = "rsi-model-candidates";
@@ -242,6 +155,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   let grouped: readonly ModelRefWire[] = [];
   let selectedRef: ModelRefWire | null = null;
   let latestDescription: LanguageModelDescriptionWire | null = null;
+  let currentDisplayNames: Readonly<Record<string, string>> | undefined;
   let locale = localeStore.getSnapshot();
   let highlighted = 0;
   let navigated: ModelRefWire | undefined;
@@ -249,9 +163,11 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   let labels: SlotOutletController[] | undefined;
   let stopWatching: (() => void) | undefined;
 
+  const showSearchInput = () => allModels.length > searchThreshold;
+
   function labelOption(index: number, entry: ModelRefWire, selected: boolean) {
     const name = buttons[index]!.querySelector<HTMLElement>(".rsi-model-candidate-title > span")!;
-    labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected);
+    labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected, labelFor(entry));
   }
 
   // Once installed, the shared outlet notification also restores the fallback.
@@ -270,7 +186,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   }
 
   function reveal() {
-    if (visible.length) buttons[highlighted]!.scrollIntoView({block:"nearest"});
+    if (visible.length) buttons[highlighted]?.scrollIntoView({block:"nearest"});
   }
 
   function highlight(index: number) {
@@ -278,7 +194,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     highlighted = index;
     const button = buttons[index]!;
     button.setAttribute("data-highlighted", "true");
-    searchInput.setAttribute("aria-activedescendant", button.id);
+    if (showSearchInput()) searchInput.setAttribute("aria-activedescendant", button.id);
   }
 
   function choose(entry: ModelRefWire) {
@@ -287,6 +203,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   }
 
   function renderBadges(btn: Element, entry: ModelRefWire) {
+    if (!showBadges) return;
     const badges = deriveModelCapabilityBadges(describeCached(entry));
     if (badges.length) {
       const badgeRow = doc.createElement("span");
@@ -302,20 +219,38 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     }
   }
 
+  function syncCheckmark(btn: HTMLButtonElement, active: boolean) {
+    if (!showCheckmark) return;
+    let check = btn.querySelector<HTMLSpanElement>(".rsi-model-check");
+    if (!check) {
+      check = doc.createElement("span");
+      check.className = "rsi-model-check";
+      check.setAttribute("aria-hidden", "true");
+      btn.querySelector(".rsi-model-candidate-title")!.append(check);
+    }
+    if (active) {
+      if (!check.firstChild) check.append(icon(doc, "check"));
+    } else if (check.firstChild) {
+      check.replaceChildren();
+    }
+  }
+
   function createOption(entry: ModelRefWire, index: number) {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "rsi-model-candidate";
     btn.setAttribute("role", "option");
     btn.id = `${listbox.id}-${index}`;
-    btn.tabIndex = -1;
+    btn.tabIndex = showSearchInput() ? -1 : 0;
     btn.dataset.deployment = entry.deployment;
     btn.dataset.model = entry.model;
+    const label = labelFor(entry);
+    btn.title = label;
 
     const topRow = doc.createElement("span");
     topRow.className = "rsi-model-candidate-title";
     const name = doc.createElement("span");
-    name.textContent = entry.model;
+    name.textContent = label;
     topRow.append(name);
     btn.append(topRow);
     btn.onclick = () => {
@@ -330,14 +265,19 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 
   function renderList(refresh = false, changed?: ModelRefWire): void {
     const previous = visible;
-    if (!searchInput.parentNode || refresh) {
+    const withSearch = showSearchInput();
+    if (!withSearch && searchInput.value) searchInput.value = "";
+    if (!listbox.parentNode || refresh) {
       searchInput.placeholder = t("composer.model.search");
       searchInput.setAttribute("aria-label", searchInput.placeholder);
+      clearButton.setAttribute("aria-label", t("composer.model.clearSearch"));
       listbox.setAttribute("aria-label", t("composer.model.label"));
     }
-    visible = filterModelCandidates(grouped, searchInput.value);
+    clearButton.hidden = !withSearch || searchInput.value === "";
+    searchInput.classList.toggle("has-query", !clearButton.hidden);
+    visible = withSearch ? filterModelCandidates(grouped, searchInput.value, labelFor) : grouped;
     if (labels) while (labels.length > visible.length) labels.pop()!.dispose();
-    if (!visible.length) searchInput.removeAttribute("aria-activedescendant");
+    if (!visible.length || !withSearch) searchInput.removeAttribute("aria-activedescendant");
     const layout = !visible.length || previous.length !== visible.length || visible.some((entry, i) => entry !== previous[i]);
     if (layout) listbox.replaceChildren();
     buttons.length = visible.length;
@@ -347,12 +287,18 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       navigated = undefined;
       return;
     }
-    if (!searchInput.parentNode) container.append(searchInput, listbox);
+    if (withSearch) {
+      if (searchRow.parentNode !== container) container.prepend(searchRow);
+    } else {
+      searchRow.remove();
+    }
+    if (listbox.parentNode !== container) container.append(listbox);
 
     if (!visible.length) {
       navigated = undefined;
       const empty = doc.createElement("p");
       empty.className = "rsi-muted-note";
+      empty.setAttribute("role", "status");
       empty.textContent = t("composer.model.noMatches");
       listbox.append(empty);
       return;
@@ -365,6 +311,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       const fresh = entry !== previous[index];
       if (fresh) buttons[index] = createOption(entry, index);
       const btn = buttons[index]!;
+      btn.tabIndex = withSearch ? -1 : 0;
       if (layout) {
         if (entry.deployment !== visible[index - 1]?.deployment) {
           group = doc.createElement("div");
@@ -381,7 +328,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       }
       if (fresh) {
         renderBadges(btn, entry);
-      } else if (refresh || matches(changed, entry)) {
+      } else if (showBadges && (refresh || matches(changed, entry))) {
         btn.querySelector(".rsi-model-badges")?.remove();
         renderBadges(btn, entry);
       }
@@ -389,12 +336,22 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       const active = matches(selectedRef, entry);
       if (active) selected = index;
       if (matches(navigated, entry)) cursor = index;
-      if (fresh || btn.getAttribute("aria-selected") !== String(active)) {
+      const entryLabel = labelFor(entry);
+      const labelChanged = !fresh && btn.title !== entryLabel;
+      if (labelChanged) {
+        btn.title = entryLabel;
+        if (!labels) {
+          const nameSpan = btn.querySelector<HTMLElement>(".rsi-model-candidate-title > span");
+          if (nameSpan) nameSpan.textContent = entryLabel;
+        }
+      }
+      if (fresh || labelChanged || btn.getAttribute("aria-selected") !== String(active)) {
         if (labels) {
           labels[index]?.dispose();
           labelOption(index, entry, active);
         }
         btn.setAttribute("aria-selected", String(active));
+        syncCheckmark(btn, active);
       }
     });
     if (cursor === undefined) navigated = undefined;
@@ -423,18 +380,31 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   });
 
   return {
+    hasSearch: showSearchInput,
     reveal,
     container,
     searchInput,
     listbox,
-    update(models, selected, latest) {
+    focusInitial(coarsePointer = false) {
+      if (showSearchInput() && !coarsePointer) {
+        searchInput.focus();
+        reveal();
+        return;
+      }
+      const target = buttons[highlighted] ?? buttons[0];
+      target?.focus();
+      reveal();
+    },
+    update(models, selected, latest, displayNames) {
       if (!labels && !stopWatching && options.labels?.slots.activeSessionId) attachLabels();
       const language = localeStore.getSnapshot();
-      const refresh = language !== locale || models !== allModels;
+      const namesChanged = displayNames !== currentDisplayNames;
+      const refresh = language !== locale || models !== allModels || namesChanged;
       if (!refresh && latest === latestDescription && selected === selectedRef) return;
       const changed = latest !== latestDescription ? latest?.model : undefined;
       locale = language;
       latestDescription = latest;
+      currentDisplayNames = displayNames;
       if (models !== allModels) {
         const groups = new Map<string, ModelRefWire[]>();
         for (const route of models) {
@@ -451,17 +421,19 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     close() {
       stopWatching?.();
       stopWatching = undefined;
-      labels?.forEach(label => label.dispose());
-      labels = undefined;
+      if (labels) {
+        for (const outlet of labels) outlet.dispose();
+        labels = undefined;
+      }
       searchInput.value = "";
-      searchInput.removeAttribute("aria-activedescendant");
-      highlighted = 0;
-      allModels = grouped = [];
+      clearButton.hidden = true;
+      searchInput.classList.remove("has-query");
+      allModels = grouped = visible = [];
       buttons.length = 0;
+      navigated = undefined;
       selectedRef = null;
       latestDescription = null;
-      visible = [];
-      navigated = undefined;
+      currentDisplayNames = undefined;
       listbox.replaceChildren();
       container.replaceChildren();
       container.hidden = true;
@@ -469,6 +441,373 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     dispose() {
       this.close();
       container.remove();
+    },
+  };
+}
+
+export interface ModelMenuOptions {
+  menu: HTMLElement;
+  trigger: HTMLButtonElement;
+  picker: SearchableModelPicker;
+  status: HTMLElement;
+  configureButton: HTMLButtonElement;
+  teamCell: HTMLButtonElement;
+  labelSlot?: { slots: SlotRegistry; handle: SlotAuthorityHandle };
+  optionsSlot?: SlotAuthorityHandle;
+  panesSlot?: SlotAuthorityHandle;
+  reportFailure: (message: string) => void;
+  chooseEffort: (model: ModelRefWire, value: string | null) => void;
+}
+
+export interface ModelMenuView {
+  route: ModelRefWire | undefined;
+  routeLabel: string;
+  effortProfile: ReasoningEffortProfileWire | undefined;
+  effortValue: string | null;
+  statusText: string;
+  canConfigure: boolean;
+}
+
+/**
+ * Two-level composer model menu aligned with DSH `ModelSelect`:
+ * - Root pane (240px): Model row, Effort row (when supported), Agent teamwork row, plugin options.
+ * - Drilled panes: Model list (search when > 4 models), Effort list (with checkmarks), Team / plugin detail pane.
+ * - Opens directly to Model list when no routable model is currently selected.
+ */
+export function createModelMenu(opts: ModelMenuOptions) {
+  const {
+    menu, trigger, picker, status, configureButton, teamCell,
+    labelSlot, optionsSlot, panesSlot, reportFailure, chooseEffort,
+  } = opts;
+  const doc = menu.ownerDocument;
+  const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
+
+  const rootPane = doc.createElement("div");
+  rootPane.className = "rsi-model-pane-root";
+  rootPane.setAttribute("role", "menu");
+
+  const modelCell = doc.createElement("button");
+  modelCell.type = "button";
+  modelCell.setAttribute("role", "menuitem");
+  modelCell.className = "rsi-model-cell";
+  modelCell.dataset.action = "choose-model";
+  const modelCellLabel = doc.createElement("span");
+  modelCellLabel.className = "rsi-model-cell-label";
+  const modelCellValue = doc.createElement("span");
+  modelCellValue.className = "rsi-model-cell-value";
+  const modelCellChevron = icon(doc, "chevron-right");
+  modelCellChevron.classList.add("rsi-model-cell-chevron");
+  modelCell.append(modelCellLabel, modelCellValue, modelCellChevron);
+
+  const effortCell = doc.createElement("button");
+  effortCell.type = "button";
+  effortCell.setAttribute("role", "menuitem");
+  effortCell.className = "rsi-model-cell";
+  effortCell.dataset.action = "select-effort";
+  effortCell.hidden = true;
+  const effortCellLabel = doc.createElement("span");
+  effortCellLabel.className = "rsi-model-cell-label";
+  const effortCellValue = doc.createElement("span");
+  effortCellValue.className = "rsi-model-cell-value";
+  const effortCellChevron = icon(doc, "chevron-right");
+  effortCellChevron.classList.add("rsi-model-cell-chevron");
+  effortCell.append(effortCellLabel, effortCellValue, effortCellChevron);
+
+  const pluginEntries = doc.createElement("div");
+  pluginEntries.className = "rsi-model-plugin-options";
+  rootPane.append(modelCell, effortCell, teamCell, pluginEntries);
+
+  const modelPane = doc.createElement("div");
+  modelPane.className = "rsi-model-pane-list";
+  modelPane.setAttribute("role", "group");
+  modelPane.hidden = true;
+  modelPane.append(status, picker.container, configureButton);
+
+  const effortPane = doc.createElement("div");
+  effortPane.className = "rsi-model-pane-effort";
+  effortPane.setAttribute("role", "menu");
+  effortPane.hidden = true;
+
+  menu.replaceChildren(rootPane, modelPane, effortPane);
+
+  type PaneKind = "root" | "model" | "effort" | "detail";
+  let currentPane: PaneKind = "root";
+  let detailView: {
+    origin: HTMLElement | null;
+    host: HTMLElement;
+    dispose(): void;
+  } | undefined;
+  let route: ModelRefWire | undefined;
+  let effortProfile: ReasoningEffortProfileWire | undefined;
+  let effortValue: string | null = null;
+  let menuValueSlot: SlotOutletController | undefined;
+  let menuValueRoute: ModelRefWire | undefined;
+  let menuValueText = "";
+
+  function clearMenuValueSlot() {
+    menuValueSlot?.dispose();
+    menuValueSlot = undefined;
+    menuValueRoute = undefined;
+    menuValueText = "";
+  }
+
+  function showMenuValue(text: string, selected: ModelRefWire | undefined) {
+    if (menuValueSlot && menuValueRoute === selected && menuValueText === text) return;
+    clearMenuValueSlot();
+    menuValueRoute = selected;
+    menuValueText = text;
+    if (selected && labelSlot?.slots.activeSessionId) {
+      menuValueSlot = mountModelLabel(labelSlot.handle, modelCellValue, selected, "menu", true, text);
+    } else {
+      modelCellValue.textContent = text;
+    }
+  }
+
+  function closeMenu(restoreFocus = false, selectionFocus = false) {
+    if (selectionFocus) trigger.dataset.selectionFocus = "";
+    if (menu.matches(":popover-open")) menu.hidePopover();
+    if (restoreFocus) trigger.focus();
+  }
+
+  function controls(active: () => boolean) {
+    return {
+      locked: trigger.disabled,
+      dismiss() {
+        if (!active()) return;
+        closeMenu(true, false);
+      },
+      reportFailure(message: string) {
+        if (active()) reportFailure(message);
+      },
+    };
+  }
+
+  function teardownDetail() {
+    const active = detailView;
+    if (!active) return;
+    detailView = undefined;
+    active.dispose();
+    active.host.remove();
+  }
+
+  function setPane(kind: PaneKind, focusOrigin?: HTMLElement | null) {
+    if (kind !== "detail") teardownDetail();
+    currentPane = kind;
+    menu.dataset.pane = kind;
+    rootPane.hidden = kind !== "root";
+    modelPane.hidden = kind !== "model";
+    effortPane.hidden = kind !== "effort";
+    if (kind === "root") {
+      menu.setAttribute("aria-label", t("composer.model.menuAria"));
+      if (focusOrigin) {
+        (focusOrigin.isConnected && !focusOrigin.hidden ? focusOrigin : modelCell).focus();
+      }
+    } else if (kind === "model") {
+      menu.setAttribute("aria-label", t("composer.model.rowLabel"));
+      picker.focusInitial(Boolean(coarsePointer?.matches));
+    } else if (kind === "effort") {
+      menu.setAttribute("aria-label", t("composer.effort.label"));
+      const checked = effortPane.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)');
+      (checked ?? effortPane.querySelector<HTMLElement>("button:not(:disabled)") ?? trigger).focus();
+    }
+  }
+
+  function openDetail(origin: HTMLElement | null, title: string, content: HTMLElement | null, pluginKey?: string, focusTarget?: () => HTMLElement | null) {
+    teardownDetail();
+    const detail = doc.createElement("div");
+    detail.className = "rsi-model-pane-detail";
+    detail.setAttribute("role", "group");
+    detail.setAttribute("aria-label", title);
+    detail.tabIndex = -1;
+    let paneOutlet: SlotOutletController | undefined;
+    if (content) detail.append(content);
+    menu.append(detail);
+    detailView = {
+      origin,
+      host: detail,
+      dispose() {
+        paneOutlet?.dispose();
+        if (content && content.parentNode === detail) content.remove();
+      },
+    };
+    setPane("detail");
+    menu.setAttribute("aria-label", title);
+    if (pluginKey !== undefined && panesSlot) {
+      paneOutlet = panesSlot.mountOutlet(detail, {
+        visible: false,
+        entryKey: pluginKey,
+        props: controls,
+        fallback: () => {
+          setPane("root", origin);
+          return null;
+        },
+        focusOnRemoval: () => detail.focus(),
+      });
+      paneOutlet.show(true);
+    }
+    const target = focusTarget?.() ?? detail.querySelector<HTMLElement>(
+      'input:not(:disabled), button:not(:disabled), [tabindex="0"]',
+    );
+    (target ?? detail).focus();
+  }
+
+  function renderEffortOptions() {
+    effortPane.replaceChildren();
+    if (!route || !effortProfile?.supported.length) return;
+    const target = route;
+    const profile = effortProfile;
+    const effective = effortValue ?? profile.default ?? null;
+    const includeDefault = !profile.default || !profile.supported.includes(profile.default);
+    const levels: (string | null)[] = includeDefault ? [null, ...profile.supported] : [...profile.supported];
+    for (const level of levels) {
+      const choice = doc.createElement("button");
+      choice.type = "button";
+      choice.className = "rsi-model-option";
+      choice.setAttribute("role", "menuitemradio");
+      choice.dataset.effort = level ?? "";
+      const checked = level === null ? effortValue === null : effective === level;
+      choice.setAttribute("aria-checked", String(checked));
+      const label = doc.createElement("span");
+      label.className = "rsi-model-option-label";
+      label.textContent = level ?? t("composer.effort.default");
+      const check = doc.createElement("span");
+      check.className = "rsi-model-check";
+      check.setAttribute("aria-hidden", "true");
+      if (checked) check.append(icon(doc, "check"));
+      choice.append(label, check);
+      choice.onclick = () => {
+        if (!choice.isConnected) return;
+        closeMenu(true, true);
+        if (!checked) chooseEffort(target, level);
+      };
+      effortPane.append(choice);
+    }
+  }
+
+  const pluginOptions = optionsSlot?.mountOutlet(pluginEntries, {
+    visible: false,
+    focusOnRemoval: () => trigger.focus(),
+    props: active => ({
+      ...controls(active),
+      openPane({key, title}: {key:string; title:string}) {
+        if (!active() || !panesSlot) return;
+        const origin = pluginEntries.querySelector<HTMLElement>(`[data-model-menu-pane="${CSS.escape(key)}"]`);
+        openDetail(origin, title, null, key);
+      },
+    }),
+  });
+
+  modelCell.onclick = () => setPane("model");
+  effortCell.onclick = () => {
+    renderEffortOptions();
+    setPane("effort");
+  };
+
+  trigger.addEventListener("blur", () => {
+    delete trigger.dataset.selectionFocus;
+  });
+
+  trigger.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || !menu.matches(":popover-open")) return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane : currentPane === "model" ? picker.listbox : null;
+    if (!scope) return;
+    const rows = Array.from(scope.querySelectorAll<HTMLElement>(
+      'button[role="menuitem"]:not([hidden]):not(:disabled), button[role="menuitemradio"]:not([hidden]):not(:disabled), button[role="option"]:not([hidden]):not(:disabled)',
+    ));
+    if (!rows.length) return;
+    event.preventDefault();
+    (event.key === "ArrowDown" ? rows[0] : rows.at(-1))!.focus();
+  });
+
+  menu.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing) return;
+    const canBackToRoot = currentPane === "detail" || (currentPane !== "root" && route !== undefined);
+    if (event.key === "Escape") {
+      if (canBackToRoot) {
+        event.preventDefault();
+        event.stopPropagation();
+        const origin = currentPane === "detail"
+          ? detailView?.origin ?? null
+          : currentPane === "effort" ? effortCell : modelCell;
+        setPane("root", origin);
+      }
+      return;
+    }
+    if (event.key === "Tab" && event.shiftKey && canBackToRoot) {
+      event.preventDefault();
+      const origin = currentPane === "detail"
+        ? detailView?.origin ?? null
+        : currentPane === "effort" ? effortCell : modelCell;
+      setPane("root", origin);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (currentPane === "model" && picker.hasSearch()) return;
+      const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane : currentPane === "model" ? picker.listbox : null;
+      if (!scope) return;
+      const rows = Array.from(scope.querySelectorAll<HTMLElement>(
+        'button[role="menuitem"]:not([hidden]):not(:disabled), button[role="menuitemradio"]:not([hidden]):not(:disabled), button[role="option"]:not([hidden]):not(:disabled)',
+      ));
+      if (!rows.length) return;
+      event.preventDefault();
+      const idx = rows.findIndex(el => el === doc.activeElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = idx < 0 ? (step > 0 ? 0 : rows.length - 1) : (idx + step + rows.length) % rows.length;
+      rows[next]!.focus();
+    }
+  });
+
+  return {
+    update(view: ModelMenuView) {
+      const changedEffort = view.route !== route || view.effortProfile !== effortProfile || view.effortValue !== effortValue;
+      route = view.route;
+      effortProfile = view.effortProfile;
+      effortValue = view.effortValue;
+      modelCellLabel.textContent = t("composer.model.rowLabel");
+      showMenuValue(view.routeLabel, view.route);
+      effortCellLabel.textContent = t("composer.effort.label");
+      effortCell.hidden = !view.route || !view.effortProfile?.supported.length;
+      if (!effortCell.hidden) {
+        effortCellValue.textContent = view.effortValue ?? view.effortProfile?.default ?? t("composer.effort.default");
+      }
+      status.textContent = view.statusText;
+      status.hidden = !view.statusText;
+      configureButton.hidden = !view.canConfigure;
+      configureButton.textContent = t("composer.model.configure");
+      if (currentPane === "effort" && changedEffort) {
+        if (effortCell.hidden) setPane("root", modelCell);
+        else renderEffortOptions();
+      }
+      if (currentPane === "detail" && detailView?.origin?.hidden) {
+        setPane("root", modelCell);
+      }
+      if (currentPane === "root" && !view.route && menu.matches(":popover-open")) {
+        setPane("model");
+      }
+    },
+    open() {
+      pluginOptions?.show(true);
+      setPane(route ? "root" : "model");
+    },
+    close(restoreFocus = false, selectionFocus = false) {
+      closeMenu(restoreFocus, selectionFocus);
+    },
+    hide() {
+      teardownDetail();
+      clearMenuValueSlot();
+      pluginOptions?.show(false);
+      route = effortProfile = undefined;
+      effortValue = null;
+      currentPane = "root";
+      menu.dataset.pane = "root";
+    },
+    openBuiltinPane(origin: HTMLElement, title: string, content: HTMLElement, focusTarget?: () => HTMLElement | null) {
+      openDetail(origin, title, content, undefined, focusTarget);
+    },
+    dispose() {
+      this.hide();
+      pluginOptions?.dispose();
     },
   };
 }

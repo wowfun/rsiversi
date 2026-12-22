@@ -59,18 +59,18 @@ try {
   await connectWithLocalLaunch(page,service.launchUrl);
   const workspace = await fixtureDefaultWorkspace(page, service.home);
   const selector = page.locator('[data-action="model-options"]');
-  const menu = page.locator('.rsi-model-menu:has(.rsi-team-mode)');
+  const menu = page.locator('.rsi-model-menu');
   const toggle = page.getByRole('switch',{name:'Enable agent teamwork'});
   const panel = page.locator('[data-session-panel]');
   const section = panel.locator('[data-panel-section="shared-tasks"]');
   const open = async () => {
     await selector.click();
-    const summary = menu.locator('.rsi-team-mode summary:visible');
-    await summary.focus();
-    assert.equal(await summary.evaluate(el => el === document.activeElement),true);
+    const cell = menu.locator('[data-model-menu-pane="agent-team"]:visible');
+    await cell.focus();
+    assert.equal(await cell.evaluate(el => el === document.activeElement),true);
     await page.keyboard.press('Enter');
     await waitUntil(() => toggle.evaluate(el => !el.disabled && el === document.activeElement),
-      'Team switch receives focus after the details toggle');
+      'Team switch receives focus after opening the team pane');
   };
   await page.locator('[data-action="new-session"]').click();
   await open();

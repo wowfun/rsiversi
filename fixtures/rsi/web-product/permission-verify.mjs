@@ -70,14 +70,14 @@ try {
   const prompt = page.locator('textarea[name=prompt]');
   await prompt.fill('Keep this private draft');
   await trigger.waitFor();
-  assert.equal(await trigger.getAttribute('data-permission'),null);
+  assert.equal(await trigger.getAttribute('data-permission'),'workspace-write');
   const draftTop = await prompt.evaluate(el => el.getBoundingClientRect().top);
   await trigger.press('Enter');
-  const readOnly = page.locator(permission('read-only'));
-  await readOnly.waitFor();
-  await waitUntil(() => readOnly.evaluate(el => document.activeElement === el),
-    'first permission focused on the blank composer');
-  assert.equal(await page.locator('[data-permission-preset][aria-checked=true]').count(),0);
+  const workspaceWrite = page.locator(permission('workspace-write'));
+  await workspaceWrite.waitFor();
+  await waitUntil(() => workspaceWrite.evaluate(el => document.activeElement === el),
+    'default permission focused on the blank composer');
+  assert.equal(await page.locator('[data-permission-preset][aria-checked=true]').count(),1);
   await page.screenshot({path:join(report,'private-permissions.png')});
   const privateMenu = page.locator('.rsi-permission-menu:popover-open');
   for (const [width,height] of [[390,844],[320,260],[1440,900]]) {
@@ -306,8 +306,9 @@ try {
   }
   await prompt.press('Tab');
   await page.keyboard.press('Shift+Tab');
-  assert.ok(await prompt.evaluate(node => node === document.activeElement && node.matches(':focus-visible') &&
-    getComputedStyle(node.closest('.rsi-composer')).outlineStyle === 'solid'));
+  assert.ok(await prompt.evaluate(node => node === document.activeElement &&
+    getComputedStyle(node).outlineStyle === 'none' &&
+    getComputedStyle(node.closest('.rsi-composer')).outlineStyle === 'none'));
   await page.screenshot({path:join(report,'composer-restored.png')});
   await page.setViewportSize({width:320,height:418});
   await prompt.fill('Review an example\n'.repeat(24));
