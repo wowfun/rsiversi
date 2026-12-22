@@ -14,30 +14,9 @@ use std::{path::PathBuf, sync::Arc};
 mod tests;
 
 fn create_default_directory(mut directory: PathBuf) -> std::io::Result<PathBuf> {
-    use rsi_files_native_fs::{
-        DirectoryCreationError, create_directory_no_follow, open_absolute_directory_no_follow,
-        open_relative_directory_no_follow,
-    };
-    let mut parent = open_absolute_directory_no_follow(&directory)?;
-    for name in ["RSIversi", "default-workspace"] {
-        let child = match create_directory_no_follow(&parent, std::ffi::OsStr::new(name)) {
-            Ok(child) => {
-                child.sync_all()?;
-                parent.sync_all()?;
-                child
-            }
-            Err(DirectoryCreationError::NotCreated(error))
-                if error.kind() == std::io::ErrorKind::AlreadyExists =>
-            {
-                open_relative_directory_no_follow(&parent, std::path::Path::new(name))?
-            }
-            Err(
-                DirectoryCreationError::NotCreated(error) | DirectoryCreationError::Created(error),
-            ) => return Err(error),
-        };
-        parent = child;
-        directory.push(name);
-    }
+    directory.push("RSIversi");
+    directory.push("default-workspace");
+    rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&directory)?;
     Ok(directory)
 }
 

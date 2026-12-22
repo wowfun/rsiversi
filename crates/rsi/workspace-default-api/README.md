@@ -3,10 +3,11 @@
 The standard product initializes its first workspace through one authenticated,
 idempotent mutation. It accepts no path or model. The caller needs configuration
 authority on its own credential, even in a shared browser session. Clients
-without that grant can continue with an empty workspace list. The Service uses its captured
-existing Documents directory and creates only its `RSIversi/default-workspace`
-children through retained no-follow directory handles, independently of
-Session creation and provider configuration. An existing workspace or persisted
+without that grant can continue with an empty workspace list. The Service resolves
+its captured Documents directory (falling back to `<home>/Documents` on systems
+without a configured XDG Documents directory) and creates missing directory
+components up to `RSIversi/default-workspace` through no-follow directory handles,
+independently of Session creation and provider configuration. An existing workspace or persisted
 Session prevents first-use creation. A recorded initialization survives removal
 of its registration; it never recreates a deliberately removed workspace.
 

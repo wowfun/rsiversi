@@ -1049,10 +1049,11 @@ impl StandardComposition {
             let documents = home.join("Documents");
             (Some(home), Some(documents))
         } else {
-            (
-                crate::platform_home(),
-                dirs::document_dir().filter(|path| path.is_absolute() && path.to_str().is_some()),
-            )
+            let home = crate::platform_home();
+            let documents = dirs::document_dir()
+                .filter(|path| path.is_absolute() && path.to_str().is_some())
+                .or_else(|| home.as_ref().map(|home| home.join("Documents")));
+            (home, documents)
         };
         self.with_user_home(home)?
             .with_documents_directory(documents)

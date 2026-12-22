@@ -178,13 +178,9 @@ async fn directory_failure_is_retryable_and_existing_workspace_suppresses_creati
         .start_file(&profile)
         .await
         .unwrap();
-    assert_eq!(initialize(&host).await, serde_json::json!({"error":true}));
-    assert!(
-        !documents.exists(),
-        "initialization must not create the Documents root"
-    );
     std::fs::write(&documents, "blocked").unwrap();
     assert_eq!(initialize(&host).await, serde_json::json!({"error":true}));
+    assert_eq!(std::fs::read(&documents).unwrap(), b"blocked");
     std::fs::remove_file(&documents).unwrap();
     let existing = root.join("existing");
     std::fs::create_dir(&existing).unwrap();
@@ -195,6 +191,47 @@ async fn directory_failure_is_retryable_and_existing_workspace_suppresses_creati
         .unwrap();
     assert_eq!(initialize(&host).await, serde_json::Value::Null);
     assert!(!documents.exists());
+    assert!(host.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_documents_root_is_created_on_first_use() {
+    let temp = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+        std::env::temp_dir().canonicalize().unwrap(),
+    ))
+    .unwrap();
+    let root = temp.path();
+    let profile = root.join("profile.toml");
+    std::fs::write(&profile, "format = 1\nsteps = []\n").unwrap();
+    let documents = root.join("Documents");
+    assert!(!documents.exists());
+    let host = StandardComposition::new(
+        HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap(),
+        BTreeMap::new(),
+        None,
+        ApplicationCatalogMetadata::default(),
+    )
+    .with_documents_directory(Some(documents.clone()))
+    .unwrap()
+    .build()
+    .unwrap()
+    .start_file(&profile)
+    .await
+    .unwrap();
+    let record: rsi_workspace_protocol::WorkspaceRecord =
+        serde_json::from_value(initialize(&host).await).unwrap();
+    assert_eq!(
+        std::path::Path::new(record.coordinates.path()),
+        documents.join("RSIversi/default-workspace")
+    );
+    assert!(documents.join("RSIversi/default-workspace").is_dir());
     assert!(host.shutdown().await.is_clean());
 }
 
