@@ -368,6 +368,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             "configuration",
             "devices",
             "directory-picker",
+            "enhancements",
             "workspace-default",
             "exa-credential",
             "external-conversation",

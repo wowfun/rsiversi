@@ -1,5 +1,6 @@
 //! Product-owned reviewed source changes; Settings grants do not authorize them.
 mod api;
+mod enhancements;
 mod grants;
 mod source;
 mod tools;
@@ -247,6 +248,13 @@ impl Manager {
     ) -> rsi_api_protocol::Result<BoxFuture<'static, Reply<T>>> {
         self.run_with(&self.slots[Self::capacity_class(principal)], work)
     }
+    fn run_value<T: Send + 'static>(
+        self: &Arc<Self>,
+        principal: &Principal,
+        work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, rsi_api_protocol::Result<T>>,
+    ) -> rsi_api_protocol::Result<BoxFuture<'static, rsi_api_protocol::Result<T>>> {
+        self.run_with(&self.slots[Self::capacity_class(principal)], work)
+    }
     fn run_grant<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, Reply<T>>,
@@ -256,8 +264,8 @@ impl Manager {
     fn run_with<T: Send + 'static>(
         self: &Arc<Self>,
         slots: &Arc<Semaphore>,
-        work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, Reply<T>>,
-    ) -> rsi_api_protocol::Result<BoxFuture<'static, Reply<T>>> {
+        work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, rsi_api_protocol::Result<T>>,
+    ) -> rsi_api_protocol::Result<BoxFuture<'static, rsi_api_protocol::Result<T>>> {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;

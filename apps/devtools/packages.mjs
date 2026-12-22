@@ -158,6 +158,7 @@ export function webRequirements() {
     'crates/rsi/directory-picker-api',
     'crates/rsi/history-api',
     'crates/rsi/navigation-api',
+    'crates/rsi/plugin-host-api',
     'crates/rsi/session-api',
     'crates/rsi/session-files',
     'crates/rsi/session-surfaces-api',

@@ -1,6 +1,47 @@
 # rsi-configuration-api
 
-Interface version 15 supports owner-reviewed installations across signed repositories and dynamic retrieval provider discovery.
+Interface version 16 adds the read-only enhancements catalog alongside owner-reviewed installations across signed repositories and dynamic retrieval provider discovery.
+
+## Enhancements catalog
+
+`enhancements/catalog/1` is a read-only configuration-authorized aggregation over
+the active Host's authoritative owners (`OperationAccess::Credential`,
+`OperationEffect::Read`, 1 KiB request, 64 KiB response). It requires the
+caller's configuration grant through `ConfigurationAccess::admit` and never
+invokes writes, downloads, or external processes.
+
+Each entry separates four authoritative dimensions without duplicating
+authorization logic or retaining a secondary lifecycle cache:
+
+1. **Host availability (`availability`)**: derived from the running Host's single
+   compile-time composition manifest (`edition`: `core` or `full`,
+   `compiled`, `platform_supported`, `requires_node_runtime`, and live
+   `missing_runtime_config`).
+2. **Installed vs running package (`package`)**: strictly gated by the same
+   managed-slot owner check (`PackageMarket`) as `package-market/*`. Callers
+   without `PackageMarket` ownership receive `package_authority: "owner_only"`
+   and `package: null` on every entry without opening `PackageStore`. Owner
+   reads report the selected digest, exact provenance (`signed` repository
+   authority and sequence, or `local` — a local package never receives an
+   official badge), currently leased running digests, and `pending_restart`.
+3. **Configuration readiness (`configuration`)**: directly delegates to the
+   write path's own Profile root check, leaf grant gate (`scope`), and stateless
+   `with_edit` preview preparation. Blocking causes are domain-owned opaque
+   codes (`blocking_reasons`, such as `profile.read_only`,
+   `profile.no_user_root`, `auth.missing_grant`, `edition.not_compiled`,
+   `platform.unsupported`, `runtime.missing_node_config`, `leaf.not_in_profile`,
+   `leaf.disabled_ancestor`, `leaf.preparation_failed`, `profile.conflict`,
+   `package_market.owner_only`), paired with a structured `next_action` and
+   ordered `guidance_steps` for multi-leaf, preset, or package-backed items.
+   **Invariant**: whenever an entry reports `status: "ready"` and
+   `editable_leaf_mode: "single_leaf"`, immediately invoking
+   `profile-leaves/preview/4` on its `target` with `proposed_enabled` succeeds
+   unless a concurrent external source edit or grant revocation intervenes.
+4. **Live runtime (`runtime`)**: live Host `desired_enabled`, `observed_state`,
+   `restart_required`, and `session_pinned_note` read directly from
+   `ProfileControlContract`. Source publication never implies runtime
+   activation, static UI descriptions grant zero authority, and lost mutation
+   replies require a fresh read rather than automatic replay.
 
 `retrieval/providers/1` is an explicit configuration-authorized read. It takes an
 empty JSON object and returns bounded `search` and `fetch` provider descriptors

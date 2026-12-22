@@ -2,6 +2,9 @@ use super::{Arc, BoxFuture, Manager, Principal, Reply, wire};
 use rsi_api_protocol::{ApiRegistrar, ApiRegistration, Result, json_handler};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+#[derive(Serialize)]
+enum Never {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -76,6 +79,31 @@ pub(super) fn register(
                         Box::pin(async move { owner.grants() })
                     })?
                     .await
+            }
+        }),
+    )?);
+    let catalog_owner = owner.clone();
+    registrations.push(registrar.register(
+        rsi_configuration_api::enhancements::Operation::Catalog.spec(),
+        json_handler(move |context, _: Empty| {
+            let owner = catalog_owner.clone();
+            async move {
+                let (principal, lease) = owner.human(&context.origin)?;
+                let is_market_owner = owner.administration.owns_managed_slot(
+                    crate::application_services::LOCAL_WEB_SLOT,
+                    &context.origin,
+                )?;
+                let catalog = owner
+                    .run_value(&principal.clone(), move |owner| {
+                        Box::pin(async move {
+                            let _lease = lease;
+                            owner
+                                .enhancements_catalog(principal, is_market_owner)
+                                .await
+                        })
+                    })?
+                    .await?;
+                Ok(Ok::<_, Never>(catalog))
             }
         }),
     )?);

@@ -224,6 +224,37 @@ impl Dir {
         })?;
         Ok(Lock(file))
     }
+    /// Probes whether an existing lease file is currently held by any live shared
+    /// or exclusive lock, without creating or modifying files.
+    pub fn is_locked(&self, name: &str) -> Result<bool> {
+        #[cfg(windows)]
+        let opened = rsi_files_native_fs::open_relative_file_read_write_no_follow(
+            &self.directory,
+            Path::new(name),
+        );
+        #[cfg(unix)]
+        let opened =
+            rsi_files_native_fs::open_relative_file_no_follow(&self.directory, Path::new(name));
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != 0 {
+            return Err(invalid("invalid lease file"));
+        }
+        #[cfg(windows)]
+        rsi_files_native_fs::verify_private_file(&file)?;
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(Error::Io(error)),
+        }
+    }
     pub fn names(&self, maximum: usize) -> Result<Vec<(String, EntryKind)>> {
         let mut names = Vec::new();
         for entry in self.directory.entries()? {

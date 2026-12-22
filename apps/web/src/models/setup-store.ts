@@ -1,10 +1,9 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
+import { CONFIG_API, MODELS_API, SETTINGS_API } from "../kernel/wire-contracts.ts";
 
-export const CONFIG_API = "rsi-configuration-api/15";
-export const MODELS_API = "rsi-ai-models-api/3";
-export const SETTINGS_API = "rsi-settings-api/7";
+export { CONFIG_API, MODELS_API, SETTINGS_API };
 
 export interface AgentPresetRow {
   id: string;
@@ -224,6 +223,70 @@ export interface ProfileCatalogPage {
     allowed: string[];
   }>;
   next: string | null;
+}
+
+export type EnhancementProvenanceWire =
+  | { kind: "local" }
+  | { kind: "signed"; repository: string; sequence: number };
+
+export interface EnhancementPackageStateWire {
+  name: string;
+  selected_digest: string | null;
+  provenance: EnhancementProvenanceWire | null;
+  running_digests: string[];
+  pending_restart: boolean;
+}
+
+export interface EnhancementAvailabilityWire {
+  compiled: boolean;
+  platform_supported: boolean;
+  requires_node_runtime: boolean;
+  missing_runtime_config: boolean;
+}
+
+export interface EnhancementConfigurationWire {
+  status: "ready" | "blocked" | "guided" | "unsupported";
+  editable_leaf_mode: "single_leaf" | "multi_step" | "agent_preset" | "package_only" | "none";
+  target: ProfileTarget | null;
+  proposed_enabled: boolean | null;
+  blocking_reasons: string[];
+  next_action:
+    | "preview_leaf_edit"
+    | "copy_profile"
+    | "request_grant"
+    | "configure_node_runtime"
+    | "follow_guided_steps"
+    | "manage_package"
+    | "upgrade_to_full"
+    | "none";
+  guidance_steps: string[];
+}
+
+export interface EnhancementRuntimeWire {
+  desired_enabled: boolean | null;
+  observed_state: "active" | "pending" | "loading" | "failed" | "disabled" | "absent";
+  restart_required: boolean;
+  session_pinned_note: boolean;
+}
+
+export interface EnhancementItemWire {
+  id: string;
+  category: "runtime" | "builtin" | "package";
+  availability: EnhancementAvailabilityWire;
+  package: EnhancementPackageStateWire | null;
+  configuration: EnhancementConfigurationWire;
+  runtime: EnhancementRuntimeWire;
+}
+
+export interface EnhancementCatalogWire {
+  host_epoch: string;
+  edition: "core" | "full";
+  compiled_capabilities: string[];
+  selected_profile: string | null;
+  profile_writable: boolean;
+  package_authority: "owner" | "owner_only";
+  restart_required: boolean;
+  items: EnhancementItemWire[];
 }
 
 export interface SetupModelState {
@@ -534,6 +597,12 @@ export class SetupController {
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {
     return this.mux.call<ProfileCatalogPage>(
       `/api/v2/${CONFIG_API}/profile-leaves/catalog/4/read`, {profile, after}, signal,
+    );
+  }
+
+  readEnhancementsCatalog(signal: AbortSignal) {
+    return this.mux.call<EnhancementCatalogWire>(
+      `/api/v2/${CONFIG_API}/enhancements/catalog/1/read`, {}, signal,
     );
   }
 

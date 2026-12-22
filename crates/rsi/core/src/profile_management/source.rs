@@ -13,7 +13,7 @@ pub(super) struct Source {
     pub local_api: Option<String>,
 }
 impl Source {
-    fn root(&self) -> Result<Option<String>, Failure> {
+    pub(super) fn root(&self) -> Result<Option<String>, Failure> {
         let path = self
             .catalog
             .paths()
@@ -53,7 +53,7 @@ impl Source {
         }
         Ok(())
     }
-    fn composition(&self) -> Result<std::borrow::Cow<'_, StandardComposition>, Failure> {
+    pub(super) fn composition(&self) -> Result<std::borrow::Cow<'_, StandardComposition>, Failure> {
         #[cfg(unix)]
         if let Some(staging) = self.composition.native_staging() {
             return self
@@ -142,7 +142,7 @@ impl Source {
         self.require_root(root)?;
         Ok(result)
     }
-    fn with_edit<T>(
+    pub(super) fn with_edit<T>(
         &self,
         epoch: rsi_api_protocol::HostEpoch,
         runtime: &rsi_meta::Runtime,
@@ -191,7 +191,7 @@ impl Source {
         review(preview, edit, &composition)
     }
 }
-fn leaves<'a>(
+pub(super) fn leaves<'a>(
     nodes: &'a [SnapshotNode],
     parent: bool,
     after: &str,

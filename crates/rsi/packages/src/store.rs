@@ -269,6 +269,29 @@ impl PackageStore {
         let _writer = self.root.lock("writer.lock", true)?;
         self.resolution_unlocked()
     }
+    /// Probes currently leased (in-use) generation digests grouped by package name
+    /// without mutating store state. Returns `Err(Error::Busy)` when another
+    /// store writer or acquisition currently holds `writer.lock`.
+    pub fn active_leases_by_package(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let _writer = self.root.lock("writer.lock", false)?;
+        let mut active: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, kind) in self.leases.names(self.max_objects)? {
+            if kind != EntryKind::File || crate::hash(&name).is_err() {
+                continue;
+            }
+            if !self.leases.is_locked(&name)? {
+                continue;
+            }
+            if let Ok((_, manifest)) = self.read_object(&name) {
+                active.entry(manifest.name).or_default().push(name);
+            }
+        }
+        for digests in active.values_mut() {
+            digests.sort();
+            digests.dedup();
+        }
+        Ok(active)
+    }
     fn write_resolution(&self, resolution: &Resolution) -> Result<()> {
         if resolution.packages.is_empty() && resolution.trust.is_empty() {
             return self.root.remove_file("resolution.json");

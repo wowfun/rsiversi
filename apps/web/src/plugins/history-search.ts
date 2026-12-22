@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { HISTORY_API } from "../kernel/wire-contracts.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { conversationTitle, matchesTitle, readNavigationEntries, searchRow } from "../models/navigation.ts";
@@ -75,7 +76,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     results.replaceChildren();
   }
   const range = { kind: "accessible_host" };
-  const api = "/api/v2/rsi-history-api/6/history/";
+  const api = `/api/v2/${HISTORY_API}/history/`;
   const titles = new Map<string, ConversationLabel>();
   type Row = ConversationLabel & {cwd: string};
   function indexSessions(sessions: SessionSummaryItem[]) {

@@ -1,7 +1,8 @@
 import { MuxCallError, parseFrameJson, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
+import { FILES_API } from "../kernel/wire-contracts.ts";
 
-export const FILES_API = "rsi-session-files/15";
+export { FILES_API };
 
 interface OpeningWatch {
   readonly ready: Promise<string | null | undefined>;

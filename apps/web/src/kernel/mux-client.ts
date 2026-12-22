@@ -4,6 +4,8 @@
  * raw binary attachments travel as bounded <= 64 KiB BinaryChunk (`0x8a`) frames.
  */
 
+import { API_PROTOCOL } from "./wire-contracts.ts";
+
 export const MUX_HEADER_BYTES = 13;
 export const MUX_BINARY_CHUNK_HEADER_BYTES = 5;
 export const MUX_STREAM_INITIAL_CREDITS = 64;
@@ -244,7 +246,7 @@ export class MuxClient {
   async ensureHostEpoch(signal?: AbortSignal): Promise<string> {
     if (this.#hostEpoch) return this.#hostEpoch;
     const description = await this.httpCall<{ wire_version: number; host_epoch: string }>(
-      "/api/v2/rsi-api-protocol/6/connection/describe/1/read",
+      `/api/v2/${API_PROTOCOL}/connection/describe/1/read`,
       { wire_version: 2 },
       signal,
       false,
@@ -267,7 +269,7 @@ export class MuxClient {
       return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch ?? await this.ensureHostEpoch() };
     }
     const caller = await this.httpCall<{kind:string; device_id?:string}>(
-      "/api/v2/rsi-api-protocol/6/connection/caller/1/read",
+      `/api/v2/${API_PROTOCOL}/connection/caller/1/read`,
     );
     if (caller?.kind !== "device" || !connectionId(caller.device_id) || !this.#hostEpoch) {
       throw new Error("Failed to resolve authenticated browser device");

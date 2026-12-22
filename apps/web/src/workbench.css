@@ -6192,6 +6192,25 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
 .rsi-plugin-summary dd { margin: 0; text-align: end; }
 .rsi-plugin-summary [role="status"] button { margin-inline-start: 8px; }
 .rsi-plugin-detail > .rsi-muted-note { line-height: 1.6; margin: 0 0 20px; }
+.rsi-enhancements { max-width: 56rem; margin-inline: auto; padding-inline: 16px; display: grid; gap: 16px; }
+.rsi-enhancements-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rsi-enhancements-heading { display: grid; gap: 8px; }
+.rsi-enhancements-heading h2 { margin: 0; }
+.rsi-enhancements-notice { margin: 0; padding: 10px 12px; border-radius: var(--rsi-radius-sm); background: var(--rsi-surface-muted); font-size: 0.9rem; }
+.rsi-enhancements-notice[data-state="unknown"], .rsi-enhancements-notice[data-state="error"] { border: 1px solid var(--rsi-border-l2); }
+.rsi-enhancements-list { display: grid; gap: 14px; }
+.rsi-enhancement-card { border: 1px solid var(--rsi-border); border-radius: var(--rsi-radius-md); padding: 14px 16px; display: grid; gap: 12px; background: var(--rsi-surface); }
+.rsi-enhancement-card .rsi-card-header { padding-block: 0 10px; }
+.rsi-enhancement-title { display: grid; gap: 4px; }
+.rsi-enhancement-title p { margin: 0; }
+.rsi-enhancement-dims { margin: 0; display: grid; grid-template-columns: minmax(110px, 148px) minmax(0, 1fr); gap: 8px 14px; align-items: start; }
+.rsi-enhancement-dims dt { color: var(--rsi-text-muted); font-size: 0.85rem; padding-top: 2px; }
+.rsi-enhancement-dims dd { margin: 0; display: grid; gap: 6px; min-width: 0; }
+.rsi-enhancement-reasons, .rsi-enhancement-steps { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px; font-size: 0.88rem; color: var(--rsi-text-muted); }
+.rsi-enhancement-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--rsi-border); }
+.rsi-enhancement-actions code { font-size: 0.82rem; padding: 3px 6px; border-radius: var(--rsi-radius-sm); background: var(--rsi-surface-muted); overflow-wrap: anywhere; }
+.rsi-enhancement-review { display: grid; gap: 8px; width: 100%; }
+.rsi-enhancement-review p { margin: 0; font-size: 0.9rem; }
 .rsi-plugin-detail p:empty { display: none; }
 .rsi-plugin-form {
   border: 0;

@@ -7,6 +7,15 @@ import { directoryLabel, pathLeaf } from "../primitives/path-label.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
+  DIRECTORY_PICKER_API_CONTRACT,
+  SESSION_API,
+  SESSION_SURFACES_API,
+  WORKSPACE_API,
+  WORKSPACE_DEFAULT_API,
+  WORKSPACE_PLUGINS_API,
+  WORKSPACE_REVIEW_API as REVIEW_API,
+} from "../kernel/wire-contracts.ts";
+import {
   MuxCallError,
   MuxClient,
   randomHex,
@@ -574,13 +583,8 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/81";
-export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
-export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
-const WORKSPACE_API = "rsi-workspace-api/6";
-const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
-export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/10/directory-picker";
-const REVIEW_API = "rsi-workspace-review-api/8";
+export { SESSION_API, SESSION_SURFACES_API, WORKSPACE_PLUGINS_API };
+export const DIRECTORY_PICKER_API = `/api/v2/${DIRECTORY_PICKER_API_CONTRACT}/directory-picker`;
 
 const utf8Encoder = new TextEncoder();
 

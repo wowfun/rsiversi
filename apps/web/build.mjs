@@ -1,5 +1,6 @@
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from "./scripts/build-workbench.mjs";
-import { verifyDesktopDocument } from "../devtools/wire-descriptors.mjs";
+import { verifyDesktopDocument, verifyWebWireContracts } from "../devtools/wire-descriptors.mjs";
+import { webRequirements } from "../devtools/packages.mjs";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,8 @@ if (options.length > 1 || options.some(option => option !== "--dev")) {
   throw new Error("Usage: build.mjs /absolute/empty/directory [--dev]");
 }
 const profile = options.length ? "debug" : "release";
+
+verifyWebWireContracts(join(source, "src"), webRequirements());
 
 await mkdir(output, { recursive: true });
 if ((await readdir(output)).length) {

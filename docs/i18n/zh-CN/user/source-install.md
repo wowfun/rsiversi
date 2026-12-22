@@ -193,7 +193,9 @@ rsi core upgrade --local "$PWD/.local/packages/core"
 可执行文件，再停止所选 Host、替换核心，最后确认新 Host 已就绪。安装目录保留
 旧可执行文件和回执。操作中断时，使用相同的全局 home 选项运行
 `rsi core recover`；如果 `rsi` 文件名暂时不存在，可直接调用保留的
-`.rsi-previous-…` 可执行文件。配置镜像地址时必须保留固定的仓库名称和公钥；
+`.rsi-previous-…` 可执行文件。
+
+由于 `web` 独立更新并在 `package.json` 中声明精确的宿主接口版本，升级时请先更新 `core`、再更新 `web`（先执行 `rsi core upgrade ...`，再执行 `node apps/devtools/build.mjs web ...` 与 `rsi plugin install --local ...`，或从仓库执行 `rsi plugin install web`）。若 `web` 包要求的接口版本与当前宿主不匹配，准入阶段会明确拒绝；可通过对应源码重新构建 `web` 或使用 `rsi plugin install --local ABSOLUTE_WEB_PACKAGE` 切换回兼容的本地/缓存包代次恢复。配置镜像地址时必须保留固定的仓库名称和公钥；
 没有内置仓库身份的源码构建须使用 `--local`。Windows 升级要求当前用户拥有的
 私有安装目录；遇到共享目录会拒绝操作，不会修改其 ACL。
 

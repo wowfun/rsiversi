@@ -21,3 +21,26 @@ toolchain or frontend package install. The [development guide](../../docs/develo
 explains `--watch` source recipes.
 
 Verify the launcher scripts and bundle contract tests with `node --test apps/web/test/*.test.mjs`.
+
+## Upgrade order and version-mismatch recovery
+
+The Web bundle declares its exact Host wire-contract versions in
+[wire-contracts.ts](src/kernel/wire-contracts.ts), verified at build and test
+time against every owning crate's `wire-contract.json` and the `requires` list
+written by [packages.mjs](../devtools/packages.mjs).
+
+Because `web` is packaged independently from `core`, always upgrade `core`
+before updating `web`:
+
+1. Upgrade the core binary (`rsi core upgrade` or
+   `rsi core upgrade --local ABSOLUTE_CORE_PACKAGE`).
+2. Update the `web` package (`rsi plugin install web` or rebuild and install
+   with `node apps/devtools/build.mjs web ABSOLUTE_PACKAGE` +
+   `rsi plugin install --local ABSOLUTE_PACKAGE`).
+
+If a `web` package requires an interface version that the running Host does not
+provide, package admission explicitly refuses the mismatch rather than serving a
+broken client. To recover locally after an interrupted core upgrade, run
+`rsi core recover` with the same global home options; to recover from an
+incompatible `web` selection, reinstall a matching `web` package from a local
+build or cached compatible generation via `rsi plugin install --local`.

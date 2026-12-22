@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 /// Discovery and revision-checked authoring through the Host’s current Agent catalog.
 pub mod agent_presets;
+/// Read-only official enhancements catalog aggregating Host, package, profile, and runtime authority.
+pub mod enhancements;
 mod exa;
 /// Reviewed Host Profile leaf management, separate from Settings grants.
 pub mod leaf;
@@ -137,6 +139,17 @@ impl ConfigurationClient {
         self.call::<_, Status>(ConfigurationOperation::Status, &Empty {})
             .await
             .map(|status| status.allowed)
+    }
+    /// Reads and validates the Host's read-only official enhancements catalog.
+    pub async fn enhancements_catalog(&self) -> Result<enhancements::EnhancementCatalog> {
+        let spec = enhancements::Operation::Catalog.spec();
+        let catalog: enhancements::EnhancementCatalog =
+            match call_json::<_, _, Never>(self.api.as_ref(), &spec, &Empty {}).await? {
+                Ok(value) => value,
+                Err(never) => match never {},
+            };
+        catalog.validate(&self.api.description().host_epoch)?;
+        Ok(catalog)
     }
     /// Reads and validates the durable Local grant document.
     pub async fn grants(&self) -> Result<GrantSnapshot> {

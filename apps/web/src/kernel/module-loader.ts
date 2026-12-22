@@ -1,19 +1,20 @@
 import { MuxCallError, type MuxClient, randomHex } from "./mux-client.ts";
 import type { SlotRegistrar, SlotRegistry } from "./slots.ts";
 import { createStore } from "./store.ts";
+import { PLUGIN_HOST_API, WEB_ASSETS_API } from "./wire-contracts.ts";
 
 export type WebModuleAbi = "rsi-esm-v1";
 
 export const WEB_ASSETS_OBSERVE_MODULES_PATH =
-  "/api/v2/rsi-web-assets-api/5/web-assets/observe-modules/1/stream";
+  `/api/v2/${WEB_ASSETS_API}/web-assets/observe-modules/1/stream`;
 export const WEB_ASSETS_COMMIT_MODULES_PATH =
-  "/api/v2/rsi-web-assets-api/5/web-assets/commit-modules/1/mutation";
+  `/api/v2/${WEB_ASSETS_API}/web-assets/commit-modules/1/mutation`;
 export const PLUGIN_HOST_QUERY_PATH =
-  "/api/v2/rsi-plugin-host-api/1/plugin-host/query/1/read";
+  `/api/v2/${PLUGIN_HOST_API}/plugin-host/query/1/read`;
 export const PLUGIN_HOST_INVOKE_PATH =
-  "/api/v2/rsi-plugin-host-api/1/plugin-host/invoke/1/mutation";
+  `/api/v2/${PLUGIN_HOST_API}/plugin-host/invoke/1/mutation`;
 export const PLUGIN_HOST_OBSERVE_PATH =
-  "/api/v2/rsi-plugin-host-api/1/plugin-host/observe/1/stream";
+  `/api/v2/${PLUGIN_HOST_API}/plugin-host/observe/1/stream`;
 
 export interface WebBootModuleEntry {
   id: string;

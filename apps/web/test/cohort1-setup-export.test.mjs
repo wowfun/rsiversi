@@ -18,6 +18,7 @@ import {
   WorkbenchController,
 } from "../src/models/session-store.ts";
 import {
+  CONFIG_API,
   SetupController,
   formatCapacity,
   parseCapacity,
@@ -612,7 +613,7 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
   try {
     const client = new MuxClient();
     const okRes = await client.httpCall(
-      "/api/v2/rsi-configuration-api/15/provider-credentials/set/3/mutation",
+      `/api/v2/${CONFIG_API}/provider-credentials/set/3/mutation`,
       { provider: "deepseek", slot: "default", secret: "sk-test" },
     );
     assert.deepEqual(okRes, { ok: true });
@@ -632,7 +633,7 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/15/providers/replace/1/mutation",
+          `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "api",
@@ -645,7 +646,7 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/15/providers/replace/1/mutation",
+          `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "outcome_unknown",

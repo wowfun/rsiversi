@@ -1,6 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
+import { mountPluginEnhancements } from "./plugin-enhancements.ts";
 import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugin-detail.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
@@ -104,8 +105,8 @@ function moduleOf(row: HostInstance) {
   return row.desired_plugin ?? row.observed?.plugin;
 }
 
-const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
-const tabIcons = { installed: "plugins", discover: "search", workspace: "folder", connectors: "remote", profile: "sliders" } as const;
+const tabs = ["installed", "enhancements", "discover", "workspace", "connectors", "profile"] as const;
+const tabIcons = { installed: "plugins", enhancements: "presets", discover: "search", workspace: "folder", connectors: "remote", profile: "sliders" } as const;
 type PluginTab = typeof tabs[number] | RegisteredSlotContribution;
 const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
   subagent: "fork", search: "search", loop: "restore", shell: "terminal", mcp: "plugins", diagnostics: "sliders",
@@ -141,6 +142,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   container.replaceChildren(header, notice, content);
 
   let stopProfile: (() => void) | undefined;
+  let enhancements: ReturnType<typeof mountPluginEnhancements> | undefined;
   let market: ReturnType<typeof mountPackageMarket> | undefined;
   let connectors: ReturnType<typeof mountPluginSettings> | undefined;
   let settings: {entry: HTMLButtonElement; dispose(): void; dismiss?(): void} | undefined;
@@ -490,6 +492,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
     if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
+    if (tab === "enhancements") {
+      enhancements = mountPluginEnhancements(panel, controller.setup, {
+        openProfile: () => select("profile"),
+        openDiscover: () => select("discover"),
+      });
+    }
     if (tab === "discover") market = mountPackageMarket(panel, controller.mux, slots, handles);
     if (tab === "connectors") {
       const servers = doc.createElement("div");
@@ -637,6 +645,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       stopConfigs?.();
       stopSetup();
       stopProfile?.();
+      enhancements?.dispose();
       market?.dispose();
       connectors?.dispose();
       closeDetail();

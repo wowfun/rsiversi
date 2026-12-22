@@ -224,7 +224,16 @@ the admitted executable, stops the selected Host, replaces the core and verifies
 the new Host before completing. The previous executable and receipt remain in
 the installation directory. Recover an interrupted transaction with
 `rsi core recover` and the same global home options; if `rsi` is temporarily
-absent, invoke the retained `.rsi-previous-…` executable. A configured mirror must
+absent, invoke the retained `.rsi-previous-…` executable.
+
+Because `web` updates independently and pins exact Host wire-contract versions
+in its `package.json`, upgrade `core` first and update `web` second
+(`rsi core upgrade ...`, then `node apps/devtools/build.mjs web ...` +
+`rsi plugin install --local ...` or `rsi plugin install web`). Installing a
+`web` package whose required interface version does not match the running Host
+is explicitly refused; rebuild `web` from the matching checkout or install a
+compatible local/cached `web` package directory with
+`rsi plugin install --local ABSOLUTE_WEB_PACKAGE` to recover. A configured mirror must
 keep the pinned name and key; a source build without a pinned identity requires
 `--local`. Windows upgrade requires a private current-user installation and
 preserves shared-directory ACLs by refusing the operation.

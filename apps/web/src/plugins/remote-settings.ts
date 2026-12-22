@@ -2,6 +2,7 @@ import { encode } from "uqr";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { DEVICE_API } from "../kernel/wire-contracts.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { icon } from "../primitives/icon.ts";
@@ -22,7 +23,7 @@ interface Presence {
 }
 interface Device { id: string; label: string; browser?: Presence }
 interface Snapshot { listeners: Listener[]; devices: Device[] }
-const path = "/api/v2/rsi-api-device-api/5/browser-pairing/";
+const path = `/api/v2/${DEVICE_API}/browser-pairing/`;
 
 function drawCode(doc: Document, link: string, invitation: Invitation & { status: "waiting" }) {
   const { data, size } = encode(link, { border: 4 });

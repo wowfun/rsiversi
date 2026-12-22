@@ -1,9 +1,10 @@
 import {t} from "../kernel/i18n.ts";
 import {randomHex, type MuxClient} from "../kernel/mux-client.ts";
+import {UI_API} from "../kernel/wire-contracts.ts";
 import type {UiViewWire} from "../models/session-store.ts";
 import {renderDeclarativeViewBody} from "./session-surfaces-view.ts";
 
-const UI = "/api/v2/rsi-ui-api/4/ui";
+const UI = `/api/v2/${UI_API}/ui`;
 interface Cursor {bundle: string; surface: string}
 interface Page {entries: (Cursor & {title: string})[]; next: Cursor | null}
 interface Presentation {

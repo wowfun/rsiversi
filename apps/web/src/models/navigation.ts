@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { NAVIGATION_API } from "../kernel/wire-contracts.ts";
 import type { WorkspaceItem, WorkspaceLocation } from "./session-store.ts";
 
 interface Entry {
@@ -14,7 +15,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-export const NAVIGATION_API = "rsi-navigation-api/23";
+export { NAVIGATION_API };
 const api = `/api/v2/${NAVIGATION_API}/navigation/`;
 
 export function searchRow(entry: Entry) {
