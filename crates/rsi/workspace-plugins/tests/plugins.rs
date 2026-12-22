@@ -75,7 +75,7 @@ impl ConfigurationAdmission for StubOwnerAdmission {
                     &self.total_leases_acquired,
                 ))))
             }
-            CallOrigin::Device(_) => Err(ApiError::Unauthorized),
+            CallOrigin::Device(_) | CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
         }
     }
 }
