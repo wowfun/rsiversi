@@ -124,6 +124,102 @@ async fn archive_membership_follows_subagent_ancestors_and_stops_at_independent_
 }
 
 #[tokio::test]
+async fn navigation_query_excludes_delegated_subagents_and_keeps_independent_forks() {
+    use rsi_agent_session_protocol::{
+        AgentPath, ForkOrigin, ForkPoint, ForkTurnSelection, HistoryOrigin, ModelSelection,
+    };
+    let owner = owner().await;
+    let root_id = SessionId::new("row-001").unwrap();
+    let root = owner.store.header(&root_id).await.unwrap();
+    let history = |parent: &SessionHeader| HistoryOrigin {
+        parent_session_id: parent.session_id().clone(),
+        parent_header_fingerprint: parent.fingerprint().to_owned(),
+        point: ForkPoint::before(&TurnId::new("turn").unwrap()),
+        resolved_after_seq: 0,
+        resolved_terminal_seq: 0,
+        resolved_terminal_control_seq: 0,
+        requested_turns: ForkTurnSelection::None,
+        effective_turns: 0,
+    };
+    let child = |parent: &SessionHeader, name: &str, depth| {
+        parent
+            .forked_child(
+                SessionId::new(name).unwrap(),
+                1000,
+                ForkOrigin {
+                    parent: history(parent).into(),
+                    root_session_id: root_id.clone(),
+                    path: AgentPath::new(vec![1; depth]).unwrap(),
+                    task_name: name.into(),
+                },
+                ModelSelection::baseline(parent.settings()),
+                None,
+            )
+            .unwrap()
+    };
+    let first = child(&root, "subagent-first", 1);
+    let nested = child(&first, "subagent-nested", 2);
+    let independent = first
+        .forked_independent(
+            SessionId::new("independent-fork").unwrap(),
+            1001,
+            history(&first),
+        )
+        .unwrap();
+    let seed = |header: &SessionHeader, at_ms: u64| AppendBatch {
+        session_id: header.session_id().clone(),
+        expected_seq: 0,
+        header: Some(header.clone()),
+        facts: vec![
+            Arc::new(
+                SessionFact::new(
+                    1,
+                    at_ms,
+                    SessionFactBody::TurnAccepted {
+                        turn_id: TurnId::new("turn").unwrap(),
+                        text: "hello".into(),
+                        model: None,
+                        reasoning_effort: None,
+                        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                        require_approval: false,
+                    },
+                )
+                .unwrap(),
+            ),
+            terminal(at_ms),
+        ],
+    };
+    rsi_agent_testkit::append_history_fixture(owner.store.as_ref(), seed(&first, 9_000_000))
+        .await
+        .unwrap();
+    rsi_agent_testkit::append_history_fixture(owner.store.as_ref(), seed(&nested, 9_000_001))
+        .await
+        .unwrap();
+    rsi_agent_testkit::append_history_fixture(owner.store.as_ref(), seed(&independent, 9_000_002))
+        .await
+        .unwrap();
+
+    let mut after = None;
+    let mut ids = Vec::new();
+    loop {
+        let page = owner
+            .query(&CallOrigin::Local, NavigationFilter::default(), after)
+            .unwrap()
+            .await
+            .unwrap();
+        ids.extend(page.entries.into_iter().map(|entry| entry.session));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert!(ids.contains(&root_id));
+    assert!(ids.contains(independent.session_id()));
+    assert!(!ids.contains(first.session_id()));
+    assert!(!ids.contains(nested.session_id()));
+}
+
+#[tokio::test]
 async fn archive_selection_includes_both_partitions_only_when_requested() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {

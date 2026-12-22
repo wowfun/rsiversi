@@ -322,7 +322,8 @@ impl SessionStore for MemoryStore {
         });
         let eligible = |id: &SessionId| {
             let session = &state.sessions[id];
-            locations.contains(session.header.coordinates().location())
+            !session.header.is_delegated_subagent()
+                && locations.contains(session.header.coordinates().location())
                 && (!matches!(
                     scope,
                     rsi_agent_store_protocol::ActivityScope::WorkspaceWithoutFacts(_)
@@ -384,7 +385,9 @@ impl SessionStore for MemoryStore {
             .sessions
             .iter()
             .filter(|(_, session)| {
-                coordinates.is_none_or(|coordinates| session.header.coordinates() == coordinates)
+                !session.header.is_delegated_subagent()
+                    && coordinates
+                        .is_none_or(|coordinates| session.header.coordinates() == coordinates)
                     && locations.contains(session.header.coordinates().location())
             })
             .take(MAXIMUM_ORDER_MEMBERS + 1)

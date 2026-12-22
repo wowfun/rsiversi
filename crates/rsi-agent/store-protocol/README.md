@@ -49,7 +49,11 @@ values keep the separate domain-state read.
 Complete order membership includes immutable creation time and current activity
 from the same Store snapshot. Shared Workspace account order uses creation time;
 activity-based views retain the separate activity value. Neither requires loading
-transcript bodies or a second timestamp record.
+transcript bodies or a second timestamp record. Both `list_session_activity` and
+`session_order_seed` exclude delegated subagent child Sessions (`fork_origin` /
+agent-tree nodes) while retaining top-level Sessions and independent
+conversation forks; explicit-ID lookups (`session_activity_summaries` and
+`session_activity_cuts`) continue to resolve any requested Session identity.
 
 `save_blank` reserves an ordinary root Header for discovery. Summary, membership
 and maintenance include the reservation at Fact and control watermarks zero.

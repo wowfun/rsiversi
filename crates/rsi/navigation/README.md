@@ -102,6 +102,9 @@ admit the selected Header location; configuration grants confer no SSH Use.
 
 Queries select at most 256 indexed activity rows and return at most 64 matches
 by default (or an explicit optional `limit` up to 256 within that same 256-row scan).
+Delegated subagent child Sessions are excluded from sidebar pages and order seeds
+so subagents remain inside their parent's agent tree instead of appearing as
+top-level conversations, while independent conversation forks stay listed.
 Unprotected non-blank rows (`!row.protected && row.durable_fact_seq > 0`) are
 admitted directly from the activity snapshot without a second `session_access`
 Header read, while protected or zero-Fact rows still pass `visible_batch` for

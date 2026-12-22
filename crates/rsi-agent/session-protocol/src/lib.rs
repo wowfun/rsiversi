@@ -2360,6 +2360,11 @@ impl SessionHeader {
             _ => None,
         }
     }
+
+    /// True when this session is a delegated subagent child rather than a root or independent fork.
+    pub fn is_delegated_subagent(&self) -> bool {
+        self.fork_origin().is_some()
+    }
     /// Root of this Agent tree, including independent Sessions with inherited history.
     pub fn agent_root_id(&self) -> &SessionId {
         self.fork_origin()

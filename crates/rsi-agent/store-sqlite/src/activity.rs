@@ -438,6 +438,9 @@ pub(super) enum Ordering<'a> {
 
 const MEMBER_COLUMNS: &str = "SELECT session_id, coordinates_key, created_at_ms, last_activity_ms";
 const LIVE_SESSIONS: &str = " FROM sessions WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || sessions.session_id)";
+// Equivalent to `SessionHeader::is_delegated_subagent()`: only delegated subagents persist an `an:` record.
+const NON_SUBAGENT_SESSIONS: &str =
+    " AND NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'an:' || sessions.session_id)";
 
 // Only the complete set is observable. A single extra row rules it out.
 fn membership_query(
@@ -445,7 +448,7 @@ fn membership_query(
     workspace: Option<&ExecutionCoordinates>,
     limit: usize,
 ) -> Result<(String, Vec<rusqlite::types::Value>)> {
-    let mut sql = format!("{MEMBER_COLUMNS}{LIVE_SESSIONS}");
+    let mut sql = format!("{MEMBER_COLUMNS}{LIVE_SESSIONS}{NON_SUBAGENT_SESSIONS}");
     let mut parameters = Vec::new();
     if let Some(exact) = workspace {
         if locations.contains(exact.location()) {
@@ -499,6 +502,12 @@ pub(super) fn ordered_query(
         .unwrap();
     }
     query.push_str(LIVE_SESSIONS);
+    if matches!(
+        ordering,
+        Ordering::Activity | Ordering::ActivityWithoutFacts
+    ) {
+        query.push_str(NON_SUBAGENT_SESSIONS);
+    }
     if matches!(ordering, Ordering::ActivityWithoutFacts) {
         query.push_str(" AND COALESCE(json_extract(meta_json, '$.fs'), 0) = 0");
     }
@@ -739,6 +748,87 @@ mod tests {
         assert_eq!(ids, ["second"]);
         // Two locations share the domain, cursor pair and limit.
         assert_eq!(parameters.len(), 6);
+    }
+
+    #[test]
+    fn activity_and_membership_queries_exclude_subagents_while_created_includes_them() {
+        let connection = Connection::open_in_memory().unwrap();
+        for (_, sql) in crate::EXPECTED_TABLES
+            .iter()
+            .chain(&crate::EXPECTED_INDEXES)
+        {
+            connection.execute_batch(sql).unwrap();
+        }
+        let local = ExecutionCoordinates::new(ExecutionLocation::Local, "/workspace").unwrap();
+        let key = coordinates_key(&local).unwrap();
+        for (id, ts) in [("root", 10_i64), ("child", 20_i64)] {
+            connection
+                .execute(
+                    "INSERT INTO sessions(session_id, coordinates_key, created_at_ms, last_activity_ms,
+                        header_json, meta_json, log_blob) VALUES(?1,?2,?3,?3,'{}','{}',X'')",
+                    params![id, &key, ts],
+                )
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO store_records(record_key, payload) VALUES('an:child', '{\"r\":\"root\",\"p\":\"root\",\"path\":\"[1]\",\"t\":\"worker\",\"o\":\"{}\"}')",
+                [],
+            )
+            .unwrap();
+        let all = ExecutionLocations::all();
+        let activity = read_rows(&connection, &all, None, Ordering::Activity, None, 10).unwrap();
+        assert_eq!(
+            activity
+                .iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["root"]
+        );
+        let without_facts = read_rows(
+            &connection,
+            &all,
+            Some((&local, &key)),
+            Ordering::ActivityWithoutFacts,
+            None,
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            without_facts
+                .iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["root"]
+        );
+        let (seed_sql, seed_params) = membership_query(&all, None, 10).unwrap();
+        let seed_ids: Vec<String> = connection
+            .prepare(&seed_sql)
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(seed_params), |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(seed_ids, ["root"]);
+
+        let (created_sql, created_params) = ordered_query(
+            &all,
+            None,
+            Ordering::Created {
+                edited_domain: None,
+            },
+            None,
+            10,
+        )
+        .unwrap();
+        let created_ids: Vec<String> = connection
+            .prepare(&created_sql)
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(created_params), |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(created_ids, ["child", "root"]);
     }
 
     #[test]
