@@ -132,7 +132,7 @@ impl Fixture {
             std::fs::read(self.destination.data().join("media/fixture")).unwrap(),
             b"new"
         );
-        LaunchConfiguration::load(self.destination.config(), true).unwrap();
+        LaunchConfiguration::load(self.destination.config()).unwrap();
         reject_pending_import(&self.destination).unwrap();
         self.preserved();
     }

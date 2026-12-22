@@ -21,7 +21,7 @@ pub(super) struct Startup {
 
 impl Startup {
     pub fn configuration(&self) -> rsi::Result<LaunchConfiguration> {
-        LaunchConfiguration::load(self.paths.config(), self.options.homes.config.is_some())
+        LaunchConfiguration::load(self.paths.config())
     }
 
     #[cfg(any(target_os = "linux", windows))]

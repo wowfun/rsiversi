@@ -213,9 +213,7 @@ async fn changed_configuration(
         let previous = previous.clone();
         let application = application.clone();
         let candidate = tokio::task::spawn_blocking(move || {
-            let explicit = super::launch::current()
-                .is_ok_and(|startup| startup.options.homes.config.is_some());
-            let candidate = rsi::LaunchConfiguration::load(paths.config(), explicit)?;
+            let candidate = rsi::LaunchConfiguration::load(paths.config())?;
             if candidate == previous {
                 return Ok(None);
             }
@@ -377,7 +375,123 @@ pub(super) fn web_environment() -> rsi::Result<rsi_serve::WebLaunchEnvironment> 
         opener: Some(std::sync::Arc::new(rsi_serve::SystemBrowserOpener {
             command,
             arguments,
+            working_directory,
             environment,
         })),
     })
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_in_path_env(program: &str, path_var: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    for dir in std::env::split_paths(path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_in_path(program: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    find_in_path_env(program, &path_var)
+}
+
+fn is_wsl() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    std::env::var_os("WSL_INTEROP").is_some()
+        || std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+        || std::fs::read_to_string("/proc/version")
+            .is_ok_and(|version| version.to_ascii_lowercase().contains("microsoft"))
+}
+
+fn resolve_browser_opener() -> rsi::Result<(
+    std::ffi::OsString,
+    Vec<std::ffi::OsString>,
+    Option<std::path::PathBuf>,
+)> {
+    if cfg!(windows) {
+        let system = std::env::var_os("SystemRoot")
+            .ok_or_else(|| RsiError::Boot("SystemRoot is missing".into()))?;
+        return Ok((
+            std::path::PathBuf::from(system)
+                .join("System32/rundll32.exe")
+                .into_os_string(),
+            vec!["url.dll,FileProtocolHandler".into()],
+            None,
+        ));
+    }
+    if is_wsl() {
+        let rundll32 = find_in_path("rundll32.exe").or_else(|| {
+            let fallback = std::path::PathBuf::from("/mnt/c/Windows/System32/rundll32.exe");
+            is_executable_file(&fallback).then_some(fallback)
+        });
+        if let Some(rundll32) = rundll32 {
+            // Run Windows interop executables from their Windows directory so WSL
+            // does not inherit an inaccessible Linux/UNC working directory.
+            let cwd = rundll32.parent().map(std::path::Path::to_path_buf);
+            return Ok((
+                rundll32.into_os_string(),
+                vec!["url.dll,FileProtocolHandler".into()],
+                cwd,
+            ));
+        }
+        if let Some(wslview) = find_in_path("wslview") {
+            return Ok((wslview.into_os_string(), Vec::new(), None));
+        }
+    }
+    Ok(("xdg-open".into(), Vec::new(), None))
+}
+
+#[cfg(test)]
+mod opener_tests {
+    use super::find_in_path_env;
+    use std::ffi::OsString;
+
+    #[cfg(unix)]
+    #[test]
+    fn find_in_path_skips_empty_entries_and_non_executable_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec_dir = dir.path().join("first");
+        let exec_dir = dir.path().join("second");
+        std::fs::create_dir_all(&non_exec_dir).unwrap();
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let non_exec = non_exec_dir.join("probe-bin");
+        let exec = exec_dir.join("probe-bin");
+        std::fs::write(&non_exec, b"not executable").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut path = OsString::from(":");
+        path.push(&non_exec_dir);
+        path.push(":");
+        path.push(&exec_dir);
+        assert_eq!(find_in_path_env("probe-bin", &path), Some(exec));
+    }
 }

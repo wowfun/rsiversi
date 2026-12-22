@@ -532,7 +532,7 @@ mod tests {
         assert!(!paths.state().join("agent").exists());
         assert!(!paths.state().join("base.sqlite3").exists());
         assert!(!paths.state().join("base").exists());
-        LaunchConfiguration::load(paths.config(), true).unwrap();
+        LaunchConfiguration::load(paths.config()).unwrap();
         assert!(maintain_product_homes(&paths, None).unwrap().is_empty());
     }
 

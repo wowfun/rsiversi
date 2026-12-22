@@ -134,7 +134,7 @@ impl Owner {
         let (listing, default_source, sources_version, sources, operation) = if after.is_none() {
             let (version, saved) = sources::read(self.settings.as_ref())?;
             let default_source = self.launch.get_or_init(|| {
-                let launch = crate::LaunchConfiguration::load(self.paths.config(), false).ok()?;
+                let launch = crate::LaunchConfiguration::load(self.paths.config()).ok()?;
                 configured(launch.repository)
                     .ok()
                     .filter(|source| root(&source.url).is_ok())

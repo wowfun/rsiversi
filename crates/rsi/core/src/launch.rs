@@ -241,20 +241,13 @@ impl LaunchConfiguration {
         }
     }
 
-    /// Reads bounded bytes, using built-ins only when the default document is absent.
-    pub fn load(home: &Path, explicit: bool) -> crate::Result<Self> {
+    /// Reads bounded bytes, using built-ins when `rsi.toml` is absent.
+    pub fn load(home: &Path) -> crate::Result<Self> {
         let path = home.join(LAUNCH_FILE);
         let file = match crate::profiles::open_document(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if !explicit {
-                    return Ok(Self::default());
-                }
-                return Err(invalid(format!(
-                    "cannot read {}: {error}; use `rsi --config-home {} config init`",
-                    path.display(),
-                    home.display()
-                )));
+                return Ok(Self::default());
             }
             Err(error) => return Err(invalid(format!("cannot read {}: {error}", path.display()))),
         };
@@ -587,11 +580,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join(LAUNCH_FILE);
         std::fs::create_dir(&path).unwrap();
-        assert!(LaunchConfiguration::load(home.path(), false).is_err());
+        assert!(LaunchConfiguration::load(home.path()).is_err());
         std::fs::remove_dir(&path).unwrap();
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAXIMUM_LAUNCH_BYTES as u64 + 1).unwrap();
-        assert!(LaunchConfiguration::load(home.path(), false).is_err());
+        assert!(LaunchConfiguration::load(home.path()).is_err());
     }
 
     #[cfg(unix)]
@@ -620,25 +613,24 @@ mod tests {
             Err(crate::ProfileCatalogError::NotRegularFile(_))
         ));
         std::os::unix::fs::symlink("missing", home.path().join(LAUNCH_FILE)).unwrap();
-        assert!(LaunchConfiguration::load(home.path(), false).is_err());
+        assert!(LaunchConfiguration::load(home.path()).is_err());
     }
 
     #[test]
-    fn missing_explicit_home_does_not_silently_use_daily_configuration() {
+    fn missing_launch_document_uses_builtin_defaults_and_init_does_not_overwrite() {
         let root = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
             std::env::temp_dir().canonicalize().unwrap(),
         ))
         .unwrap();
         assert_eq!(
-            LaunchConfiguration::load(root.path(), false).unwrap(),
+            LaunchConfiguration::load(root.path()).unwrap(),
             LaunchConfiguration::default()
         );
-        assert!(LaunchConfiguration::load(root.path(), true).is_err());
         let home = root.path().join("config");
         let path = LaunchConfiguration::initialize(&home).unwrap();
         assert!(path.is_file());
         assert_eq!(
-            LaunchConfiguration::load(&home, true).unwrap(),
+            LaunchConfiguration::load(&home).unwrap(),
             LaunchConfiguration::default()
         );
         assert!(LaunchConfiguration::initialize(&home).is_err());
