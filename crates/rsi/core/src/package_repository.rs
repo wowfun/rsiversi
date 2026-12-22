@@ -160,10 +160,36 @@ pub async fn install(
     store: &PackageStore,
     temporary_root: &Path,
     repository: LaunchRepository,
-    mut names: Vec<String>,
+    names: Vec<String>,
     interfaces: &[rsi_packages::Interface],
     target: &str,
 ) -> crate::Result<Resolution> {
+    install_with_policy(
+        store,
+        temporary_root,
+        repository,
+        names,
+        interfaces,
+        target,
+        |_| Ok(()),
+    )
+    .await
+    .map(|(resolution, _)| resolution)
+}
+
+/// Downloads and installs packages from a signed repository after applying
+/// `admit_manifest` to every authenticated manifest **before** downloading
+/// payload bytes or mutating `resolution.json`. Returns both the updated
+/// resolution and the exact admitted manifest digests by package name.
+pub async fn install_with_policy(
+    store: &PackageStore,
+    temporary_root: &Path,
+    repository: LaunchRepository,
+    mut names: Vec<String>,
+    interfaces: &[rsi_packages::Interface],
+    target: &str,
+    admit_manifest: impl Fn(&Manifest) -> std::result::Result<(), String>,
+) -> crate::Result<(Resolution, BTreeMap<String, String>)> {
     let (catalog, resolution) = Catalog::open(store, repository).await.map_err(error)?;
     if names.iter().any(|name| name == "desktop")
         && !names.iter().any(|name| name == "web")
@@ -172,16 +198,21 @@ pub async fn install(
         names.push("web".into());
     }
     let closure = catalog
-        .resolve(names, interfaces, target)
+        .resolve(names, interfaces, target, &admit_manifest)
         .await
         .map_err(error)?;
+    let admitted_digests: BTreeMap<String, String> = closure
+        .iter()
+        .map(|(name, manifest)| (name.clone(), manifest.digest.clone()))
+        .collect();
     let files = catalog
         .download(temporary_root, closure)
         .await
         .map_err(error)?;
-    store
+    let published = store
         .install(&files.sources, &[catalog.verified], interfaces, target)
-        .map_err(error)
+        .map_err(error)?;
+    Ok((published, admitted_digests))
 }
 
 struct Catalog {
@@ -260,6 +291,7 @@ impl Catalog {
         names: Vec<String>,
         interfaces: &[rsi_packages::Interface],
         target: &str,
+        admit_manifest: &impl Fn(&Manifest) -> std::result::Result<(), String>,
     ) -> Result<Closure> {
         let mut pending: Vec<_> = names
             .into_iter()
@@ -301,6 +333,7 @@ impl Catalog {
                 ));
             }
             manifest.admit_interfaces(interfaces)?;
+            admit_manifest(&manifest).map_err(invalid)?;
             total += manifest.files.iter().map(|file| file.bytes).sum::<u64>();
             rsi_counters::observe!(Budgets);
             if total > rsi_packages::MAX_STORE_BYTES {
@@ -692,7 +725,7 @@ mod tests {
             install(
                 &store,
                 &scratch,
-                configuration,
+                configuration.clone(),
                 vec!["fixture".into()],
                 &[],
                 "windows-x86_64"
@@ -701,6 +734,36 @@ mod tests {
             .is_err()
         );
         assert_eq!(store.resolution().unwrap().trust["fixture"].sequence, 3);
+        // Policy refusal on an authenticated manifest aborts BEFORE payload download
+        // or changing `resolution.json`.
+        responses
+            .lock()
+            .unwrap()
+            .insert("/repository.json".into(), signed(4));
+        responses.lock().unwrap().remove("/fixture/profile.toml");
+        let before_refusal = store.resolution().unwrap().packages;
+        let refused = install_with_policy(
+            &store,
+            &scratch,
+            configuration,
+            vec!["fixture".into()],
+            &[],
+            "windows-x86_64",
+            |_| Err("policy refused downgrade".into()),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("policy refused downgrade"));
+        assert_eq!(
+            store.resolution().unwrap().packages,
+            before_refusal,
+            "refused manifest must leave existing package selection untouched"
+        );
+        assert_eq!(
+            store.resolution().unwrap().trust["fixture"].sequence,
+            4,
+            "anti-rollback receipt still advances independently of refused selection"
+        );
         server.abort();
         let _ = server.await;
     }

@@ -61,6 +61,14 @@ mod acp_owner;
 mod coding_inputs;
 pub use coding_inputs::{capture_standard_git, capture_standard_shell};
 mod composition;
+/// Static NUL-delimited metadata record embedded in compiled `core` executables so
+/// package assembly verifies `target`, `edition`, and `capabilities` directly from
+/// the executable bytes without executing it.
+pub const CORE_ARTIFACT_METADATA_RECORD: &str = concat!(
+    "RSI_CORE_ARTIFACT_METADATA_V1\0",
+    env!("RSI_CORE_ARTIFACT_METADATA"),
+    "\0"
+);
 mod import;
 mod integration_source;
 mod launch;
@@ -384,9 +392,10 @@ impl RunningRsi {
         })
         .await;
         started.map_err(|error| {
-            let error = match error {
-                RsiError::Boot(message) => RsiError::Boot(enrich_absent_capability(message)),
-                other => other,
+            let error = if let RsiError::Boot(message) = error {
+                RsiError::Boot(enrich_absent_capability(message))
+            } else {
+                error
             };
             store_diagnostic.take_startup_failure().map_or(error, |failure| {
                 use rsi_agent_store_sqlite::SqliteStoreStartupFailureKind as Kind;

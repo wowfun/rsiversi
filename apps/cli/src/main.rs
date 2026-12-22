@@ -90,7 +90,11 @@ fn boot(error: impl std::fmt::Display) -> RsiError {
     RsiError::Boot(error.to_string())
 }
 
+#[used]
+static CORE_ARTIFACT_METADATA: &[u8] = rsi::CORE_ARTIFACT_METADATA_RECORD.as_bytes();
+
 fn main() -> ExitCode {
+    let _ = std::hint::black_box(CORE_ARTIFACT_METADATA);
     if std::env::args_os()
         .skip(1)
         .eq([OsString::from("--installation-protocol")])

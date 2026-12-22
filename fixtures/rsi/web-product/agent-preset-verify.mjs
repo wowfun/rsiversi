@@ -64,7 +64,7 @@ try {
     assert.equal(await choice.inputValue(), 'standard');
     const roster = page.locator('.rsi-preset-roster');
     assert.deepEqual(await roster.locator('input').evaluateAll(nodes => nodes.map(node => node.value)),
-      ['standard','chat','workflow','minimal','automation','notes']);
+      ['standard','chat','workflow','minimal','deploy-check','notes']);
     const cards = roster.getByRole('listitem');
     const chat = cards.nth(1);
     const details = chat.getByRole('button',{name:/Mode details|模式说明/});
@@ -169,7 +169,7 @@ try {
   await presetsTab.click();
   assert.equal(await active.inputValue(),'standard');
   const available = await reopened.locator('.rsi-preset-roster input').evaluateAll(rows => rows.map(row => row.value));
-  assert.deepEqual(available,['standard','chat','automation','notes']);
+  assert.deepEqual(available,['standard','chat','deploy-check','notes']);
   await reopened.screenshot({path:join(report,'coding-off.png')});
   await generalTab.click();
   await coding.check();

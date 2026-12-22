@@ -105,14 +105,18 @@ export async function build(options) {
       if (kind === 'ssh-helper' && !triple) throw new Error('Unsupported SSH helper CPU.');
       const profileFlags = profile === 'debug' ? [] : profile === 'release' ? ['--release'] : ['--profile', profile];
       if (kind === 'core') {
+        const editionTarget = join(target, 'editions', edition);
+        await mkdir(editionTarget, {recursive:true});
+        const cliEnvironment = {...environment, CARGO_TARGET_DIR: editionTarget};
         await run('cargo', ['build', '--locked', '-p', packageName, ...profileFlags,
-          ...(edition === 'full' ? ['--features', 'full'] : [])], environment);
+          ...(edition === 'full' ? ['--features', 'full'] : [])], cliEnvironment);
         await run('cargo', ['build', '--locked', '-p', 'rsi-uninstall', ...profileFlags], environment);
+        input = join(editionTarget, profile, name + (process.platform === 'win32' ? '.exe' : ''));
       } else {
         await run('cargo', ['build', '--locked', '-p', packageName, ...profileFlags,
           ...(triple ? ['--target', triple] : [])], environment);
+        input = join(target, ...(triple ? [triple] : []), profile, name + (process.platform === 'win32' ? '.exe' : ''));
       }
-      input = join(target, ...(triple ? [triple] : []), profile, name + (process.platform === 'win32' ? '.exe' : ''));
     }
     const stage = join(temporary, 'package');
     const uninstaller = kind === 'core' ? join(target, profile, 'rsi-uninstall' + (process.platform === 'win32' ? '.exe' : '')) : undefined;

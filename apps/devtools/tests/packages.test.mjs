@@ -167,3 +167,43 @@ test('protocol identities follow the shared Rust corpus independently of package
   const cases = JSON.parse(await readFile(new URL('../../../crates/rsi-api/protocol/descriptor-conformance.json',import.meta.url),'utf8'));
   for (const item of cases) assert.equal(validProtocolIdentity(item.name,item.version),item.valid,JSON.stringify(item));
 });
+
+test('core assembly verifies embedded binary artifact metadata and rejects mislabeled binaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rsi-package-'));
+  try {
+    const plat = new Map([['win32', 'windows'], ['linux', 'linux'], ['darwin', 'macos']]).get(process.platform);
+    const arch = new Map([['x64', 'x86_64'], ['arm64', 'aarch64']]).get(process.arch);
+    const target = `${plat}-${arch}`;
+    const fullCaps = process.platform === 'linux'
+      ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
+      : ['extension-agent', 'lsp', 'program'];
+
+    const elfHeader = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+    const uninstaller = join(root, 'uninstaller');
+    await writeFile(uninstaller, 'stub-uninstaller');
+
+    // Native binary missing embedded metadata is refused.
+    const unmarked = join(root, 'unmarked-elf');
+    await writeFile(unmarked, Buffer.concat([elfHeader, Buffer.from('no-metadata')]));
+    await assert.rejects(assemble('core', join(root, 'out-unmarked'), unmarked, uninstaller), /missing embedded/);
+
+    // Core-marked binary packaged as Full is refused.
+    const coreMeta = JSON.stringify({format: 1, target, edition: 'core', capabilities: []});
+    const coreBin = join(root, 'core-elf');
+    await writeFile(coreBin, Buffer.concat([elfHeader, Buffer.from(`RSI_CORE_ARTIFACT_METADATA_V1\0${coreMeta}\0`)]));
+    await assert.rejects(
+      assemble('core', join(root, 'out-mislabeled'), coreBin, uninstaller, {edition: 'full'}),
+      /compiled for edition "core", cannot package as "full"/,
+    );
+
+    // Full-marked binary derives edition & capabilities automatically without needing an explicit option.
+    const fullMeta = JSON.stringify({format: 1, target, edition: 'full', capabilities: fullCaps});
+    const fullBin = join(root, 'full-elf');
+    await writeFile(fullBin, Buffer.concat([elfHeader, Buffer.from(`RSI_CORE_ARTIFACT_METADATA_V1\0${fullMeta}\0`)]));
+    const manifest = await assemble('core', join(root, 'out-full-auto'), fullBin, uninstaller);
+    assert.equal(manifest.edition, 'full');
+    assert.deepEqual(manifest.capabilities, fullCaps);
+  } finally {
+    await cleanup(root);
+  }
+});

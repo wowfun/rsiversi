@@ -128,7 +128,12 @@ impl Owner {
         listing.check_expiry()?;
         let closure = listing
             .catalog
-            .resolve(vec![review.name.clone()], &self.interfaces, &self.target)
+            .resolve(
+                vec![review.name.clone()],
+                &self.interfaces,
+                &self.target,
+                &|_| Ok(()),
+            )
             .await
             .map_err(download)?;
         let request = Install {

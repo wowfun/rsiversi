@@ -23,9 +23,8 @@ pub(super) fn ensure_no_pending(detached_child: bool) -> rsi::Result<()> {
     Ok(())
 }
 pub(super) async fn run(arguments: &[OsString]) -> u8 {
-    let command = match parse_command(arguments) {
-        Some(command) => command,
-        None => return super::report_error(&error(HELP)),
+    let Some(command) = parse_command(arguments) else {
+        return super::report_error(&error(HELP));
     };
     execute(command)
         .await
@@ -100,25 +99,27 @@ async fn execute(command: Command) -> rsi::Result<()> {
     super::launch::maintain()?;
     let paths = super::launch::paths()?;
     let executable = std::env::current_exe().map_err(error)?;
-    let (package, allow_capability_drop) = if let Command::Upgrade {
+    let package = if let Command::Upgrade {
         local,
         allow_capability_drop,
     } = &command
     {
         ensure_no_pending(false)?;
-        let package = super::plugin_cli::install_core(local.as_deref()).await?;
-        check_upgrade_capabilities(
-            rsi::BuildEdition::CURRENT,
-            rsi::COMPILED_CAPABILITIES,
-            package.manifest(),
-            *allow_capability_drop,
-        )
-        .map_err(error)?;
-        (Some(package), *allow_capability_drop)
+        let allow = *allow_capability_drop;
+        let package = super::plugin_cli::install_core(local.as_deref(), move |manifest| {
+            check_upgrade_capabilities(
+                rsi::BuildEdition::CURRENT,
+                rsi::COMPILED_CAPABILITIES,
+                manifest,
+                allow,
+            )
+            .map_err(|detail| format!("core: {detail}"))
+        })
+        .await?;
+        Some(package)
     } else {
-        (None, false)
+        None
     };
-    let _ = allow_capability_drop;
     let host = ServiceHostPaths::from_host_paths(&paths).map_err(error)?;
     let startup = HostStartupLease::try_acquire(&host).map_err(error)?;
     if matches!(command, Command::Recover) {
@@ -262,12 +263,25 @@ mod tests {
 
     #[test]
     fn full_edition_refuses_upgrade_to_slim_core_or_unspecified_manifest_until_confirmed() {
-        let full_caps = &["browser", "deploy-check", "extension-agent", "lsp", "program", "ssh"];
+        let full_caps = &[
+            "browser",
+            "deploy-check",
+            "extension-agent",
+            "lsp",
+            "program",
+            "ssh",
+        ];
         let slim = core_manifest(Some(CoreEdition::Core), Some(vec![]));
         let refused = check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, false)
             .unwrap_err();
-        assert!(refused.contains("before stopping Host or executing candidate"), "{refused}");
-        assert!(refused.contains("browser, deploy-check, extension-agent, lsp, program, ssh"), "{refused}");
+        assert!(
+            refused.contains("before stopping Host or executing candidate"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("browser, deploy-check, extension-agent, lsp, program, ssh"),
+            "{refused}"
+        );
         assert!(refused.contains("--edition full"), "{refused}");
         assert!(refused.contains("--allow-capability-drop"), "{refused}");
 
@@ -277,10 +291,14 @@ mod tests {
                 .unwrap_err();
         assert!(legacy_refused.contains("unspecified"), "{legacy_refused}");
 
-        assert!(check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, true).is_ok());
+        assert!(
+            check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, true).is_ok()
+        );
 
         let full = core_manifest(Some(CoreEdition::Full), Some(full_caps.to_vec()));
-        assert!(check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &full, false).is_ok());
+        assert!(
+            check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &full, false).is_ok()
+        );
         assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &slim, false).is_ok());
         assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &full, false).is_ok());
     }
@@ -301,11 +319,13 @@ mod tests {
                 allow_capability_drop: true
             }
         ));
-        assert!(parse_command(&[
-            OsString::from("upgrade"),
-            OsString::from("--allow-capability-drop"),
-            OsString::from("--allow-capability-drop"),
-        ])
-        .is_none());
+        assert!(
+            parse_command(&[
+                OsString::from("upgrade"),
+                OsString::from("--allow-capability-drop"),
+                OsString::from("--allow-capability-drop"),
+            ])
+            .is_none()
+        );
     }
 }

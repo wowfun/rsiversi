@@ -1,11 +1,13 @@
-use rsi_agent_session_protocol::{
-    AgentControlRecord, AgentControlRecordBody, SessionFact, SessionFactBody,
-};
+use rsi_agent_session_protocol::{AgentControlRecord, SessionFact};
+#[cfg(feature = "schema")]
+use rsi_agent_session_protocol::{AgentControlRecordBody, SessionFactBody};
+#[cfg(feature = "schema")]
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::io::Write as _;
 
+#[cfg(feature = "schema")]
 fn variants<B: JsonSchema>() -> BTreeSet<String> {
     let schema = schemars::schema_for!(B);
     schema.as_value()["oneOf"]
@@ -60,6 +62,8 @@ fn every_fact_body_matches_the_retained_compact_encoding() {
             value.encoded_len(),
         ));
     }
+    assert!(!tags.is_empty());
+    #[cfg(feature = "schema")]
     assert_eq!(tags, variants::<SessionFactBody>());
 }
 
@@ -84,5 +88,7 @@ fn every_control_body_matches_the_retained_compact_encoding() {
             value.encoded_len(),
         ));
     }
+    assert!(!tags.is_empty());
+    #[cfg(feature = "schema")]
     assert_eq!(tags, variants::<AgentControlRecordBody>());
 }

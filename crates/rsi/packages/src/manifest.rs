@@ -93,6 +93,16 @@ impl CoreEdition {
     }
 }
 
+fn deserialize_present_non_null<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Bounded immutable package manifest.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -105,11 +115,19 @@ pub struct Manifest {
     pub version: String,
     /// OS-architecture or `portable`.
     pub target: String,
-    /// Optional compiled edition metadata (valid only when `name == "core"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional compiled edition metadata (valid only when `name == "core"`; explicit JSON `null` is rejected).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_non_null"
+    )]
     pub edition: Option<CoreEdition>,
-    /// Optional sorted unique compiled enhancement capabilities (requires `edition`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional sorted unique compiled enhancement capabilities (requires `edition`; explicit JSON `null` is rejected).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_non_null"
+    )]
     pub capabilities: Option<Vec<String>>,
     /// Exact dependencies.
     pub dependencies: Vec<Dependency>,
@@ -236,7 +254,9 @@ impl Manifest {
         for capability in capabilities {
             crate::identifier(capability)?;
             if previous.is_some_and(|prev| prev >= capability.as_str()) {
-                return Err(invalid("core capabilities must be strictly sorted and unique"));
+                return Err(invalid(
+                    "core capabilities must be strictly sorted and unique",
+                ));
             }
             previous = Some(capability.as_str());
         }

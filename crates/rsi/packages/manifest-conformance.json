@@ -900,5 +900,60 @@
         }
       }
     }
+  },
+  {
+    "name": "explicit null edition on portable package rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "web",
+      "version": "1",
+      "target": "portable",
+      "edition": null,
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "assets/index.html",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        }
+      ],
+      "exports": {
+        "web": {
+          "kind": "web_assets",
+          "path": "assets"
+        }
+      }
+    }
+  },
+  {
+    "name": "explicit null capabilities on core package rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "core",
+      "capabilities": null,
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
   }
 ]

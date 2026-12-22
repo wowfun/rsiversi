@@ -46,7 +46,7 @@ try {
   await connectWithDeviceReceipt(other, service.origin, service.register('Separate login'));
   assert.notEqual((await readCallerIdentity(other)).deviceId, deviceId);
   const hidden = await attempts(other, false);
-  const denied = await rsiApi(other, protocols.automation, 'automation', 'get', 2, 'read',
+  const denied = await rsiApi(other, protocols.automation, 'deploy-check', 'get', 1, 'read',
     {operation:'get', id:after.original});
   assert.equal(denied.status, 401);
   assert.deepEqual(errors, []);

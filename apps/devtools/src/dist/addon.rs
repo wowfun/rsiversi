@@ -355,6 +355,7 @@ mod tests {
         let report = root.path().join("report");
         let options = Options {
             kind: super::super::Kind::AddonWorkbench,
+            edition: super::super::Edition::Core,
             with_ssh_helper: false,
             verbose: false,
             output: Some(report.clone()),

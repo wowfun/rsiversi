@@ -165,7 +165,7 @@ impl PermissionScope {
             && execution.is_none_or(|e| e.binding().location() == coordinates.location())
             && self.workspace.as_deref()
                 == execution
-                    .map(|e| e.workspace())
+                    .map(rsi_execution_protocol::ExecutionReview::workspace)
                     .filter(|root| *root != coordinates.path())
     }
 

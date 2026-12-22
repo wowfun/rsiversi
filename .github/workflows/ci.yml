@@ -303,7 +303,7 @@ jobs:
           npm --prefix ../../../apps/web run typecheck
           npm --prefix ../../../apps/web test
           cd "$GITHUB_WORKSPACE"
-          cargo run --locked -p rsi-app-tools -- fixture-dist web --debug
+          cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug
           echo "RSI_APP_TOOLS_BINARY=$GITHUB_WORKSPACE/target/debug/rsi-app-tools" >> "$GITHUB_ENV"
 
       - name: Compile ordinary runtime integration target
@@ -1336,13 +1336,13 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 100
         run: |
-          cargo run --locked -p rsi-app-tools -- fixture-dist desktop "$RUNNER_TEMP/rsi-desktop-dist" --debug
+          cargo run --locked -p rsi-app-tools -- fixture-dist desktop "$RUNNER_TEMP/rsi-desktop-dist" --edition full --debug
       - name: Build independent desktop family
         id: foreign
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 100
         run: |
-          RUSTFLAGS="-Cdebug-assertions=no" cargo run --locked -p rsi-app-tools -- fixture-dist desktop "$RUNNER_TEMP/rsi-desktop-foreign" --debug
+          RUSTFLAGS="-Cdebug-assertions=no" cargo run --locked -p rsi-app-tools -- fixture-dist desktop "$RUNNER_TEMP/rsi-desktop-foreign" --edition full --debug
       - name: Prepare native sandbox enforcement
         id: sandbox
         if: ${{ !cancelled() }}
@@ -1372,15 +1372,15 @@ jobs:
           export RSI_TEST_BROWSER_SCREENSHOT="$RUNNER_TEMP/rsi-auto-evidence/native.png"
           cargo test --locked -p rsi-browser --features test-support --test native -- --ignored --exact native_preview_check_and_retirement --list | rg --fixed-strings --line-regexp 'native_preview_check_and_retirement: test'
           cargo test --locked -p rsi-browser --features test-support --test native -- --ignored --exact native_preview_check_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/rsi-auto-evidence/native.log"
-          cargo test --locked -p rsi --test session_service -- --ignored --exact deploy_check::prepare_visual_fixture --list | rg --fixed-strings --line-regexp 'deploy_check::prepare_visual_fixture: test'
+          cargo test --locked -p rsi --features full --test session_service -- --ignored --exact deploy_check::prepare_visual_fixture --list | rg --fixed-strings --line-regexp 'deploy_check::prepare_visual_fixture: test'
           for surface in web desktop tui; do
-            RSI_TEST_AUTOMATION_VISUAL_ROOT="$RUNNER_TEMP/rsi-automation-$surface-seed" RSI_TEST_AUTOMATION_VISUAL_PNG="$RSI_TEST_BROWSER_SCREENSHOT" cargo test --locked -p rsi --test session_service -- --ignored --exact deploy_check::prepare_visual_fixture
+            RSI_TEST_AUTOMATION_VISUAL_ROOT="$RUNNER_TEMP/rsi-automation-$surface-seed" RSI_TEST_AUTOMATION_VISUAL_PNG="$RSI_TEST_BROWSER_SCREENSHOT" cargo test --locked -p rsi --features full --test session_service -- --ignored --exact deploy_check::prepare_visual_fixture
           done
-          cargo build --locked -p rsi-cli --example desktop-automation-grant
+          cargo build --locked -p rsi-cli --features full --example desktop-automation-grant
           RSI_WEB_BINARY="$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi" RSI_WEB_ASSETS="$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" RSI_AUTOMATION_GRANT_PROBE="$GITHUB_WORKSPACE/target/debug/examples/desktop-automation-grant" RSI_AUTOMATION_WEB_SEED="$RUNNER_TEMP/rsi-automation-web-seed" RSI_AUTOMATION_WEB_REPORT="$RUNNER_TEMP/rsi-auto-evidence/web" node fixtures/rsi/web-product/automation-verify.mjs
           xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- python3 fixtures/rsi/desktop-product/verify.py --binary "$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi-desktop" --driver /usr/bin/WebKitWebDriver --assets "$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" --report "$RUNNER_TEMP/rsi-auto-evidence/desktop" --automation-fixture "$RUNNER_TEMP/rsi-automation-desktop-seed" --automation-grant-probe "$GITHUB_WORKSPACE/target/debug/examples/desktop-automation-grant"
-          cargo test --locked -p rsi-cli --test service_host_cli -- --ignored --exact tui::deploy_check::model_free_home_reads_automation_and_current_readiness --list | rg --fixed-strings --line-regexp 'tui::deploy_check::model_free_home_reads_automation_and_current_readiness: test'
-          RSI_TEST_AUTOMATION_BINARY="$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi" RSI_TEST_AUTOMATION_SEED="$RUNNER_TEMP/rsi-automation-tui-seed" RSI_TUI_PTY_REPORT="$RUNNER_TEMP/rsi-auto-evidence/tui.json" cargo test --locked -p rsi-cli --test service_host_cli -- --ignored --exact tui::deploy_check::model_free_home_reads_automation_and_current_readiness
+          cargo test --locked -p rsi-cli --features full --test service_host_cli -- --ignored --exact tui::deploy_check::model_free_home_reads_automation_and_current_readiness --list | rg --fixed-strings --line-regexp 'tui::deploy_check::model_free_home_reads_automation_and_current_readiness: test'
+          RSI_TEST_AUTOMATION_BINARY="$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi" RSI_TEST_AUTOMATION_SEED="$RUNNER_TEMP/rsi-automation-tui-seed" RSI_TUI_PTY_REPORT="$RUNNER_TEMP/rsi-auto-evidence/tui.json" cargo test --locked -p rsi-cli --features full --test service_host_cli -- --ignored --exact tui::deploy_check::model_free_home_reads_automation_and_current_readiness
       - name: Exercise actual WebKitGTK first conversation
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.foreign.outcome == 'success' && steps.sandbox.outcome == 'success' }}
         timeout-minutes: 10

@@ -78,66 +78,69 @@ async fn load_endpoint(
     facility: &dyn DomainFacility,
     backend: &str,
 ) -> rsi_meta::Result<EndpointId> {
-    rsi_counters::observe!(Locking);
-    let mut pinned = owner.endpoint_slot().lock().await;
-    if pinned.as_ref().is_some_and(|(route, _)| route != backend) {
-        return Err(MetaError::Activation(
-            "service identity cannot switch storage backend in a running owner".into(),
-        ));
-    }
-    let domain = facility
-        .open(
-            DomainSpec {
-                id: "rsi.service.identity".into(),
-                backend: backend.into(),
-                version: STORAGE_VERSION,
-                maximum_records: 1,
-                maximum_bytes: 128,
-                ..DomainSpec::default()
+    owner
+        .pin_endpoint(
+            backend,
+            || {
+                MetaError::Activation(
+                    "service identity cannot switch storage backend in a running owner".into(),
+                )
             },
-            Schema::default()
-                .global::<Durable>()
-                .map_err(|e| MetaError::Activation(e.to_string()))?,
+            |pinned| async move {
+                let domain = facility
+                    .open(
+                        DomainSpec {
+                            id: "rsi.service.identity".into(),
+                            backend: backend.into(),
+                            version: STORAGE_VERSION,
+                            maximum_records: 1,
+                            maximum_bytes: 128,
+                            ..DomainSpec::default()
+                        },
+                        Schema::default()
+                            .global::<Durable>()
+                            .map_err(|e| MetaError::Activation(e.to_string()))?,
+                    )
+                    .await
+                    .map_err(|error| MetaError::Activation(error.to_string()))?;
+                let result = async {
+                    let global = domain
+                        .global::<Durable>()
+                        .map_err(|e| MetaError::Activation(e.to_string()))?;
+                    if let Some(stored) = global
+                        .get()
+                        .map_err(|e| MetaError::Activation(e.to_string()))?
+                    {
+                        if pinned
+                            .as_ref()
+                            .is_some_and(|expected| expected != &stored.endpoint)
+                        {
+                            return Err(MetaError::Activation(
+                                "persisted service identity changed under its active owner".into(),
+                            ));
+                        }
+                        Ok(stored.endpoint.clone())
+                    } else {
+                        let endpoint = match pinned {
+                            Some(endpoint) => endpoint,
+                            None => EndpointId::generate()
+                                .map_err(|error| MetaError::Activation(error.to_string()))?,
+                        };
+                        global
+                            .set(Durable {
+                                endpoint: endpoint.clone(),
+                            })
+                            .await
+                            .map_err(|e| MetaError::Activation(e.to_string()))?;
+                        Ok(endpoint)
+                    }
+                }
+                .await;
+                domain.close().await;
+                result
+            },
         )
         .await
-        .map_err(|error| MetaError::Activation(error.to_string()))?;
-    let result = async {
-        let global = domain
-            .global::<Durable>()
-            .map_err(|e| MetaError::Activation(e.to_string()))?;
-        let endpoint = if let Some(stored) = global
-            .get()
-            .map_err(|e| MetaError::Activation(e.to_string()))?
-        {
-            if pinned
-                .as_ref()
-                .is_some_and(|(_, expected)| expected != &stored.endpoint)
-            {
-                return Err(MetaError::Activation(
-                    "persisted service identity changed under its active owner".into(),
-                ));
-            }
-            stored.endpoint.clone()
-        } else {
-            let endpoint = match pinned.as_ref() {
-                Some((_, endpoint)) => endpoint.clone(),
-                None => EndpointId::generate()
-                    .map_err(|error| MetaError::Activation(error.to_string()))?,
-            };
-            global
-                .set(Durable {
-                    endpoint: endpoint.clone(),
-                })
-                .await
-                .map_err(|e| MetaError::Activation(e.to_string()))?;
-            endpoint
-        };
-        *pinned = Some((backend.into(), endpoint.clone()));
-        Ok(endpoint)
-    }
-    .await;
-    domain.close().await;
-    result
 }
 
 #[cfg(test)]

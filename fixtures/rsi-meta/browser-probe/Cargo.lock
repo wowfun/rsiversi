@@ -355,11 +355,19 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "hex",
+ "rsi-host-paths",
  "rsi-meta",
  "rsi-meta-profile",
  "sha2",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "rsi-host-paths"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

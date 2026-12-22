@@ -4,7 +4,7 @@ mod options;
 mod progress;
 mod publication;
 mod source;
-use options::{Kind, Options, USAGE};
+use options::{Edition, Kind, Options, USAGE};
 use progress::{Runner, Stage, build_lock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -155,9 +155,10 @@ fn describe(options: &Options) {
         return;
     }
     diagnostic!(
-        "Building {} ({}, {})",
+        "Building {} ({}, edition={}, {})",
         options.kind.name(),
         if options.debug { "debug" } else { "release" },
+        options.edition.name(),
         std::env::consts::OS
     );
     diagnostic!(
@@ -448,7 +449,11 @@ fn build(
     if helper_target.is_some() {
         packages.push("rsi-ssh-helper-app");
     }
-    let manifest = json!({"format":1,"files":files,"rustc":rustc,"cargo":cargo,"target":target,"worker_target":Value::Null,"profile":profile,"helper":helper,"document_toolchain":tools,"packages":packages,"default_features":true,"features":[],"managed":managed,"flags":{"RUSTFLAGS":std::env::var("RUSTFLAGS").unwrap_or_default(),"CARGO_ENCODED_RUSTFLAGS":std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default()}});
+    let features: Vec<&str> = match options.edition {
+        Edition::Core => Vec::new(),
+        Edition::Full => vec!["full"],
+    };
+    let manifest = json!({"format":1,"files":files,"rustc":rustc,"cargo":cargo,"target":target,"worker_target":Value::Null,"profile":profile,"edition":options.edition.name(),"helper":helper,"document_toolchain":tools,"packages":packages,"default_features":true,"features":features,"managed":managed,"flags":{"RUSTFLAGS":std::env::var("RUSTFLAGS").unwrap_or_default(),"CARGO_ENCODED_RUSTFLAGS":std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default()}});
     let bytes = serde_json::to_vec(&manifest)?;
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("source manifest exceeds 16 MiB".into());
@@ -489,16 +494,31 @@ fn build(
             ],
         )?;
     }
-    let mut native = vec![
+    let mut cli_args = vec![
         "build", "--locked", "--target", &target, "-p", "rsi-cli", "--bins",
     ];
-    if options.kind == Kind::Desktop {
-        native.extend(["-p", "rsi-desktop"]);
+    if options.edition == Edition::Full {
+        cli_args.extend(["--features", "full"]);
     }
     if !options.debug {
-        native.push("--release");
+        cli_args.push("--release");
     }
-    runner.run("Compile native applications", "cargo", &native)?;
+    runner.run("Compile native CLI application", "cargo", &cli_args)?;
+    if options.kind == Kind::Desktop {
+        let mut desktop_args = vec![
+            "build",
+            "--locked",
+            "--target",
+            &target,
+            "-p",
+            "rsi-desktop",
+            "--bins",
+        ];
+        if !options.debug {
+            desktop_args.push("--release");
+        }
+        runner.run("Compile native Desktop application", "cargo", &desktop_args)?;
+    }
     if let Some(target) = &helper_target {
         runner.run(
             "Compile SSH helper (release)",

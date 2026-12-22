@@ -99,36 +99,53 @@ pub(super) async fn run(arguments: &[OsString]) -> u8 {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-pub(super) async fn install_core(local: Option<&Path>) -> rsi::Result<rsi_packages::PackageLease> {
+pub(super) async fn install_core(
+    local: Option<&Path>,
+    admit_manifest: impl Fn(&rsi_packages::Manifest) -> std::result::Result<(), String>,
+) -> rsi::Result<rsi_packages::PackageLease> {
+    use sha2::{Digest as _, Sha256};
+
     let paths = super::launch::paths()?;
     let store = PackageStore::open(&paths.data().join("packages")).map_err(error)?;
     let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    if let Some(local) = local {
+    let accepted_digest = if let Some(local) = local {
         let source = local_source(local, &std::env::current_dir().map_err(error)?)?;
-        if rsi_packages::Manifest::parse(&source.manifest)
-            .map_err(error)?
-            .name
-            != "core"
-        {
+        let manifest = rsi_packages::Manifest::parse(&source.manifest).map_err(error)?;
+        if manifest.name != "core" {
             return Err(error("core upgrade requires a core package"));
         }
+        // Enforce caller policy BEFORE staging, copying, or publishing resolution.json.
+        admit_manifest(&manifest).map_err(RsiError::Boot)?;
+        let expected_digest = hex::encode(Sha256::digest(&source.manifest));
         store
             .install(&[source], &[], &rsi_serve::supported_protocols(), &target)
             .map_err(error)?;
+        expected_digest
     } else {
         let repository =
             download::configured_core(super::launch::current()?.configuration()?.repository)?;
-        download::install(
+        let (_, digests) = download::install_with_policy(
             &store,
             paths.tmp(),
             repository,
             vec!["core".into()],
             &rsi_serve::supported_protocols(),
             &target,
+            |manifest| {
+                if manifest.name == "core" {
+                    admit_manifest(manifest)
+                } else {
+                    Ok(())
+                }
+            },
         )
         .await?;
-    }
-    store.acquire("core").map_err(error)
+        digests
+            .get("core")
+            .cloned()
+            .ok_or_else(|| error("core package missing from resolved repository closure"))?
+    };
+    store.acquire_exact("core", &accepted_digest).map_err(error)
 }
 
 fn error(error: impl std::fmt::Display) -> RsiError {

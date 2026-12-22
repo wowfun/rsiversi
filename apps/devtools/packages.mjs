@@ -10,6 +10,89 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const localPackageVersion = '0.0.1-local';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maximumFileBytes = 4 * 1024 ** 3, maximumStoreBytes = 16 * 1024 ** 3;
+const ARTIFACT_MARKER = Buffer.from('RSI_CORE_ARTIFACT_METADATA_V1\0', 'ascii');
+const MAX_ARTIFACT_RECORD = 512;
+
+function isNativeExecutableMagic(header) {
+  if (header.length >= 4 && header[0] === 0x7f && header[1] === 0x45 && header[2] === 0x4c && header[3] === 0x46) return true; // ELF
+  if (header.length >= 2 && header[0] === 0x4d && header[1] === 0x5a) return true; // PE / MZ
+  if (header.length >= 4) {
+    const magic = header.readUInt32BE(0);
+    if ([0xcafebabe, 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return true; // Mach-O
+  }
+  return false;
+}
+
+export function extractCoreArtifactMetadata(bytes) {
+  let offset = 0;
+  let found = null;
+  while (offset < bytes.length) {
+    const idx = bytes.indexOf(ARTIFACT_MARKER, offset);
+    if (idx === -1) break;
+    const start = idx + ARTIFACT_MARKER.length;
+    const end = bytes.indexOf(0, start);
+    if (end === -1 || end - start === 0 || end - start > MAX_ARTIFACT_RECORD) {
+      throw new Error('Malformed embedded core artifact metadata');
+    }
+    const raw = bytes.subarray(start, end).toString('utf8');
+    if (found !== null && found !== raw) {
+      throw new Error('Conflicting embedded core artifact metadata records');
+    }
+    found = raw;
+    offset = end + 1;
+  }
+  if (found === null) return null;
+  const parsed = JSON.parse(found);
+  if (!fields(parsed, ['format', 'target', 'edition', 'capabilities'])
+      || parsed.format !== 1
+      || !['core', 'full'].includes(parsed.edition)
+      || typeof parsed.target !== 'string'
+      || !Array.isArray(parsed.capabilities)) {
+    throw new Error('Invalid embedded core artifact metadata');
+  }
+  return parsed;
+}
+
+async function inspectCoreExecutable(path) {
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    let header = Buffer.alloc(0);
+    let carry = Buffer.alloc(0);
+    let found = null;
+    for await (const chunk of file.createReadStream({autoClose:false, highWaterMark:256 * 1024})) {
+      if (header.length < 4) {
+        header = Buffer.concat([header, chunk.subarray(0, 4 - header.length)]);
+      }
+      const window = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let searchFrom = 0;
+      while (searchFrom < window.length) {
+        const idx = window.indexOf(ARTIFACT_MARKER, searchFrom);
+        if (idx === -1) break;
+        const start = idx + ARTIFACT_MARKER.length;
+        const end = window.indexOf(0, start);
+        if (end === -1) {
+          if (window.length - start > MAX_ARTIFACT_RECORD) {
+            throw new Error('Malformed embedded core artifact metadata');
+          }
+          break;
+        }
+        const raw = window.subarray(start, end).toString('utf8');
+        if (found !== null && found !== raw) {
+          throw new Error('Conflicting embedded core artifact metadata records');
+        }
+        found = raw;
+        searchFrom = end + 1;
+      }
+      const keep = Math.min(window.length, ARTIFACT_MARKER.length + MAX_ARTIFACT_RECORD);
+      carry = Buffer.from(window.subarray(window.length - keep));
+    }
+    const metadata = found !== null ? extractCoreArtifactMetadata(Buffer.concat([ARTIFACT_MARKER, Buffer.from(found, 'utf8'), Buffer.from([0])])) : null;
+    return { metadata, isNativeBinary: isNativeExecutableMagic(header) };
+  } finally {
+    await file.close();
+  }
+}
+
 async function fileDigest(path, limit, before, output) {
   before ??= await lstat(path);
   if (!before.isFile() || before.size > limit) throw new Error(`Invalid bounded file: ${path}`);
@@ -218,15 +301,39 @@ export async function assemble(kind, output, input, uninstaller, options = {}) {
     throw new Error('core assembly requires an absolute uninstaller input; other packages accept one input');
   if (kind === 'ssh-helper' && process.platform !== 'linux') throw new Error('SSH helper publication requires Linux');
   if (!platforms.has(process.platform) || !architectures.has(process.arch)) throw new Error('Unsupported native target');
-  const edition = kind === 'core' ? (options?.edition ?? 'core') : undefined;
+  const requestedEdition = kind === 'core' ? options?.edition : undefined;
   if (kind !== 'core' && options?.edition !== undefined)
     throw new Error('edition is only valid when assembling a core package');
-  if (edition !== undefined && !['core', 'full'].includes(edition))
-    throw new Error(`Invalid core edition: ${edition}`);
+  if (requestedEdition !== undefined && !['core', 'full'].includes(requestedEdition))
+    throw new Error(`Invalid core edition: ${requestedEdition}`);
+  let edition = requestedEdition;
+  let capabilities;
+  if (kind === 'core') {
+    const inspected = await inspectCoreExecutable(input);
+    if (inspected.metadata) {
+      if (inspected.metadata.target !== target) {
+        throw new Error(`Core executable target "${inspected.metadata.target}" does not match package target "${target}"`);
+      }
+      if (requestedEdition !== undefined && inspected.metadata.edition !== requestedEdition) {
+        throw new Error(`Core executable was compiled for edition "${inspected.metadata.edition}", cannot package as "${requestedEdition}"`);
+      }
+      const expectedCaps = coreCapabilitiesFor(inspected.metadata.edition, target);
+      if (JSON.stringify(inspected.metadata.capabilities) !== JSON.stringify(expectedCaps)) {
+        throw new Error('Core executable embedded capabilities disagree with target edition specification');
+      }
+      edition = inspected.metadata.edition;
+      capabilities = inspected.metadata.capabilities;
+    } else if (inspected.isNativeBinary) {
+      throw new Error('Core executable is missing embedded RSI_CORE_ARTIFACT_METADATA_V1 metadata');
+    } else {
+      edition = requestedEdition ?? 'core';
+      capabilities = coreCapabilitiesFor(edition, target);
+    }
+  }
   const version = process.env.RSI_RELEASE_VERSION ?? localPackageVersion;
   if (!/^[!-~]{1,128}$/.test(version)) throw new Error('Invalid package version');
   const manifest = {format:2,name:kind,version,target:kind === 'web' ? 'portable' : target,
-    ...(edition !== undefined ? {edition, capabilities: coreCapabilitiesFor(edition, target)} : {}),
+    ...(edition !== undefined ? {edition, capabilities} : {}),
     dependencies:[],files:[],exports:{},requires:[]};
   const copies = [];
   if (kind === 'web') {

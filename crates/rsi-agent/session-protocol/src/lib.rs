@@ -211,7 +211,9 @@ macro_rules! string_identity {
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
         #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
         #[serde(transparent)]
-        pub struct $name(#[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr);
+        pub struct $name(
+            #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr,
+        );
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -1449,7 +1451,9 @@ impl AgentControlRecord {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct AgentPresetId(#[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr);
+pub struct AgentPresetId(
+    #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] SmolStr,
+);
 
 impl<'de> Deserialize<'de> for AgentPresetId {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -3885,5 +3889,48 @@ mod fingerprint_cache_tests {
         assert!(strict.data.cached_fingerprint.0.get().is_none());
         let strict_expected = hex::encode(Sha256::digest(serde_json::to_vec(&strict).unwrap()));
         assert_eq!(strict.fingerprint(), strict_expected);
+    }
+
+    #[test]
+    fn compact_record_fixtures_cover_every_schema_variant() {
+        use std::collections::BTreeSet;
+
+        fn schema_variants<B: schemars::JsonSchema>() -> BTreeSet<String> {
+            let schema = schemars::schema_for!(B);
+            schema.as_value()["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|case| {
+                    case["properties"]["type"]["const"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        }
+
+        let fact_tags: BTreeSet<String> = include_str!("../tests/fixtures/compact-facts.jsonl")
+            .lines()
+            .map(|line| {
+                let value: SessionFact = serde_json::from_str(line).unwrap();
+                let json: serde_json::Value =
+                    serde_json::from_slice(value.encoded_body().unwrap()).unwrap();
+                json["type"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(fact_tags, schema_variants::<SessionFactBody>());
+
+        let control_tags: BTreeSet<String> =
+            include_str!("../tests/fixtures/compact-controls.jsonl")
+                .lines()
+                .map(|line| {
+                    let value: AgentControlRecord = serde_json::from_str(line).unwrap();
+                    let json: serde_json::Value =
+                        serde_json::from_slice(value.encoded_body().unwrap()).unwrap();
+                    json["type"].as_str().unwrap().to_owned()
+                })
+                .collect();
+        assert_eq!(control_tags, schema_variants::<AgentControlRecordBody>());
     }
 }

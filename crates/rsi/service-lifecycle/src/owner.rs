@@ -519,6 +519,7 @@ impl ServiceHostPaths {
     }
 
     /// Derives the sibling Lifecycle v1 endpoint paths for this Host.
+    #[must_use]
     pub fn lifecycle(&self) -> Self {
         let mut paths = self.clone();
         paths.socket = lifecycle_endpoint(&self.socket);
@@ -727,11 +728,31 @@ impl HostOwnerLease {
         &self.home_authority
     }
 
-    /// Pinned endpoint identity slot serialized under this exclusive owner lease.
-    pub fn endpoint_slot(
+    /// Serializes loading and pinning the durable service endpoint identity for
+    /// `backend` under this exclusive owner lease. Rejects switching to a
+    /// different storage backend once pinned and never allows callers to clear
+    /// or overwrite an established pin.
+    pub async fn pin_endpoint<E, F, Fut>(
         &self,
-    ) -> &tokio::sync::Mutex<Option<(String, rsi_api_protocol::EndpointId)>> {
-        &self.endpoint
+        backend: &str,
+        on_backend_mismatch: impl FnOnce() -> E,
+        load: F,
+    ) -> Result<rsi_api_protocol::EndpointId, E>
+    where
+        F: FnOnce(Option<rsi_api_protocol::EndpointId>) -> Fut,
+        Fut: std::future::Future<Output = Result<rsi_api_protocol::EndpointId, E>>,
+    {
+        rsi_counters::observe!(Locking);
+        let mut pinned = self.endpoint.lock().await;
+        if let Some((route, _)) = pinned.as_ref()
+            && route != backend
+        {
+            return Err(on_backend_mismatch());
+        }
+        let existing = pinned.as_ref().map(|(_, endpoint)| endpoint.clone());
+        let endpoint = load(existing).await?;
+        *pinned = Some((backend.to_owned(), endpoint.clone()));
+        Ok(endpoint)
     }
 
     /// Returns the exact paths protected by this owner lease.
