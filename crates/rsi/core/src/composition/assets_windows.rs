@@ -1,5 +1,5 @@
 //! Private Windows publication of the exact embedded preset bytes.
-use super::SHIPPED_PRESETS;
+use super::manifest::shipped_presets;
 use rsi_files_native_fs as native;
 use std::{
     io::{Read as _, Write as _},
@@ -32,9 +32,13 @@ fn materialize_before_publish(
     }
     let staging = AssetStaging::create(&parent, cache)?;
     let root = &staging.directory;
-    for (name, profile, metadata) in SHIPPED_PRESETS {
-        let directory = native::create_directory_no_follow(root, name.as_ref()).map_err(boot)?;
-        for (name, bytes) in [("agent.profile.toml", *profile), ("preset.toml", *metadata)] {
+    for preset in shipped_presets() {
+        let directory =
+            native::create_directory_no_follow(root, preset.id.as_ref()).map_err(boot)?;
+        for (name, bytes) in [
+            ("agent.profile.toml", preset.profile),
+            ("preset.toml", preset.metadata),
+        ] {
             let mut file =
                 native::create_relative_private_file_no_follow(&directory, Path::new(name))
                     .map_err(boot)?;
@@ -99,10 +103,13 @@ impl Drop for AssetStaging {
 
 fn verify(root: &native::Directory) -> rsi_host::Result<()> {
     rsi_counters::observe!(Verification);
-    for (name, profile, metadata) in SHIPPED_PRESETS {
+    for preset in shipped_presets() {
         let directory =
-            native::open_relative_directory_no_follow(root, Path::new(name)).map_err(boot)?;
-        for (name, expected) in [("agent.profile.toml", *profile), ("preset.toml", *metadata)] {
+            native::open_relative_directory_no_follow(root, Path::new(preset.id)).map_err(boot)?;
+        for (name, expected) in [
+            ("agent.profile.toml", preset.profile),
+            ("preset.toml", preset.metadata),
+        ] {
             let file =
                 native::open_relative_file_no_follow(&directory, Path::new(name)).map_err(boot)?;
             let mut actual = Vec::with_capacity(expected.len());

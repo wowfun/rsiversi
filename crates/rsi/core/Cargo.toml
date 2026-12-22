@@ -15,6 +15,18 @@ name = "session-api-eval"
 path = "eval/session.rs"
 
 [features]
+default = []
+full = [
+    "dep:rsi-agent-program",
+    "dep:rsi-browser",
+    "dep:rsi-deploy-check",
+    "dep:rsi-deploy-check-api",
+    "dep:rsi-extension-agent",
+    "dep:rsi-lsp",
+    "dep:rsi-lsp-ui",
+    "dep:rsi-ssh-client",
+    "dep:rsi-ssh-protocol",
+]
 parity-counters = [
     "rsi-counters/enabled",
     "rsi-agent-session-protocol/parity-counters",
@@ -39,21 +51,22 @@ rsi-spill = { path = "../../rsi-spill/core" }
 dirs.workspace = true
 rsi-installation = { path = "../installation" }
 rsi-host-control = { path = "../host-control" }
+rsi-node-runtime = { path = "../../rsi-node/core" }
 rsi-packages = { path = "../packages" }
 rsi-plugin-host = { path = "../plugin-host" }
 rsi-plugin-host-api = { path = "../plugin-host-api" }
 rsi-plugin-receipts = { path = "../plugin-receipts" }
-rsi-deploy-check = { path = "../deploy-check" }
-rsi-deploy-check-api = { path = "../deploy-check-api" }
-rsi-browser = { path = "../browser" }
+rsi-deploy-check = { path = "../deploy-check", optional = true }
+rsi-deploy-check-api = { path = "../deploy-check-api", optional = true }
+rsi-browser = { path = "../browser", optional = true }
 rsi-execution-local = { path = "../../rsi-execution/local" }
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-execution-protocol = { path = "../../rsi-execution/protocol" }
 rsi-directory-picker-api = { path = "../directory-picker-api" }
 rsi-workspace-default-api = { path = "../workspace-default-api" }
 rsi-directory-picker = { path = "../directory-picker" }
-rsi-lsp = { path = "../../rsi-lsp/core" }
-rsi-lsp-ui = { path = "../lsp-ui" }
+rsi-lsp = { path = "../../rsi-lsp/core", optional = true }
+rsi-lsp-ui = { path = "../lsp-ui", optional = true }
 rsi-acp = { path = "../../rsi-acp/core" }
 rsi-acp-protocol = { path = "../../rsi-acp/protocol" }
 rsi-acp-host = { path = "../../rsi-acp/host" }
@@ -118,7 +131,7 @@ rsi-agent-context = { path = "../../rsi-agent/context" }
 rsi-agent-composition-protocol = { path = "../../rsi-agent/composition-protocol" }
 rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
 rsi-agent-goal = { path = "../../rsi-agent/goal" }
-rsi-agent-program = { path = "../../rsi-agent/program" }
+rsi-agent-program = { path = "../../rsi-agent/program", optional = true }
 rsi-agent-schedule = { path = "../../rsi-agent/schedule" }
 rsi-schedule = { path = "../schedule" }
 rsi-goal = { path = "../goal" }
@@ -155,7 +168,7 @@ rsi-credentials-local = { path = "../../rsi-credentials/local" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-host = { path = "../../rsi-host/core" }
 rsi-extension = { path = "../../rsi-extension/core" }
-rsi-extension-agent = { path = "../../rsi-extension/agent" }
+rsi-extension-agent = { path = "../../rsi-extension/agent", optional = true }
 rsi-jobs = { path = "../../rsi-jobs/core" }
 rsi-jobs-local = { path = "../../rsi-jobs/local" }
 rsi-jobs-tools = { path = "../../rsi-jobs/tools" }
@@ -227,8 +240,8 @@ axum.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rsi-ssh-client = { path = "../../rsi-ssh/client" }
-rsi-ssh-protocol = { path = "../../rsi-ssh/protocol" }
+rsi-ssh-client = { path = "../../rsi-ssh/client", optional = true }
+rsi-ssh-protocol = { path = "../../rsi-ssh/protocol", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rsi-meta-native-loader = { path = "../../rsi-meta/native-loader" }

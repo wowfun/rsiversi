@@ -52,9 +52,10 @@ mod addon_acceptance;
 mod agent_presets;
 #[path = "session_service/attention.rs"]
 mod attention;
+#[cfg(feature = "full")]
 #[path = "session_service/deploy_check.rs"]
 mod deploy_check;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "full"))]
 #[path = "session_service/browser.rs"]
 mod browser;
 #[path = "session_service/context_input.rs"]
@@ -1131,6 +1132,7 @@ mod workspace_review;
 #[path = "session_service/directory_picker.rs"]
 mod directory_picker;
 
+#[cfg(feature = "full")]
 #[tokio::test]
 async fn builtin_workflow_is_discoverable_but_cannot_prepare_without_an_active_runtime() {
     let (endpoint, provider) = provider().await;

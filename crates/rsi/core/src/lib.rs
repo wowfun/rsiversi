@@ -125,7 +125,7 @@ mod profiles;
 mod service_bootstrap;
 mod settings;
 mod spill;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "full"))]
 mod ssh_targets;
 #[cfg(any(unix, windows))]
 mod writer_lock;
@@ -137,6 +137,11 @@ pub use agent_preset::{
 };
 pub use composition::{
     StandardCodingTools, StandardComposition, StandardHostPreview, capture_standard_environment,
+    manifest::{
+        BuildEdition, COMPILED_CAPABILITIES, ENHANCEMENTS, EnhancementSpec, PresetVisibility,
+        STARTUP_OWNERS, ShippedPresetSpec, absent_enhancement_for, enrich_absent_capability,
+        format_absent_capability_hint, format_spec_absent_hint, shipped_presets,
+    },
     standard_agent_preset_root,
 };
 #[cfg(any(target_os = "linux", windows))]
@@ -161,23 +166,6 @@ pub use rsi_shell_native::scrub_child_environment;
 use profile_owner::ProfileOwner;
 use rsi_host::HostPaths;
 use std::path::{Path, PathBuf};
-
-const STARTUP_OWNERS: &[&str] = &[
-    rsi_agent_presets::SESSION_STORE_INSTANCE,
-    "rsi.service.acp",
-    "rsi.service.management",
-    "rsi.managed-providers",
-    "rsi.profile-leaves",
-    "rsi-history",
-    "rsi.history.api",
-    "rsi.attention",
-    "rsi.navigation",
-    "rsi.workspace-default",
-    "rsi-mcp-api",
-    "rsi-workspace-review",
-    "rsi.workspace-review.api",
-    "deploy-check",
-];
 
 fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
     let mut rows = Vec::new();
@@ -396,6 +384,10 @@ impl RunningRsi {
         })
         .await;
         started.map_err(|error| {
+            let error = match error {
+                RsiError::Boot(message) => RsiError::Boot(enrich_absent_capability(message)),
+                other => other,
+            };
             store_diagnostic.take_startup_failure().map_or(error, |failure| {
                 use rsi_agent_store_sqlite::SqliteStoreStartupFailureKind as Kind;
                 let reason = match failure.kind {
@@ -787,6 +779,7 @@ mod tests {
             "rsi.attention",
             "rsi.navigation",
             "rsi.workspace-default",
+            #[cfg(all(feature = "full", target_os = "linux"))]
             "deploy-check",
         ] {
             let temporary = tempfile::tempdir().unwrap();

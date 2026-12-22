@@ -136,11 +136,6 @@ plugin = "rsi.history.tools"
 
 [[steps]]
 kind = "plugin"
-id = "session-browser"
-plugin = "rsi.browser.tools"
-
-[[steps]]
-kind = "plugin"
 id = "session-surfaces"
 plugin = "rsi.session.surfaces.tools"
 
@@ -149,12 +144,6 @@ kind = "plugin"
 id = "host-profile-management"
 plugin = "rsi.profile-leaves.tools"
 enabled_rhai = "defines.standard_host_profile_edits"
-
-[[steps]]
-kind = "plugin"
-id = "program"
-plugin = "rsi.agent.program.tools"
-enabled = false
 
 [[steps]]
 kind = "plugin"

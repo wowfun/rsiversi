@@ -20,6 +20,16 @@ test('independent native package and pinned signing preserve exact executable by
     await writeFile(source,'fixture executable');
     await mkdir(repository);
     const manifest = await assemble('core', join(repository,'core'), source, source);
+    assert.equal(manifest.edition, 'core');
+    assert.deepEqual(manifest.capabilities, []);
+    const fullManifest = await assemble('core', join(root,'core-full'), source, source, {edition:'full'});
+    assert.equal(fullManifest.edition, 'full');
+    assert.deepEqual(
+      fullManifest.capabilities,
+      process.platform === 'linux'
+        ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
+        : ['extension-agent', 'lsp', 'program'],
+    );
     const uninstaller = process.platform === 'win32' ? 'rsi-uninstall.exe' : 'rsi-uninstall';
     const launcher = process.platform === 'win32' ? 'uninstall.ps1' : 'uninstall.sh';
     assert.deepEqual(manifest.exports.uninstaller,{kind:'executable',path:uninstaller});

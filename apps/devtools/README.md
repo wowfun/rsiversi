@@ -64,7 +64,10 @@ Linux and Windows CI build the native uninstaller before running the installer,
 uninstaller and package behavior suites against isolated prefixes and homes.
 
 `node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE
-[--debug | --profile dist] [--replace]` builds one independent package.
+[--debug | --profile dist] [--edition core|full] [--replace]` builds one independent package.
+`--edition` applies only to `core` (default `core`; `--edition full` passes
+`--features full` only to `rsi-cli`, keeping `rsi-uninstall` feature-free) and
+records `edition` and target-compiled `capabilities` in `core`'s `package.json`.
 For Web it embeds the package version in the workbench document so General
 Settings can show which client the user opened.
 All native builds use the ordinary shared Cargo target directory. Web builds its

@@ -50,8 +50,6 @@ impl PluginFactory for Factory {
             .requiring_local::<rsi_process::DuplexProcessContract>()
             .requiring_local::<rsi_process::PtyProcessContract>()
             .requiring_local::<rsi_files_protocol::FilesContract>();
-        #[cfg(target_os = "linux")]
-        let plan = plan.requiring_local::<crate::ssh_targets::Contract>();
         Ok(plan)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
@@ -73,8 +71,8 @@ impl PluginFactory for Factory {
         let owner = Arc::new(Resolver {
             local,
             slots: slots.clone(),
-            #[cfg(target_os = "linux")]
-            ssh: plan.local::<crate::ssh_targets::Contract>()?,
+            #[cfg(all(target_os = "linux", feature = "full"))]
+            context: plan.context().clone(),
         });
         let supply = plan
             .context()
@@ -95,19 +93,22 @@ impl PluginFactory for Factory {
 struct Resolver {
     local: ExecutionProvider,
     slots: Arc<ExecutionSlots>,
-    #[cfg(target_os = "linux")]
-    ssh: Arc<crate::ssh_targets::Manager>,
+    #[cfg(all(target_os = "linux", feature = "full"))]
+    context: rsi_meta::Context,
+}
+impl Resolver {
+    #[cfg(all(target_os = "linux", feature = "full"))]
+    fn ssh(&self) -> Option<Arc<crate::ssh_targets::Manager>> {
+        self.context.lookup_local::<crate::ssh_targets::Contract>()
+    }
 }
 impl ExecutionResolver for Resolver {
     fn visibility_revision(&self) -> Option<u64> {
-        #[cfg(target_os = "linux")]
-        {
-            Some(self.ssh.visibility_revision())
+        #[cfg(all(target_os = "linux", feature = "full"))]
+        if let Some(ssh) = self.ssh() {
+            return Some(ssh.visibility_revision().saturating_add(1));
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Some(0)
-        }
+        Some(0)
     }
     fn visibility(
         &self,
@@ -115,9 +116,10 @@ impl ExecutionResolver for Resolver {
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
         self.slots.check_local(origin).map_err(process_error)?;
         let local = self.slots.scope().map_err(process_error)?;
-        #[cfg(target_os = "linux")]
-        return self.ssh.visibility(origin, local);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "linux", feature = "full"))]
+        if let Some(ssh) = self.ssh() {
+            return ssh.visibility(origin, local);
+        }
         Ok(rsi_execution::ExecutionVisibility::new(
             rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
                 ExecutionLocation::Local,
@@ -138,9 +140,12 @@ impl ExecutionResolver for Resolver {
             ExecutionLocation::Ssh { .. } if self.slots.scopes.is_closed() => {
                 Err(ApiError::ShuttingDown)
             }
-            #[cfg(target_os = "linux")]
-            ExecutionLocation::Ssh { target } => self.ssh.admit(origin, target, kind),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(all(target_os = "linux", feature = "full"))]
+            ExecutionLocation::Ssh { target } => match self.ssh() {
+                Some(ssh) => ssh.admit(origin, target, kind),
+                None => Err(ApiError::Unavailable),
+            },
+            #[cfg(not(all(target_os = "linux", feature = "full")))]
             ExecutionLocation::Ssh { .. } => Err(ApiError::Unavailable),
         }
     }
@@ -160,9 +165,12 @@ impl ExecutionResolver for Resolver {
             ExecutionLocation::Ssh { .. } if self.slots.scopes.is_closed() => {
                 Err(ApiError::ShuttingDown)
             }
-            #[cfg(target_os = "linux")]
-            ExecutionLocation::Ssh { target } => self.ssh.lease(origin, target),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(all(target_os = "linux", feature = "full"))]
+            ExecutionLocation::Ssh { target } => match self.ssh() {
+                Some(ssh) => ssh.lease(origin, target),
+                None => Err(ApiError::Unavailable),
+            },
+            #[cfg(not(all(target_os = "linux", feature = "full")))]
             ExecutionLocation::Ssh { .. } => Err(ApiError::Unavailable),
         }
     }

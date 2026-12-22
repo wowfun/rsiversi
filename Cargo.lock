@@ -4690,6 +4690,7 @@ dependencies = [
  "rsi-native-addons-api",
  "rsi-navigation",
  "rsi-navigation-api",
+ "rsi-node-runtime",
  "rsi-packages",
  "rsi-persistence-testkit",
  "rsi-plugin-host",
@@ -5230,6 +5231,7 @@ dependencies = [
  "rsi-jobs",
  "rsi-jobs-local",
  "rsi-meta",
+ "rsi-node-runtime",
  "rsi-process",
  "rsi-process-local",
  "rsi-sandbox",
@@ -7360,6 +7362,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-node-runtime"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rsi-meta",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rsi-packages"
 version = "0.0.1"
 dependencies = [
@@ -7405,7 +7419,6 @@ dependencies = [
  "rsi-agent-composition-protocol",
  "rsi-agent-context",
  "rsi-agent-kernel",
- "rsi-agent-program",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-store-sqlite",
@@ -7420,6 +7433,7 @@ dependencies = [
  "rsi-credentials-protocol",
  "rsi-extension",
  "rsi-meta",
+ "rsi-node-runtime",
  "rsi-packages",
  "rsi-plugin-receipts",
  "rsi-process",

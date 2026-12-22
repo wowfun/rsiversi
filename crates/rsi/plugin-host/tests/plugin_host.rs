@@ -920,6 +920,8 @@ fn install_dummy_package_and_lease(
         name: "ext.sample".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files: vec![FileRecord {
             path: "web/index.js".into(),

@@ -30,7 +30,9 @@ pub use principals::{
 };
 pub use rsi_agent_composition_protocol::RequestToolSourceContract;
 pub use rsi_agent_kernel::PluginToolReceiptReaderContract;
-pub use rsi_agent_program::{NodeRuntime, NodeRuntimeContract, NodeRuntimeFactory};
+pub use rsi_node_runtime::{
+    NodeRuntime, NodeRuntimeConfiguration, NodeRuntimeContract, NodeRuntimeFactory,
+};
 pub use rsi_ai_deepseek::DeepSeekFieldSourceContract;
 pub use rsi_plugin_receipts::{ColdReceiptReader, ColdReceiptStore, MAXIMUM_COLD_RECEIPT_BYTES};
 pub use rsi_tools_protocol::ToolCatalogProviderContract;

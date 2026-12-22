@@ -113,6 +113,8 @@ async fn installed_extension_package_activates_with_leases_and_seeded_generation
         name: "ext-minimal-fixture".into(),
         version: "0.1.0".into(),
         target: target.into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files: vec![
             FileRecord {

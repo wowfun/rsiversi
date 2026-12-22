@@ -1,5 +1,20 @@
 # RSI product architecture
 
+The standard [`rsi`](../README.md) product ships in two fixed build editions
+governed by one compile-time composition manifest: the default slim `core`
+edition (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`
+over [`rsi-node-runtime`](../../rsi-node/core/README.md), and core coding
+capabilities) and the opt-in `full` edition (single Cargo feature `full`,
+adding `lsp`, `program`/Workflow, `extension-agent`, plus Linux `browser`,
+`deploy-check`, and `ssh`). Linked factories, `rsi.standard.*` fragments,
+shipped Agent presets, `STARTUP_OWNERS`, `product_protocols()` and enhancement
+catalog metadata all derive from that single manifest. On Linux, `Local`
+execution does not require `ssh` (`rsi.ssh-targets` is optional in `full` and
+absent in `core`), and remote SSH Sessions never fall back to `Local`. Any
+Profile, preset, or persisted Session referencing a capability absent from the
+active edition fails with a typed, recoverable diagnostic error naming the
+missing capability and active edition rather than panicking or downgrading.
+
 The standard [`rsi`](../README.md) product owns Base composition,
 applications, and the single local Service Host for one standard
 `HostPaths` identity. Its library owns product factories, product-owned Profile

@@ -25,6 +25,7 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
             name: rsi_extension::EXTENSION_PROTOCOL_NAME.into(),
             version: rsi_extension::EXTENSION_PROTOCOL_VERSION,
         },
+        #[cfg(feature = "full")]
         rsi_api_protocol::ProtocolDescriptor {
             name: "rsi.extension.agent".into(),
             version: 10,
@@ -35,6 +36,7 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
         rsi_api_device_api::protocol_descriptor(),
         rsi_acp_api::protocol_descriptor(),
         rsi_ai_models_api::protocol_descriptor(),
+        #[cfg(all(feature = "full", target_os = "linux"))]
         rsi_deploy_check_api::protocol_descriptor(),
         rsi_configuration_api::protocol_descriptor(),
         rsi_directory_picker_api::protocol_descriptor(),
@@ -53,7 +55,7 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
         rsi_workspace_api::protocol_descriptor(),
         rsi_workspace_plugins_api::protocol_descriptor(),
         rsi_workspace_review_api::protocol_descriptor(),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "full", target_os = "linux"))]
         rsi_ssh_protocol::protocol_descriptor(),
     ]
 }
@@ -452,6 +454,8 @@ mod tests {
             name: "example".into(),
             version: "1".into(),
             target: "portable".into(),
+            edition: None,
+            capabilities: None,
             dependencies: vec![],
             requires: vec![protocol.clone()],
             files: vec![FileRecord {

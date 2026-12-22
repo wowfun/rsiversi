@@ -42,6 +42,16 @@ The [Execution family](../crates/rsi-execution/README.md) owns location coordina
 and grouping of execution providers; it does not own target grants, SSH transport
 or Session scheduling. The [SSH family](../crates/rsi-ssh/README.md) owns bounded
 target connection inputs and transport mechanics under product-issued authority.
+The [Node runtime family](../crates/rsi-node/README.md) (`crates/rsi-node/core`,
+package `rsi-node-runtime`) owns bounded native Node executable configuration,
+strict platform environment allowlisting and startup version/architecture
+probing without product, Agent, Jobs or Workflow semantics. Its startup probe
+validates only an operator-configured native binary (never model input, with
+zero workspace, Session or credential authority) under `env_clear()`, a strict
+platform allowlist, null `stdin`/`stderr`, a 1 MiB output cap, a five-second
+timeout and deterministic child kill-and-wait reaping; runtime worker processes
+(`rsi-plugin-host`, `rsi-agent-program`) continue to spawn and reap exclusively
+through `Process` and `Sandbox` (`sandbox.confine` + `duplex.spawn`).
 The [native Files library](../crates/rsi-files/native-fs/README.md) supplies shared
 directory-handle mechanics; callers retain their own trust and authorization policy.
 

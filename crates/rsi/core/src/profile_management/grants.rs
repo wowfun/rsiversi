@@ -2,7 +2,7 @@ use super::{ApiError, Arc, Failure, Gate, GrantDocument, Manager, Principal, Rep
 use rsi_api_protocol::CallOrigin;
 
 impl Manager {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "full"))]
     pub(crate) fn visibility_revision(&self) -> u64 {
         rsi_counters::observe!(Locking);
         self.state
@@ -60,7 +60,7 @@ impl Manager {
             })
             .ok_or(ApiError::Unauthorized)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "full"))]
     pub(crate) fn execution_visibility(
         &self,
         origin: &CallOrigin,

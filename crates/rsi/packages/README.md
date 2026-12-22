@@ -80,7 +80,11 @@ and there are no repository trust receipts.
 Reselecting the same digest and provenance retains the existing resolution file.
 
 A format-2 manifest declares its target, every source file's relative path, length and SHA-256,
-exact dependencies, named exports and required interface descriptors. Paths are
+exact dependencies, named exports and required interface descriptors. A `core`
+package manifest may additionally declare bounded signed-covered edition
+metadata (`edition`: `"core"` or `"full"`, and sorted unique `capabilities`
+identifiers); non-`core` packages must omit those fields, and `capabilities`
+requires `edition`. Paths are
 portable relative components; links, device names, case-fold collisions and
 undeclared exports are refused. Publication stages all bytes, verifies the
 entire dependency closure and atomically replaces one resolution lock. Failed

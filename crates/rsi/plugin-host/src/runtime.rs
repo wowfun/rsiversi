@@ -11,7 +11,7 @@ use rsi_agent_composition_protocol::{
     AgentCompositionError, NamedPromptSection, RequestCallbacks, RequestInputContext,
     RequestToolCatalog, RequestToolSource,
 };
-use rsi_agent_program::NodeRuntime;
+use rsi_node_runtime::NodeRuntime;
 use rsi_agent_session_protocol::{
     AgentPresetId, ContributionId, InputClaimRef, ModelSelection, PreparedInput, SessionHeader,
     StepInputDecision,

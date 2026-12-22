@@ -31,7 +31,7 @@ async fn set_configuration_grant(
     .unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "full"))]
 #[tokio::test]
 async fn target_picker_checks_use_before_connection_lookup_and_local_grants_do_not_substitute() {
     let fixture = fixture("http://127.0.0.1:1");

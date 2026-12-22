@@ -24,6 +24,8 @@ name = "desktop-automation-grant"
 path = "../../fixtures/rsi/desktop-product/automation-grant.rs"
 
 [features]
+default = []
+full = ["rsi/full"]
 parity-counters = [
     "rsi-counters/enabled",
     "rsi/parity-counters",

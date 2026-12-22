@@ -1,0 +1,10 @@
+[[steps]]
+kind = "plugin"
+id = "session-browser"
+plugin = "rsi.browser.tools"
+
+[[steps]]
+kind = "plugin"
+id = "program"
+plugin = "rsi.agent.program.tools"
+enabled = false

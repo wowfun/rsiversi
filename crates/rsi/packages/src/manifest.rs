@@ -73,6 +73,26 @@ pub enum Provenance {
         payload: String,
     },
 }
+/// Compiled capability edition declared by a `core` package manifest.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreEdition {
+    /// Default slim build edition.
+    Core,
+    /// Full build edition linking built-in enhancements.
+    Full,
+}
+
+impl CoreEdition {
+    /// Stable lowercase wire/manifest identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Full => "full",
+        }
+    }
+}
+
 /// Bounded immutable package manifest.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +105,12 @@ pub struct Manifest {
     pub version: String,
     /// OS-architecture or `portable`.
     pub target: String,
+    /// Optional compiled edition metadata (valid only when `name == "core"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<CoreEdition>,
+    /// Optional sorted unique compiled enhancement capabilities (requires `edition`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
     /// Exact dependencies.
     pub dependencies: Vec<Dependency>,
     /// Declared files.
@@ -166,6 +192,7 @@ impl Manifest {
             }
         }
         self.validate_exports()?;
+        self.validate_edition()?;
         let mut names = BTreeSet::new();
         for dependency in &self.dependencies {
             crate::identifier(&dependency.name)?;
@@ -182,6 +209,46 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    fn validate_edition(&self) -> Result<()> {
+        if self.edition.is_none() && self.capabilities.is_none() {
+            return Ok(());
+        }
+        if self.name != "core" {
+            return Err(invalid(
+                "edition and capabilities are only valid for core packages",
+            ));
+        }
+        let Some(edition) = self.edition else {
+            return Err(invalid("capabilities require an edition declaration"));
+        };
+        let Some(capabilities) = &self.capabilities else {
+            return match edition {
+                CoreEdition::Core => Ok(()),
+                CoreEdition::Full => Err(invalid("full core edition requires capabilities")),
+            };
+        };
+        if capabilities.len() > 32 {
+            return Err(invalid("core capabilities exceed maximum count"));
+        }
+        let mut previous: Option<&str> = None;
+        for capability in capabilities {
+            crate::identifier(capability)?;
+            if previous.is_some_and(|prev| prev >= capability.as_str()) {
+                return Err(invalid("core capabilities must be strictly sorted and unique"));
+            }
+            previous = Some(capability.as_str());
+        }
+        match edition {
+            CoreEdition::Core if !capabilities.is_empty() => {
+                Err(invalid("core edition cannot declare compiled enhancements"))
+            }
+            CoreEdition::Full if capabilities.is_empty() => {
+                Err(invalid("full edition must declare compiled enhancements"))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn validate_exports(&self) -> Result<()> {

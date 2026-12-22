@@ -91,6 +91,8 @@ mod tests {
                 name: "ssh-helper".into(),
                 version: "fixture".into(),
                 target: format!("linux-{}", std::env::consts::ARCH),
+                edition: None,
+                capabilities: None,
                 dependencies: vec![],
                 requires: vec![rsi_ssh_protocol::protocol_descriptor()],
                 files: vec![FileRecord {

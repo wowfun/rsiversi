@@ -127,18 +127,22 @@ async fn ssh_stdio_management_requires_one_exact_credential_grant_and_live_use_t
         expected: state.revision,
         config: None,
     };
+    let refresh_result = raw(
+        &running,
+        origin.clone(),
+        wire::Operation::Refresh.spec(),
+        &request,
+    )
+    .await;
+    #[cfg(feature = "full")]
     assert!(
-        matches!(
-            raw(
-                &running,
-                origin.clone(),
-                wire::Operation::Refresh.spec(),
-                &request
-            )
-            .await,
-            Err(ApiError::Unauthorized)
-        ),
+        matches!(refresh_result, Err(ApiError::Unauthorized)),
         "stdio management must not imply Use"
+    );
+    #[cfg(not(feature = "full"))]
+    assert!(
+        matches!(refresh_result, Err(ApiError::Unavailable)),
+        "core edition without ssh must refuse remote stdio refresh as unavailable"
     );
     assert!(
         matches!(

@@ -5,25 +5,16 @@ Sandbox authority. Node is an ordinary confined Process, not a security VM. The
 runtime receives a complete child environment; it does not inherit credentials or
 Node startup hooks. Application business logic remains in its owning Rust modules.
 
-`rsi.node.runtime` (`NodeRuntimeFactory` / `NodeRuntimeContract`, `UpdateMode::RestartRequired`)
-is the single shared Node binary and environment owner consumed by both
+`rsi.node.runtime` (owned by [`rsi-node-runtime`](../../rsi-node/core/README.md)
+and re-exported here for compatibility with `ProgramConfiguration`) is the single
+shared Node binary and environment owner consumed by both
 `ProgramRuntimeFactory` (via `{"shared_node_runtime": true}` or direct
-`ProgramConfiguration`) and `rsi-plugin-host`. Static preparation requires an
-absolute native `node` binary path (never `.cmd` or `.bat`) and an explicit
-environment allowlist (`SystemRoot`, `WINDIR`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`,
-`USERPROFILE`, `LOCALAPPDATA`, `APPDATA` case-insensitively on Windows; `HOME`,
-`TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `SSL_CERT_FILE`, `SSL_CERT_DIR` on Unix;
-rejecting `NODE_*`, `LD_*`, `DYLD_*`, `=`, `\0`, and duplicate keys) without
-executing Node during `prepare`. Each factory reads the borrowed desired
-configuration once and charges only the typed state and its owned capacities
-to Meta's prepared-state allowance. Activation consumes the prepared state.
-The shared runtime canonicalizes the regular executable
-file and probes `process.versions.node >= 22.18.0` and matching `process.arch`
-under a clean environment before publishing `NodeRuntimeContract`. Only the
-canonical executable and allowed environment survive the probe. Its stdout
-fits one program frame, stderr is discarded, and the five-second timeout
-covers output and exit. A shared program owner borrows the same frozen
-configuration for its lifetime.
+`ProgramConfiguration`) and `rsi-plugin-host`. Static preparation and bounded
+startup probing rules belong to [`rsi-node-runtime`](../../rsi-node/core/README.md).
+Each factory reads the borrowed desired configuration once and charges only the
+typed state and its owned capacities to Meta's prepared-state allowance.
+Activation consumes the prepared state. A shared program owner borrows the same
+frozen configuration for its lifetime.
 When configuring a Windows Node binary, include the host's `SystemRoot` in
 `environment` so Node can initialize its native crypto provider at startup.
 

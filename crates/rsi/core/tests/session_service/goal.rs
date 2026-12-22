@@ -347,6 +347,7 @@ async fn a_maximum_escaped_blocker_survives_host_restart() {
     assert!(restarted.shutdown().await.is_clean());
 }
 
+#[cfg(feature = "full")]
 async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
     if request["messages"]
         .as_array()
@@ -368,6 +369,7 @@ async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
         .unwrap()
 }
 
+#[cfg(feature = "full")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn finite_goal_round_creates_and_completes_one_real_workflow() {

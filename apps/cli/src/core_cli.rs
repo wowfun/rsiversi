@@ -23,32 +23,102 @@ pub(super) fn ensure_no_pending(detached_child: bool) -> rsi::Result<()> {
     Ok(())
 }
 pub(super) async fn run(arguments: &[OsString]) -> u8 {
-    let command = match arguments {
-        [operation] if operation == "upgrade" => Command::Upgrade(None),
-        [operation, option, path] if operation == "upgrade" && option == "--local" => {
-            Command::Upgrade(Some(PathBuf::from(path)))
-        }
-        [operation] if operation == "recover" => Command::Recover,
-        _ => return super::report_error(&error(HELP)),
+    let command = match parse_command(arguments) {
+        Some(command) => command,
+        None => return super::report_error(&error(HELP)),
     };
     execute(command)
         .await
         .map_or_else(|failure| super::report_error(&failure), |()| 0)
 }
+fn parse_command(arguments: &[OsString]) -> Option<Command> {
+    match arguments.first().and_then(|arg| arg.to_str()) {
+        Some("recover") if arguments.len() == 1 => Some(Command::Recover),
+        Some("upgrade") => {
+            let mut local = None;
+            let mut allow_capability_drop = false;
+            let mut index = 1;
+            while index < arguments.len() {
+                let arg = &arguments[index];
+                if arg == "--local" && local.is_none() && index + 1 < arguments.len() {
+                    local = Some(PathBuf::from(&arguments[index + 1]));
+                    index += 2;
+                } else if arg == "--allow-capability-drop" && !allow_capability_drop {
+                    allow_capability_drop = true;
+                    index += 1;
+                } else {
+                    return None;
+                }
+            }
+            Some(Command::Upgrade {
+                local,
+                allow_capability_drop,
+            })
+        }
+        _ => None,
+    }
+}
 enum Command {
-    Upgrade(Option<PathBuf>),
+    Upgrade {
+        local: Option<PathBuf>,
+        allow_capability_drop: bool,
+    },
     Recover,
+}
+fn check_upgrade_capabilities(
+    current_edition: rsi::BuildEdition,
+    current_capabilities: &[&str],
+    candidate: &rsi_packages::Manifest,
+    allow_capability_drop: bool,
+) -> std::result::Result<(), String> {
+    if allow_capability_drop || current_capabilities.is_empty() {
+        return Ok(());
+    }
+    let candidate_caps: &[String] = match (&candidate.edition, &candidate.capabilities) {
+        (Some(_), Some(capabilities)) => capabilities.as_slice(),
+        _ => &[],
+    };
+    let dropped: Vec<&str> = current_capabilities
+        .iter()
+        .copied()
+        .filter(|cap| !candidate_caps.iter().any(|c| c == cap))
+        .collect();
+    if dropped.is_empty() {
+        return Ok(());
+    }
+    let candidate_edition = candidate
+        .edition
+        .map_or("unspecified", rsi_packages::CoreEdition::as_str);
+    Err(format!(
+        "refusing core upgrade from `{}` to `{}` before stopping Host or executing candidate: would drop compiled capabilities [{}]. Rebuild or install a full package (`node apps/devtools/build.mjs core <output> --edition full` then `rsi core upgrade --local <output>`), or re-run with `--allow-capability-drop` to explicitly confirm downgrading.",
+        current_edition.as_str(),
+        candidate_edition,
+        dropped.join(", "),
+    ))
 }
 async fn execute(command: Command) -> rsi::Result<()> {
     super::launch::maintain()?;
     let paths = super::launch::paths()?;
     let executable = std::env::current_exe().map_err(error)?;
-    let package = if let Command::Upgrade(local) = &command {
+    let (package, allow_capability_drop) = if let Command::Upgrade {
+        local,
+        allow_capability_drop,
+    } = &command
+    {
         ensure_no_pending(false)?;
-        Some(super::plugin_cli::install_core(local.as_deref()).await?)
+        let package = super::plugin_cli::install_core(local.as_deref()).await?;
+        check_upgrade_capabilities(
+            rsi::BuildEdition::CURRENT,
+            rsi::COMPILED_CAPABILITIES,
+            package.manifest(),
+            *allow_capability_drop,
+        )
+        .map_err(error)?;
+        (Some(package), *allow_capability_drop)
     } else {
-        None
+        (None, false)
     };
+    let _ = allow_capability_drop;
     let host = ServiceHostPaths::from_host_paths(&paths).map_err(error)?;
     let startup = HostStartupLease::try_acquire(&host).map_err(error)?;
     if matches!(command, Command::Recover) {
@@ -155,4 +225,87 @@ async fn restore(
 }
 fn error(value: impl std::fmt::Display) -> RsiError {
     RsiError::Boot(format!("core: {value}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_packages::{CoreEdition, Export, ExportKind, FileRecord, Manifest};
+    use std::collections::BTreeMap;
+
+    fn core_manifest(edition: Option<CoreEdition>, capabilities: Option<Vec<&str>>) -> Manifest {
+        Manifest {
+            format: 2,
+            name: "core".into(),
+            version: "1".into(),
+            target: "linux-x86_64".into(),
+            edition,
+            capabilities: capabilities.map(|caps| caps.into_iter().map(str::to_owned).collect()),
+            dependencies: vec![],
+            files: vec![FileRecord {
+                path: "rsi".into(),
+                bytes: 4,
+                digest: "a".repeat(64),
+                executable: true,
+            }],
+            exports: BTreeMap::from([(
+                "core".into(),
+                Export {
+                    kind: ExportKind::Executable,
+                    path: "rsi".into(),
+                    index_digest: None,
+                },
+            )]),
+            requires: vec![],
+        }
+    }
+
+    #[test]
+    fn full_edition_refuses_upgrade_to_slim_core_or_unspecified_manifest_until_confirmed() {
+        let full_caps = &["browser", "deploy-check", "extension-agent", "lsp", "program", "ssh"];
+        let slim = core_manifest(Some(CoreEdition::Core), Some(vec![]));
+        let refused = check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, false)
+            .unwrap_err();
+        assert!(refused.contains("before stopping Host or executing candidate"), "{refused}");
+        assert!(refused.contains("browser, deploy-check, extension-agent, lsp, program, ssh"), "{refused}");
+        assert!(refused.contains("--edition full"), "{refused}");
+        assert!(refused.contains("--allow-capability-drop"), "{refused}");
+
+        let legacy = core_manifest(None, None);
+        let legacy_refused =
+            check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &legacy, false)
+                .unwrap_err();
+        assert!(legacy_refused.contains("unspecified"), "{legacy_refused}");
+
+        assert!(check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, true).is_ok());
+
+        let full = core_manifest(Some(CoreEdition::Full), Some(full_caps.to_vec()));
+        assert!(check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &full, false).is_ok());
+        assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &slim, false).is_ok());
+        assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &full, false).is_ok());
+    }
+
+    #[test]
+    fn upgrade_command_parser_accepts_allow_capability_drop_in_either_order() {
+        let parsed = parse_command(&[
+            OsString::from("upgrade"),
+            OsString::from("--local"),
+            OsString::from("/tmp/core"),
+            OsString::from("--allow-capability-drop"),
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed,
+            Command::Upgrade {
+                local: Some(_),
+                allow_capability_drop: true
+            }
+        ));
+        assert!(parse_command(&[
+            OsString::from("upgrade"),
+            OsString::from("--allow-capability-drop"),
+            OsString::from("--allow-capability-drop"),
+        ])
+        .is_none());
+    }
 }

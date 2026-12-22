@@ -389,7 +389,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             "session",
             "session-surfaces",
             "settings",
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", feature = "full"))]
             "ssh-targets",
             "ui",
             "workspace",
@@ -935,9 +935,11 @@ async fn host_profile_patch_configures_the_shared_context_budget() {
 async fn tagged_read_requests_match_the_registered_route() {
     use rsi_api_protocol::{ApiError, ByteBudget, CallOrigin};
     use serde_json::json;
+    #[cfg(all(target_os = "linux", feature = "full"))]
     use std::io::Write as _;
 
     let fixture = fixture("http://127.0.0.1:1");
+    #[cfg(all(target_os = "linux", feature = "full"))]
     std::fs::OpenOptions::new()
         .append(true)
         .open(&fixture.profile)
@@ -961,6 +963,7 @@ async fn tagged_read_requests_match_the_registered_route() {
                 "operation":"latest","scope":{"workspace":"a".repeat(64),"conversation":{"kind":"native","id":"route-test"}}
             }),
         ),
+        #[cfg(all(target_os = "linux", feature = "full"))]
         (
             rsi_deploy_check_api::operations(),
             "diagnostics",

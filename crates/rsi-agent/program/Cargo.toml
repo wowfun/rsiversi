@@ -17,6 +17,7 @@ rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }
 rsi-jobs = { path = "../../rsi-jobs/core" }
 rsi-meta = { path = "../../rsi-meta/core" }
+rsi-node-runtime = { path = "../../rsi-node/core" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 serde.workspace = true

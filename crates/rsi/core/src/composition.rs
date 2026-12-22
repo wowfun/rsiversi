@@ -113,8 +113,7 @@ const AGENT_GENERATION_ROOT_FACTORY: &str = "rsi.agent.generation-root";
 const LANGUAGE_FACTORY: &str = "rsi.ai.language";
 const IMAGE_FACTORY: &str = "rsi.ai.image";
 
-mod preset_assets;
-pub(crate) use preset_assets::SHIPPED_PRESETS;
+pub mod manifest;
 
 const SHIPPED_PRESET_REVISION: &str = env!("RSI_SHIPPED_PRESET_REVISION");
 
@@ -269,11 +268,13 @@ fn standard_agent_addon(
         Arc::new(rsi_files_tools::FilesToolsFactory),
     )?;
     register(AGENT_TOOLS_FACTORY, Arc::new(AgentToolsFactory))?;
+    #[cfg(feature = "full")]
     register(
         rsi_session_protocol::PROGRAM_TOOLS_PLUGIN_ID,
         Arc::new(rsi_agent_program::ProgramToolsFactory),
     )?;
     register_session_commands(&mut register)?;
+    #[cfg(all(feature = "full", target_os = "linux"))]
     register(
         "rsi.deploy-check.browser.tools",
         Arc::new(rsi_deploy_check::BrowserToolsFactory),
@@ -283,6 +284,7 @@ fn standard_agent_addon(
         Arc::new(rsi_agent_schedule::ScheduleFactory),
     )?;
     register_agent_context(&mut register)?;
+    #[cfg(feature = "full")]
     register("rsi.lsp.tools", Arc::new(rsi_lsp::LanguageToolsFactory))?;
     register("rsi.mcp.tools", Arc::new(rsi_mcp::McpToolsFactory))?;
     register_extensions(&mut register, package_root)?;
@@ -291,6 +293,7 @@ fn standard_agent_addon(
         "rsi.history.tools",
         Arc::new(rsi_history::HistoryToolsFactory),
     )?;
+    #[cfg(feature = "full")]
     register(
         "rsi.browser.tools",
         Arc::new(rsi_browser::SessionBrowserToolsFactory),
@@ -386,6 +389,7 @@ fn register_extensions(
         "rsi.extension.package",
         crate::package_extension_factory(package_root.into()),
     )?;
+    #[cfg(feature = "full")]
     register(
         "rsi.extension.agent",
         Arc::new(rsi_extension_agent::AgentAdapterFactory),
@@ -528,20 +532,24 @@ fn verify_standard_agent_preset_directory_unix(
     rsi_counters::observe!(Verification);
     use rustix::fs::{FileType, Mode, OFlags};
 
-    for (preset_name, profile, metadata) in SHIPPED_PRESETS {
+    for preset in manifest::shipped_presets() {
+        let preset_name = preset.id;
         let preset_path = diagnostic_root.join(preset_name);
-        let preset = rustix::fs::openat(
+        let dir = rustix::fs::openat(
             root,
-            *preset_name,
+            preset_name,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map(File::from)
         .map_err(|error| no_follow_asset_directory(&preset_path, error))?;
-        for (name, expected) in [("agent.profile.toml", *profile), ("preset.toml", *metadata)] {
+        for (name, expected) in [
+            ("agent.profile.toml", preset.profile),
+            ("preset.toml", preset.metadata),
+        ] {
             let path = preset_path.join(name);
             let mut file = rustix::fs::openat(
-                &preset,
+                &dir,
                 name,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
@@ -662,17 +670,20 @@ impl UnixAssetStaging {
     fn populate(&self) -> rsi_host::Result<()> {
         use rustix::fs::{Mode, OFlags};
 
-        for (preset_name, profile, metadata) in SHIPPED_PRESETS {
+        for preset in manifest::shipped_presets() {
+            let preset_name = preset.id;
+            let profile = preset.profile;
+            let metadata = preset.metadata;
             let preset_path = self.path().join(preset_name);
             rustix::fs::mkdirat(
                 &self.directory,
-                *preset_name,
+                preset_name,
                 Mode::RUSR | Mode::WUSR | Mode::XUSR,
             )
             .map_err(|error| asset_errno("create preset directory", &preset_path, error))?;
             let preset = rustix::fs::openat(
                 &self.directory,
-                *preset_name,
+                preset_name,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
@@ -1199,7 +1210,9 @@ impl StandardComposition {
             Some(path) => host.preview_file(path),
             None => host.preview(rsi_host::Profile::default()),
         }
-        .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
+        .map_err(|error| {
+            crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
+        })?;
         Ok(StandardHostPreview {
             launch_key,
             profile,
@@ -1268,12 +1281,16 @@ impl StandardComposition {
         self.preview_service(launch_key)
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?
             .profile_input(program)
-            .map_err(|error| crate::RsiError::Boot(error.to_string()))?
+            .map_err(|error| {
+                crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
+            })?
             .preflight_linked(&deferred, |instance, plugin| {
                 plugin.as_str() == SESSION_FACTORY
                     || crate::STARTUP_OWNERS.contains(&instance.as_str())
             })
-            .map_err(|error| crate::RsiError::Boot(error.to_string()))
+            .map_err(|error| {
+                crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
+            })
     }
 
     pub(crate) fn preview_service(&self, launch_key: Option<&str>) -> rsi_host::Result<Host> {
@@ -1404,7 +1421,7 @@ impl StandardComposition {
             crate::ProfileCatalog::new(paths.clone(), self.applications.clone()),
             local_api.map(str::to_owned),
         )?;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "full"))]
         crate::ssh_targets::register(&mut builder, paths.clone())?;
         builder.register_linked(
             "rsi.inspector.api",
@@ -1495,7 +1512,7 @@ impl StandardComposition {
             crate::workflow::ReadinessFactory,
         )?;
         builder.register_fragment(ProfileFragment::program(
-            "rsi.standard.workflow",
+            "rsi.standard.node-runtime",
             [
                 rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                     ProfileEntry::new(
@@ -1508,6 +1525,12 @@ impl StandardComposition {
                     target: "node-runtime".into(),
                     enabled: false,
                 }),
+            ],
+        ))?;
+        #[cfg(feature = "full")]
+        builder.register_fragment(ProfileFragment::program(
+            "rsi.standard.workflow",
+            [
                 rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                     ProfileEntry::new(
                         "program-runtime",
@@ -1519,9 +1542,6 @@ impl StandardComposition {
                     target: "program-runtime".into(),
                     enabled: false,
                 }),
-                rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
-                    ProfileEntry::new("workflow-readiness", "rsi.workflow.readiness", Value::Null),
-                )),
             ],
         ))?;
         register(
@@ -1563,6 +1583,7 @@ impl StandardComposition {
         builder.register_fragment(ProfileFragment::new(
             "rsi.standard.session",
             vec![
+                ProfileEntry::new("workflow-readiness", "rsi.workflow.readiness", Value::Null),
                 ProfileEntry::new("rsi-goal-controller", GOAL_CONTROLLER_FACTORY, Value::Null),
                 ProfileEntry::new(
                     "rsi-schedule-controller",
@@ -1585,7 +1606,7 @@ impl StandardComposition {
             self.user_home.clone(),
             self.documents_directory.clone(),
         )?;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "full"))]
         {
             builder.register_local_contract::<rsi_deploy_check::DeployCheckContract>()?;
             builder.register_fragment(ProfileFragment::program(
@@ -1837,8 +1858,9 @@ fn register_factories(
         builder,
         rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
         UpdateMode::RestartRequired,
-        rsi_agent_program::NodeRuntimeFactory,
+        rsi_node_runtime::NodeRuntimeFactory,
     )?;
+    #[cfg(feature = "full")]
     register(
         builder,
         rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
@@ -1920,18 +1942,21 @@ fn register_runtime_factories(
         UpdateMode::RestartRequired,
         rsi_mcp::McpFactory,
     )?;
-    register(
-        builder,
-        "rsi.lsp",
-        UpdateMode::Replayable,
-        rsi_lsp::LanguageFactory,
-    )?;
-    register(
-        builder,
-        "rsi.lsp.ui",
-        UpdateMode::Replayable,
-        rsi_lsp_ui::LanguageUiFactory,
-    )?;
+    #[cfg(feature = "full")]
+    {
+        register(
+            builder,
+            "rsi.lsp",
+            UpdateMode::Replayable,
+            rsi_lsp::LanguageFactory,
+        )?;
+        register(
+            builder,
+            "rsi.lsp.ui",
+            UpdateMode::Replayable,
+            rsi_lsp_ui::LanguageUiFactory,
+        )?;
+    }
     register(
         builder,
         "rsi.workspace-review",
@@ -1944,13 +1969,14 @@ fn register_runtime_factories(
         UpdateMode::RestartRequired,
         rsi_history::HistoryFactory,
     )?;
+    #[cfg(feature = "full")]
     register(
         builder,
         "rsi.browser.runtime-pool",
         UpdateMode::RestartRequired,
         rsi_browser::RuntimePoolFactory,
     )?;
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "full"))]
     {
         register(
             builder,
@@ -2221,9 +2247,12 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_agent_context::ContextBudgetContract>()?;
     builder.register_local_contract::<rsi_agent_references::ReferencesContract>()?;
     builder.register_local_contract::<rsi_history::HistoryContract>()?;
-    builder.register_local_contract::<rsi_browser::RuntimePoolContract>()?;
-    builder.register_local_contract::<rsi_browser::SessionBrowserContract>()?;
-    builder.register_local_contract::<rsi_lsp::LanguageContract>()?;
+    #[cfg(feature = "full")]
+    {
+        builder.register_local_contract::<rsi_browser::RuntimePoolContract>()?;
+        builder.register_local_contract::<rsi_browser::SessionBrowserContract>()?;
+        builder.register_local_contract::<rsi_lsp::LanguageContract>()?;
+    }
     builder.register_local_contract::<rsi_workspace_review::WorkspaceReviewContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::ExecutionObserverContract>()?;
     builder.register_local_contract::<TurnServiceContract>()?;
@@ -2233,7 +2262,8 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionContinuationsContract>()?;
     builder.register_local_contract::<rsi_goal::GoalControllerContract>()?;
     builder.register_local_contract::<rsi_agent_schedule::ScheduleControllerContract>()?;
-    builder.register_local_contract::<rsi_agent_program::NodeRuntimeContract>()?;
+    builder.register_local_contract::<rsi_node_runtime::NodeRuntimeContract>()?;
+    #[cfg(feature = "full")]
     builder.register_local_contract::<rsi_agent_program::ProgramRuntimeContract>()?;
     builder
         .register_local_contract::<rsi_agent_composition_protocol::RequestToolSourceContract>()?;
@@ -2404,7 +2434,7 @@ fn base_fragment(
             Value::Null,
         ),
     ];
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "full"))]
     entries.push(ProfileEntry::new(
         "rsi-browser-runtime-pool",
         "rsi.browser.runtime-pool",
@@ -2838,13 +2868,13 @@ mod tests {
         .unwrap();
         let root = standard_agent_preset_root(&paths).unwrap();
         assert_eq!(root, standard_agent_preset_root_candidate(&paths));
-        for (name, profile, metadata) in SHIPPED_PRESETS {
-            let source = root.join(name);
+        for preset in manifest::shipped_presets() {
+            let source = root.join(preset.id);
             assert_eq!(
                 fs::read(source.join("agent.profile.toml")).unwrap(),
-                *profile
+                preset.profile
             );
-            assert_eq!(fs::read(source.join("preset.toml")).unwrap(), *metadata);
+            assert_eq!(fs::read(source.join("preset.toml")).unwrap(), preset.metadata);
         }
         let preset = root.join("standard");
 
@@ -2997,10 +3027,11 @@ mod tests {
                 "rsi.retrieval.tools",
                 "rsi.acp.tools",
                 "rsi.history.tools",
-                "rsi.browser.tools",
                 "rsi.session.surfaces.tools",
                 "rsi.profile-leaves.tools",
                 "rsi.spill.policy",
+                #[cfg(feature = "full")]
+                "rsi.browser.tools",
             ]
         );
         assert_eq!(
@@ -3035,9 +3066,10 @@ mod tests {
                 "rsi.retrieval.tools",
                 "rsi.acp.tools",
                 "rsi.history.tools",
-                "rsi.browser.tools",
                 "rsi.session.surfaces.tools",
                 "rsi.spill.policy",
+                #[cfg(feature = "full")]
+                "rsi.browser.tools",
             ]
         );
 
@@ -3051,10 +3083,17 @@ mod tests {
         for name in [
             "rsi.extension.process",
             "rsi.extension.package",
+            #[cfg(feature = "full")]
             "rsi.extension.agent",
         ] {
             assert!(portable.resolve(&rsi_meta::PluginId::from(name)).is_ok());
         }
+        #[cfg(not(feature = "full"))]
+        assert!(
+            portable
+                .resolve(&rsi_meta::PluginId::from("rsi.extension.agent"))
+                .is_err()
+        );
         assert!(
             portable
                 .resolve(&rsi_meta::PluginId::from("rsi.tools.portable"))
@@ -3157,12 +3196,12 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "full"))]
 #[derive(Debug)]
 struct DaemonDeployCheckFactory {
     daemon: bool,
 }
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "full"))]
 #[async_trait]
 impl PluginFactory for DaemonDeployCheckFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {

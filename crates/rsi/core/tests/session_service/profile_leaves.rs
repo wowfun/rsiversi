@@ -1247,6 +1247,7 @@ async fn ssh_scope_roundtrip_keeps_profile_authority_separate_and_requires_local
     assert!(running.shutdown().await.is_clean());
 }
 
+#[cfg(feature = "full")]
 #[path = "ssh_targets.rs"]
 mod ssh_targets;
 

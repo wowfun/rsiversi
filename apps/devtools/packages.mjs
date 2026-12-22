@@ -63,15 +63,42 @@ export function parseManifest(bytes) {
   validateManifest(value);
   return value;
 }
+const requiredManifestFields = ['format','name','version','target','dependencies','files','exports','requires'];
+export function coreCapabilitiesFor(edition, manifestTarget = target) {
+  if (edition === 'core') return [];
+  if (edition === 'full') {
+    return manifestTarget.startsWith('linux-')
+      ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
+      : ['extension-agent', 'lsp', 'program'];
+  }
+  throw new Error(`Invalid core edition: ${edition}`);
+}
 export function validateManifest(manifest) {
   const fail = () => { throw new Error('Invalid package manifest'); };
-  if (!fields(manifest,['format','name','version','target','dependencies','files','exports','requires'])
+  const expectedFields = [...requiredManifestFields];
+  if (manifest && Object.hasOwn(manifest, 'edition')) expectedFields.push('edition');
+  if (manifest && Object.hasOwn(manifest, 'capabilities')) expectedFields.push('capabilities');
+  if (!fields(manifest, expectedFields)
       || manifest.format !== 2 || !identifier(manifest.name) || typeof manifest.version !== 'string' || !/^[!-~]{1,128}$/.test(manifest.version)
       || !/^(portable|(?:windows|linux|macos)-(?:x86_64|aarch64))$/.test(manifest.target)
       || !Array.isArray(manifest.files) || manifest.files.length < 1 || manifest.files.length > 4096
       || !Array.isArray(manifest.dependencies) || manifest.dependencies.length > 128
       || !Array.isArray(manifest.requires) || manifest.requires.length > 128
       || !manifest.exports || typeof manifest.exports !== 'object' || Array.isArray(manifest.exports) || Object.keys(manifest.exports).length > 128) fail();
+  if (manifest.edition !== undefined || manifest.capabilities !== undefined) {
+    if (manifest.name !== 'core') fail();
+    if (!['core', 'full'].includes(manifest.edition)) fail();
+    if (manifest.capabilities !== undefined) {
+      if (!Array.isArray(manifest.capabilities) || manifest.capabilities.length > 32) fail();
+      let previous = null;
+      for (const capability of manifest.capabilities) {
+        if (!identifier(capability) || (previous !== null && previous >= capability)) fail();
+        previous = capability;
+      }
+      if (manifest.edition === 'core' && manifest.capabilities.length !== 0) fail();
+      if (manifest.edition === 'full' && manifest.capabilities.length === 0) fail();
+    } else if (manifest.edition === 'full') fail();
+  }
   const paths = new Set(); let total = 0;
   for (const file of manifest.files) {
     if (!fields(file,['path','bytes','digest','executable']) || !portable(file.path) || !digest(file.digest)
@@ -183,16 +210,22 @@ const requiredWebLauncherFiles = [
   'logo.svg',
 ];
 
-export async function assemble(kind, output, input, uninstaller) {
+export async function assemble(kind, output, input, uninstaller, options = {}) {
   if (!['core','web','desktop','ssh-helper'].includes(kind) || !isAbsolute(output) || !isAbsolute(input))
     throw new Error('assemble requires core|web|desktop|ssh-helper and absolute output/input paths');
   if (kind === 'core' ? !uninstaller || !isAbsolute(uninstaller) : uninstaller !== undefined)
     throw new Error('core assembly requires an absolute uninstaller input; other packages accept one input');
   if (kind === 'ssh-helper' && process.platform !== 'linux') throw new Error('SSH helper publication requires Linux');
   if (!platforms.has(process.platform) || !architectures.has(process.arch)) throw new Error('Unsupported native target');
+  const edition = kind === 'core' ? (options?.edition ?? 'core') : undefined;
+  if (kind !== 'core' && options?.edition !== undefined)
+    throw new Error('edition is only valid when assembling a core package');
+  if (edition !== undefined && !['core', 'full'].includes(edition))
+    throw new Error(`Invalid core edition: ${edition}`);
   const version = process.env.RSI_RELEASE_VERSION ?? localPackageVersion;
   if (!/^[!-~]{1,128}$/.test(version)) throw new Error('Invalid package version');
   const manifest = {format:2,name:kind,version,target:kind === 'web' ? 'portable' : target,
+    ...(edition !== undefined ? {edition, capabilities: coreCapabilitiesFor(edition, target)} : {}),
     dependencies:[],files:[],exports:{},requires:[]};
   const copies = [];
   if (kind === 'web') {
@@ -311,9 +344,19 @@ export async function signRepository(directory, name, sequence, pem, expectedKey
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [operation,...args] = process.argv.slice(2);
   try {
-    if (operation === 'assemble' && (args.length === 3 || args.length === 4)) await assemble(...args);
+    if (operation === 'assemble') {
+      let edition;
+      const positional = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--edition' && edition === undefined && i + 1 < args.length) edition = args[++i];
+        else positional.push(args[i]);
+      }
+      if (positional.length === 3 || positional.length === 4)
+        await assemble(positional[0], positional[1], positional[2], positional[3], edition ? {edition} : {});
+      else throw new Error('Usage: packages.mjs assemble KIND OUTPUT INPUT [UNINSTALLER] [--edition core|full] | sign ROOT NAME SEQUENCE');
+    }
     else if (operation === 'sign' && args.length === 3) await signRepository(args[0],args[1],Number(args[2]),
       process.env.RSI_REPOSITORY_SIGNING_KEY,process.env.RSI_PACKAGE_REPOSITORY_KEY);
-    else throw new Error('Usage: packages.mjs assemble KIND OUTPUT INPUT [UNINSTALLER] | sign ROOT NAME SEQUENCE');
+    else throw new Error('Usage: packages.mjs assemble KIND OUTPUT INPUT [UNINSTALLER] [--edition core|full] | sign ROOT NAME SEQUENCE');
   } catch (error) { console.error(error.message); process.exitCode=1; }
 }

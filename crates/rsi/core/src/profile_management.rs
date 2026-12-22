@@ -331,7 +331,7 @@ impl Manager {
             .filter(|gate| gate.open)
             .map(|gate| gate.tasks.token())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "full"))]
     pub(crate) fn admit_execution_scope(
         &self,
         origin: &CallOrigin,

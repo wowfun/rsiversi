@@ -406,9 +406,13 @@ test('independent producer rejects UI aliases and invalid dependency selections 
   assert.deepEqual(parse(['desktop', root, '--debug']),
     {kind:'desktop', output:root, debug:true, replace:false, profile:'debug'});
   assert.deepEqual(parse(['core', root, '--profile', 'dist']),
-    {kind:'core', output:root, debug:false, replace:false, profile:'dist'});
+    {kind:'core', output:root, debug:false, replace:false, profile:'dist', edition:'core'});
+  assert.deepEqual(parse(['core', root, '--edition', 'full']),
+    {kind:'core', output:root, debug:false, replace:false, profile:'release', edition:'full'});
   assert.throws(() => parse(['core', root, '--debug', '--profile', 'dist']));
   assert.throws(() => parse(['web', root, '--profile', 'dist']));
+  assert.throws(() => parse(['web', root, '--edition', 'full']));
+  assert.throws(() => parse(['core', root, '--edition', 'unknown']));
   assert.throws(() => parse(['core', root, '--profile', 'unknown']));
 });
 test('source publication replaces only its own package and preserves unrelated output files', async () => {

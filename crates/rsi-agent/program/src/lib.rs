@@ -6,8 +6,8 @@ mod error;
 pub use error::ProgramError;
 mod node_runtime;
 pub use node_runtime::{
-    MINIMUM_NODE_VERSION, NODE_RUNTIME_PLUGIN_ID, NodeRuntime, NodeRuntimeContract,
-    NodeRuntimeFactory, ProgramRuntimeSource, expected_node_arch,
+    MINIMUM_NODE_VERSION, NODE_RUNTIME_PLUGIN_ID, NodeRuntime, NodeRuntimeConfiguration,
+    NodeRuntimeContract, NodeRuntimeFactory, ProgramRuntimeSource, expected_node_arch,
 };
 mod runtime;
 mod tool;
@@ -26,7 +26,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     ffi::OsString,
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use tokio_util::sync::CancellationToken;
@@ -36,40 +35,7 @@ const OWNER_RETIREMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_
 
 const PRODUCER: &str = "rsi.agent.program";
 /// Frozen native process configuration. Environment is explicit and complete.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ProgramConfiguration {
-    /// Absolute Node executable; validated before any Job admission.
-    pub node: PathBuf,
-    /// Complete child environment. Node startup-injection variables are rejected.
-    #[serde(default)]
-    pub environment: Vec<(String, String)>,
-}
-impl ProgramConfiguration {
-    fn heap_bytes(&self) -> usize {
-        self.node.capacity()
-            + self.environment.capacity() * size_of::<(String, String)>()
-            + self
-                .environment
-                .iter()
-                .map(|(name, value)| name.capacity() + value.capacity())
-                .sum::<usize>()
-    }
-
-    /// Validates static native configuration without starting or probing Node.
-    ///
-    /// # Errors
-    /// Returns a diagnostic for a relative/batch Node path or invalid/injecting environment.
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.node.is_absolute() {
-            return Err("Node executable must be absolute".into());
-        }
-        if node_runtime::has_batch_extension(&self.node) {
-            return Err("Node executable must be a native binary, not a batch script".into());
-        }
-        node_runtime::validate_node_environment_for_platform(&self.environment, cfg!(windows))
-    }
-}
+pub type ProgramConfiguration = NodeRuntimeConfiguration;
 /// Process-local preparation service shared by foreground and detached owners.
 #[derive(Debug)]
 pub struct ProgramRuntime {
@@ -307,7 +273,7 @@ impl PluginFactory for ProgramRuntimeFactory {
         let configuration = match plan.take_state::<ProgramRuntimeSource>()? {
             ProgramRuntimeSource::Direct(configuration) => Arc::new(configuration),
             ProgramRuntimeSource::Shared { .. } => {
-                plan.local::<NodeRuntimeContract>()?.configuration.clone()
+                plan.local::<NodeRuntimeContract>()?.configuration().clone()
             }
         };
         let jobs = plan.local::<JobsContract>()?;

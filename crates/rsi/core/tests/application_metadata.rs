@@ -117,28 +117,54 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
     let manager = rsi::AgentPresetManager::open_standard(&composition)
         .await
         .unwrap();
-    let workflow = rsi_agent_presets::AgentPresetId::new("workflow").unwrap();
     let catalog = manager.catalog();
-    let first = catalog.compile_shared(&workflow).unwrap();
+    #[cfg(feature = "full")]
+    let target_preset = rsi_agent_presets::AgentPresetId::new("workflow").unwrap();
+    #[cfg(not(feature = "full"))]
+    let target_preset = rsi_agent_presets::AgentPresetId::new("standard").unwrap();
+    let first = catalog.compile_shared(&target_preset).unwrap();
     assert!(std::sync::Arc::ptr_eq(
         &first,
-        &catalog.compile_shared(&workflow).unwrap()
+        &catalog.compile_shared(&target_preset).unwrap()
     ));
     assert!(first.watch_paths().is_empty());
-    let view = catalog.inspect(&workflow, true).await.unwrap();
+    let view = catalog.inspect(&target_preset, true).await.unwrap();
     let origins = view.origins.unwrap();
-    assert_eq!(
-        origins.layers,
-        [rsi_meta_profile::ProfileLayer::Bundle(
-            "workflow/agent.profile.toml".into()
-        )]
-    );
-    assert!(
-        first
-            .leaves()
-            .iter()
-            .any(|leaf| leaf.plugin().as_str() == "rsi.agent.program.tools")
-    );
+    #[cfg(feature = "full")]
+    {
+        assert_eq!(
+            origins.layers,
+            [rsi_meta_profile::ProfileLayer::Bundle(
+                "workflow/agent.profile.toml".into()
+            )]
+        );
+        assert!(
+            first
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.plugin().as_str() == "rsi.agent.program.tools")
+        );
+    }
+    #[cfg(not(feature = "full"))]
+    {
+        assert_eq!(
+            origins.layers,
+            [rsi_meta_profile::ProfileLayer::Bundle(
+                "standard/agent.profile.toml".into()
+            )]
+        );
+        assert!(
+            !first
+                .leaves()
+                .iter()
+                .any(|leaf| matches!(
+                    leaf.plugin().as_str(),
+                    "rsi.agent.program.tools" | "rsi.browser.tools"
+                ))
+        );
+        let workflow = rsi_agent_presets::AgentPresetId::new("workflow").unwrap();
+        assert!(catalog.compile_shared(&workflow).is_err());
+    }
     let replacement = rsi_agent_presets::AgentPresetProfileCompiler::new(
         rsi_meta_profile::ProfileCompiler::new(
             rsi_meta_profile::ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
@@ -150,7 +176,7 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         catalog
             .clone()
             .with_compiler(replacement)
-            .compile(&workflow)
+            .compile(&target_preset)
             .is_err()
     );
     let with_manager = composition.clone().with_agent_presets(&manager).unwrap();
@@ -166,10 +192,15 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         .filter_map(|root| root.exact_id)
         .map(|id| id.as_str().to_owned())
         .collect::<Vec<_>>();
+    #[cfg(not(feature = "full"))]
+    assert_eq!(ids, ["standard", "chat", "minimal"]);
+    #[cfg(all(feature = "full", target_os = "linux"))]
     assert_eq!(
         ids,
         ["standard", "chat", "workflow", "minimal", "deploy-check"]
     );
+    #[cfg(all(feature = "full", not(target_os = "linux")))]
+    assert_eq!(ids, ["standard", "chat", "workflow", "minimal"]);
     for (id, retrieval) in [("chat", true), ("minimal", false)] {
         let id = rsi_agent_presets::AgentPresetId::new(id).unwrap();
         let compiled = catalog.compile_shared(&id).unwrap();
@@ -195,7 +226,7 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         "preview never materializes presets"
     );
     let copy = rsi_agent_presets::AgentPresetId::new("my-workflow").unwrap();
-    catalog.copy(&workflow, copy.clone(), None).await.unwrap();
+    catalog.copy(&target_preset, copy.clone(), None).await.unwrap();
     assert_eq!(
         catalog.document(&copy).unwrap().content,
         view.content.unwrap()

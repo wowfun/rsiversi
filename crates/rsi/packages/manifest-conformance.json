@@ -705,5 +705,200 @@
         }
       }
     }
+  },
+  {
+    "name": "valid core slim edition",
+    "valid": true,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "core",
+      "capabilities": [],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
+    "name": "valid core full edition",
+    "valid": true,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "full",
+      "capabilities": ["browser", "deploy-check", "extension-agent", "lsp", "program", "ssh"],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
+    "name": "non-core package cannot declare edition",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "web",
+      "version": "1",
+      "target": "portable",
+      "edition": "core",
+      "capabilities": [],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "asset",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        }
+      ],
+      "exports": {
+        "main": {
+          "kind": "application_profile",
+          "path": "asset"
+        }
+      }
+    }
+  },
+  {
+    "name": "capabilities without edition rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "capabilities": ["lsp"],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
+    "name": "unsorted core capabilities rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "full",
+      "capabilities": ["ssh", "lsp"],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
+    "name": "core edition with non-empty capabilities rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "core",
+      "capabilities": ["lsp"],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
+    "name": "full edition with empty capabilities rejected",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "full",
+      "capabilities": [],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
   }
 ]

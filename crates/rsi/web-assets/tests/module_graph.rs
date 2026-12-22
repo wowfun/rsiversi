@@ -88,6 +88,8 @@ fn install_web_module_package(
         name: name.into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files,
         exports,
@@ -626,6 +628,8 @@ async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_kee
         name: "web".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files,
         exports,
@@ -678,6 +682,8 @@ async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_kee
         name: "pkg.styles".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files: vec![
             FileRecord {
@@ -883,6 +889,8 @@ async fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards
         name: "pkg.alpha".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files: vec![
             FileRecord {
@@ -945,6 +953,8 @@ async fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards
         name: "web".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
+            edition: None,
+            capabilities: None,
         dependencies: vec![],
         files: vec![
             FileRecord {

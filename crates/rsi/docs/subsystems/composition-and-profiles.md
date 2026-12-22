@@ -12,7 +12,30 @@ decoding or display sanitization changes a page, the Tool's model-facing text
 also carries those hex bytes. Display text replaces control characters and
 Unicode bidi controls, while preserving newline, tab, and ordinary joiners.
 
-The `rsi` product owns standard application composition and the Service Host.
+The `rsi` product owns standard application composition and the Service Host in
+two fixed build editions (`core` default, `full` via Cargo feature `full`)
+derived from one compile-time build composition manifest:
+
+- **`core` default `standard` Host Profile fragments**: `rsi.standard.base`,
+  `rsi.standard.owner`, `rsi.standard.node-runtime` (disabled by default; zero
+  probing or process launch when unconfigured), `rsi.standard.plugin-receipts`,
+  `rsi.standard.preset-settings`, `rsi.standard.session`,
+  `rsi.standard.plugin-host`, `rsi.standard.execution-access`,
+  `rsi.standard.profile-leaves`, `rsi.standard.api`, and in daemon mode
+  `rsi.standard.local-api`.
+- **`full` additional fragments**: `rsi.standard.workflow` (`program-runtime`),
+  plus on Linux `rsi.standard.session-browser`, `rsi.standard.deploy-check`,
+  and `rsi.standard.ssh-targets`.
+- **`core` shipped Agent presets**: public `standard` (omitting `session-browser`
+  and `program`), `chat`, and `minimal`, plus private `acp-internal`. `full`
+  includes `session-browser` and `program` in `standard` and adds public
+  `workflow` and (on Linux) `deploy-check`.
+- **Absent-capability invariant**: any Profile, preset, or persisted Session
+  referencing an uncompiled plugin ID, fragment, preset, or `ssh` location
+  returns a typed, recoverable diagnostic error naming the missing capability
+  and active edition (`core` vs `full`); it never panics and never silently
+  falls back to `Local`.
+
 Its library owns Service composition and metadata-driven Profile management.
 The [application catalog](../../../../apps/catalog/README.md) owns official
 Application factories and built-in Application Profile documents. The library owns the transport-independent

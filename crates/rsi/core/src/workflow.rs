@@ -26,9 +26,16 @@ fn enabled(nodes: &[SnapshotNode], parent: bool) -> Option<bool> {
 }
 impl WorkflowReadinessSource for Source {
     fn available(&self) -> bool {
-        self.0
-            .lookup_local::<rsi_agent_program::ProgramRuntimeContract>()
-            .is_some()
+        #[cfg(feature = "full")]
+        {
+            self.0
+                .lookup_local::<rsi_agent_program::ProgramRuntimeContract>()
+                .is_some()
+        }
+        #[cfg(not(feature = "full"))]
+        {
+            false
+        }
     }
     fn runtime(&self) -> WorkflowRuntimeStatus {
         let available = self.available();

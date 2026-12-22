@@ -16,7 +16,6 @@ hex.workspace = true
 http.workspace = true
 rsi-agent-composition-protocol = { path = "../../rsi-agent/composition-protocol" }
 rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
-rsi-agent-program = { path = "../../rsi-agent/program" }
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }
 rsi-ai-deepseek = { path = "../../rsi-ai/deepseek" }
@@ -27,6 +26,7 @@ rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-extension = { path = "../../rsi-extension/core" }
 rsi-meta = { path = "../../rsi-meta/core" }
+rsi-node-runtime = { path = "../../rsi-node/core" }
 rsi-packages = { path = "../packages" }
 rsi-plugin-receipts = { path = "../plugin-receipts" }
 rsi-process = { path = "../../rsi-process/core" }
