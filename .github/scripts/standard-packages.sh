@@ -1,8 +1,8 @@
 # Sourced by the standard product jobs; preserve Cargo selector arguments.
 RSI_STANDARD_PACKAGE_ARGS=(
   -p rsi
-  -p rsi-automation
-  -p rsi-automation-api
+  -p rsi-deploy-check
+  -p rsi-deploy-check-api
   -p rsi-browser
   -p rsi-cli
   -p rsi-app-catalog

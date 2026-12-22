@@ -21,7 +21,7 @@ const service = await startService({
     const host = join(config, 'host-profiles/fixture/host.profile.toml');
     await appendFile(
       host,
-      `\n[[steps]]\nkind="patch"\ntarget="automation"\nconfig_json=${JSON.stringify(JSON.stringify({ directory: seed, runtime }))}\n[[steps]]\nkind="patch"\ntarget="automation"\nenabled=true\n`,
+      `\n[[steps]]\nkind="patch"\ntarget="deploy-check"\nconfig_json=${JSON.stringify(JSON.stringify({ directory: seed, runtime }))}\n[[steps]]\nkind="patch"\ntarget="deploy-check"\nenabled=true\n`,
     );
   },
 });

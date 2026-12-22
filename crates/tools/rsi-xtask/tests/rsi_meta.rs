@@ -411,7 +411,7 @@ fn windows_clippy_checks_the_workspace_once_and_keeps_native_behavior_checks() {
         "rsi-media-api",
         "rsi-settings-api",
         "rsi-storage-domain",
-        "rsi-automation",
+        "rsi-deploy-check",
         "rsi-installation",
         "rsi-terminal",
         "rsi-serve",

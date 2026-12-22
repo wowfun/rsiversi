@@ -166,7 +166,7 @@ GET callback may trigger exchange. Token requests never follow redirects
 or use ambient proxies. Responses are bounded to 64 KiB. The runtime
 accepts public clients with preconfigured endpoints and bearer access tokens.
 
-The Linux Base supplies one lazy `rsi.browser.runtime-pool`. Automation and the
+The Linux Base supplies one lazy `rsi.browser.runtime-pool`. Deploy Check and the
 opt-in `rsi.browser.session` owner must select the same pinned runtime; its two
 slots include opening and retiring instances. `rsi.standard.session-browser`
 ships disabled. Configure the Session owner's `runtime` explicitly and enable
@@ -175,11 +175,11 @@ contributes the Session browser Tool through that existing Service owner.
 The [Browser contract](../browser/README.md) owns destinations, admission and
 retirement. Human actions use the ordinary Session-bound UI mutation API.
 
-The Linux daemon registers opt-in `rsi.automation` and the disabled
-`rsi.standard.automation` fragment. Its dedicated directory, fixed browser
+The Linux daemon registers opt-in `rsi.deploy-check` and the disabled
+`rsi.standard.deploy-check` fragment. Its dedicated directory, fixed browser
 runtime and owner-local webhook credential references are explicit Profile
-inputs. [Automation](../automation/README.md) owns standing-rule execution and
-its separate ledger. The shipped `automation` preset contributes only the
+inputs. [Deploy Check](../deploy-check/README.md) owns standing-rule execution and
+its separate ledger. The shipped `deploy-check` preset contributes only the
 default context builder, Goal domain and two private preview Tools; it imports
 no workspace context. Operators authorize the exact generation digest before
 enabling exploration. Embedded clients do not own the listener or scheduler.
@@ -1172,14 +1172,14 @@ publication. A replaced generation requires a fresh review.
 The writer checks the root and dependencies before and after staging. A
 failure to observe the published generation cannot undo a successful rename.
 
-## Local deployment Automation enablement
+## Local Deploy Check enablement
 
-The Linux standard catalog includes a disabled Automation leaf during pure Host
+The Linux standard catalog includes a disabled `deploy-check` leaf during pure Host
 preview, so configuration patches have the same target before daemon startup.
 Actual activation requires the daemon composition's nonserializable authority;
 an embedded Host cannot start the owner, listener or browser. Configure the
 absolute private directory and pinned runtime, enable the existing leaf, then
-start the selected Host daemon. [Automation](../automation/README.md) owns rules,
+start the selected Host daemon. [Deploy Check](../deploy-check/README.md) owns rules,
 grants, intake diagnostics and manual redelivery.
 
 The standard CLI captures the [selected Documents directory](docs/launch.md) and

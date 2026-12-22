@@ -157,7 +157,7 @@ directory. [Your first conversation](docs/user/first-conversation.md) walks
 through setup and returning to saved conversations.
 
 Windows currently supports conversations, model setup, saved history and native
-file access. Restricted shell execution and Browser/Automation workflows require
+file access. Restricted shell execution and Browser/Deploy Check workflows require
 Linux/WSL. Windows and Linux interfaces share one resident Host.
 See [platform limits and troubleshooting](docs/user/troubleshooting.md) for details.
 

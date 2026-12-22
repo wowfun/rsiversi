@@ -55,12 +55,12 @@ async fn dismissed_control_survives_new_actions_and_attachment_until_its_receipt
             endpoint_id: EndpointId::from_bytes([1; 16]),
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
-        operations: Mutex::new(rsi_automation_api::operations()),
+        operations: Mutex::new(rsi_deploy_check_api::operations()),
         calls: Mutex::new(vec![]),
         release: tokio::sync::Semaphore::new(0),
     });
-    client.automation = Some(rsi_automation_api::Client::new(api.clone()));
-    client.automation_request(rsi_automation_api::Request::Resume {
+    client.automation = Some(rsi_deploy_check_api::Client::new(api.clone()));
+    client.automation_request(rsi_deploy_check_api::Request::Resume {
         id: "1".into(),
         request_id: "retained-control".into(),
         rule_revision: "1".into(),
@@ -71,7 +71,7 @@ async fn dismissed_control_survives_new_actions_and_attachment_until_its_receipt
     }
     assert_eq!(*api.calls.lock().unwrap(), ["resume"]);
     client.state.escape();
-    client.automation_request(rsi_automation_api::Request::Status);
+    client.automation_request(rsi_deploy_check_api::Request::Status);
     assert_eq!(
         client.tasks.len(),
         1,
@@ -102,7 +102,7 @@ async fn dismissed_control_survives_new_actions_and_attachment_until_its_receipt
         "a failed status read must not hide the receipt"
     );
     assert_eq!(*api.calls.lock().unwrap(), ["resume", "get", "status"]);
-    assert!(super::super::automation::actions(&value).iter().any(|(_, action)| matches!(action,Action::Automation(request) if matches!(request.as_ref(),rsi_automation_api::Request::Get{id} if id == "2"))));
+    assert!(super::super::deploy_check::actions(&value).iter().any(|(_, action)| matches!(action,Action::Automation(request) if matches!(request.as_ref(),rsi_deploy_check_api::Request::Get{id} if id == "2"))));
     surface.stop().await;
     assert!(runtime.shutdown().await.is_clean());
 }
@@ -116,12 +116,12 @@ async fn opening_unrelated_detail_retires_the_inflight_automation_read() {
             endpoint_id: EndpointId::from_bytes([1; 16]),
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
-        operations: Mutex::new(rsi_automation_api::operations()),
+        operations: Mutex::new(rsi_deploy_check_api::operations()),
         calls: Mutex::new(vec![]),
         release: tokio::sync::Semaphore::new(0),
     });
-    client.automation = Some(rsi_automation_api::Client::new(api.clone()));
-    client.automation_request(super::super::automation::list());
+    client.automation = Some(rsi_deploy_check_api::Client::new(api.clone()));
+    client.automation_request(super::super::deploy_check::list());
     {
         let mut work = Box::pin(client.tasks.next());
         assert!(futures_util::poll!(&mut work).is_pending());
@@ -201,16 +201,16 @@ async fn busy_automation_read_preserves_the_existing_detail_instead_of_loading_f
             endpoint_id: EndpointId::from_bytes([1; 16]),
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
-        operations: Mutex::new(rsi_automation_api::operations()),
+        operations: Mutex::new(rsi_deploy_check_api::operations()),
         calls: Mutex::new(vec![]),
         release: tokio::sync::Semaphore::new(0),
     });
-    client.automation = Some(rsi_automation_api::Client::new(api.clone()));
+    client.automation = Some(rsi_deploy_check_api::Client::new(api.clone()));
     client.state.open_detail("Existing result".into());
     client
         .exports
         .store(10, std::sync::atomic::Ordering::Release);
-    client.automation_request(rsi_automation_api::Request::Status);
+    client.automation_request(rsi_deploy_check_api::Request::Status);
     assert!(!client.automation_pending);
     assert_eq!(client.state.detail.as_deref(), Some("Existing result"));
     assert!(client.tasks.is_empty() && api.calls.lock().unwrap().is_empty());
@@ -295,7 +295,7 @@ async fn feature_clients_do_not_wait_for_advisory_discovery() {
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
         operations: Mutex::new(
-            rsi_automation_api::operations()
+            rsi_deploy_check_api::operations()
                 .into_iter()
                 .filter(|spec| spec.id.name() == "status")
                 .collect(),
@@ -316,7 +316,7 @@ async fn feature_clients_do_not_wait_for_advisory_discovery() {
         .await
         .unwrap();
     assert!(super::super::feature_api(&context).is_some());
-    *api.operations.lock().unwrap() = rsi_automation_api::operations();
+    *api.operations.lock().unwrap() = rsi_deploy_check_api::operations();
     assert!(super::super::feature_api(&context).is_some());
     api.operations.lock().unwrap().clear();
     assert!(super::super::feature_api(&context).is_some());

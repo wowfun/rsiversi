@@ -4,7 +4,7 @@ export async function checkAttempts({protocol, epoch, granted}) {
   }
   async function call(operation, args) {
     const effect = operation === 'resume' ? 'mutation' : 'read';
-    const path = '/api/v2/' + protocol.name + '/' + protocol.version + '/automation/' + operation + '/2/' + effect;
+    const path = '/api/v2/' + protocol.name + '/' + protocol.version + '/deploy-check/' + operation + '/1/' + effect;
     const reply = await fetch(path, {method:'POST', body:JSON.stringify({operation, ...args}), headers:{
       'content-type':'application/json', 'x-rsi-wire-version':'2', 'x-rsi-csrf':'1', 'x-rsi-host-epoch':epoch,
     }});

@@ -121,8 +121,8 @@ pub(super) async fn run(
     let mut menu: Option<Menu> = None;
     let mut selected: usize = 0;
     let mut recent = None;
-    let mut automation: Option<rsi_automation_api::Client> = None;
-    let mut automation_work: Option<super::automation::Pending> = None;
+    let mut automation: Option<rsi_deploy_check_api::Client> = None;
+    let mut automation_work: Option<super::deploy_check::Pending> = None;
     let mut automation_actions = std::collections::BTreeMap::new();
     let mut history: Option<
         futures_util::future::BoxFuture<'static, Result<rsi_session_protocol::RecentSessionPage>>,
@@ -207,8 +207,8 @@ pub(super) async fn run(
             result = async { match &mut attaching { Some(work) => work.await, None => std::future::pending().await } } => {
                 attaching = None;
                 match result {
-                    Ok(attached) if super::automation::Pending::retaining(automation_work.as_ref()) => {
-                        super::automation::Pending::dismiss(&mut automation_work);
+                    Ok(attached) if super::deploy_check::Pending::retaining(automation_work.as_ref()) => {
+                        super::deploy_check::Pending::dismiss(&mut automation_work);
                         ready_attachment = Some(attached);
                         status = "Waiting for deployment operation before opening Session…".into();
                     },
@@ -216,12 +216,12 @@ pub(super) async fn run(
                 }
                 dirty = true;
             },
-            (visible,result) = super::automation::Pending::next(&mut automation_work)=>{
+            (visible,result) = super::deploy_check::Pending::next(&mut automation_work)=>{
                 automation_work=None;dirty=true;
                 if !visible { status = match result { Ok(value)=>format!("Deployment operation settled: {}",super::transcript::json_window(&value)), Err(problem)=>problem.to_string() }; continue; }
                 match result{Ok(value)=>{
                     let mut items=Vec::new();automation_actions.clear();
-                    for(label,action)in super::automation::actions(&value){match action{Action::Automation(request)=>{automation_actions.insert(items.len(),*request);items.push((label,None));},Action::Attach(id)=>items.push((label,Some(id))),_=>{}}}
+                    for(label,action)in super::deploy_check::actions(&value){match action{Action::Automation(request)=>{automation_actions.insert(items.len(),*request);items.push((label,None));},Action::Attach(id)=>items.push((label,Some(id))),_=>{}}}
                     selected=0;menu=Some(Menu{title:"Deployment checks",hint:"Enter operation · Tab details · PgUp/Dn scroll · Esc back",items,detail:Some(super::transcript::json_window(&value)),detail_open:false,detail_offset:0});status=value.get("mutation_receipt").map_or_else(String::new,|receipt|format!("Control receipt · Attempt {}: {}",receipt["id"].as_str().unwrap_or("?"),receipt["state"].as_str().unwrap_or("unknown")));
                 },Err(problem)=>status=problem.to_string()}
             },
@@ -261,7 +261,7 @@ pub(super) async fn run(
                         if setup.active { setup.key(key); if !setup.active { status = setup.notice(); } continue; }
                         let control = key.modifiers.contains(Modifiers::CONTROL);
                         if slash.help { slash.key(key, &mut editor); continue; }
-                        if menu.is_some() && control && key.code == KeyCode::Char('c') { menu = None; super::automation::Pending::dismiss(&mut automation_work); continue; }
+                        if menu.is_some() && control && key.code == KeyCode::Char('c') { menu = None; super::deploy_check::Pending::dismiss(&mut automation_work); continue; }
                         if control && key.code == KeyCode::Char('d') && editor.text().is_empty() { break Ok(None); }
                         if control && key.code == KeyCode::Char('c') { break Ok(None); }
                         if menu.is_none() && slash.key(key, &mut editor) {continue;}
@@ -269,7 +269,7 @@ pub(super) async fn run(
                             if copying.is_none() { copying = Some(copy(id.to_string())); status = "Copying session ID…".into(); }
                             continue;
                         }
-                        if key.code == KeyCode::Escape { menu = None; super::automation::Pending::dismiss(&mut automation_work); continue; }
+                        if key.code == KeyCode::Escape { menu = None; super::deploy_check::Pending::dismiss(&mut automation_work); continue; }
                         if let Some(active) = &mut menu {
                             let items = &active.items;
                             match key.code {
@@ -278,7 +278,7 @@ pub(super) async fn run(
                                 KeyCode::PageDown if active.detail_open=>active.detail_offset=active.detail_offset.saturating_add(10).min(view.0.scroll_max),
                                 KeyCode::Up => selected = selected.saturating_sub(1),
                                 KeyCode::Down => selected = (selected + 1).min(items.len().saturating_sub(1)),
-                                KeyCode::Enter if active.title=="Deployment checks"&&automation_actions.contains_key(&selected)=>{if let Some(client)=automation.clone(){let request=automation_actions[&selected].clone();status=if super::automation::Pending::start(&mut automation_work,client,request){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}},
+                                KeyCode::Enter if active.title=="Deployment checks"&&automation_actions.contains_key(&selected)=>{if let Some(client)=automation.clone(){let request=automation_actions[&selected].clone();status=if super::deploy_check::Pending::start(&mut automation_work,client,request){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}},
                                 KeyCode::Enter => if let Some((label, session)) = items.get(selected).cloned() {
                                     menu = None;
                                     if let Some(session_id) = session {
@@ -290,20 +290,20 @@ pub(super) async fn run(
                                     else if label == "/external" {external.open();}
                                     else if label == "/profiles" {profiles.open();}
                                     else if label == "/attention" {external.open_attention();}
-                                    else if label == "/automation" {automation=super::feature_api(context).map(rsi_automation_api::Client::new);if let Some(client)=automation.clone(){super::automation::Pending::start(&mut automation_work,client,super::automation::list());}else{status="Automation is unavailable on this connection".into();}}
+                                    else if label == "/deploy-check" {automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list());}else{status="Deploy Check is unavailable on this connection".into();}}
                                     else if label == "/model" { setup.open(setup::Command::Models, false); }
                                     else { let application = application.clone(); let cursor = if label == "More sessions…" { recent.clone() } else { None }; history = Some(Box::pin(async move { application.list_recent(cursor.as_ref(), 128).await.map_err(error) })); }
                                 },
                                 _ => {},
                             }
                         } else if control && key.code == KeyCode::Char('p') {
-                            selected = 0; status.clear(); menu = Some(Menu { title: "Actions", hint: "Enter select · Esc back", detail:None,detail_open:false,detail_offset:0,items: vec![("/login".into(), None), ("/model".into(), None), ("Recent sessions".into(), None), ("/external".into(),None), ("/profiles".into(),None), ("/attention".into(),None), ("/automation".into(),None), ("Exit".into(), None), ("/help".into(), None)] });
+                            selected = 0; status.clear(); menu = Some(Menu { title: "Actions", hint: "Enter select · Esc back", detail:None,detail_open:false,detail_offset:0,items: vec![("/login".into(), None), ("/model".into(), None), ("Recent sessions".into(), None), ("/external".into(),None), ("/profiles".into(),None), ("/attention".into(),None), ("/deploy-check".into(),None), ("Exit".into(), None), ("/help".into(), None)] });
                         } else if (key.code == KeyCode::Enter && !key.modifiers.contains(Modifiers::SHIFT)) || (control && key.code == KeyCode::Char('s')) {
                             if let Some(command) = setup::command(editor.text()) {
                                 if matches!(command,setup::Command::Invalid) {status="Invalid command. Draft retained; /help lists usage.".into();continue;}
                                 editor.take();
                                 match command {
-                                    setup::Command::Automation=>{automation=super::feature_api(context).map(rsi_automation_api::Client::new);if let Some(client)=automation.clone(){status=if super::automation::Pending::start(&mut automation_work,client,super::automation::list()){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}else{status="Automation is unavailable on this connection".into();}},
+                                    setup::Command::Automation=>{automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){status=if super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list()){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}else{status="Deploy Check is unavailable on this connection".into();}},
                                     setup::Command::Attention => external.open_attention(),
                                     setup::Command::ExternalOpen(id) => external.open_conversation(id),
                                     setup::Command::External => external.open(),

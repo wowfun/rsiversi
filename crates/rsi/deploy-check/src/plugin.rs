@@ -1,12 +1,12 @@
 use crate::now;
 use crate::{
-    AdmissionError, AutomationService, BrowserRegistryContract, GoalExplorer, IngressSource,
+    AdmissionError, DeployCheckService, BrowserRegistryContract, GoalExplorer, IngressSource,
     Ledger, Policy, PolicyOwner,
 };
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, CallOrigin, json_handler};
-use rsi_automation_api::{Request, decimal};
+use rsi_deploy_check_api::{Request, decimal};
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
@@ -16,17 +16,17 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 #[derive(Debug)]
-pub struct AutomationContract;
-impl LocalContract for AutomationContract {
-    const KEY: &'static str = "rsi.automation";
-    type Service = AutomationService;
+pub struct DeployCheckContract;
+impl LocalContract for DeployCheckContract {
+    const KEY: &'static str = "rsi.deploy-check";
+    type Service = DeployCheckService;
 }
 #[derive(Debug, Default)]
-pub struct AutomationFactory {
+pub struct DeployCheckFactory {
     #[cfg(feature = "test-support")]
     fixture_port: Option<u16>,
 }
-impl AutomationFactory {
+impl DeployCheckFactory {
     #[cfg(feature = "test-support")]
     pub fn with_fixture_network(port: u16) -> Self {
         Self {
@@ -57,7 +57,7 @@ fn invalid(e: impl std::fmt::Display) -> MetaError {
     clippy::too_many_lines,
     reason = "One ordered lifecycle retains ownership through failure and settlement"
 )]
-impl PluginFactory for AutomationFactory {
+impl PluginFactory for DeployCheckFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let c: Config = Config::deserialize(config).map_err(invalid)?;
         if !c.directory.is_absolute()
@@ -74,7 +74,7 @@ impl PluginFactory for AutomationFactory {
         let mut ids = std::collections::BTreeSet::new();
         for source in c.sources {
             crate::protocol::identity(&source.id).map_err(invalid)?;
-            if source.credential.owner().as_str() != "rsi.automation" || !ids.insert(source.id) {
+            if source.credential.owner().as_str() != "rsi.deploy-check" || !ids.insert(source.id) {
                 return Err(invalid(
                     "Automation sources require unique identities and owner-local credentials",
                 ));
@@ -136,8 +136,27 @@ impl PluginFactory for AutomationFactory {
         rsi_files_native_fs::create_absolute_directory_no_follow(&explorer.workspace)
             .map_err(meta)?;
         let credentials = plan.local::<rsi_credentials_protocol::CredentialsResolveContract>()?;
+        let status_reader = plan
+            .local::<rsi_credentials_protocol::CredentialsStatusContract>()
+            .ok();
         let mut sources = BTreeMap::new();
+        let mut orphaned_legacy_credentials = Vec::new();
         for source in config.sources {
+            if let Some(status) = &status_reader
+                && let Ok(legacy_ref) = rsi_credentials_protocol::CredentialRef::new(
+                    "rsi.automation",
+                    source.credential.slot(),
+                )
+                && matches!(
+                    status.status(&legacy_ref).await,
+                    Ok(rsi_credentials_protocol::CredentialStatus {
+                        availability: rsi_credentials_protocol::CredentialAvailability::Configured { .. },
+                        ..
+                    })
+                )
+            {
+                orphaned_legacy_credentials.push(legacy_ref.account());
+            }
             sources.insert(
                 source.id,
                 credentials
@@ -147,11 +166,12 @@ impl PluginFactory for AutomationFactory {
                     .secret,
             );
         }
-        let service = AutomationService::new(
+        let service = DeployCheckService::with_orphaned_legacy_credentials(
             ledger,
             policy.clone(),
             browser,
             sources,
+            orphaned_legacy_credentials,
             Some(explorer.clone()),
         );
         let protection_supply = plan
@@ -159,7 +179,7 @@ impl PluginFactory for AutomationFactory {
             .provide_local::<rsi_session_protocol::SessionProtectionContract>(policy)?;
         let supply = plan
             .context()
-            .provide_local::<AutomationContract>(service.clone())?;
+            .provide_local::<DeployCheckContract>(service.clone())?;
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let registrations = Arc::new(std::sync::Mutex::new(Vec::<ApiRegistration>::new()));
         let cleanup_registrations = registrations.clone();
@@ -185,7 +205,7 @@ impl PluginFactory for AutomationFactory {
                 })
             }),
         )?;
-        for spec in rsi_automation_api::operations() {
+        for spec in rsi_deploy_check_api::operations() {
             let owner = service.clone();
             let explorer = explorer.clone();
             let expected = spec.id.name().to_owned();
@@ -234,13 +254,13 @@ fn api_error(error: AdmissionError) -> ApiError {
         | AdmissionError::Corrupt => ApiError::Unavailable,
         AdmissionError::OutcomeUnknown => ApiError::OutcomeUnknown,
         AdmissionError::Conflict => {
-            ApiError::Invalid("automation revision or identity conflict".into())
+            ApiError::Invalid("deploy-check revision or identity conflict".into())
         }
         AdmissionError::Unauthorized => ApiError::Unauthorized,
         AdmissionError::Invalid(message) => ApiError::Invalid(message),
     }
 }
-impl AutomationService {
+impl DeployCheckService {
     /// # Errors
     /// Rejects invalid requests, missing caller authority or failed durable operations.
     #[expect(
@@ -277,7 +297,7 @@ impl AutomationService {
             Request::Diagnostics => {
                 local(&origin)?;
                 Ok(
-                    json!({"browser":self.browser.as_ref().map(|b|b.diagnostic()),"storage_available":self.ledger.available(),"intake":self.policy.intake_diagnostics()}),
+                    json!({"browser":self.browser.as_ref().map(|b|b.diagnostic()),"storage_available":self.ledger.available(),"intake":self.policy.intake_diagnostics(),"orphaned_legacy_credentials":self.orphaned_legacy_credentials()}),
                 )
             }
             Request::Policy => {
@@ -490,8 +510,8 @@ mod preparation_tests {
     fn malformed_configuration_precedes_platform_admission_without_io() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("sentinel"), b"retained").unwrap();
-        let valid = json!({"directory": root.path().join("missing/automation")});
-        let source = json!({"id":"github","credential":{"owner":"rsi.automation","slot":"github"}});
+        let valid = json!({"directory": root.path().join("missing/deploy-check")});
+        let source = json!({"id":"github","credential":{"owner":"rsi.deploy-check","slot":"github"}});
         let mut invalid = vec![Value::Null, json!({}), json!({"directory":"relative"})];
         for (field, value) in [
             ("directory", json!("")),
@@ -508,7 +528,11 @@ mod preparation_tests {
             ),
             (
                 "sources",
-                json!([{"id":"github","credential":{"owner":"rsi.automation","slot":""}}]),
+                json!([{"id":"github","credential":{"owner":"rsi.automation","slot":"github"}}]),
+            ),
+            (
+                "sources",
+                json!([{"id":"github","credential":{"owner":"rsi.deploy-check","slot":""}}]),
             ),
             (
                 "runtime",
@@ -520,7 +544,7 @@ mod preparation_tests {
             config[field] = value;
             invalid.push(config);
         }
-        let factory = AutomationFactory::default();
+        let factory = DeployCheckFactory::default();
         for config in invalid {
             assert!(
                 matches!(factory.prepare(&config), Err(MetaError::InvalidInput(_))),

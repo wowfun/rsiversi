@@ -1,6 +1,6 @@
 #![cfg(not(unix))]
 
-use rsi_automation::{AdmissionError, AutomationFactory, Ledger, PolicyOwner};
+use rsi_deploy_check::{AdmissionError, DeployCheckFactory, Ledger, PolicyOwner};
 use rsi_meta::PluginFactory as _;
 
 #[test]
@@ -37,8 +37,8 @@ fn unsupported_owners_leave_missing_and_existing_directories_untouched() {
 #[test]
 fn unsupported_factory_rejects_before_activation() {
     let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("automation");
-    let error = AutomationFactory::default()
+    let directory = root.path().join("deploy-check");
+    let error = DeployCheckFactory::default()
         .prepare(&serde_json::json!({ "directory": directory }))
         .unwrap_err();
     assert!(error.to_string().contains("unsupported on this platform"));

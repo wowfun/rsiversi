@@ -14,7 +14,7 @@ provider requests and an observed disarmed Goal.
 
 The live Goal observation and round-deadline future have one lexical lifetime
 ending when the Goal disarms. Both retire before reading the final projection.
-The [Automation contract](../../../../crates/rsi/automation/README.md) owns this
+The [Deploy Check contract](../../../../crates/rsi/deploy-check/README.md) owns this
 ordering. Cancellation, verified-report validation and preview cleanup retain
 their existing owners.
 

@@ -52,9 +52,9 @@ application does not recreate either scheduling authority. Agent owns the
 [Program runtime](../../rsi-agent/program/README.md) and durable workflow
 lifecycle; the standard product supplies its native Process and Jobs composition.
 
-The opt-in Linux daemon [Automation owner](../automation/README.md) issues fresh,
+The opt-in Linux daemon [Deploy Check owner](../deploy-check/README.md) issues fresh,
 bounded protected Goals from signed deployment events and standing operator
-rules. It owns a dedicated admission ledger and queue independently of Agent
+rules (distinct from cross-platform scheduled tasks in `rsi-schedule`). It owns a dedicated admission ledger and queue independently of Agent
 durability and process-local Jobs. The [Browser owner](../browser/README.md)
 consumes Process, Sandbox and Retrieval's public destination validation for
 isolated checking and private MCP attachment. A lazy Service runtime pool is

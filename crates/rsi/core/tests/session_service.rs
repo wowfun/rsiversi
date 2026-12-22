@@ -52,8 +52,8 @@ mod addon_acceptance;
 mod agent_presets;
 #[path = "session_service/attention.rs"]
 mod attention;
-#[path = "session_service/automation.rs"]
-mod automation;
+#[path = "session_service/deploy_check.rs"]
+mod deploy_check;
 #[cfg(target_os = "linux")]
 #[path = "session_service/browser.rs"]
 mod browser;

@@ -10,10 +10,10 @@ mod round_deadline;
 mod service;
 mod store;
 pub use goal::{BrowserRegistryContract, BrowserToolsFactory, GoalExplorer};
-pub use plugin::{AutomationContract, AutomationFactory};
-pub use policy::{AutomationGrant, Policy, PolicyOwner};
+pub use plugin::{DeployCheckContract, DeployCheckFactory};
+pub use policy::{DeployCheckGrant, Policy, PolicyOwner};
 pub use protocol::*;
-pub use service::{AutomationService, Explorer, IngressSource, Readiness};
+pub use service::{DeployCheckService, Explorer, IngressSource, Readiness};
 pub use store::{AdmissionError, Ledger};
 
 #[cfg(all(test, unix))]
@@ -50,7 +50,7 @@ pub(crate) fn private_file(path: &std::path::Path) -> Result<std::fs::File, Admi
         .map_err(|e| AdmissionError::Invalid(e.to_string()))?;
     if !m.is_file() {
         return Err(AdmissionError::Invalid(
-            "automation file is not regular".into(),
+            "deploy-check file is not regular".into(),
         ));
     }
     #[cfg(unix)]
@@ -59,7 +59,7 @@ pub(crate) fn private_file(path: &std::path::Path) -> Result<std::fs::File, Admi
         if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 || m.nlink() != 1
         {
             return Err(AdmissionError::Invalid(
-                "automation file is not private".into(),
+                "deploy-check file is not private".into(),
             ));
         }
     }

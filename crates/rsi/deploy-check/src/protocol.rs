@@ -12,7 +12,7 @@ pub(crate) fn timestamp(value: u64) -> Result<(), String> {
 /// Immutable standing-rule revision. Stable rule identities must not be recycled.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AutomationRule {
+pub struct DeployCheckRule {
     pub id: String,
     pub revision: u64,
     pub enabled: bool,
@@ -27,7 +27,7 @@ pub struct AutomationRule {
     pub model: rsi_ai_protocol::ModelRef,
     pub max_rounds: u8,
 }
-impl AutomationRule {
+impl DeployCheckRule {
     /// # Errors
     /// Rejects malformed values or values exceeding the owning protocol bounds.
     pub fn validate(&self) -> Result<(), String> {
@@ -44,7 +44,7 @@ impl AutomationRule {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
         {
-            return Err("invalid automation rule".into());
+            return Err("invalid deploy-check rule".into());
         }
         digest(&self.authorized_catalog_digest)?;
         if self.max_rounds == 0 || self.max_rounds > 2 {
@@ -81,7 +81,7 @@ pub(crate) fn identity(value: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err("invalid automation identity".into());
+        return Err("invalid deploy-check identity".into());
     }
     Ok(())
 }
@@ -151,7 +151,7 @@ pub enum AttemptState {
 pub struct Attempt {
     pub id: u64,
     pub task_id: u64,
-    pub rule: AutomationRule,
+    pub rule: DeployCheckRule,
     pub deployment: Deployment,
     pub state: AttemptState,
     pub created_ms: u64,

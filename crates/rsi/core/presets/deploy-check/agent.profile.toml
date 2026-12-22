@@ -13,4 +13,4 @@ plugin = "rsi.agent.goal"
 [[steps]]
 kind = "plugin"
 id = "preview-tools"
-plugin = "rsi.automation.browser.tools"
+plugin = "rsi.deploy-check.browser.tools"

@@ -76,7 +76,7 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
-rsi-automation-api = { path = "../../crates/rsi/automation-api" }
+rsi-deploy-check-api = { path = "../../crates/rsi/deploy-check-api" }
 reqwest.workspace = true
 rsi-tools-protocol = { path = "../../crates/rsi-tools/protocol" }
 rsi-agent-plan-policy = { path = "../../crates/rsi-agent/plan-policy" }

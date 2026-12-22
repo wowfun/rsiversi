@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use rsi_api_protocol::{AuthenticatedDevice, CallOrigin, DeviceId};
-use rsi_automation::*;
+use rsi_deploy_check::*;
 use rsi_browser::{Assertion, CheckSpec};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 fn test_directory() -> tempfile::TempDir {
     tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
 }
-fn rule() -> AutomationRule {
-    AutomationRule {
+fn rule() -> DeployCheckRule {
+    DeployCheckRule {
         id: "preview".into(),
         revision: 1,
         enabled: true,
@@ -58,7 +58,7 @@ async fn signed_admission_scoped_reads_distinct_controls_and_revocation() {
     let p = Policy {
         revision: 0,
         rules: BTreeMap::from([("source".into(), vec![rule()])]),
-        grants: vec![AutomationGrant {
+        grants: vec![DeployCheckGrant {
             device: "01".repeat(16),
             source: "source".into(),
             rule: "preview".into(),
@@ -69,7 +69,7 @@ async fn signed_admission_scoped_reads_distinct_controls_and_revocation() {
         retired: vec![],
     };
     policy.update(0, p).unwrap();
-    let owner = AutomationService::new(
+    let owner = DeployCheckService::new(
         ledger.clone(),
         policy.clone(),
         None,
@@ -124,7 +124,7 @@ async fn signed_admission_scoped_reads_distinct_controls_and_revocation() {
             .unwrap()
             .is_empty()
     );
-    let request = || rsi_automation_api::Request::Get {
+    let request = || rsi_deploy_check_api::Request::Get {
         id: receipt.attempt_id.to_string(),
     };
     assert!(owner.api(device("unknown"), request(), None).await.is_err());
@@ -133,7 +133,7 @@ async fn signed_admission_scoped_reads_distinct_controls_and_revocation() {
         owner
             .api(
                 device("viewer"),
-                rsi_automation_api::Request::Cancel {
+                rsi_deploy_check_api::Request::Cancel {
                     id: receipt.attempt_id.to_string(),
                     request_id: "forbidden".into()
                 },
@@ -143,7 +143,7 @@ async fn signed_admission_scoped_reads_distinct_controls_and_revocation() {
             .is_err()
     );
     let scope =
-        rsi_agent_session_protocol::SessionProtectionScope::new("automation", "source:preview")
+        rsi_agent_session_protocol::SessionProtectionScope::new("deploy-check", "source:preview")
             .unwrap();
     let lease =
         rsi_session_protocol::SessionProtection::view(&*policy, &scope, &device("viewer")).unwrap();
@@ -204,7 +204,7 @@ async fn expired_evidence_is_retired_even_when_browser_execution_is_disabled() {
         )
         .unwrap();
     assert!(ledger.get(receipt.attempt_id).is_ok());
-    let service = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+    let service = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
     service.start();
     let retired = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -237,7 +237,7 @@ async fn mutation_ids_are_independent_for_two_authorized_principals() {
                 rules: BTreeMap::from([("source".into(), vec![rule()])]),
                 grants: [1, 2]
                     .into_iter()
-                    .map(|byte| AutomationGrant {
+                    .map(|byte| DeployCheckGrant {
                         device: hex::encode([byte; 16]),
                         source: "source".into(),
                         rule: "preview".into(),
@@ -250,7 +250,7 @@ async fn mutation_ids_are_independent_for_two_authorized_principals() {
             },
         )
         .unwrap();
-    let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+    let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
     for (id, principal) in [(1, "viewer"), (2, "controller")] {
         let deployment = Deployment {
             repository_id: 7,
@@ -276,7 +276,7 @@ async fn mutation_ids_are_independent_for_two_authorized_principals() {
         let reply = owner
             .api(
                 device(principal),
-                rsi_automation_api::Request::Cancel {
+                rsi_deploy_check_api::Request::Cancel {
                     id: receipt.attempt_id.to_string(),
                     request_id: "shared-id".into(),
                 },

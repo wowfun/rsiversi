@@ -1,5 +1,5 @@
 [package]
-name = "rsi-automation"
+name = "rsi-deploy-check"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,7 @@ futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
-rsi-automation-api = { path = "../automation-api" }
+rsi-deploy-check-api = { path = "../deploy-check-api" }
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-agent-composition-protocol = { path = "../../rsi-agent/composition-protocol" }
 rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }

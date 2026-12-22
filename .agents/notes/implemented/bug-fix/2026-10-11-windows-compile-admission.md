@@ -11,7 +11,7 @@ Automation paths whose privacy checks compile away on non-Unix hosts.
 
 ## Decision
 
-[Automation](../../../../crates/rsi/automation/README.md) refuses non-Unix
+[Deploy Check](../../../../crates/rsi/deploy-check/README.md) refuses non-Unix
 preparation and acquisition before filesystem effects. Its private-file boundary
 also rejects. The product exposes passive MCP observation through the active owner and a
 configuration grant. Its management operations still require the Unix Profile

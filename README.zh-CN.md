@@ -121,7 +121,7 @@ rsi web
 会引导你完成配置，并说明如何返回已保存的对话。
 
 Windows 当前支持对话、模型配置、历史记录和原生文件访问。
-受限命令执行及浏览器与自动化功能（Browser/Automation）需要 Linux/WSL。
+受限命令执行及浏览器与部署检查功能（Browser/Deploy Check）需要 Linux/WSL。
 Windows 和 Linux 上的各界面共享同一个常驻 Host。
 详情见[平台限制与排障](docs/i18n/zh-CN/user/troubleshooting.md)。
 

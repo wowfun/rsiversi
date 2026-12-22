@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub(super) enum Action {
-    Automation(Box<rsi_automation_api::Request>),
+    Automation(Box<rsi_deploy_check_api::Request>),
     Login,
     External,
     ExternalOpen(rsi_acp_protocol::observation::ConversationId),

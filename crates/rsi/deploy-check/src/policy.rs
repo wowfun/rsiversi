@@ -1,4 +1,4 @@
-use crate::{AdmissionError, AutomationRule};
+use crate::{AdmissionError, DeployCheckRule};
 use rsi_agent_session_protocol::SessionProtectionScope;
 use rsi_api_protocol::CallOrigin;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AutomationGrant {
+pub struct DeployCheckGrant {
     pub device: String,
     pub source: String,
     pub rule: String,
@@ -28,8 +28,8 @@ pub struct AutomationGrant {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub revision: u64,
-    pub rules: BTreeMap<String, Vec<AutomationRule>>,
-    pub grants: Vec<AutomationGrant>,
+    pub rules: BTreeMap<String, Vec<DeployCheckRule>>,
+    pub grants: Vec<DeployCheckGrant>,
     pub retired: Vec<String>,
 }
 impl Policy {
@@ -59,7 +59,7 @@ impl Policy {
             let mut ids = std::collections::BTreeSet::new();
             for rule in rules {
                 rule.validate().map_err(AdmissionError::Invalid)?;
-                SessionProtectionScope::new("automation", format!("{source}:{}", rule.id))
+                SessionProtectionScope::new("deploy-check", format!("{source}:{}", rule.id))
                     .map_err(|e| AdmissionError::Invalid(e.to_string()))?;
                 if !ids.insert(&rule.id) || retired.contains(&format!("{source}:{}", rule.id)) {
                     return Err(AdmissionError::Conflict);
@@ -92,7 +92,7 @@ impl Policy {
         }
         Ok(())
     }
-    pub fn rule(&self, source: &str, id: &str) -> Option<&AutomationRule> {
+    pub fn rule(&self, source: &str, id: &str) -> Option<&DeployCheckRule> {
         self.rules.get(source)?.iter().find(|r| r.id == id)
     }
 }
@@ -351,7 +351,7 @@ impl rsi_session_protocol::SessionProtection for PolicyOwner {
         scope: &SessionProtectionScope,
         origin: &CallOrigin,
     ) -> rsi_session_protocol::Result<CancellationToken> {
-        if scope.namespace() != "automation" {
+        if scope.namespace() != "deploy-check" {
             return Err(rsi_session_protocol::SessionError::Api(
                 rsi_api_protocol::ApiError::Unauthorized,
             ));
@@ -493,7 +493,9 @@ mod tests {
             .unwrap();
         assert_eq!(first.revision, 0);
         assert!(!Arc::ptr_eq(&first, &owner.snapshot().unwrap()));
-        let scope = SessionProtectionScope::new("automation", "source:preview").unwrap();
+        let legacy_scope = SessionProtectionScope::new("automation", "source:preview").unwrap();
+        assert!(owner.view(&legacy_scope, &CallOrigin::Local).is_err());
+        let scope = SessionProtectionScope::new("deploy-check", "source:preview").unwrap();
         assert!(matches!(
             owner.update_with(1, (*owner.snapshot().unwrap()).clone(), |_| Err(
                 AdmissionError::OutcomeUnknown
@@ -535,8 +537,8 @@ mod tests {
             .await
             .unwrap();
         let owner =
-            crate::AutomationService::new(ledger, policy.clone(), None, BTreeMap::new(), None);
-        let request = || rsi_automation_api::Request::List {
+            crate::DeployCheckService::new(ledger, policy.clone(), None, BTreeMap::new(), None);
+        let request = || rsi_deploy_check_api::Request::List {
             after: "0".into(),
             watermark: None,
             limit: 50,

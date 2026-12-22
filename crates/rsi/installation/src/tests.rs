@@ -582,6 +582,49 @@ async fn large_purge_preview_is_bounded_but_does_not_prevent_removal() {
     assert!(!data.exists());
 }
 
+#[tokio::test]
+async fn purge_removes_deploy_check_legacy_automation_and_credentials_while_import_excludes_legacy()
+{
+    assert!(
+        crate::receipts::HomeKind::State
+            .reset_entries()
+            .contains(&"automation")
+    );
+    assert!(
+        crate::receipts::HomeKind::State
+            .reset_entries()
+            .contains(&"deploy-check")
+    );
+    assert!(
+        crate::receipts::HomeKind::State
+            .import_entries()
+            .contains(&"deploy-check")
+    );
+    assert!(
+        !crate::receipts::HomeKind::State
+            .import_entries()
+            .contains(&"automation")
+    );
+    let f = Fixture::new();
+    let legacy_state = f.homes.state().join("automation");
+    let current_state = f.homes.state().join("deploy-check");
+    let credentials = f.homes.data().join("credentials");
+    std::fs::create_dir_all(&legacy_state).unwrap();
+    std::fs::create_dir_all(&current_state).unwrap();
+    std::fs::create_dir_all(&credentials).unwrap();
+    std::fs::write(legacy_state.join("automation.sqlite3"), b"legacy").unwrap();
+    std::fs::write(current_state.join("deploy-check.sqlite3"), b"current").unwrap();
+    std::fs::write(
+        credentials.join("credentials.json"),
+        b"{\"rsi.automation\":{}}",
+    )
+    .unwrap();
+    uninstall(f.options(true)).await.unwrap();
+    assert!(!legacy_state.exists());
+    assert!(!current_state.exists());
+    assert!(!credentials.exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_prefix_admits_drive_and_existing_component_case_variants() {

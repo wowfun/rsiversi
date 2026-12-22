@@ -66,7 +66,7 @@ count and `DomainRecordAccounting` byte totals inside the unit's read
 transaction before `open` returns a writable handle (`rsi-workspace` and
 `rsi-navigation` acquire units on the shared state database through
 `DomainFacility::open` -> `KvBackend::open`; `rsi-client-preferences` persists
-through Settings, `rsi-automation` owns its dedicated ledger/policy store,
+through Settings, `rsi-deploy-check` owns its dedicated ledger/policy store,
 `rsi-history` opens a separate cache database, and filesystem-level
 `rsi-installation` `reset-state` / `purge` archive or unlink whole state files
 without opening `SqliteBackend`).

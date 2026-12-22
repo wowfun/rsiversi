@@ -1,8 +1,19 @@
-# rsi-automation
+# rsi-deploy-check
 
-Automation owns signed GitHub deployment ingress, standing operator rules,
-durable admission, attempts, bounded evidence and caller-scoped operations.
-It is opt-in in the Linux daemon. A receipt is committed before HTTP 202;
+Deploy Check owns signed GitHub deployment ingress, standing operator rules,
+durable admission, attempts, bounded evidence and caller-scoped operations
+(distinct from cross-platform scheduled tasks in `rsi-schedule`).
+It is opt-in in the Linux daemon under plugin ID `rsi.deploy-check`
+(with Agent tool plugin `rsi.deploy-check.browser.tools`, registry contract
+`rsi.deploy-check.browser-roots`, Host instance `deploy-check`, fragment
+`rsi.standard.deploy-check`, preset `deploy-check`, credential owner
+`rsi.deploy-check`, protected Session namespace `deploy-check`, and ledger
+directory `<state>/deploy-check`). Pre-release builds never automatically
+inherit legacy `rsi.automation` credentials, grants, or ledger rows: operators
+must re-authorize under `rsi.deploy-check`, and local Diagnostics reports
+presence of any orphaned `rsi.automation` credential slots for configured
+sources (without reading or exposing secrets) so operators can remove them via
+`CredentialsAdmin::unset` or `rsi uninstall --purge`. A receipt is committed before HTTP 202;
 202 does not promise execution. Unknown commits fence this owner, never replay
 effects, and do not fence the ordinary Agent Store.
 Activation requires the shared Browser runtime to pass readiness; acquisition
@@ -116,9 +127,9 @@ the fixed check verdict; a completed failed check is not relabelled cancelled.
 Cancelled exploration is terminal: late start, progress or completion callbacks
 cannot overwrite the operator disposition.
 
-The versioned API is `automation/*/2`. Local operators administer rules and
+The versioned API is `deploy-check/*/1` (`rsi-deploy-check-api` v1). Local operators administer rules and
 grants; Devices need separate per-rule view, cancel and resume permission.
-The [Automation API](../automation-api/README.md) selects the caller whose
+The [Deploy Check API](../deploy-check-api/README.md) selects the caller whose
 grants and mutation request IDs apply. Protected Session reads,
 history search, export, references and streams use the same source policy.
 Public protected handles are read-only, including Local handles; only the typed

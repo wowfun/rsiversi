@@ -27,7 +27,7 @@ pub(crate) fn standard_preset_config(paths: &HostPaths) -> AgentPresetCatalogCon
             "chat",
             rsi_session_protocol::WORKFLOW_PRESET_ID,
             "minimal",
-            "automation",
+            "deploy-check",
         ],
     )
 }

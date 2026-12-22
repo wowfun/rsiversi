@@ -10,7 +10,7 @@ mod setup;
 mod slash;
 mod terminals;
 use rsi_terminal_ui::editor;
-mod automation;
+mod deploy_check;
 mod files;
 mod history_search;
 mod input;
@@ -406,7 +406,7 @@ enum Durability {
 
 #[allow(clippy::struct_excessive_bools)] // Independent asynchronous request lanes have separate pending flags.
 struct Client {
-    automation: Option<rsi_automation_api::Client>,
+    automation: Option<rsi_deploy_check_api::Client>,
     automation_pending: bool,
     text_history: Option<rsi_history_api::Client>,
     history_query: Option<rsi_history_api::Request>,
@@ -798,7 +798,7 @@ impl Client {
     fn submit(&mut self, delivery: MessageDelivery, retry: bool) {
         if self.state.header.protection().is_some() {
             self.state.notice(
-                "Protected investigation. Use /automation to cancel or create a new attempt.",
+                "Protected investigation. Use /deploy-check to cancel or create a new attempt.",
             );
             return;
         }
@@ -957,7 +957,7 @@ impl Client {
     fn cancel(&mut self, displayed_turn: Option<TurnId>) {
         if self.state.header.protection().is_some() {
             self.state
-                .notice("Protected investigation. Use /automation to cancel the attempt.");
+                .notice("Protected investigation. Use /deploy-check to cancel the attempt.");
             return;
         }
         if self.cancelling {
@@ -2021,7 +2021,7 @@ async fn run_inner(
                 && let Some(feature) = client.plugins.clone() { setup.open_integration(target, feature); }
             if let Some(command) = client.setup_command.take() {
                 if matches!(command, setup::Command::Automation) {
-                    client.automation = feature_api(&context).map(rsi_automation_api::Client::new);
+                    client.automation = feature_api(&context).map(rsi_deploy_check_api::Client::new);
                 }
                 if matches!(command, setup::Command::History(..) | setup::Command::HistoryAll(..) | setup::Command::HistoryWorkspace(..)) {
                     client.text_history = feature_api(&context).map(rsi_history_api::Client::new);
@@ -2046,7 +2046,7 @@ async fn run_inner(
                         let save = crate::export::start(&application_work, handle, options, stopped.child_token(), ExportCharge::new(&client.exports));
                         exports.push(async move { (session, save.await) });
                     }
-                }, setup::Command::Automation => client.automation_request(rsi_automation_api::Request::List{after:"0".into(),watermark:None,limit:50}), setup::Command::History(conversation,query) => client.search_history(conversation,query), setup::Command::HistoryAll(query) => client.search_all_history(query,false), setup::Command::HistoryWorkspace(query) => client.search_all_history(query,true), setup::Command::Profiles => profiles.open(), setup::Command::ExternalOpen(id) => external.open_conversation(id), setup::Command::Attention => external.open_attention(), setup::Command::External => external.open(), setup::Command::Markdown(mode) => { client.state.markdown = mode.unwrap_or(!client.state.markdown); client.state.info(markdown_status(client.state.markdown)); }, setup::Command::Plugins => client.plugins(rsi_workbench_ui::PluginsCommand::Refresh), setup::Command::Workflows => {
+                }, setup::Command::Automation => client.automation_request(rsi_deploy_check_api::Request::List{after:"0".into(),watermark:None,limit:50}), setup::Command::History(conversation,query) => client.search_history(conversation,query), setup::Command::HistoryAll(query) => client.search_all_history(query,false), setup::Command::HistoryWorkspace(query) => client.search_all_history(query,true), setup::Command::Profiles => profiles.open(), setup::Command::ExternalOpen(id) => external.open_conversation(id), setup::Command::Attention => external.open_attention(), setup::Command::External => external.open(), setup::Command::Markdown(mode) => { client.state.markdown = mode.unwrap_or(!client.state.markdown); client.state.info(markdown_status(client.state.markdown)); }, setup::Command::Plugins => client.plugins(rsi_workbench_ui::PluginsCommand::Refresh), setup::Command::Workflows => {
                     match client.ui.registry.surfaces(&client.ui.surface).ok().and_then(|surfaces| surfaces.into_iter().find(|surface| surface.reference.name == "workflow")) {
                         Some(surface) => client.ui_surface(&surface.reference), None => client.state.info("Workflow workbench is unavailable"),
                     }

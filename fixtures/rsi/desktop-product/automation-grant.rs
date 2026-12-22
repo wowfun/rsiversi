@@ -2,7 +2,7 @@
 #[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use rsi_automation_api::{Client, Request};
+    use rsi_deploy_check_api::{Client, Request};
     use serde_json::json;
     use std::sync::Arc;
 

@@ -168,7 +168,7 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         .collect::<Vec<_>>();
     assert_eq!(
         ids,
-        ["standard", "chat", "workflow", "minimal", "automation"]
+        ["standard", "chat", "workflow", "minimal", "deploy-check"]
     );
     for (id, retrieval) in [("chat", true), ("minimal", false)] {
         let id = rsi_agent_presets::AgentPresetId::new(id).unwrap();

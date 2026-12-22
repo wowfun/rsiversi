@@ -42,7 +42,7 @@ workflow's operation keys before creating a workspace or Session. Listing comman
 does not require submission, observation or Media routes. Direct local services
 retain their typed composition contract. Discovery is advisory; each call still
 uses current Host admission and does not reuse the discovered execution policy.
-Opening `/history` or `/automation` rediscovers that workbench's complete operation
+Opening `/history` or `/deploy-check` rediscovers that workbench's complete operation
 set, so reopening observes Replayable route changes without reconnecting.
 
 Windows fullscreen input supports Windows Terminal (PowerShell or Git Bash).

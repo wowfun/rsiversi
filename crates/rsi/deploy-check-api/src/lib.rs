@@ -115,7 +115,7 @@ impl Request {
 pub fn decimal(value: &str) -> Result<u64> {
     rsi_api_protocol::parse_decimal_u64(value)
         .filter(|&n| i64::try_from(n).is_ok())
-        .ok_or_else(|| ApiError::Invalid("invalid automation coordinate".into()))
+        .ok_or_else(|| ApiError::Invalid("invalid deploy-check coordinate".into()))
 }
 pub fn operations() -> Vec<OperationSpec> {
     [
@@ -135,7 +135,7 @@ pub fn operations() -> Vec<OperationSpec> {
 fn spec(name: &str) -> OperationSpec {
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("automation", name, 2).expect("static automation operation"),
+        id: OperationId::new("deploy-check", name, 1).expect("static deploy-check operation"),
         access: match name {
             "policy" | "set_policy" | "diagnostics" => OperationAccess::Local,
             "status" => OperationAccess::Authenticated,
@@ -200,7 +200,7 @@ impl Client {
     reason = "Keep one complete ownership operation or acceptance scenario together"
 )]
 fn validate_reply(request: &Request, value: &Value) -> Result<()> {
-    let invalid = || ApiError::Invalid("invalid automation reply".into());
+    let invalid = || ApiError::Invalid("invalid deploy-check reply".into());
     let object = value.as_object().ok_or_else(invalid)?;
     let text = |key: &str, maximum: usize| -> Result<&str> {
         object
@@ -418,7 +418,7 @@ fn validate_reply(request: &Request, value: &Value) -> Result<()> {
     Ok(())
 }
 fn invalid_reply() -> ApiError {
-    ApiError::Invalid("invalid automation reply".into())
+    ApiError::Invalid("invalid deploy-check reply".into())
 }
 fn fields(value: &Value, required: &[&str]) -> Result<()> {
     let object = value.as_object().ok_or_else(invalid_reply)?;

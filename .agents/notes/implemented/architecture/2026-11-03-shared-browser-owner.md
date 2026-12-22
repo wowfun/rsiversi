@@ -14,7 +14,7 @@ HTTP authenticates each cookie and checks the credential expected by the
 client. Shared browser work uses the deployment's managed owner so that
 Workspace and Session views agree across listeners. Operations that need
 an individual grant, including [configuration](../../../../crates/rsi/configuration-api/README.md)
-and [deployment attempts](../../../../crates/rsi/automation-api/README.md),
+and [deployment attempts](../../../../crates/rsi/deploy-check-api/README.md),
 select the credential at registration. Sharing their caller would let a
 different login exercise a grant or reuse its mutation request identity. The DSH bridge uses the
 released connection service's browser Peer and its ordinary Remote Event

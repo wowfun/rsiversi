@@ -76,7 +76,9 @@ copies remain and are reported with their sizes. Purge requires explicit consent
 after displaying the final homes and their shared impact. Noninteractive consent
 uses `--yes`. Dry-run creates no directories, locks, guards or PATH changes.
 
-Purge removes saved credentials, sessions, media, automation, databases, WebView
+Purge removes saved credentials (including any orphaned legacy `rsi.automation`
+entries), sessions, media, deploy-check state (and any legacy `automation` state
+residue), databases, WebView
 storage, package/trust state, idle Host artifacts/logs and generated history,
 spill, workspace-review, native application/addon and system-preset
 caches. It preserves launch/settings documents, AGENTS.md, skills, agents,

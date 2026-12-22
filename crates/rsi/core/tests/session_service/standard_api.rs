@@ -381,9 +381,11 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             #[cfg(unix)]
             "native-addons",
             "output",
+            "plugin-host",
             "profile-leaves",
             "provider-credentials",
             "providers",
+            "retrieval",
             "session",
             "session-surfaces",
             "settings",
@@ -940,7 +942,7 @@ async fn tagged_read_requests_match_the_registered_route() {
         .append(true)
         .open(&fixture.profile)
         .unwrap()
-        .write_all(b"\n[[steps]]\nkind='patch'\ntarget='automation'\nenabled=true\n")
+        .write_all(b"\n[[steps]]\nkind='patch'\ntarget='deploy-check'\nenabled=true\n")
         .unwrap();
     let daemon = DaemonFixture::new(&fixture).await;
     let api = daemon.running.api_dispatch().unwrap();
@@ -960,7 +962,7 @@ async fn tagged_read_requests_match_the_registered_route() {
             }),
         ),
         (
-            rsi_automation_api::operations(),
+            rsi_deploy_check_api::operations(),
             "diagnostics",
             json!({"operation":"status"}),
         ),

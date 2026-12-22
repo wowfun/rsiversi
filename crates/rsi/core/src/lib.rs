@@ -176,7 +176,7 @@ const STARTUP_OWNERS: &[&str] = &[
     "rsi-mcp-api",
     "rsi-workspace-review",
     "rsi.workspace-review.api",
-    "automation",
+    "deploy-check",
 ];
 
 fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
@@ -787,7 +787,7 @@ mod tests {
             "rsi.attention",
             "rsi.navigation",
             "rsi.workspace-default",
-            "automation",
+            "deploy-check",
         ] {
             let temporary = tempfile::tempdir().unwrap();
             let paths = HostPaths::new(

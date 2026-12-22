@@ -43,18 +43,19 @@ pub trait Explorer: fmt::Debug + Send + Sync + 'static {
     ) -> Result<(String, String), String>;
 }
 #[derive(Debug)]
-pub struct AutomationService {
+pub struct DeployCheckService {
     pub ledger: Arc<Ledger>,
     pub policy: Arc<PolicyOwner>,
     pub browser: Option<Arc<NativeRuntime>>,
     sources: BTreeMap<String, rsi_credentials_protocol::SecretValue>,
+    orphaned_legacy_credentials: Vec<String>,
     explorer: Option<Arc<dyn Explorer>>,
     pub(crate) tasks: TaskTracker,
     pub(crate) stop: CancellationToken,
     active: Mutex<BTreeMap<u64, CancellationToken>>,
 }
 struct AttemptReservation {
-    owner: Arc<AutomationService>,
+    owner: Arc<DeployCheckService>,
     id: u64,
     stop: CancellationToken,
     converged: bool,
@@ -68,7 +69,7 @@ impl Drop for AttemptReservation {
         }
     }
 }
-impl AutomationService {
+impl DeployCheckService {
     fn active(&self) -> MutexGuard<'_, BTreeMap<u64, CancellationToken>> {
         self.active.lock().unwrap_or_else(|poisoned| {
             self.ledger.fence();
@@ -88,11 +89,39 @@ impl AutomationService {
             policy,
             browser,
             sources,
+            orphaned_legacy_credentials: Vec::new(),
             explorer,
             tasks: TaskTracker::new(),
             stop: CancellationToken::new(),
             active: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Constructs a service recording non-secret legacy `rsi.automation/<slot>` accounts
+    /// detected in the credential store so local diagnostics can guide explicit cleanup.
+    pub fn with_orphaned_legacy_credentials(
+        ledger: Arc<Ledger>,
+        policy: Arc<PolicyOwner>,
+        browser: Option<Arc<NativeRuntime>>,
+        sources: BTreeMap<String, rsi_credentials_protocol::SecretValue>,
+        orphaned_legacy_credentials: Vec<String>,
+        explorer: Option<Arc<dyn Explorer>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ledger,
+            policy,
+            browser,
+            sources,
+            orphaned_legacy_credentials,
+            explorer,
+            tasks: TaskTracker::new(),
+            stop: CancellationToken::new(),
+            active: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    pub fn orphaned_legacy_credentials(&self) -> &[String] {
+        &self.orphaned_legacy_credentials
     }
     pub fn readiness(&self) -> Readiness {
         if self.ledger.available() {
@@ -616,7 +645,7 @@ fn deployment(v: &Value) -> Result<Deployment, AdmissionError> {
     deployment.validate().map_err(AdmissionError::Invalid)?;
     Ok(deployment)
 }
-async fn serve(owner: Arc<AutomationService>, mut stream: tokio::net::TcpStream) {
+async fn serve(owner: Arc<DeployCheckService>, mut stream: tokio::net::TcpStream) {
     let parsed = tokio::select! { biased; ()=owner.stop.cancelled()=>return, parsed=tokio::time::timeout(Duration::from_secs(7), read_request(&mut stream))=>parsed };
     let request = match parsed {
         Ok(Ok(request)) => request,
@@ -801,7 +830,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         let (entered, entering) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Handle::current();
@@ -852,7 +881,7 @@ mod tests {
         let directory = crate::test_directory();
         let ledger = Ledger::open(&directory.path().join("ledger"), now()).unwrap();
         let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         let token = owner.stop.child_token();
         owner.active().insert(1, token.clone());
         drop(AttemptReservation {
@@ -874,7 +903,7 @@ mod tests {
             let directory = crate::test_directory();
             let ledger = Ledger::open(&directory.path().join("ledger"), now()).unwrap();
             let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-            let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+            let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
             let token = owner.stop.child_token();
             owner.active.lock().unwrap().insert(1, token.clone());
             let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -946,7 +975,7 @@ mod tests {
                 now(),
             ))
             .unwrap();
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         assert_eq!(
             owner
                 .dispatch_claim(&ledger, now(), worker.handle())
@@ -973,7 +1002,7 @@ mod tests {
         let directory = crate::test_directory();
         let ledger = Ledger::open(&directory.path().join("ledger"), now()).unwrap();
         let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         owner.stop.cancel();
         assert_eq!(owner.claim_and_dispatch(now()).await.unwrap(), None);
         let token = CancellationToken::new();
@@ -1036,7 +1065,7 @@ mod tests {
         let attempt = ledger.claim(now()).unwrap().unwrap();
         crate::store::tests::exhaust_metadata(&ledger);
         let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         let stop = owner.stop.child_token();
         owner
             .active
@@ -1118,7 +1147,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         owner.claim_and_dispatch(now()).await.unwrap();
         owner.tasks.close();
         owner.tasks.wait().await;
@@ -1149,7 +1178,7 @@ mod tests {
             .unwrap();
         let attempt = ledger.claim(instant).unwrap().unwrap();
         let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-        let owner = AutomationService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
         let fixed = rsi_browser::CheckResult {
             outcome: rsi_browser::CheckOutcome::AssertionFailed,
             final_url: attempt.deployment.url,
@@ -1203,7 +1232,7 @@ mod tests {
         let tmp = crate::test_directory();
         let ledger = Ledger::open(&tmp.path().join("ledger"), now()).unwrap();
         let policy = Arc::new(PolicyOwner::open(tmp.path().join("policy")).unwrap());
-        let owner = AutomationService::new(
+        let owner = DeployCheckService::new(
             ledger.clone(),
             policy.clone(),
             None,
@@ -1317,7 +1346,7 @@ mod tests {
         let tmp = crate::test_directory();
         let ledger = Ledger::open(&tmp.path().join("ledger"), now()).unwrap();
         let policy = Arc::new(PolicyOwner::open(tmp.path().join("policy")).unwrap());
-        let owner = AutomationService::new(ledger, policy.clone(), None, BTreeMap::new(), None);
+        let owner = DeployCheckService::new(ledger, policy.clone(), None, BTreeMap::new(), None);
         let slots = Arc::new(tokio::sync::Semaphore::new(32));
         let held = slots.clone().acquire_many_owned(32).await.unwrap();
         let address = owner
@@ -1446,7 +1475,7 @@ mod tests {
                 fails,
                 cancel,
             });
-            let owner = AutomationService::new(
+            let owner = DeployCheckService::new(
                 ledger.clone(),
                 policy,
                 None,

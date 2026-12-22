@@ -1,7 +1,7 @@
 # Terminal interaction design
 
-`/automation` opens caller-authorized deployment summaries and readiness from the
-negotiated Automation API. Detail actions read deterministic check evidence,
+`/deploy-check` opens caller-authorized deployment summaries and readiness from the
+negotiated Deploy Check API (`rsi-deploy-check-api`). Detail actions read deterministic check evidence,
 inspect the protected investigation Session, cancel, or create a new attempt
 with the current rule revision. Pages and reports remain bounded. Mutation
 identities are allocated once per explicit action; uncertain results are shown
@@ -345,7 +345,7 @@ ordered message, including other text blocks, images and references, and restore
 the ordinary composer draft when the edit finishes or is abandoned. An unknown
 mutation retains its frozen envelope until lookup or identical retry resolves it.
 
-The model-free Home `/automation` view reads coarse Browser readiness after its
+The model-free Home `/deploy-check` view reads coarse Browser readiness after its
 finite request and includes it in the details. Tab switches between bounded
 JSON evidence and explicit operation choices; PgUp/PgDn scroll the evidence.
 Both Home and attached views retain one Automation control waiter through menu

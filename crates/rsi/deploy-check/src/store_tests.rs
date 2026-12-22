@@ -428,7 +428,7 @@ async fn api_read_does_not_block_the_async_executor_behind_the_sqlite_writer() {
             },
         )
         .unwrap();
-    let owner = crate::AutomationService::new(
+    let owner = crate::DeployCheckService::new(
         ledger.clone(),
         policy,
         None,
@@ -453,7 +453,7 @@ async fn api_read_does_not_block_the_async_executor_behind_the_sqlite_writer() {
         reader
             .api(
                 rsi_api_protocol::CallOrigin::Local,
-                rsi_automation_api::Request::Get {
+                rsi_deploy_check_api::Request::Get {
                     id: receipt.attempt_id.to_string(),
                 },
                 None,
@@ -470,8 +470,8 @@ async fn api_read_does_not_block_the_async_executor_behind_the_sqlite_writer() {
         "the Tokio executor must run the writer release while a read waits"
     );
 }
-pub(crate) fn rule() -> AutomationRule {
-    AutomationRule {
+pub(crate) fn rule() -> DeployCheckRule {
+    DeployCheckRule {
         id: "preview".into(),
         revision: 1,
         enabled: true,
@@ -905,7 +905,7 @@ fn retiring_a_rule_keeps_historical_view_authority_without_execution_authority()
     });
     let p = crate::Policy {
         rules: std::collections::BTreeMap::from([("source".into(), vec![rule()])]),
-        grants: vec![crate::AutomationGrant {
+        grants: vec![crate::DeployCheckGrant {
             device: device.as_str().into(),
             source: "source".into(),
             rule: "preview".into(),

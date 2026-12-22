@@ -275,8 +275,8 @@ fn standard_agent_addon(
     )?;
     register_session_commands(&mut register)?;
     register(
-        "rsi.automation.browser.tools",
-        Arc::new(rsi_automation::BrowserToolsFactory),
+        "rsi.deploy-check.browser.tools",
+        Arc::new(rsi_deploy_check::BrowserToolsFactory),
     )?;
     register(
         "rsi.agent.schedule",
@@ -1587,7 +1587,7 @@ impl StandardComposition {
         )?;
         #[cfg(target_os = "linux")]
         {
-            builder.register_local_contract::<rsi_automation::AutomationContract>()?;
+            builder.register_local_contract::<rsi_deploy_check::DeployCheckContract>()?;
             builder.register_fragment(ProfileFragment::program(
                 "rsi.standard.session-browser",
                 [
@@ -1611,28 +1611,28 @@ impl StandardComposition {
                     ),
                 ],
             ))?;
-            builder.register_local_contract::<rsi_automation::BrowserRegistryContract>()?;
+            builder.register_local_contract::<rsi_deploy_check::BrowserRegistryContract>()?;
             register(
                 &mut builder,
-                "rsi.automation",
+                "rsi.deploy-check",
                 UpdateMode::RestartRequired,
-                DaemonAutomationFactory {
+                DaemonDeployCheckFactory {
                     daemon: local_api.is_some(),
                 },
             )?;
             builder.register_fragment(ProfileFragment::program(
-                "rsi.standard.automation",
+                "rsi.standard.deploy-check",
                 [
                     rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                         ProfileEntry::new(
-                            "automation",
-                            "rsi.automation",
-                            json!({"directory":paths.state().join("automation")}),
+                            "deploy-check",
+                            "rsi.deploy-check",
+                            json!({"directory":paths.state().join("deploy-check")}),
                         ),
                     )),
                     rsi_meta_profile::ProfileStep::Patch(
                         rsi_meta_profile::ProfilePatch::SetEnabled {
-                            target: "automation".into(),
+                            target: "deploy-check".into(),
                             enabled: false,
                         },
                     ),
@@ -3159,22 +3159,22 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
-struct DaemonAutomationFactory {
+struct DaemonDeployCheckFactory {
     daemon: bool,
 }
 #[cfg(target_os = "linux")]
 #[async_trait]
-impl PluginFactory for DaemonAutomationFactory {
+impl PluginFactory for DaemonDeployCheckFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        rsi_automation::AutomationFactory::default().prepare(config)
+        rsi_deploy_check::DeployCheckFactory::default().prepare(config)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         if !self.daemon {
             return Err(MetaError::Activation(
-                "Automation requires the Linux daemon composition".into(),
+                "Deploy Check requires the Linux daemon composition".into(),
             ));
         }
-        rsi_automation::AutomationFactory::default()
+        rsi_deploy_check::DeployCheckFactory::default()
             .activate(plan)
             .await
     }

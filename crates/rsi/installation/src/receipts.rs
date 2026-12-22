@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf};
 
 pub(crate) const EXTRA_STATE: &[&str] = &[
+    "automation",
     "desktop-webview",
     "trust",
     "session-host/artifacts",
@@ -24,6 +25,16 @@ pub(crate) const CACHE: &[&str] = &[
 pub const STATE: &[&str] = &[
     "agent",
     "acp",
+    "deploy-check",
+    "base",
+    "base.sqlite3",
+    "base.sqlite3-wal",
+    "base.sqlite3-shm",
+];
+pub const RESET_STATE: &[&str] = &[
+    "agent",
+    "acp",
+    "deploy-check",
     "automation",
     "base",
     "base.sqlite3",
@@ -68,7 +79,7 @@ impl HomeKind {
         match self {
             Self::Config => RESET_CONFIG,
             Self::Data => RESET_DATA,
-            Self::State => STATE,
+            Self::State => RESET_STATE,
         }
     }
     pub fn import_entries(self) -> &'static [&'static str] {

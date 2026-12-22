@@ -82,7 +82,7 @@ impl Fixture {
                     format!(r#"{{"rsi.example":{{"label":"{value}"}}}}"#),
                 ),
                 (paths.config().join("skills/tool"), value.to_owned()),
-                (paths.state().join("automation/fixture"), value.to_owned()),
+                (paths.state().join("deploy-check/fixture"), value.to_owned()),
                 (paths.state().join("base/unit.json"), value.to_owned()),
                 (paths.data().join("media/fixture"), value.to_owned()),
                 (paths.state().join("unrelated"), value.to_owned()),
@@ -121,7 +121,7 @@ impl Fixture {
             b"new"
         );
         assert_eq!(
-            std::fs::read(self.destination.state().join("automation/fixture")).unwrap(),
+            std::fs::read(self.destination.state().join("deploy-check/fixture")).unwrap(),
             b"new"
         );
         assert_eq!(
@@ -177,7 +177,7 @@ fn recovery_settles_each_cross_home_rename_without_source_availability() {
             b"new"
         );
         assert_eq!(
-            std::fs::read(fixture.destination.state().join("automation/fixture")).unwrap(),
+            std::fs::read(fixture.destination.state().join("deploy-check/fixture")).unwrap(),
             b"new"
         );
         assert!(recover_product_import(&fixture.destination).is_err());
@@ -328,7 +328,7 @@ fn dry_run_creates_no_authorities_or_missing_destination_homes() {
             destination.config().join("settings.json"),
             destination.config().join("skills"),
             destination.data().join("media"),
-            destination.state().join("automation"),
+            destination.state().join("deploy-check"),
             destination.state().join("base"),
         ])
     );

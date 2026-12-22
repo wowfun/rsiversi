@@ -28,7 +28,7 @@ Restricted runtime requires verified Bubblewrap, Chromium sandbox and cgroup v2.
 PID/network/mount namespaces expose only fixed read-only runtime resources and
 private scratch. There is no host network route. An owned bounded broker is the
 sole HTTP/CONNECT exit, validates complete DNS answers and pins actual addresses.
-Automation's preview policy denies loopback. Chromium CDP uses a pipe; no CDP TCP listener is
+Deploy Check's preview policy denies loopback. Chromium CDP uses a pipe; no CDP TCP listener is
 present in the page namespace. Separate restricted client scopes attach through
 private authenticated bridges. Browser and client epochs never cross attempts.
 The broker retains at most eight socket workers, including DNS, connection and

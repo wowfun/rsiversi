@@ -1,6 +1,6 @@
 use super::*;
-use rsi_automation::{
-    AutomationContract, AutomationFactory, AutomationGrant, AutomationRule, Deployment, Policy,
+use rsi_deploy_check::{
+    DeployCheckContract, DeployCheckFactory, DeployCheckGrant, DeployCheckRule, Deployment, Policy,
 };
 use rsi_browser::{
     Assertion, AssertionResult, CheckOutcome, CheckResult, CheckSpec, PreviewBrowser,
@@ -109,7 +109,7 @@ async fn recent_page_survives_a_bounded_scan_of_hidden_sessions() {
         } else {
             header
                 .with_protection(
-                    SessionProtectionScope::new("automation", "unknown:scope").unwrap(),
+                    SessionProtectionScope::new("deploy-check", "unknown:scope").unwrap(),
                 )
                 .unwrap()
         };
@@ -164,29 +164,29 @@ async fn recent_page_survives_a_bounded_scan_of_hidden_sessions() {
     assert!(host.shutdown().await.is_clean());
 }
 fn assembly_runtime(fixture: &Fixture, runtime: &Value) -> StandardComposition {
-    let mut builder = rsi::StandardAddonBuilder::new("automation-fixture");
+    let mut builder = rsi::StandardAddonBuilder::new("deploy-check-fixture");
     builder
-        .register_local_contract::<AutomationContract>()
+        .register_local_contract::<DeployCheckContract>()
         .unwrap();
     builder
-        .register_local_contract::<rsi_automation::BrowserRegistryContract>()
+        .register_local_contract::<rsi_deploy_check::BrowserRegistryContract>()
         .unwrap();
     builder
         .register_factory(
             rsi::AddonScope::Service,
-            "fixture.automation",
+            "fixture.deploy-check",
             "1",
             UpdateMode::RestartRequired,
-            Arc::new(AutomationFactory::default()),
+            Arc::new(DeployCheckFactory::default()),
         )
         .unwrap();
     builder
         .register_fragment(rsi_host::ProfileFragment::new(
-            "fixture.automation",
+            "fixture.deploy-check",
             [rsi_host::ProfileEntry::new(
-                "fixture-automation",
-                "fixture.automation",
-                json!({"directory":fixture.paths.state().join("automation"),"runtime":runtime}),
+                "fixture-deploy-check",
+                "fixture.deploy-check",
+                json!({"directory":fixture.paths.state().join("deploy-check"),"runtime":runtime}),
             )],
         ))
         .unwrap();
@@ -233,7 +233,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
     let mut changes = host.subscribe_profile();
     let owner = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
-            if let Some(owner) = host.lookup_local::<AutomationContract>() {
+            if let Some(owner) = host.lookup_local::<DeployCheckContract>() {
                 break owner;
             }
             changes.changed().await.unwrap();
@@ -250,7 +250,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
     let status = owner
         .api(
             rsi_api_protocol::CallOrigin::Local,
-            rsi_automation_api::Request::Status,
+            rsi_deploy_check_api::Request::Status,
             None,
         )
         .await
@@ -261,12 +261,12 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         .lookup_local::<rsi_agent_composition_protocol::AgentCompositionContract>()
         .unwrap()
         .pin(
-            &rsi_agent_session_protocol::AgentPresetId::new("automation").unwrap(),
+            &rsi_agent_session_protocol::AgentPresetId::new("deploy-check").unwrap(),
             None,
         )
         .await
         .unwrap();
-    let rule = AutomationRule {
+    let rule = DeployCheckRule {
         id: "preview".into(),
         revision: 1,
         enabled: true,
@@ -293,7 +293,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
             Policy {
                 revision: 0,
                 rules: BTreeMap::from([("source".into(), vec![rule.clone()])]),
-                grants: vec![AutomationGrant {
+                grants: vec![DeployCheckGrant {
                     device: "01".repeat(16),
                     source: "source".into(),
                     rule: "preview".into(),
@@ -413,7 +413,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         );
         assert_eq!(
             attempt.exploration,
-            rsi_automation::ExplorationState::Failed
+            rsi_deploy_check::ExplorationState::Failed
         );
         return;
     }
@@ -629,7 +629,7 @@ impl SecretStore for LiveFixtureSecrets {
         reference: &rsi_credentials_protocol::CredentialRef,
     ) -> CredentialResult<Option<SecretValue>> {
         Ok(match reference.owner().as_str() {
-            "rsi.automation" => Some(SecretValue::new("isolated-webhook-secret").unwrap()),
+            "rsi.deploy-check" => Some(SecretValue::new("isolated-webhook-secret").unwrap()),
             "rsi.ai.provider.deepseek" => Some(self.0.clone()),
             _ => None,
         })
@@ -710,23 +710,23 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
         artifact_digest: "0".repeat(64),
     };
     runtime.artifact_digest = runtime.digest().unwrap();
-    let mut builder = rsi::StandardAddonBuilder::new("live-automation-fixture");
+    let mut builder = rsi::StandardAddonBuilder::new("live-deploy-check-fixture");
     builder
-        .register_local_contract::<AutomationContract>()
+        .register_local_contract::<DeployCheckContract>()
         .unwrap();
     builder
-        .register_local_contract::<rsi_automation::BrowserRegistryContract>()
+        .register_local_contract::<rsi_deploy_check::BrowserRegistryContract>()
         .unwrap();
     builder
         .register_factory(
             rsi::AddonScope::Service,
-            "fixture.automation",
+            "fixture.deploy-check",
             "1",
             UpdateMode::RestartRequired,
-            Arc::new(AutomationFactory::with_fixture_network(port)),
+            Arc::new(DeployCheckFactory::with_fixture_network(port)),
         )
         .unwrap();
-    builder.register_fragment(rsi_host::ProfileFragment::new("fixture.automation",[rsi_host::ProfileEntry::new("fixture-automation","fixture.automation",json!({"directory":fixture.paths.state().join("automation"),"runtime":runtime,"sources":[{"id":"source","credential":{"owner":"rsi.automation","slot":"webhook"}}]}))])).unwrap();
+    builder.register_fragment(rsi_host::ProfileFragment::new("fixture.deploy-check",[rsi_host::ProfileEntry::new("fixture-deploy-check","fixture.deploy-check",json!({"directory":fixture.paths.state().join("deploy-check"),"runtime":runtime,"sources":[{"id":"source","credential":{"owner":"rsi.deploy-check","slot":"webhook"}}]}))])).unwrap();
     let composition = composition(fixture.paths.clone())
         .with_credential_store(Arc::new(LiveFixtureSecrets(key)))
         .with_addons(rsi::StandardAddonSet::new([builder.build().unwrap()]).unwrap());
@@ -740,7 +740,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
     let mut changes = host.subscribe_profile();
     let owner = tokio::time::timeout(std::time::Duration::from_mins(1), async {
         loop {
-            if let Some(owner) = host.lookup_local::<AutomationContract>() {
+            if let Some(owner) = host.lookup_local::<DeployCheckContract>() {
                 break owner;
             }
             changes.changed().await.unwrap();
@@ -756,7 +756,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
     let digest = owner
         .api(
             rsi_api_protocol::CallOrigin::Local,
-            rsi_automation_api::Request::Status,
+            rsi_deploy_check_api::Request::Status,
             None,
         )
         .await
@@ -766,12 +766,12 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
         .lookup_local::<rsi_agent_composition_protocol::AgentCompositionContract>()
         .unwrap()
         .pin(
-            &rsi_agent_session_protocol::AgentPresetId::new("automation").unwrap(),
+            &rsi_agent_session_protocol::AgentPresetId::new("deploy-check").unwrap(),
             None,
         )
         .await
         .unwrap();
-    let rule = AutomationRule {
+    let rule = DeployCheckRule {
         id: "preview".into(),
         revision: 1,
         enabled: true,
@@ -838,9 +838,9 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
             let a = owner.ledger.get(id).unwrap();
             if matches!(
                 a.exploration,
-                rsi_automation::ExplorationState::Complete
-                    | rsi_automation::ExplorationState::Failed
-                    | rsi_automation::ExplorationState::Cancelled
+                rsi_deploy_check::ExplorationState::Complete
+                    | rsi_deploy_check::ExplorationState::Failed
+                    | rsi_deploy_check::ExplorationState::Cancelled
             ) {
                 break a;
             }
@@ -871,7 +871,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
     }
     assert_eq!(
         attempt.exploration,
-        rsi_automation::ExplorationState::Complete,
+        rsi_deploy_check::ExplorationState::Complete,
         "{}",
         attempt.report.as_deref().unwrap_or("missing report")
     );
@@ -916,7 +916,7 @@ async fn prepare_visual_fixture() {
             .as_millis(),
     )
     .unwrap();
-    let rule = AutomationRule {
+    let rule = DeployCheckRule {
         id: "visual".into(),
         revision: 1,
         enabled: true,
@@ -936,7 +936,7 @@ async fn prepare_visual_fixture() {
         model: rsi_ai_protocol::ModelRef::new("fixture", "fixture-model").unwrap(),
         max_rounds: 2,
     };
-    let policy = rsi_automation::PolicyOwner::open(root.join("policy")).unwrap();
+    let policy = rsi_deploy_check::PolicyOwner::open(root.join("policy")).unwrap();
     policy
         .update(
             0,
@@ -946,7 +946,7 @@ async fn prepare_visual_fixture() {
             },
         )
         .unwrap();
-    let ledger = rsi_automation::Ledger::open(&root.join("ledger"), now).unwrap();
+    let ledger = rsi_deploy_check::Ledger::open(&root.join("ledger"), now).unwrap();
     let d = Deployment {
         repository_id: 7,
         deployment_id: 1,
@@ -989,7 +989,7 @@ async fn prepare_visual_fixture() {
             now,
         )
         .unwrap();
-    ledger.exploration_state(receipt.attempt_id,rsi_automation::ExplorationState::Failed,Some("Fixture observation: the expected readiness text was absent. This report does not change the deterministic verdict.".into())).unwrap();
+    ledger.exploration_state(receipt.attempt_id,rsi_deploy_check::ExplorationState::Failed,Some("Fixture observation: the expected readiness text was absent. This report does not change the deterministic verdict.".into())).unwrap();
     let mut runtime = rsi_browser::RuntimeConfig {
         node: std::env::var("RSI_TEST_BROWSER_NODE").unwrap().into(),
         chromium_directory: std::env::var("RSI_TEST_BROWSER_CHROMIUM").unwrap().into(),
@@ -1012,7 +1012,7 @@ async fn prepare_visual_fixture() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unavailable_runtime_refuses_activation_without_publishing_automation_authority() {
+async fn unavailable_runtime_refuses_activation_without_publishing_deploy_check_authority() {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);
     let missing = fixture.paths.state().join("missing-runtime");
@@ -1032,7 +1032,7 @@ async fn unavailable_runtime_refuses_activation_without_publishing_automation_au
                 .observed()
                 .iter()
                 .any(|instance| {
-                    instance.id().as_str() == "fixture-automation"
+                    instance.id().as_str() == "fixture-deploy-check"
                         && *instance.state() == rsi_host::ProfileInstanceState::Failed
                 });
             if failed {
@@ -1043,9 +1043,9 @@ async fn unavailable_runtime_refuses_activation_without_publishing_automation_au
     })
     .await
     .unwrap();
-    assert!(host.lookup_local::<AutomationContract>().is_none());
+    assert!(host.lookup_local::<DeployCheckContract>().is_none());
     assert!(
-        host.lookup_local::<rsi_automation::BrowserRegistryContract>()
+        host.lookup_local::<rsi_deploy_check::BrowserRegistryContract>()
             .is_none()
     );
     assert!(host.shutdown().await.is_clean());
@@ -1053,13 +1053,13 @@ async fn unavailable_runtime_refuses_activation_without_publishing_automation_au
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn standard_preview_knows_disabled_automation_but_embedded_activation_has_no_daemon_authority()
+async fn standard_preview_knows_disabled_deploy_check_but_embedded_activation_has_no_daemon_authority()
  {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);
-    let directory = fixture.paths.state().join("automation");
+    let directory = fixture.paths.state().join("deploy-check");
     let mut text = std::fs::read_to_string(&fixture.profile).unwrap();
-    write!(text,"\n[[steps]]\nkind=\"patch\"\ntarget=\"automation\"\nconfig_json={}\n[[steps]]\nkind=\"patch\"\ntarget=\"automation\"\nenabled=true\n",serde_json::to_string(&json!({"directory":directory}).to_string()).unwrap()).unwrap();
+    write!(text,"\n[[steps]]\nkind=\"patch\"\ntarget=\"deploy-check\"\nconfig_json={}\n[[steps]]\nkind=\"patch\"\ntarget=\"deploy-check\"\nenabled=true\n",serde_json::to_string(&json!({"directory":directory}).to_string()).unwrap()).unwrap();
     std::fs::write(&fixture.profile, text).unwrap();
     let standard = composition(fixture.paths.clone());
     standard.preview_host(&host_profile(&fixture)).unwrap();
@@ -1076,7 +1076,7 @@ async fn standard_preview_knows_disabled_automation_but_embedded_activation_has_
             let failed = {
                 let snapshot = changes.borrow_and_update();
                 snapshot.observed().iter().any(|row| {
-                    row.id().as_str() == "automation"
+                    row.id().as_str() == "deploy-check"
                         && *row.state() == rsi_host::ProfileInstanceState::Failed
                 })
             };
@@ -1088,7 +1088,7 @@ async fn standard_preview_knows_disabled_automation_but_embedded_activation_has_
     })
     .await
     .unwrap();
-    assert!(host.lookup_local::<AutomationContract>().is_none());
+    assert!(host.lookup_local::<DeployCheckContract>().is_none());
     assert!(!directory.exists());
     assert!(host.shutdown().await.is_clean());
     provider.abort();

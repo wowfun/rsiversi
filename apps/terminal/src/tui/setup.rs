@@ -71,7 +71,7 @@ pub(super) fn command(text: &str) -> Option<Command> {
     let words: Vec<_> = text.split_whitespace().collect();
     match words.as_slice() {
         ["/compact"] => Some(Command::Compact),
-        ["/automation"] => Some(Command::Automation),
+        ["/deploy-check"] => Some(Command::Automation),
         ["/workflows"] => Some(Command::Workflows),
         ["/plugins"] => Some(Command::Plugins),
         ["/profiles"] => Some(Command::Profiles),
@@ -125,7 +125,7 @@ pub(super) fn command(text: &str) -> Option<Command> {
         [
             "/compact" | "/effort" | "/model" | "/login" | "/help" | "/new" | "/quit" | "/exit"
             | "/resume" | "/reference" | "/history" | "/plugins" | "/profiles" | "/markdown"
-            | "/external" | "/attention" | "/workflows" | "/automation",
+            | "/external" | "/attention" | "/workflows" | "/deploy-check",
             ..,
         ] => Some(Command::Invalid),
         _ => None,

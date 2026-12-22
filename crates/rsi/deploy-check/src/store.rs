@@ -1,5 +1,5 @@
 use crate::now;
-use crate::{Attempt, AttemptState, AutomationRule, Deployment, Receipt};
+use crate::{Attempt, AttemptState, DeployCheckRule, Deployment, Receipt};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,23 +17,23 @@ const MAX_METADATA: i64 = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdmissionError {
-    #[error("Automation native filesystem protection is unsupported on this platform")]
+    #[error("Deploy Check native filesystem protection is unsupported on this platform")]
     Unsupported,
-    #[error("invalid automation input: {0}")]
+    #[error("invalid deploy-check input: {0}")]
     Invalid(String),
-    #[error("automation permission denied")]
+    #[error("deploy-check permission denied")]
     Unauthorized,
-    #[error("automation capacity reached")]
+    #[error("deploy-check capacity reached")]
     Capacity,
-    #[error("automation identity conflict")]
+    #[error("deploy-check identity conflict")]
     Conflict,
-    #[error("automation storage unavailable; execution is fenced")]
+    #[error("deploy-check storage unavailable; execution is fenced")]
     Unavailable,
-    #[error("automation commit outcome unknown; execution is fenced")]
+    #[error("deploy-check commit outcome unknown; execution is fenced")]
     OutcomeUnknown,
-    #[error("corrupt durable automation record")]
+    #[error("corrupt durable deploy-check record")]
     Corrupt,
-    #[error("automation record not found")]
+    #[error("deploy-check record not found")]
     NotFound,
 }
 type Result<T> = std::result::Result<T, AdmissionError>;
@@ -104,34 +104,36 @@ impl Ledger {
             let metadata = std::fs::metadata(directory).map_err(invalid)?;
             if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0
             {
-                return Err(invalid("automation directory must be private"));
+                return Err(invalid("deploy-check directory must be private"));
             }
         }
         for entry in std::fs::read_dir(directory).map_err(invalid)? {
             let entry = entry.map_err(invalid)?;
             if ![
                 ".writer.lock",
-                "automation.sqlite3",
-                "automation.sqlite3-wal",
-                "automation.sqlite3-shm",
+                "deploy-check.sqlite3",
+                "deploy-check.sqlite3-wal",
+                "deploy-check.sqlite3-shm",
             ]
             .iter()
             .any(|name| entry.file_name() == *name)
                 || !entry.file_type().map_err(invalid)?.is_file()
             {
-                return Err(invalid("automation directory contains unrelated files"));
+                return Err(invalid("deploy-check directory contains unrelated files"));
             }
         }
         let lease = crate::private_file(&directory.join(".writer.lock"))?;
         lease.try_lock().map_err(|_| AdmissionError::Capacity)?;
         #[cfg(unix)]
-        let database = crate::private_file(&directory.join("automation.sqlite3"))?;
-        let connection = Connection::open(directory.join("automation.sqlite3")).map_err(invalid)?;
+        let database = crate::private_file(&directory.join("deploy-check.sqlite3"))?;
+        let connection =
+            Connection::open(directory.join("deploy-check.sqlite3")).map_err(invalid)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let opened = database.metadata().map_err(invalid)?;
-            let named = std::fs::metadata(directory.join("automation.sqlite3")).map_err(invalid)?;
+            let named =
+                std::fs::metadata(directory.join("deploy-check.sqlite3")).map_err(invalid)?;
             if opened.ino() != named.ino() || opened.dev() != named.dev() {
                 return Err(invalid("database identity changed during open"));
             }
@@ -141,7 +143,7 @@ impl Ledger {
             .map_err(invalid)?;
         let tables:i64=connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",[],|r|r.get(0)).map_err(invalid)?;
         if (version == 0 && tables != 0) || !matches!(version, 0 | 3) {
-            return Err(invalid("unsupported Automation database format"));
+            return Err(invalid("unsupported Deploy Check database format"));
         }
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; PRAGMA max_page_count=270336; PRAGMA journal_size_limit=8388608;
           CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
@@ -317,7 +319,7 @@ impl Ledger {
         source: String,
         delivery: String,
         body_digest: String,
-        rule: AutomationRule,
+        rule: DeployCheckRule,
         deployment: Deployment,
         now_ms: u64,
     ) -> Result<Receipt> {
@@ -341,7 +343,7 @@ impl Ledger {
         source: String,
         delivery: String,
         body_digest: String,
-        rules: Vec<AutomationRule>,
+        rules: Vec<DeployCheckRule>,
         deployment: Deployment,
         now_ms: u64,
     ) -> Result<Vec<Receipt>> {
@@ -774,7 +776,7 @@ impl Ledger {
     }
     /// # Errors
     /// Rejects invalid or stale rules, conflicting identities, capacity or failed durable admission.
-    pub fn resume(&self, id: u64, request: &str, rule: AutomationRule) -> Result<Attempt> {
+    pub fn resume(&self, id: u64, request: &str, rule: DeployCheckRule) -> Result<Attempt> {
         crate::protocol::identity(request).map_err(invalid)?;
         rule.validate().map_err(invalid)?;
         if !rule.enabled {
@@ -902,7 +904,7 @@ fn admit_candidate(
     source: &str,
     delivery: String,
     body_digest: &str,
-    rule: AutomationRule,
+    rule: DeployCheckRule,
     deployment: Deployment,
     now_ms: u64,
 ) -> Result<Receipt> {

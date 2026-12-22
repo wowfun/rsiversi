@@ -1,5 +1,5 @@
 use super::{Action, Client, Menu, Update, error};
-use rsi_automation_api::Request;
+use rsi_deploy_check_api::Request;
 use serde_json::Value;
 pub(super) fn list() -> Request {
     Request::List {
@@ -9,7 +9,7 @@ pub(super) fn list() -> Request {
     }
 }
 pub(super) async fn home_read(
-    client: &rsi_automation_api::Client,
+    client: &rsi_deploy_check_api::Client,
     request: Request,
 ) -> rsi_api_protocol::Result<Value> {
     let mutation = is_mutation(&request);
@@ -43,7 +43,7 @@ pub(super) struct Pending {
 impl Pending {
     pub(super) fn start(
         slot: &mut Option<Self>,
-        client: rsi_automation_api::Client,
+        client: rsi_deploy_check_api::Client,
         request: Request,
     ) -> bool {
         if slot.is_some() {
@@ -104,7 +104,7 @@ impl Client {
         }
         let Some(client) = self.automation.clone() else {
             self.state
-                .notice("Automation is unavailable on this connection");
+                .notice("Deploy Check is unavailable on this connection");
             return;
         };
         if self.pending_requests() >= 10 {

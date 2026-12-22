@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::{UnknownThenAcceptedHandle, UnusedWorkspace};
 
-mod automation;
+mod deploy_check;
 mod queue;
 mod references;
 mod ui;

@@ -9,7 +9,7 @@ macro_rules! preset {
 }
 
 pub(crate) const SHIPPED_PRESETS: &[(&str, &[u8], &[u8])] = &[
-    preset!("automation"),
+    preset!("deploy-check"),
     (
         "workflow",
         concat!(

@@ -4640,8 +4640,6 @@ dependencies = [
  "rsi-apply-patch",
  "rsi-approval",
  "rsi-approval-protocol",
- "rsi-automation",
- "rsi-automation-api",
  "rsi-browser",
  "rsi-client",
  "rsi-client-composition",
@@ -4654,6 +4652,8 @@ dependencies = [
  "rsi-counters",
  "rsi-credentials-local",
  "rsi-credentials-protocol",
+ "rsi-deploy-check",
+ "rsi-deploy-check-api",
  "rsi-directory-picker",
  "rsi-directory-picker-api",
  "rsi-execution",
@@ -6148,62 +6148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsi-automation"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "getrandom 0.3.4",
- "hex",
- "ring",
- "rsi-agent-composition-protocol",
- "rsi-agent-goal",
- "rsi-agent-session-protocol",
- "rsi-agent-turn-protocol",
- "rsi-ai-protocol",
- "rsi-api-protocol",
- "rsi-automation-api",
- "rsi-browser",
- "rsi-credentials-protocol",
- "rsi-files-native-fs",
- "rsi-goal",
- "rsi-media",
- "rsi-meta",
- "rsi-process",
- "rsi-sandbox",
- "rsi-session-protocol",
- "rsi-tools-protocol",
- "rsi-workspace-protocol",
- "rusqlite",
- "rustix 1.1.4",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
- "time",
- "tokio",
- "tokio-util",
- "url",
-]
-
-[[package]]
-name = "rsi-automation-api"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "rsi-agent-session-protocol",
- "rsi-ai-protocol",
- "rsi-api-protocol",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "rsi-browser"
 version = "0.0.1"
 dependencies = [
@@ -6275,12 +6219,12 @@ dependencies = [
  "rsi-api-uds-client",
  "rsi-app-catalog",
  "rsi-application",
- "rsi-automation-api",
  "rsi-build-info",
  "rsi-configuration-api",
  "rsi-counters",
  "rsi-credentials-local",
  "rsi-credentials-protocol",
+ "rsi-deploy-check-api",
  "rsi-desktop-bridge",
  "rsi-extension",
  "rsi-files-native-fs",
@@ -6520,6 +6464,62 @@ dependencies = [
  "rsi-credentials-protocol",
  "rsi-meta",
  "serde_json",
+]
+
+[[package]]
+name = "rsi-deploy-check"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hex",
+ "ring",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-goal",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-protocol",
+ "rsi-api-protocol",
+ "rsi-browser",
+ "rsi-credentials-protocol",
+ "rsi-deploy-check-api",
+ "rsi-files-native-fs",
+ "rsi-goal",
+ "rsi-media",
+ "rsi-meta",
+ "rsi-process",
+ "rsi-sandbox",
+ "rsi-session-protocol",
+ "rsi-tools-protocol",
+ "rsi-workspace-protocol",
+ "rusqlite",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "time",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
+name = "rsi-deploy-check-api"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "rsi-agent-session-protocol",
+ "rsi-ai-protocol",
+ "rsi-api-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -8486,11 +8486,11 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-application",
  "rsi-approval-protocol",
- "rsi-automation-api",
  "rsi-client",
  "rsi-configuration-api",
  "rsi-conversation",
  "rsi-credentials-protocol",
+ "rsi-deploy-check-api",
  "rsi-files-protocol",
  "rsi-history-api",
  "rsi-host",

@@ -18,12 +18,12 @@ async fn model_free_home_reads_automation_and_current_readiness() {
     )
     .unwrap();
     std::fs::write(fixture.temporary.path().join("config/rsiversi/host-profiles/fixture/host.profile.toml"),
-        format!("format=1\n[[steps]]\nkind=\"patch\"\ntarget=\"automation\"\nconfig_json={}\n[[steps]]\nkind=\"patch\"\ntarget=\"automation\"\nenabled=true\n",
+        format!("format=1\n[[steps]]\nkind=\"patch\"\ntarget=\"deploy-check\"\nconfig_json={}\n[[steps]]\nkind=\"patch\"\ntarget=\"deploy-check\"\nenabled=true\n",
             serde_json::to_string(&serde_json::json!({"directory":seed,"runtime":runtime}).to_string()).unwrap())).unwrap();
     fixture.assert_success(&["host", "start", "--profile", "fixture"]);
     let mut terminal = TerminalClient::start(&fixture, &[]);
     terminal.until("/login").await;
-    terminal.send(b"/automation\r");
+    terminal.send(b"/deploy-check\r");
     terminal.until("Deployment checks").await;
     terminal.until("Attempt 1").await;
     terminal.send(b"\t");

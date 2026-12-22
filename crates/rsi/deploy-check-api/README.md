@@ -1,7 +1,7 @@
-# rsi-automation-api
+# rsi-deploy-check-api
 
-Automation operations negotiate through the ordinary API client.
-The Automation owner authorizes actual transport origins, never request fields.
+Deploy Check operations (`deploy-check/*/1`, wire contract `rsi-deploy-check-api` v1) negotiate through the ordinary API client.
+The Deploy Check owner authorizes actual transport origins, never request fields.
 For browser attempts, the registered Device that supplied the cookie owns
 the grants and mutation request IDs. Sharing the workbench across logins
 does not share permission to see or change deployment evidence. Policy
