@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { assemble, localPackageVersion } from './packages.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const usage = 'Usage: node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE [--debug | --profile dist] [--edition core|full] [--replace]';
+const usage = 'Usage: node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE [--debug | --profile dist] [--edition core|full] [--install-deps] [--replace] [--quiet]';
 export function parse(args) {
   if (args.some(arg => ['--help', '-h'].includes(arg))) return null;
   const [kind, output, ...rest] = args;
   if (!['core', 'web', 'desktop', 'ssh-helper'].includes(kind) || !output || !isAbsolute(output))
     throw new Error(usage);
-  let debug = false, replace = false, profile = null, edition = null;
+  let debug = false, replace = false, installDeps = false, quiet = false, profile = null, edition = null;
   for (let index = 0; index < rest.length; index++) {
     if (rest[index] === '--debug' && !debug && profile === null) debug = true;
     else if (rest[index] === '--profile' && !debug && profile === null && index + 1 < rest.length) {
@@ -25,12 +25,15 @@ export function parse(args) {
       if (!['core', 'full'].includes(candidate)) throw new Error(usage);
       edition = candidate;
     }
+    else if (rest[index] === '--install-deps' && !installDeps) installDeps = true;
     else if (rest[index] === '--replace' && !replace) replace = true;
+    else if (rest[index] === '--quiet' && !quiet) quiet = true;
     else throw new Error(usage);
   }
   if (kind === 'ssh-helper' && process.platform !== 'linux') throw new Error('Build the SSH helper on Linux.');
   if (kind === 'web' && profile !== null) throw new Error(usage);
   if (kind !== 'core' && edition !== null) throw new Error(usage);
+  if (kind !== 'web' && installDeps) throw new Error(usage);
   return {
     kind,
     output,
@@ -38,6 +41,8 @@ export function parse(args) {
     replace,
     profile: debug ? 'debug' : (profile ?? 'release'),
     ...(kind === 'core' ? {edition: edition ?? 'core'} : {}),
+    ...(installDeps ? {installDeps: true} : {}),
+    ...(quiet ? {quiet: true} : {}),
   };
 }
 export function parseEnvironmentDeclaration(declaration) {
@@ -61,12 +66,30 @@ export async function buildEnvironment(original = process.env) {
   const home = valueOf('USERPROFILE') ?? valueOf('HOME');
   if (!environment.CARGO_HOME && home) environment.CARGO_HOME = join(home, '.cargo');
   if (!environment.RUSTUP_HOME && home) environment.RUSTUP_HOME = join(home, '.rustup');
+  const npmUserConfig = environment.NPM_CONFIG_USERCONFIG ?? environment.npm_config_userconfig ?? (home ? join(home, '.npmrc') : null);
+  if (!environment.NPM_CONFIG_USERCONFIG && !environment.npm_config_userconfig && npmUserConfig) {
+    environment.NPM_CONFIG_USERCONFIG = npmUserConfig;
+  }
+  if (!environment.NPM_CONFIG_CACHE && !environment.npm_config_cache) {
+    let npmrcDefinesCache = false;
+    if (npmUserConfig) {
+      try { npmrcDefinesCache = /^\s*cache\s*=/m.test(await readFile(npmUserConfig, 'utf8')); }
+      catch { /* missing or unreadable .npmrc falls back to default cache */ }
+    }
+    if (!npmrcDefinesCache) {
+      const localAppData = valueOf('LOCALAPPDATA');
+      const npmCache = process.platform === 'win32'
+        ? (localAppData ? join(localAppData, 'npm-cache') : (home ? join(home, 'AppData', 'Local', 'npm-cache') : null))
+        : (home ? join(home, '.npm') : null);
+      if (npmCache) environment.NPM_CONFIG_CACHE = npmCache;
+    }
+  }
   environment.CI = 'true';
   return environment;
 }
-function run(program, args, environment) {
+function run(program, args, environment, {stdio = 'inherit'} = {}) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn(program, args, {cwd:root, env:environment, stdio:'inherit'});
+    const child = spawn(program, args, {cwd:root, env:environment, stdio});
     const forward = signal => { if (process.platform !== 'win32') child.kill(signal); };
     const interrupt = () => forward('SIGINT'), terminate = () => forward('SIGTERM');
     process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
@@ -78,7 +101,7 @@ function run(program, args, environment) {
   });
 }
 export async function build(options) {
-  const {kind, output, debug, replace} = options;
+  const {kind, output, debug, replace, installDeps = false, quiet = false} = options;
   const profile = options.profile ?? (debug ? 'debug' : 'release');
   const edition = kind === 'core' ? (options.edition ?? 'core') : undefined;
   try {
@@ -93,10 +116,30 @@ export async function build(options) {
   try {
     temporary = await mkdtemp(join(dirname(output), '.rsi-package-build-'));
     if (kind === 'web') {
+      if (installDeps) {
+        const npmArgs = ['ci', '--prefix', 'apps/web', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=http'];
+        const registry = environment.NPM_CONFIG_REGISTRY || environment.npm_config_registry;
+        process.stderr.write(
+          registry
+            ? `[rsi] Installing Web build dependencies (npm ci --prefix apps/web; registry: ${registry})...\n`
+            : '[rsi] Installing Web build dependencies (npm ci --prefix apps/web)...\n',
+        );
+        if (process.platform === 'win32') {
+          await run(environment.COMSPEC || 'cmd.exe', ['/d', '/c', 'npm.cmd', ...npmArgs], environment, {stdio: ['ignore', 'inherit', 'inherit']});
+        } else {
+          await run('npm', npmArgs, environment, {stdio: ['ignore', 'inherit', 'inherit']});
+        }
+      }
       environment.RSI_RELEASE_VERSION ??= localPackageVersion;
       input = join(temporary, 'assets');
       await mkdir(input);
-      await run(process.execPath, [join(root, 'apps/web/build.mjs'), input, ...(debug ? ['--dev'] : [])], environment);
+      process.stderr.write('[rsi] Bundling Web workbench assets...\n');
+      await run(
+        process.execPath,
+        [join(root, 'apps/web/build.mjs'), input, ...(debug ? ['--dev'] : [])],
+        environment,
+        {stdio: ['ignore', quiet ? 'ignore' : 'inherit', 'inherit']},
+      );
     } else {
       const packageName = {core:'rsi-cli', desktop:'rsi-desktop', 'ssh-helper':'rsi-ssh-helper-app'}[kind];
       const name = {core:'rsi', desktop:'rsi-desktop', 'ssh-helper':'rsi-ssh-helper'}[kind];
@@ -120,6 +163,7 @@ export async function build(options) {
     }
     const stage = join(temporary, 'package');
     const uninstaller = kind === 'core' ? join(target, profile, 'rsi-uninstall' + (process.platform === 'win32' ? '.exe' : '')) : undefined;
+    if (kind === 'web') process.stderr.write('[rsi] Assembling Web package...\n');
     const manifest = await assemble(kind, stage, input, uninstaller, edition ? {edition} : {});
     await publishPackage(stage, output, manifest, replace);
     return manifest;
@@ -167,7 +211,9 @@ export async function publishPackage(stage, output, manifest, replace = false) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const options = parse(process.argv.slice(2));
-    if (options) console.log(JSON.stringify(await build(options)));
-    else console.log(usage);
+    if (options) {
+      const manifest = await build(options);
+      if (!options.quiet) console.log(JSON.stringify(manifest));
+    } else console.log(usage);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

@@ -48,7 +48,7 @@ RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都�
 
 ## 快速开始
 
-请从 Git 工作副本构建。先安装 Git、Rustup，
+请从 Git 工作副本构建。先安装 Git、Rustup、Node.js 22.18+（默认构建 Web 界面需要），
 并按照[源码安装教程](docs/i18n/zh-CN/user/source-install.md)准备所在平台的编译依赖。
 
 <!-- rsi-example id=install-clone platform=all -->
@@ -56,6 +56,8 @@ RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都�
 git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
+
+下方安装脚本默认一并构建并安装精简的 **`core` 版本**（含 `serve`、TUI、ACP、MCP、Web 支持、定时与目标调度及插件宿主）与 **Web 界面**。传入 `--no-web`（PowerShell 为 `-NoWeb`）可跳过 Web，无需 Node.js 仅安装 CLI/TUI 核心。可选内置增强能力（LSP、工作流脚本运行时、扩展 Agent 以及 Linux 浏览器、部署检查与 SSH 目标）需使用 **`full` 完整版本**（`--edition full`，详见[版本选择与升级](docs/i18n/zh-CN/user/source-install.md#升级与导入已有数据)）。
 
 Windows 使用 Windows 11 24H2 或更新版本的 x64 系统，
 将仓库放在固定本地 NTFS 磁盘上，然后在 PowerShell 中执行：
@@ -79,39 +81,14 @@ Linux 或 WSL：
 bash scripts/install.sh
 ```
 
-重启终端应用，运行 `rsi` 使用 TUI。Windows 与 Linux/WSL 均默认安装到 `<home>/.local`（Windows 取系统 Known Folder `UserProfile`，Linux/WSL 取 `$HOME`），并将运行目录统一保存在 `<home>/.config/rsiversi`、`<home>/.local/share/rsiversi`、`<home>/.local/state/rsiversi` 与 `<home>/.cache/rsiversi`。
+重启终端应用后，直接运行 `rsi web` 打开 Web 界面（或运行 `rsi` 启动全屏 TUI）：
 
-### 安装 Web 界面
-
-Web 界面作为独立包分发，不随核心可执行文件重新编译。
-
-若已在[启动配置](crates/rsi/core/docs/launch.md)中配置受信任的签名包仓库 `[repository]`：
-
-<!-- rsi-example id=install-web-repo platform=all -->
+<!-- rsi-example id=install-launch-web platform=all -->
 ```bash
-rsi plugin install web
 rsi web
 ```
 
-或从当前源码仓库本地构建并安装 Web 包（需要 Node.js 22.18+）：
-
-<!-- rsi-example id=install-web-windows platform=windows -->
-```powershell
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
-rsi web
-```
-
-<!-- rsi-example id=install-web-linux platform=linux -->
-```bash
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
-rsi web
-```
-
-浏览器启动器打开一次性登录链接后返回，共享 Host 继续为其他界面服务。
+浏览器启动器打开一次性登录链接后返回，共享 Host 继续为其他界面服务。Windows 与 Linux/WSL 均默认安装到 `<home>/.local`（Windows 取系统 Known Folder `UserProfile`，Linux/WSL 取 `$HOME`），并将运行目录统一保存在 `<home>/.config/rsiversi`、`<home>/.local/share/rsiversi`、`<home>/.local/state/rsiversi` 与 `<home>/.cache/rsiversi`。Web 仍作为独立包管理；若使用 `--no-web` 跳过或需要从 `[repository]` / 本地源码单独安装与重建，请参见[添加 Web 或 Desktop](docs/i18n/zh-CN/user/source-install.md#添加-web-或-desktop)。
 `rsi --help` 显示命令概览，`rsi APPLICATION --help` 显示对应应用的详细参数。
 安装时会保存独立卸载脚本，普通卸载保留用户数据；清理可能被多个安装共享的配置、状态和缓存目录 前，
 请阅读[卸载与清理运行数据](docs/i18n/zh-CN/user/source-install.md#卸载与清理运行数据)。

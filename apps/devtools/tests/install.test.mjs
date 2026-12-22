@@ -182,6 +182,7 @@ test('installer help and retired UI grammar never start a build', () => {
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /Install rsi/);
   assert.match(help.stdout, /first installation[\s\S]*before building/);
+  assert.match(help.stdout, windows ? /-NoWeb/ : /--no-web/);
   assert.doesNotMatch(help.stderr, /\[rsi\]/);
   const old = installer(['web'], root);
   assert.notEqual(old.status, 0);
@@ -206,10 +207,10 @@ test('Git Bash delegates defaults, paths and exit status to the adjacent Windows
     const invocation = ['*', 'fixture-toolchain', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', join(scripts, 'install.ps1')];
     assert.deepEqual(defaults.stdout.split('\0').slice(0, -1), invocation);
-    const explicit = run(['--prefix', "relative 中文 ' $value", '--binary', './input.exe', '--no-path']);
+    const explicit = run(['--prefix', "relative 中文 ' $value", '--binary', './input.exe', '--no-path', '--no-web']);
     assert.equal(explicit.status, 37, explicit.stderr);
     assert.deepEqual(explicit.stdout.split('\0').slice(0, -1), [...invocation,
-      '-Prefix', join(directory, "relative 中文 ' $value"), '-Binary', join(directory, 'input.exe'), '-NoPath']);
+      '-Prefix', join(directory, "relative 中文 ' $value"), '-Binary', join(directory, 'input.exe'), '-NoPath', '-NoWeb']);
   } finally { await rm(directory, {recursive:true, force:true}); }
 });
 
@@ -303,11 +304,11 @@ fs.writeFileSync(path.join(target, 'build-inputs.json'), JSON.stringify({
       'ConvertTo-Json -Compress -InputObject @([Environment]::GetEnvironmentVariable("HTTP_PROXY"), [Environment]::GetEnvironmentVariable("NO_PROXY"))'], directory, environment);
     assert.equal(selected.status, 0, selected.stderr);
     const result = gitBashCommand(command,
-      [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--prefix', sourcePrefix, '--no-path'], directory, environment);
+      [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--prefix', sourcePrefix, '--no-path', '--no-web'], directory, environment);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /fixture build stdout/);
     assert.match(result.stderr, /fixture build stderr/);
-    assert.match(result.stderr, /\[rsi\] Preparing release build[\s\S]*Building rsi[\s\S]*Build completed in \d+s[\s\S]*Skipping PATH update/);
+    assert.match(result.stderr, /\[rsi\] Preparing release build[\s\S]*Skipping Web build \(--no-web\)[\s\S]*Building rsi[\s\S]*Build completed in \d+s[\s\S]*Skipping PATH update/);
     if (!caseAliases) assert.match(result.stderr, /Still building rsi \(\d+s elapsed\)/);
     const inputs = JSON.parse(await readFile(join(target, 'build-inputs.json'), 'utf8'));
     assert.deepEqual(inputs.args, ['--locked', '--release', '-p', 'rsi-cli', '-p', 'rsi-uninstall']);
@@ -327,7 +328,7 @@ fs.writeFileSync(path.join(target, 'build-inputs.json'), JSON.stringify({
       await writeFile(join(checkout, 'build'), 'process.stdout.write("fixture stdout\\n".repeat(8192), () => process.stderr.write("fixture stderr\\n".repeat(8192), () => { process.exitCode = 23; }));');
       const failedPrefix = join(directory, 'failed install');
       const failed = gitBashCommand(command,
-        [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--prefix', failedPrefix, '--no-path'], directory, environment);
+        [tools, fallback, '/usr/bin/bash', join(scripts, 'install.sh').replaceAll('\\', '/'), '--prefix', failedPrefix, '--no-path', '--no-web'], directory, environment);
       assert.equal(failed.status, 1, failed.error?.message);
       assert.equal(failed.stdout, 'fixture stdout\n'.repeat(8192));
       assert(failed.stderr.includes('fixture stderr\n'.repeat(8192)));
@@ -417,6 +418,12 @@ test('independent producer rejects UI aliases and invalid dependency selections 
     {kind:'core', output:root, debug:false, replace:false, profile:'dist', edition:'core'});
   assert.deepEqual(parse(['core', root, '--edition', 'full']),
     {kind:'core', output:root, debug:false, replace:false, profile:'release', edition:'full'});
+  assert.deepEqual(parse(['web', root, '--install-deps', '--quiet']),
+    {kind:'web', output:root, debug:false, replace:false, profile:'release', installDeps:true, quiet:true});
+  assert.throws(() => parse(['web', root, '--install-deps', '--install-deps']));
+  assert.throws(() => parse(['web', root, '--quiet', '--quiet']));
+  assert.throws(() => parse(['core', root, '--install-deps']));
+  assert.throws(() => parse(['desktop', root, '--install-deps']));
   assert.throws(() => parse(['core', root, '--debug', '--profile', 'dist']));
   assert.throws(() => parse(['web', root, '--profile', 'dist']));
   assert.throws(() => parse(['web', root, '--edition', 'full']));
@@ -459,20 +466,43 @@ test('source publication replaces only its own package and preserves unrelated o
 test('build subprocesses receive declared tool inputs and a private home, without runtime credentials', async t => {
   const target = await mkdtemp(join(temporaryRoot, 'rsi build target '));
   t.after(() => rm(target, {recursive:true, force:true}));
+  const callerHome = join(target, 'caller-home');
+  await mkdir(callerHome);
   const environment = await buildEnvironment({...process.env,
+    HOME:callerHome, USERPROFILE:callerHome, LOCALAPPDATA:join(callerHome, 'AppData', 'Local'),
     CARGO_TARGET_DIR:target,
+    NPM_CONFIG_USERCONFIG:undefined, npm_config_userconfig:undefined,
+    NPM_CONFIG_CACHE:undefined, npm_config_cache:undefined,
     DEEPSEEK_API_KEY:'fixture-secret', RSI_REPOSITORY_SIGNING_KEY:'fixture-secret',
+    NPM_TOKEN:'fixture-npm-secret',
+    NPM_CONFIG_REGISTRY:'https://registry.example/',
+    npm_config_registry:'https://registry.example/',
+    NODE_EXTRA_CA_CERTS:'/tmp/fixture-ca.pem',
     RSI_PACKAGE_REPOSITORY_NAME:'release', RSI_PACKAGE_REPOSITORY_URL:'https://packages.example/',
     RSI_PACKAGE_REPOSITORY_KEY:'00'.repeat(32)});
   assert.equal(environment.DEEPSEEK_API_KEY, undefined);
   assert.equal(environment.RSI_REPOSITORY_SIGNING_KEY, undefined);
+  assert.equal(environment.NPM_TOKEN, undefined);
+  assert.equal(environment.NPM_CONFIG_REGISTRY, 'https://registry.example/');
+  assert.equal(environment.NODE_EXTRA_CA_CERTS, '/tmp/fixture-ca.pem');
+  assert.equal(environment.NPM_CONFIG_USERCONFIG, join(callerHome, '.npmrc'));
+  assert.equal(environment.NPM_CONFIG_CACHE, windows ? join(callerHome, 'AppData', 'Local', 'npm-cache') : join(callerHome, '.npm'));
   assert.equal(environment.RSI_PACKAGE_REPOSITORY_NAME, 'release');
   assert.equal(environment.RSI_PACKAGE_REPOSITORY_URL, 'https://packages.example/');
   assert.equal(environment.RSI_PACKAGE_REPOSITORY_KEY, '00'.repeat(32));
-  assert.notEqual(environment.HOME, process.env.HOME);
+  assert.notEqual(environment.HOME, callerHome);
   assert.equal(environment.HOME, join(target, 'rsi-build/build-home'));
   assert.equal(environment.TMP, join(target, 'rsi-build/tmp'));
   assert.equal(environment.PATH, process.env.PATH);
+  // Respect cache= declared in the user's .npmrc instead of overriding it with a default cache path.
+  await writeFile(join(callerHome, '.npmrc'), 'registry=https://mirror.example/\ncache=/custom/npm-cache\n');
+  const withNpmrcCache = await buildEnvironment({...process.env,
+    HOME:callerHome, USERPROFILE:callerHome, LOCALAPPDATA:join(callerHome, 'AppData', 'Local'),
+    CARGO_TARGET_DIR:target,
+    NPM_CONFIG_USERCONFIG:undefined, npm_config_userconfig:undefined,
+    NPM_CONFIG_CACHE:undefined, npm_config_cache:undefined});
+  assert.equal(withNpmrcCache.NPM_CONFIG_USERCONFIG, join(callerHome, '.npmrc'));
+  assert.equal(withNpmrcCache.NPM_CONFIG_CACHE, undefined);
 });
 
 test('POSIX source installer admits SDK environment names and rejects malformed declarations', {skip:windows}, async () => {
@@ -488,13 +518,14 @@ test('POSIX source installer admits SDK environment names and rejects malformed 
     await writeFile(declarations, 'PATH\nCARGO_TARGET_DIR\nProgramFiles(x86)\nHOME=build-home\n');
     await writeFile(join(tools, 'cargo'), '#!/usr/bin/python3\nimport os,pathlib,shutil\np=pathlib.Path(os.environ["CARGO_TARGET_DIR"])\n(p/"release").mkdir(parents=True)\n(p/"sdk").write_text(os.environ["ProgramFiles(x86)"])\nshutil.copy2('+JSON.stringify(uninstaller)+',p/"release/rsi")\nshutil.copy2('+JSON.stringify(uninstaller)+',p/"release/rsi-uninstall")\n', {mode:0o700});
     const environment = {...process.env, PATH:tools+':/usr/bin:/bin', HOME:directory, CARGO_TARGET_DIR:target, 'ProgramFiles(x86)':'fixture-sdk'};
-    const first = spawnSync('bash', [script, '--prefix', join(directory,'installed'), '--no-path'], {env:environment,encoding:'utf8'});
+    const first = spawnSync('bash', [script, '--prefix', join(directory,'installed'), '--no-path', '--no-web'], {env:environment,encoding:'utf8'});
     assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stderr, /Skipping Web build \(--no-web\)/);
     assert.equal((await readFile(join(target,'sdk'),'utf8')).trim(), 'fixture-sdk');
     assert.ok((await stat(join(target, 'rsi-build/build-home'))).isDirectory());
     await assert.rejects(stat(join(directory, 'target')), {code:'ENOENT'});
     await writeFile(declarations, 'HOME=../escape\n');
-    const invalid = spawnSync('bash', [script, '--prefix', join(directory,'invalid'), '--no-path'], {env:environment,encoding:'utf8'});
+    const invalid = spawnSync('bash', [script, '--prefix', join(directory,'invalid'), '--no-path', '--no-web'], {env:environment,encoding:'utf8'});
     assert.notEqual(invalid.status, 0); assert.match(invalid.stderr, /Invalid build environment declaration/);
     await assert.rejects(stat(join(directory,'invalid')), {code:'ENOENT'});
   } finally { await rm(directory, {recursive:true,force:true}); }
@@ -532,4 +563,287 @@ test('explicit empty paths are rejected before installing or building',async()=>
       if(windows){const bash=gitBashInstaller(['--'+option.toLowerCase(),'','--no-path'],directory);assert.equal(bash.status,2,bash.stderr);assert.doesNotMatch(bash.stderr,/Starting Windows installer/)}
     }
   }finally{await rm(directory,{recursive:true,force:true})}
+});
+
+test('source installer fails fast before building when Node.js 22.18+ or npm is missing', async () => {
+  const directory = await mkdtemp(join(temporaryRoot, 'rsi web preflight '));
+  try {
+    const checkout = join(directory, 'checkout'), scripts = join(checkout, 'scripts');
+    const devtools = join(checkout, 'apps/devtools'), tools = join(directory, 'tools');
+    const target = join(directory, 'target'), marker = join(target, 'cargo-called');
+    await mkdir(scripts, {recursive:true}); await mkdir(devtools, {recursive:true}); await mkdir(tools);
+    for (const name of ['install.sh', 'install.ps1', 'uninstall.sh', 'uninstall.ps1']) {
+      await copyFile(join(root, 'scripts', name), join(scripts, name));
+    }
+    await copyFile(join(root, 'apps/devtools/build-environment.txt'), join(devtools, 'build-environment.txt'));
+    let minimalPath;
+    if (windows) {
+      await writeFile(join(tools, 'cargo.cmd'), `@echo off\r\nmkdir "${target}" 2>nul\r\necho called > "${marker}"\r\nexit /b 23\r\n`);
+      minimalPath = `${tools};${join(process.env.SystemRoot || 'C:\\Windows', 'System32')}`;
+    } else {
+      const sysbin = join(directory, 'sysbin');
+      await mkdir(sysbin);
+      for (const util of ['bash', 'uname', 'dirname', 'head', 'grep', 'mkdir', 'rm', 'mktemp', 'printenv', 'env']) {
+        const located = spawnSync('which', [util], {encoding:'utf8'});
+        assert.equal(located.status, 0, `missing system tool ${util}`);
+        await symlink(located.stdout.trim(), join(sysbin, util));
+      }
+      await writeFile(join(tools, 'cargo'), '#!/bin/sh\nmkdir -p -- "$CARGO_TARGET_DIR"\nprintf called > "$CARGO_TARGET_DIR/cargo-called"\nexit 23\n', {mode:0o700});
+      minimalPath = `${tools}:${sysbin}`;
+    }
+    const runInstall = (prefix, extra = []) => spawnSync(
+      windows ? 'powershell.exe' : 'bash',
+      windows
+        ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(scripts, 'install.ps1'), '-Prefix', prefix, '-NoPath', ...extra]
+        : [join(scripts, 'install.sh'), '--prefix', prefix, '--no-path', ...extra],
+      {cwd:directory, env:{...process.env, PATH:minimalPath, HOME:directory, CARGO_TARGET_DIR:target}, encoding:'utf8', timeout:30_000},
+    );
+    // 1. Missing node
+    const missingNodePrefix = join(directory, 'missing-node');
+    const missingNode = runInstall(missingNodePrefix);
+    assert.notEqual(missingNode.status, 0);
+    assert.match(missingNode.stderr, /Node\.js 22\.18\+[\s\S]*node was not found/);
+    assert.match(missingNode.stderr, windows ? /-NoWeb/ : /--no-web/);
+    assert.doesNotMatch(missingNode.stderr, /Preparing release build|Building rsi|Building Web/);
+    await assert.rejects(stat(marker), {code:'ENOENT'});
+    await assert.rejects(stat(missingNodePrefix), {code:'ENOENT'});
+    // 2. Node below 22.18
+    if (windows) {
+      await writeFile(join(tools, 'node.cmd'), '@echo off\r\necho v22.17.9\r\n');
+    } else {
+      await writeFile(join(tools, 'node'), '#!/bin/sh\necho v22.17.9\n', {mode:0o700});
+    }
+    const oldNodePrefix = join(directory, 'old-node');
+    const oldNode = runInstall(oldNodePrefix);
+    assert.notEqual(oldNode.status, 0);
+    assert.match(oldNode.stderr, /Node\.js 22\.18\+ \(found v22\.17\.9\)/);
+    assert.match(oldNode.stderr, windows ? /-NoWeb/ : /--no-web/);
+    await assert.rejects(stat(marker), {code:'ENOENT'});
+    await assert.rejects(stat(oldNodePrefix), {code:'ENOENT'});
+    // 3. Node >= 22.18 but missing npm
+    if (windows) {
+      await writeFile(join(tools, 'node.cmd'), '@echo off\r\necho v22.18.0\r\n');
+    } else {
+      await writeFile(join(tools, 'node'), '#!/bin/sh\necho v22.18.0\n', {mode:0o700});
+    }
+    const missingNpmPrefix = join(directory, 'missing-npm');
+    const missingNpm = runInstall(missingNpmPrefix);
+    assert.notEqual(missingNpm.status, 0);
+    assert.match(missingNpm.stderr, /requires npm/);
+    assert.match(missingNpm.stderr, windows ? /-NoWeb/ : /--no-web/);
+    await assert.rejects(stat(marker), {code:'ENOENT'});
+    await assert.rejects(stat(missingNpmPrefix), {code:'ENOENT'});
+  } finally { await rm(directory, {recursive:true, force:true}); }
+});
+
+test('POSIX source installer builds Web before Core, installs Web into user data home, cleans stage and handles failures', {skip:windows}, async () => {
+  const directory = await mkdtemp(join(temporaryRoot, 'rsi source web '));
+  try {
+    const checkout = join(directory, 'checkout'), scripts = join(checkout, 'scripts');
+    const devtools = join(checkout, 'apps/devtools'), tools = join(directory, 'tools');
+    const target = join(directory, 'target'), eventsPath = join(directory, 'events.jsonl');
+    const userHome = join(directory, 'user-home'), xdgData = join(directory, 'user-data');
+    const failWebFlag = join(directory, 'fail-web'), failCoreFlag = join(directory, 'fail-core');
+    const failPluginFlag = join(directory, 'fail-plugin');
+    await mkdir(scripts, {recursive:true}); await mkdir(devtools, {recursive:true});
+    await mkdir(tools); await mkdir(userHome); await mkdir(xdgData);
+    await copyFile(join(root, 'scripts/install.sh'), join(scripts, 'install.sh'));
+    await copyFile(join(root, 'scripts/uninstall.sh'), join(scripts, 'uninstall.sh'));
+    await copyFile(join(root, 'apps/devtools/build-environment.txt'), join(devtools, 'build-environment.txt'));
+    // Fake build.mjs recording isolated environment, invocation order and staging a web package.
+    await writeFile(join(devtools, 'build.mjs'), `
+import { existsSync, mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify({
+  step: 'web-build',
+  args,
+  home: process.env.HOME ?? null,
+  registry: process.env.NPM_CONFIG_REGISTRY ?? null,
+  npmUserConfig: process.env.NPM_CONFIG_USERCONFIG ?? null,
+  npmCache: process.env.NPM_CONFIG_CACHE ?? null,
+  caCerts: process.env.NODE_EXTRA_CA_CERTS ?? null,
+  secret: process.env.DEEPSEEK_API_KEY ?? null,
+}) + '\\n');
+if (existsSync(${JSON.stringify(failWebFlag)})) {
+  console.error('simulated web failure');
+  process.exit(17);
+}
+const outDir = args[1];
+mkdirSync(outDir, {recursive: true});
+writeFileSync(join(outDir, 'package.json'), JSON.stringify({name: 'web', format: 2}));
+`);
+    // Fake npm binary on PATH so preflight succeeds without touching real npm.
+    await writeFile(join(tools, 'npm'), '#!/bin/sh\nexit 0\n', {mode:0o700});
+    // Fake rsi executable created by fake cargo: supports both installation protocol probe and plugin install --local.
+    const fakeRsiTemplate = `#!/bin/sh
+if [ "$1" = "--installation-protocol" ]; then
+  echo '{"interface":1,"record":1,"transaction":4}'
+  exit 0
+fi
+if [ "$1" = "plugin" ] && [ "$2" = "install" ] && [ "$3" = "--local" ]; then
+  exec ${JSON.stringify(process.execPath)} -e '
+    const fs = require("node:fs"), path = require("node:path");
+    const stage = process.argv[1];
+    fs.appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify({
+      step: "plugin-install",
+      stage,
+      hasManifest: fs.existsSync(path.join(stage, "package.json")),
+      xdgData: process.env.XDG_DATA_HOME ?? null,
+      home: process.env.HOME ?? null,
+    }) + "\\n");
+    if (fs.existsSync(${JSON.stringify(failPluginFlag)})) {
+      console.error("simulated plugin install failure");
+      process.exit(19);
+    }
+    console.log(JSON.stringify({installed: "fake-json-must-not-leak-to-stdout"}));
+  ' "$4"
+fi
+exit 99
+`;
+    const fakeRsiSource = join(directory, 'fake-rsi');
+    await writeFile(fakeRsiSource, fakeRsiTemplate, {mode:0o700});
+    await writeFile(join(tools, 'cargo'), `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+fs.appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify({
+  step: 'cargo-build',
+  args: process.argv.slice(2),
+  home: process.env.HOME ?? null,
+  secret: process.env.DEEPSEEK_API_KEY ?? null,
+}) + '\\n');
+if (fs.existsSync(${JSON.stringify(failCoreFlag)})) {
+  console.error('simulated cargo failure');
+  process.exit(23);
+}
+const release = path.join(process.env.CARGO_TARGET_DIR, 'release');
+fs.mkdirSync(release, {recursive: true});
+fs.copyFileSync(${JSON.stringify(fakeRsiSource)}, path.join(release, 'rsi'));
+fs.chmodSync(path.join(release, 'rsi'), 0o700);
+fs.copyFileSync(${JSON.stringify(uninstaller)}, path.join(release, 'rsi-uninstall'));
+fs.chmodSync(path.join(release, 'rsi-uninstall'), 0o700);
+`, {mode:0o700});
+
+    const nodeDir = dirname(process.execPath);
+    const baseEnv = {
+      ...process.env,
+      PATH: `${tools}:${nodeDir}:/usr/bin:/bin`,
+      HOME: userHome,
+      XDG_DATA_HOME: xdgData,
+      CARGO_TARGET_DIR: target,
+      DEEPSEEK_API_KEY: 'fixture-secret',
+      NPM_CONFIG_REGISTRY: 'https://mirror.example/',
+      NODE_EXTRA_CA_CERTS: '/tmp/fixture-ca.pem',
+    };
+    delete baseEnv.NPM_CONFIG_USERCONFIG;
+    delete baseEnv.npm_config_userconfig;
+    delete baseEnv.NPM_CONFIG_CACHE;
+    delete baseEnv.npm_config_cache;
+    const readEvents = async () => (await readFile(eventsPath, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    const listStageDirs = async () => {
+      const entries = await readdir(join(target, 'rsi-build')).catch(() => []);
+      return entries.filter(name => name.startsWith('web-stage'));
+    };
+
+    // 1. Full success path
+    const okPrefix = join(directory, 'ok-prefix');
+    const ok = spawnSync('bash', [join(scripts, 'install.sh'), '--prefix', okPrefix, '--no-path'], {env:baseEnv, encoding:'utf8', timeout:30_000});
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stderr, /Building Web interface[\s\S]*Web build completed in \d+s[\s\S]*Building rsi[\s\S]*Installing Web interface[\s\S]*Web interface installed/);
+    assert.match(ok.stdout, /rsi web \(Web UI\) or rsi \(TUI\)/);
+    assert.doesNotMatch(ok.stdout, /fake-json-must-not-leak-to-stdout/);
+    const okEvents = await readEvents();
+    assert.deepEqual(okEvents.map(e => e.step), ['web-build', 'cargo-build', 'plugin-install']);
+    assert.equal(okEvents[0].args[0], 'web');
+    assert.deepEqual(okEvents[0].args.slice(2), ['--install-deps', '--quiet']);
+    assert.equal(okEvents[0].home, join(target, 'rsi-build/build-home'));
+    assert.equal(okEvents[0].registry, 'https://mirror.example/');
+    assert.equal(okEvents[0].npmUserConfig, join(userHome, '.npmrc'));
+    assert.equal(okEvents[0].npmCache, join(userHome, '.npm'));
+    assert.equal(okEvents[0].caCerts, '/tmp/fixture-ca.pem');
+    assert.equal(okEvents[0].secret, null);
+    assert.equal(okEvents[1].secret, null);
+    assert.equal(okEvents[2].stage, okEvents[0].args[1]);
+    assert.equal(okEvents[2].hasManifest, true);
+    assert.equal(okEvents[2].xdgData, xdgData);
+    assert.equal(okEvents[2].home, userHome);
+    assert.deepEqual(await listStageDirs(), []);
+
+    // 2. Web build failure leaves prefix untouched, skips Cargo, cleans stage
+    await writeFile(eventsPath, '');
+    await writeFile(failWebFlag, '1');
+    const webFailPrefix = join(directory, 'web-fail-prefix');
+    const webFail = spawnSync('bash', [join(scripts, 'install.sh'), '--prefix', webFailPrefix, '--no-path'], {env:baseEnv, encoding:'utf8', timeout:30_000});
+    await rm(failWebFlag);
+    assert.equal(webFail.status, 1, webFail.stderr);
+    assert.match(webFail.stderr, /Web build failed; nothing was installed[\s\S]*--no-web/);
+    assert.deepEqual((await readEvents()).map(e => e.step), ['web-build']);
+    await assert.rejects(stat(webFailPrefix), {code:'ENOENT'});
+    assert.deepEqual(await listStageDirs(), []);
+
+    // 3. Core build failure leaves prefix untouched and cleans stage
+    await writeFile(eventsPath, '');
+    await writeFile(failCoreFlag, '1');
+    const coreFailPrefix = join(directory, 'core-fail-prefix');
+    const coreFail = spawnSync('bash', [join(scripts, 'install.sh'), '--prefix', coreFailPrefix, '--no-path'], {env:baseEnv, encoding:'utf8', timeout:30_000});
+    await rm(failCoreFlag);
+    assert.equal(coreFail.status, 1, coreFail.stderr);
+    assert.match(coreFail.stderr, /Core build failed; nothing was installed/);
+    assert.deepEqual((await readEvents()).map(e => e.step), ['web-build', 'cargo-build']);
+    await assert.rejects(stat(coreFailPrefix), {code:'ENOENT'});
+    assert.deepEqual(await listStageDirs(), []);
+
+    // 4. plugin install failure preserves installed core, reports recovery command, cleans stage
+    await writeFile(eventsPath, '');
+    await writeFile(failPluginFlag, '1');
+    const pluginFailPrefix = join(directory, 'plugin-fail-prefix');
+    const pluginFail = spawnSync('bash', [join(scripts, 'install.sh'), '--prefix', pluginFailPrefix, '--no-path'], {env:baseEnv, encoding:'utf8', timeout:30_000});
+    await rm(failPluginFlag);
+    assert.equal(pluginFail.status, 1, pluginFail.stderr);
+    assert.match(pluginFail.stderr, /Core rsi was installed at [\s\S]*installing the Web package failed[\s\S]*--install-deps --replace[\s\S]*plugin install --local/);
+    assert((await stat(join(pluginFailPrefix, 'bin/rsi'))).isFile());
+    assert.deepEqual(await listStageDirs(), []);
+  } finally { await rm(directory, {recursive:true, force:true}); }
+});
+
+test('Linux install.sh resolves a symlinked checkout target directory before staging and installing', {skip:windows}, async () => {
+  const directory = await mkdtemp(join(temporaryRoot, 'rsi symlink target '));
+  try {
+    const checkout = join(directory, 'checkout'), scripts = join(checkout, 'scripts');
+    const devtools = join(checkout, 'apps/devtools'), tools = join(directory, 'tools');
+    const realTarget = join(directory, 'real-target'), linkedTarget = join(checkout, 'target');
+    const prefix = join(directory, 'prefix');
+    await mkdir(scripts, {recursive:true});
+    await mkdir(devtools, {recursive:true});
+    await mkdir(tools, {recursive:true});
+    await mkdir(realTarget, {recursive:true});
+    await symlink(realTarget, linkedTarget);
+    await copyFile(join(root, 'scripts/install.sh'), join(scripts, 'install.sh'));
+    await copyFile(join(root, 'scripts/uninstall.sh'), join(scripts, 'uninstall.sh'));
+    await copyFile(join(root, 'apps/devtools/build-environment.txt'), join(devtools, 'build-environment.txt'));
+    await writeFile(join(tools, 'cargo'), `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const release = path.join(process.cwd(), 'target', 'release');
+fs.mkdirSync(release, {recursive: true});
+fs.copyFileSync(${JSON.stringify(uninstaller)}, path.join(release, 'rsi'));
+fs.chmodSync(path.join(release, 'rsi'), 0o700);
+fs.copyFileSync(${JSON.stringify(uninstaller)}, path.join(release, 'rsi-uninstall'));
+fs.chmodSync(path.join(release, 'rsi-uninstall'), 0o700);
+`, {mode:0o700});
+    const env = {...process.env, PATH: `${tools}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: directory};
+    delete env.CARGO_TARGET_DIR;
+    const res = spawnSync('bash', [join(scripts, 'install.sh'), '--prefix', prefix, '--no-path', '--no-web'], {env, encoding:'utf8', timeout:30_000});
+    assert.equal(res.status, 0, res.stderr);
+    assert((await stat(join(prefix, 'bin/rsi'))).isFile());
+    // Also verify invoking rsi-uninstall directly with symlinked --binary/--uninstaller paths succeeds.
+    const directPrefix = join(directory, 'direct-prefix');
+    const direct = spawnSync(join(linkedTarget, 'release/rsi-uninstall'), [
+      'install', '--interface-version', '1', '--prefix', directPrefix,
+      '--binary', join(linkedTarget, 'release/rsi'),
+      '--uninstaller', join(linkedTarget, 'release/rsi-uninstall'),
+      '--launcher', join(scripts, 'uninstall.sh'),
+      '--no-path',
+    ], {env, encoding:'utf8', timeout:30_000});
+    assert.equal(direct.status, 0, direct.stderr);
+    assert((await stat(join(directPrefix, 'bin/rsi'))).isFile());
+  } finally { await rm(directory, {recursive:true, force:true}); }
 });

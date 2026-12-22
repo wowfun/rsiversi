@@ -38,6 +38,13 @@ http_proxy
 https_proxy
 all_proxy
 no_proxy
+NPM_CONFIG_REGISTRY
+npm_config_registry
+NPM_CONFIG_USERCONFIG
+npm_config_userconfig
+NPM_CONFIG_CACHE
+npm_config_cache
+NODE_EXTRA_CA_CERTS
 RUSTFLAGS
 CARGO_ENCODED_RUSTFLAGS
 RUSTC_WRAPPER

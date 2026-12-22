@@ -8,11 +8,14 @@ adding or replacing them does not rebuild or replace the core executable.
 
 ## Prepare your machine
 
-Use Git and the Rust toolchain pinned by this checkout. On Windows, use Windows
-11 24H2 or newer, x64, a short path on fixed local NTFS, and Visual Studio Build
-Tools with Desktop development with C++, MSVC x64 and a Windows SDK. TUI needs
-Windows Terminal. Linux/WSL needs a C toolchain; on Ubuntu install
-`build-essential pkg-config libdbus-1-dev`. These instructions do not cover native macOS.
+Use Git, the Rust toolchain pinned by this checkout, and Node.js 22.18 or newer
+(required for the default Web interface; pass `--no-web` / `-NoWeb` to skip Web
+and install the CLI/TUI core without Node.js). WSL must use Linux Node. On
+Windows, use Windows 11 24H2 or newer, x64, a short path on fixed local NTFS,
+and Visual Studio Build Tools with Desktop development with C++, MSVC x64 and a
+Windows SDK. TUI needs Windows Terminal. Linux/WSL needs a C toolchain; on
+Ubuntu install `build-essential pkg-config libdbus-1-dev`. These instructions do
+not cover native macOS.
 
 <!-- rsi-example id=install-clone platform=all -->
 ```bash
@@ -20,10 +23,12 @@ git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
 
-## Install the core
+## Install the core and Web
 
-The installer builds `rsi` and the independent `rsi-uninstall` in release mode and adds its `bin` directory to
-your user PATH. Restart your terminal application after installation. No UI selection is needed.
+By default, the installer builds and installs the release `rsi` core, the
+independent `rsi-uninstall`, and the `web` package from this checkout, and adds
+its `bin` directory to your user PATH. Restart your terminal application after
+installation.
 
 On Windows, use PowerShell:
 
@@ -54,22 +59,32 @@ On Linux or WSL:
 bash scripts/install.sh
 ```
 
+Restart your terminal application and open the Web interface (or run `rsi` for
+fullscreen TUI):
+
+<!-- rsi-example id=install-launch-web platform=all -->
+```bash
+rsi web
+```
+
 <!-- rsi-example id=install-launch platform=all -->
 ```bash
 rsi
 ```
 
-Use `--prefix DIR` / `-Prefix DIR` for another install root, or `--binary FILE` /
-`-Binary FILE` together with `--uninstaller FILE` / `-Uninstaller FILE` for an
-explicitly trusted prebuilt pair. Source installation builds both executables;
-prebuilt installation does not invoke Cargo. The independent tool and platform
+Use `--prefix DIR` / `-Prefix DIR` for another install root, `--no-web` / `-NoWeb`
+to skip Node.js/npm discovery, Web building and `web` package installation (core
+only, without opening product homes), or `--binary FILE` / `-Binary FILE`
+together with `--uninstaller FILE` / `-Uninstaller FILE` for an explicitly
+trusted prebuilt pair (without invoking Cargo, Node.js/npm or opening product
+homes). The independent tool and platform
 uninstall script are saved in `<prefix>/libexec/rsi`, outside PATH. The installer
 checks the destination before building and refuses an existing file, directory
 or link. The prefix and its ancestors must not traverse symlinks or junctions;
 pass the resolved real directory explicitly. If `rsi` is already installed, it prints that installation's full path
 and an upgrade command; follow [the upgrade steps below](#upgrade-and-transfer-existing-data)
 or choose another empty prefix. `--no-path` / `-NoPath` leaves
-PATH untouched for isolated verification. It does not open config or state.
+PATH untouched for isolated verification.
 
 ## Uninstall or clear runtime data
 
@@ -127,6 +142,11 @@ never builds or downloads a tool. A usable main executable is not required.
 
 ## Add Web or Desktop
 
+Default source installation already builds and installs the `web` package. Use
+the steps below if you installed with `--no-web` / `-NoWeb`, want to install
+interfaces from a configured signed package repository, or want to rebuild Web
+or add Desktop independently.
+
 With a configured signed package repository, adding an interface uses ordinary
 product commands. Set `[repository]` in the [launch document](../../crates/rsi/core/docs/launch.md).
 The [package contract](../../crates/rsi/packages/README.md) describes release trust; a test key is not an official release key.
@@ -148,20 +168,12 @@ rsi desktop
 For local source packages, install Node.js 22.18 or newer. WSL must use Linux
 Node.
 
-Build and install the Web package into the same product homes:
+Build or rebuild the Web package from this checkout and install it into the same
+product homes:
 
-<!-- rsi-example id=install-web-windows platform=windows -->
-```powershell
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
-rsi web
-```
-
-<!-- rsi-example id=install-web-linux platform=linux -->
+<!-- rsi-example id=install-web-source platform=all -->
 ```bash
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+node apps/devtools/build.mjs web "$PWD/.local/packages/web" --install-deps --replace
 rsi plugin install --local "$PWD/.local/packages/web"
 rsi web
 ```
@@ -191,7 +203,8 @@ capabilities via **Plugins → Enhancements** in Web or in your installed packag
 manifest (`package.json`).
 
 For a local source upgrade of a **`core`** installation (Node.js 22.18 or newer
-is required for this producer, not the installer):
+is required for this producer and for default Web installation; core-only
+`--no-web` installs do not require Node.js):
 
 <!-- rsi-example id=upgrade-core-source platform=all -->
 ```bash

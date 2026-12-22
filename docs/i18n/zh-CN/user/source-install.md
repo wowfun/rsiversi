@@ -8,7 +8,9 @@
 
 ## 准备机器
 
-安装 Git 和仓库固定的 Rust 工具链。Windows 要求 Windows 11 24H2 或更新版本、
+安装 Git、仓库固定的 Rust 工具链，以及 Node.js 22.18 或更新版本（默认随安装器构建
+Web 界面需要；WSL 必须使用 Linux Node；若传 `--no-web` / `-NoWeb` 仅安装 CLI/TUI 核心则无需
+Node.js）。Windows 要求 Windows 11 24H2 或更新版本、
 x64、固定本地 NTFS 磁盘上的较短路径，以及 Visual Studio Build Tools 的
 Desktop development with C++、MSVC x64 和 Windows SDK。TUI 需要 Windows Terminal。
 Linux/WSL 需要 C 工具链；Ubuntu 安装 `build-essential pkg-config libdbus-1-dev`。
@@ -20,10 +22,10 @@ git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
 
-## 安装核心
+## 安装核心与 Web
 
-安装器构建 release 模式的 `rsi` 与独立卸载器 `rsi-uninstall`，并将其 `bin` 目录加入用户 PATH。
-安装后重启终端应用，无需选择 UI。
+默认情况下，安装器会从当前源码仓库一并构建并安装 release 模式的 `rsi`、独立卸载器
+`rsi-uninstall` 与 `web` 包，并将 `bin` 目录加入用户 PATH。安装后重启终端应用即可使用。
 
 Windows 上使用 PowerShell：
 
@@ -49,18 +51,26 @@ Linux 或 WSL：
 bash scripts/install.sh
 ```
 
+重启终端应用后，直接启动 Web 界面（或运行 `rsi` 启动全屏 TUI）：
+
+<!-- rsi-example id=install-launch-web platform=all -->
+```bash
+rsi web
+```
+
 <!-- rsi-example id=install-launch platform=all -->
 ```bash
 rsi
 ```
 
-`--prefix DIR` / `-Prefix DIR` 选择安装根目录，`--binary FILE` / `-Binary FILE`
-必须搭配 `--uninstaller FILE` / `-Uninstaller FILE`，使用你明确信任的预构建主程序和卸载器。
-源码安装一次构建两个程序；显式二进制安装不调用 Cargo。独立卸载器和对应平台的卸载脚本
+`--prefix DIR` / `-Prefix DIR` 选择安装根目录，`--no-web` / `-NoWeb` 跳过 Node.js/npm
+检测、Web 构建与 `web` 包安装（仅安装核心，不打开任何产品运行目录），`--binary FILE` / `-Binary FILE`
+必须搭配 `--uninstaller FILE` / `-Uninstaller FILE`，使用你明确信任的预构建主程序和卸载器
+（不调用 Cargo 或 Node.js/npm，也不打开产品运行目录）。独立卸载器和对应平台的卸载脚本
 保存在 `<prefix>/libexec/rsi`，不加入 PATH。安装器在构建前检查目标，遇到已有文件、目录
 或链接会立即退出。安装目录及其父级不能经过符号链接或 junction；请显式传入解析后的真实目录。若已有 `rsi`，提示会显示完整安装路径和升级命令；请按
 [下方的升级步骤](#升级与导入已有数据)操作，或选择另一个空的安装目录。
-`--no-path` / `-NoPath` 不修改 PATH，供隔离验证使用。安装不会打开配置或状态。
+`--no-path` / `-NoPath` 不修改 PATH，供隔离验证使用。
 
 ## 卸载与清理运行数据
 
@@ -107,6 +117,9 @@ Linux 直接运行卸载器。
 
 ## 添加 Web 或 Desktop
 
+默认源码安装已经一并构建并安装 `web` 包。如果安装时使用了 `--no-web` / `-NoWeb`、
+希望从受信任的签名包仓库安装，或需要单独重新构建 Web / 添加 Desktop，请参考下方步骤。
+
 在[启动配置](../../../../crates/rsi/core/docs/launch.md)中设置 `[repository]` 后，
 使用普通产品命令添加界面。发布信任规则见[包契约](../../../../crates/rsi/packages/README.md)；测试密钥不能作为官方发布身份。
 
@@ -126,20 +139,11 @@ rsi desktop
 
 从本地源码构建包时，安装 Node.js 22.18 或更新版本。WSL 必须使用 Linux Node。
 
-构建 Web 包并安装到同一组产品目录：
+从当前源码仓库构建或重建 Web 包并安装到同一组产品目录：
 
-<!-- rsi-example id=install-web-windows platform=windows -->
-```powershell
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
-rsi web
-```
-
-<!-- rsi-example id=install-web-linux platform=linux -->
+<!-- rsi-example id=install-web-source platform=all -->
 ```bash
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
+node apps/devtools/build.mjs web "$PWD/.local/packages/web" --install-deps --replace
 rsi plugin install --local "$PWD/.local/packages/web"
 rsi web
 ```
@@ -165,8 +169,8 @@ Windows 和 Linux 上的 TUI 与 Web 共享常驻 Host。关闭 UI 只断开附�
 精简的 **`core` 版本**（不含 LSP、工作流脚本运行时、扩展 Agent 以及 Linux 会话浏览器、
 部署巡检与 SSH 目标）。可在 Web 的 **插件 → 官方增强目录** 中查看当前运行版本与已编入能力。
 
-从本地源码升级 **`core` 版本**时，先使用现有构建工具准备 core 包（此构建工具需要
-Node.js 22.18 或更新版本，安装器本身不需要）：
+从本地源码升级 **`core` 版本**时，先使用现有构建工具准备 core 包（该构建工具及默认含
+Web 的安装均需要 Node.js 22.18 或更新版本；仅使用 `--no-web` 安装核心时不需要）：
 
 <!-- rsi-example id=upgrade-core-source platform=all -->
 ```bash

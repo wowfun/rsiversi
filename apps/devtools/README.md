@@ -8,26 +8,37 @@ The `scripts/install.sh` and `scripts/install.ps1` first-install entrypoints ins
 the native `rsi`, independent uninstaller and platform uninstall launcher, and
 configure the user's PATH through the versioned native installation operation.
 The [installation owner](../../crates/rsi/installation/README.md) defines records,
-publication, PATH receipts and removal authority. They do not select applications, change homes, install
-plugins or run the product. An existing installation is upgraded through the
-core transaction, rather than overwritten by the bootstrap installer.
+publication, PATH receipts and removal authority; the native installation tool never
+opens product homes or installs plugins. By default, a source installation (without
+`--binary` / `-Binary` or `--no-web` / `-NoWeb`) also validates Node.js 22.18+ and
+`npm` fail-fast before building, stages the `web` package under `<CARGO_TARGET_DIR>/rsi-build`
+via `apps/devtools/build.mjs web <stage> --install-deps --quiet`, compiles the native
+core and uninstaller, commits the native installation, and admits the staged `web`
+package into the caller's product data home through the newly installed
+`rsi plugin install --local <stage>` before cleaning up the stage directory.
+`--no-web` / `-NoWeb` skips Node.js/npm discovery, Web building and `plugin install`,
+and does not open product homes. Installers do not select applications or launch the
+product. An existing installation is upgraded through the core transaction, rather
+than overwritten by the bootstrap installer.
 After parsing arguments and resolving the destination, installers reject an
 existing destination (including directories and dangling links) or a non-directory
-parent before discovering Cargo, preparing build directories, inspecting the
+parent before discovering Cargo or Node.js/npm, preparing build directories, inspecting the
 source executable or changing PATH. These checks do not execute an existing
 installation. Refusals name the absolute conflicting path and offer another
 prefix; an ordinary existing executable also receives a shell-quoted command
 targeting that exact installation with `core upgrade --local`. Its argument is
 a core package directory containing `package.json`, not a bare executable.
 The [source installation tutorial](../../docs/user/source-install.md) explains
-package preparation. Installers do not add a package producer dependency.
+package preparation.
 `--binary` / `-Binary` requires `--uninstaller` / `-Uninstaller` and installs an
-explicitly trusted prebuilt pair without Cargo;
-`--prefix` / `-Prefix` chooses the installation root, and `--no-path` / `-NoPath`
+explicitly trusted prebuilt pair without invoking Cargo, Node.js/npm or opening product homes;
+`--prefix` / `-Prefix` chooses the installation root, `--no-web` / `-NoWeb` skips Web
+building during source installation, and `--no-path` / `-NoPath`
 supports isolated installation verification.
 The Bash entrypoint supports Linux/WSL and Windows Git Bash (`MINGW*`/`MSYS*`).
 On Git Bash it converts explicit paths with `cygpath` and delegates to the adjacent
-Windows PowerShell installer, preserving argument boundaries and its exit status.
+Windows PowerShell installer, forwarding `--no-path` as `-NoPath` and `--no-web` as
+`-NoWeb` while preserving argument boundaries and its exit status.
 Bash argument parsing uses exit 2; PowerShell refusals use exit 1. Callers test
 for nonzero status, while delegated execution preserves the child's exact status.
 Windows defaults to `<FOLDERID_Profile>\.local` (resolved through Windows Known
@@ -40,9 +51,9 @@ Before creating the isolated build environment, the Windows installer coalesces
 inherited variable names that differ only in case, using the value Windows selects.
 This normalization is local to the installer process; it does not change saved
 user or system environment settings.
-Installers emit stage messages to stderr before preparation and building; the native operation reports copying,
+Installers emit stage messages to stderr before preparation, Web building and core building; the native operation reports copying,
 verification and PATH setup. Help emits no progress. Existing binaries skip build
-messages, and `--no-path` reports that PATH setup is skipped. Cargo output remains
+messages, `--no-web` / `-NoWeb` reports that Web building is skipped, and `--no-path` reports that PATH setup is skipped. Web building runs before Cargo compilation so missing Node.js/npm or Web failures leave the installation prefix untouched and retryable without waiting for a Rust build. Cargo output remains
 live; Windows also reports elapsed build time every 15 seconds while waiting,
 without estimating a completion percentage.
 Publication atomically refuses any existing destination, including a directory
@@ -64,10 +75,15 @@ Linux and Windows CI build the native uninstaller before running the installer,
 uninstaller and package behavior suites against isolated prefixes and homes.
 
 `node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE
-[--debug | --profile dist] [--edition core|full] [--replace]` builds one independent package.
+[--debug | --profile dist] [--edition core|full] [--install-deps] [--replace] [--quiet]` builds one independent package.
 `--edition` applies only to `core` (default `core`; `--edition full` passes
 `--features full` only to `rsi-cli`, keeping `rsi-uninstall` feature-free) and
 records `edition` and target-compiled `capabilities` in `core`'s `package.json`.
+`--install-deps` applies only to `web` and installs `apps/web` build dependencies
+inside the isolated build environment with `npm ci --prefix apps/web --ignore-scripts --prefer-offline --no-audit --no-fund --loglevel=http`
+before bundling, emitting sub-step progress (dependency install, bundling, and
+package assembly) to stderr. `--quiet` suppresses machine-readable JSON manifest stdout while
+preserving error diagnostics and live build progress.
 For Web it embeds the package version in the workbench document so General
 Settings can show which client the user opened.
 All native builds use the ordinary shared Cargo target directory. Web builds its
@@ -181,7 +197,7 @@ The legacy fixture distributor retains its capture-scoped private home. Ordinary
 package producers and source installers place private build homes, caches and
 temporary files under `rsi-build` in the selected Cargo target directory.
 
-Build producers share `build-environment.txt` for forwarded tool inputs (including `RUSTC_WRAPPER` for local compilation caches).
+Build producers share `build-environment.txt` for forwarded tool inputs (including `RUSTC_WRAPPER` for local compilation caches, proxy variables, `NPM_CONFIG_REGISTRY`/`npm_config_registry`, `NPM_CONFIG_USERCONFIG`/`npm_config_userconfig`, `NPM_CONFIG_CACHE`/`npm_config_cache`, and `NODE_EXTRA_CA_CERTS`, without runtime credentials such as provider API keys or repository signing keys). Symmetrically with `CARGO_HOME` and `RUSTUP_HOME`, ordinary source installers and `build.mjs` resolve `NPM_CONFIG_USERCONFIG` (defaulting to the caller's `~/.npmrc`) and `NPM_CONFIG_CACHE` (defaulting to `~/.npm` on POSIX or `%LOCALAPPDATA%\npm-cache` on Windows unless `.npmrc` sets `cache=`) from the caller's real home before switching `HOME` to the private build home, so `npm ci --ignore-scripts` honors existing user mirrors, proxies and npm caches.
 `fixture-path` prints the selected generation's native bundle path.
 Fixture captures resolve their `rsi-app` cache root beneath `CARGO_TARGET_DIR` when set
 (relative values resolve against the checkout root, defaulting to `target/rsi-app`),

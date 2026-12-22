@@ -74,8 +74,8 @@ of model providers, Agent semantics and application policy. See the
 
 ## Get started
 
-Build from a Git checkout. Install Git, Rustup and the
-platform compiler prerequisites described in
+Build from a Git checkout. Install Git, Rustup, Node.js 22.18+ (required for
+the default Web interface), and the platform compiler prerequisites described in
 [Install from source](docs/user/source-install.md).
 
 <!-- rsi-example id=install-clone platform=all -->
@@ -84,8 +84,10 @@ git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
 
-The installers below build the slim **`core` edition** by default (`serve`, TUI,
-ACP, MCP, Web support, scheduling, goals, and plugin host). Optional built-in
+By default, the installers below build and install the slim **`core` edition**
+(`serve`, TUI, ACP, MCP, Web support, scheduling, goals, and plugin host)
+together with the **Web interface**. Pass `--no-web` (`-NoWeb` on PowerShell) to
+skip Web and install the CLI/TUI core without Node.js. Optional built-in
 enhancements—LSP, Workflow Program, Extension Agent, and Linux Browser, Deploy
 Check, and SSH targets—require the **`full` edition** (`--edition full`; see
 [choosing an edition and upgrading](docs/user/source-install.md#upgrade-and-transfer-existing-data)).
@@ -112,45 +114,22 @@ On Linux or WSL:
 bash scripts/install.sh
 ```
 
-Restart your terminal application and run `rsi` for TUI. Both Windows and
-Linux/WSL default to `<home>/.local` (under Windows Known Folder
-`UserProfile` / `$HOME`) and keep runtime files under `<home>/.config/rsiversi`,
-`<home>/.local/share/rsiversi`, `<home>/.local/state/rsiversi`, and
-`<home>/.cache/rsiversi`.
+Restart your terminal application and open the Web interface (or run `rsi` for
+fullscreen TUI):
 
-### Install Web interface
-
-Web is distributed independently from the `rsi` core executable.
-
-With a signed package repository configured under `[repository]` in your
-[launch document](crates/rsi/core/docs/launch.md):
-
-<!-- rsi-example id=install-web-repo platform=all -->
+<!-- rsi-example id=install-launch-web platform=all -->
 ```bash
-rsi plugin install web
-rsi web
-```
-
-Or build and install the Web package from this source checkout (requires Node.js 22.18+):
-
-<!-- rsi-example id=install-web-windows platform=windows -->
-```powershell
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
-rsi web
-```
-
-<!-- rsi-example id=install-web-linux platform=linux -->
-```bash
-npm ci --ignore-scripts --prefix apps/web
-node apps/devtools/build.mjs web "$PWD/.local/packages/web"
-rsi plugin install --local "$PWD/.local/packages/web"
 rsi web
 ```
 
 The browser launcher returns after opening its one-time sign-in link; the Host
-remains available to other interfaces.
+remains available to other interfaces. Both Windows and Linux/WSL default to
+`<home>/.local` (under Windows Known Folder `UserProfile` / `$HOME`) and keep
+runtime files under `<home>/.config/rsiversi`, `<home>/.local/share/rsiversi`,
+`<home>/.local/state/rsiversi`, and `<home>/.cache/rsiversi`. Web remains an
+independent package; to install it later from a signed `[repository]` or rebuild
+it separately after `--no-web`, see
+[Add Web or Desktop](docs/user/source-install.md#add-web-or-desktop).
 
 Use `rsi --help` for the command overview and `rsi APPLICATION --help` for detailed
 options. Installation also saves an independent uninstall launcher; ordinary
