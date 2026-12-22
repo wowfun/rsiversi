@@ -146,6 +146,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
               }
               const {cursor, entries, selected_preset} = frame.body;
               const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
+              controller.observeCommandRevision(target, revision);
               if (selected_preset && cursor.kind === "durable" && (cursor.fact_seq || frame.body.preset_selectable)) {
                 const current = preset.getSnapshot();
                 const editable = cursor.fact_seq === 0 ? revision : null;

@@ -3,6 +3,7 @@ import { t } from "../../kernel/i18n.ts";
 import { decodeSettledAttempt } from "../../models/model-live.ts";
 import type { ConversationEntry, WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown, type MarkdownFiles } from "../../plugins/markdown.ts";
+import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import type { CopyText } from "./copy-button.ts";
 
 export type HistoryDocument = Exclude<InspectorDocument, {type:"file"}>;
@@ -30,10 +31,20 @@ export function planCard(doc: Document, plan: {seq:number; title:string}, show: 
   return button;
 }
 
+function contextSourceSlug(source: string): string {
+  return source.replaceAll("_", "-");
+}
+
+function noticeIcon(type: NonNullable<ConversationEntry["notice"]>["kind"], isError?: boolean): WorkbenchIcon {
+  if (isError || type === "max_tokens" || type === "retry") return "alert";
+  if (type === "system_prompt") return "browse-outline";
+  return "context-injection-outline";
+}
+
 export function noticeLabel({notice, isError}:ConversationEntry) {
   if (!notice) return "";
   switch (notice.kind) {
-    case "context": return t("history.source." + notice.source);
+    case "context": return `${t("history.contextInjection")} · ${contextSourceSlug(notice.source)}`;
     case "retry": return t("history.retry", {number:notice.number, delay:notice.delay_ms / 1000});
     case "compact_command": if (isError) return t("history.compactFailed");
   }
@@ -54,13 +65,32 @@ export function renderNotice(container: HTMLElement, entry: ConversationEntry, s
     const seq = notice.kind === "compaction" ? notice.summary_seq : factSeq;
     button.type = "button";
     button.onclick = () => show({type, seq});
-    button.className = "rsi-btn-ghost";
     button.setAttribute("aria-label", t("history.preview", {title:label}));
     node = button;
   }
   node.classList.add("rsi-history-notice");
   node.dataset.notice = type;
-  node.textContent = label;
+
+  const leading = doc.createElement("span");
+  leading.className = "rsi-process-leading";
+  leading.setAttribute("aria-hidden", "true");
+  leading.append(icon(doc, noticeIcon(type, entry.isError)));
+
+  const title = doc.createElement("span");
+  title.className = "rsi-process-title";
+  if (notice.kind === "context") {
+    title.textContent = t("history.contextInjection");
+    const sep = doc.createElement("span");
+    sep.className = "rsi-process-sep";
+    sep.setAttribute("aria-hidden", "true");
+    const source = doc.createElement("span");
+    source.className = "rsi-process-source";
+    source.textContent = contextSourceSlug(notice.source);
+    node.append(leading, title, sep, source);
+  } else {
+    title.textContent = label;
+    node.append(leading, title);
+  }
   container.append(node);
 }
 

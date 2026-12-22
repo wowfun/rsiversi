@@ -20,23 +20,46 @@ function* activeFirst(agents: Subagent[], branches: Map<string, Subagent[]>, exp
   }
 }
 
+function renderStatusGlyph(doc: Document, status: Subagent["status"]): HTMLElement {
+  const wrap = doc.createElement("span");
+  wrap.className = "rsi-subagent-status-glyph";
+  wrap.dataset.status = status;
+  if (status === "running") {
+    const dot = doc.createElement("span");
+    dot.className = "rsi-subagent-running-dot";
+    dot.setAttribute("aria-hidden", "true");
+    wrap.append(dot);
+  } else {
+    wrap.append(icon(doc, status === "waiting" ? "activity-waiting" : "activity-done"));
+  }
+  const sr = doc.createElement("span");
+  sr.className = "rsi-sr-only";
+  sr.textContent = t("sessionPanel." + status);
+  wrap.append(sr);
+  return wrap;
+}
+
 function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots, item: Subagent, select: (item: Subagent) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("li");
+  element.className = "rsi-subagent-row";
   const open = doc.createElement("button");
   open.type = "button";
-  open.className = "rsi-btn-ghost";
+  open.className = "rsi-btn-ghost rsi-subagent-open";
   const status = doc.createElement("span");
+  status.className = "rsi-subagent-status";
   const disclosure = doc.createElement("details");
+  disclosure.className = "rsi-subagent-details";
   const summary = doc.createElement("summary");
   disclosure.append(summary);
   const actions = doc.createElement("span");
+  actions.className = "rsi-subagent-actions";
   const beside = inspect && doc.createElement("button");
   if (beside) {
     beside.type = "button";
     beside.className = "rsi-btn-ghost rsi-open-subagent";
-    beside.append(icon(doc, "chevron-down"));
+    beside.append(icon(doc, "chevron-right"));
     beside.onclick = () => {
       if (beside.parentNode !== actions) return;
       inspect(item);
@@ -45,7 +68,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   }
   element.append(open, status, actions, disclosure);
   const props = { itemId: item.sessionId };
-  const fallback = doc.createTextNode("");
+  const fallback = renderStatusGlyph(doc, item.status);
   const statusSlot = slots["conversation.session.panel.activity.item.status"]?.mountOutlet(status, {
     entryKey: "subagents", props: { ...props, status: item.status }, fallback,
   });
@@ -126,10 +149,12 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
         beside.setAttribute("aria-label", t("sessionPanel.inspectSubagent", { name: open.textContent }));
       }
       open.title = t("sessionPanel.openSubagent", { name: open.textContent });
+      disclosure.dataset.hasChildren = String(children > 0);
       summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
       const label = t("sessionPanel.subagentDetails", { name: open.textContent });
       summary.setAttribute("aria-label", children ? label + " · " + summary.textContent : label);
-      fallback.textContent = t("sessionPanel." + next.status);
+      fallback.replaceChildren(...renderStatusGlyph(doc, next.status).childNodes);
+      fallback.dataset.status = next.status;
       if (previousStatus !== next.status) {
         previousStatus = next.status;
         statusSlot?.update({ props: { ...props, status: next.status } });
@@ -267,9 +292,15 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
   trail.className = "rsi-agent-path";
   const back = doc.createElement("button");
   back.type = "button";
-  back.className = "rsi-btn-ghost";
+  back.className = "rsi-btn-ghost rsi-agent-parent";
   back.textContent = t("childChat.parent");
   back.onclick = parent;
+  const sep = doc.createElement("span");
+  sep.className = "rsi-agent-sep";
+  sep.setAttribute("aria-hidden", "true");
+  sep.textContent = "/";
+  const switcher = doc.createElement("span");
+  switcher.className = "rsi-agent-switcher";
   const current = doc.createElement("select");
   current.setAttribute("aria-label", t("childChat.siblings"));
   for (const sibling of siblings) {
@@ -281,6 +312,7 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
   }
   current.onchange = () => select(siblings[current.selectedIndex]!);
   current.disabled = siblings.length < 2;
-  trail.append(back, "›", current);
+  switcher.append(current, icon(doc, "switcher-chevrons"));
+  trail.append(back, sep, switcher);
   return trail;
 }

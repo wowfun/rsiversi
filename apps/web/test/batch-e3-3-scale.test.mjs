@@ -290,6 +290,18 @@ class FakeElement extends FakeNode {
     if (name === "id") return this.id || null;
     return this.attrs.get(name) ?? null;
   }
+  hasAttribute(name) {
+    return this.getAttribute(name) !== null;
+  }
+  showPopover() {
+    this._popoverOpen = true;
+    this.dispatchEvent({ type: "beforetoggle", newState: "open" });
+  }
+  hidePopover() {
+    if (!this._popoverOpen) return;
+    this._popoverOpen = false;
+    this.dispatchEvent({ type: "beforetoggle", newState: "closed" });
+  }
   removeAttribute(name) {
     this.attrs.delete(name);
   }
@@ -595,6 +607,47 @@ test("row contributions keep published session identity through drafts, updates 
   assert.equal(current.size,0);
 });
 
+test("workspace browser hides non-current blanks and pins the active blank first outside the 5-row page size", () => {
+  const {doc} = createFakeEnv();
+  const saved = Array.from({length: 6}, (_, i) => ({
+    sessionId: `s${i}`, title: `Saved ${i}`, workspaceId: "ws", cwd: "/ws", lastActivityMs: 600 - i * 10,
+  }));
+  const blanks = [
+    { sessionId: "b_local", title: null, draftKind: "local", workspaceId: "ws", cwd: "/ws" },
+    { sessionId: "b_shared", title: null, draftKind: "shared", workspaceId: "ws", cwd: "/ws" },
+  ];
+  const store = createStore({
+    sessions: [...blanks, ...saved],
+    activeWorkspaceId: "ws",
+    activeSessionId: "s0",
+    workspaces: [{ id: "ws", name: "Repo", path: "/ws", location: { kind: "local" } }],
+  });
+  const browser = createWorkspaceBrowser(
+    doc,
+    { store, attention: new AttentionStore(), hasRetainedWorkspaceDraft: () => false },
+    () => {}, () => {}, () => true, new SlotRegistry(),
+  );
+  doc.body.append(browser.root);
+  store.subscribe(browser.render);
+  browser.render();
+
+  const ids = () => [...browser.root.querySelectorAll(".rsi-session-item")].map(el => el.dataset.sessionId);
+  assert.deepEqual(ids(), ["s0", "s1", "s2", "s3", "s4"], "non-current local and shared blanks are hidden");
+
+  store.setState(s => ({ ...s, activeSessionId: "b_local", activeSummary: blanks[0] }));
+  assert.deepEqual(ids(), ["b_local", "s0", "s1", "s2", "s3", "s4"],
+    "active blank pins first without displacing the 5 initial saved rows; other blanks stay hidden");
+
+  browser.setGroupBy("flat");
+  assert.deepEqual(ids(), ["b_local", "s0", "s1", "s2", "s3", "s4", "s5"],
+    "flat view shows only the active blank first and hides other blanks");
+
+  store.setState(s => ({ ...s, activeSessionId: "s0", activeSummary: saved[0] }));
+  assert.deepEqual(ids(), ["s0", "s1", "s2", "s3", "s4", "s5"],
+    "switching away hides the blank in flat view too");
+  browser.dispose();
+});
+
 test("row effects stop when a registration hides its own directory or retires during mount", () => {
   const {doc} = createFakeEnv();
   for (const mode of ["early", "late", "hide", "reopen", "notify", "cleanup", "replace"]) {
@@ -804,6 +857,7 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   const refreshCalls = [];
   const controller = {
     attention:new AttentionStore(), store,
+    hasRetainedWorkspaceDraft: () => false,
     async selectSession() {},
     async refreshRecentSessions(direction, limit) {
       refreshCalls.push({ direction, limit });
@@ -1517,4 +1571,101 @@ test("settled status uses the recorded interval and omits unobserved time", () =
   })) {
     assert.equal(turnOutcome({admitted_ms:0, end:{status}}),label);
   }
+});
+
+test("workspace browser aligns workspace header actions, menu, and blank rows to DSH", async () => {
+  setLocale("zh-CN");
+  const { doc } = createFakeEnv();
+  const ws = { id: "ws-1", name: "pretty-aui", location: { kind: "local" }, path: "/repo/pretty-aui" };
+  const store = createStore({
+    workspaces: [ws],
+    sessions: [
+      { sessionId: "blank-1", workspaceId: "ws-1", cwd: ws.path, title: null, draftKind: "local", pinned: false, archived: false },
+      { sessionId: "saved-1", workspaceId: "ws-1", cwd: ws.path, title: "介绍项目组件", pinned: false, archived: false },
+    ],
+    activeWorkspaceId: "ws-1",
+    activeWorkspace: ws,
+    activeSessionId: "blank-1",
+    activeSummary: { title: null, draftKind: "local", archived: false },
+    draft: { retained: false },
+    canArchive: true,
+    recentNext: null,
+    recentError: null,
+  });
+  const calls = [];
+  const controller = {
+    store,
+    attention: new AttentionStore(),
+    hasRetainedWorkspaceDraft: () => false,
+    startNewSession: id => calls.push(["new", id]),
+  };
+  const browser = createWorkspaceBrowser(
+    doc,
+    controller,
+    () => {},
+    () => {},
+    () => true,
+    new SlotRegistry(),
+    {},
+    id => calls.push(["rename-session", id]),
+    {
+      renameWorkspace: (w, title) => calls.push(["rename-ws", w.id, title]),
+      deleteWorkspace: (w, title) => calls.push(["delete-ws", w.id, title]),
+      archiveWorkspace: (id, name) => calls.push(["archive-ws", id, name]),
+      canRevealWorkspace: () => false,
+      revealWorkspace: w => calls.push(["reveal-ws", w.id]),
+    },
+  );
+  doc.body.appendChild(browser.root);
+  browser.render();
+
+  // Workspace row has NO workspace-draft pencil button; has `...` menu + new-chat button
+  assert.equal(browser.root.querySelector('[data-action="workspace-draft"]'), null);
+  const moreBtn = browser.root.querySelector('[data-action="workspace-actions"]');
+  const newBtn = browser.root.querySelector('[data-action="new-workspace-session"]');
+  assert.ok(moreBtn, "workspace row exposes `...` actions menu button");
+  assert.ok(newBtn, "workspace row exposes new-session button");
+  assert.equal(newBtn.querySelector('[data-icon="new-chat"]') !== null, true);
+  assert.equal(browser.root.querySelector('[data-icon="triangle-right"]') !== null, true);
+  assert.equal(browser.root.querySelector('[data-icon="folder-open"]') !== null, true);
+
+  // Clicking workspace name toggles expand/collapse instead of navigating away
+  const toggleBtn = browser.root.querySelector('[data-action="toggle-workspace"]');
+  const nameBtn = browser.root.querySelector('[data-action="select-workspace"]');
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+  nameBtn.onclick();
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
+  nameBtn.onclick();
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+
+  // Active blank session row renders as `新会话` without pin or archive buttons
+  const blankRow = browser.root.querySelector('[data-session-id="blank-1"]');
+  assert.equal(blankRow.textContent, "新会话");
+  assert.equal(blankRow.parentElement.querySelector('[data-action="pin-session"]'), null);
+  assert.equal(blankRow.parentElement.querySelector('[data-action="archive-session"]'), null);
+
+  // Saved session row still renders pin and archive actions
+  const savedRow = browser.root.querySelector('[data-session-id="saved-1"]');
+  assert.ok(savedRow.parentElement.querySelector('[data-action="pin-session"]'));
+  assert.ok(savedRow.parentElement.querySelector('[data-action="archive-session"]'));
+
+  // Clicking `...` opens context menu with Rename, Reveal (disabled), Archive all, separator, Delete (danger)
+  moreBtn.onclick({ stopPropagation() {} });
+  const menu = doc.body.querySelector(".rsi-context-menu");
+  assert.ok(menu);
+  const items = menu.querySelectorAll('[role="menuitem"]');
+  assert.deepEqual(
+    items.map(el => [el.dataset.menuAction, el.textContent, el.disabled === true]),
+    [
+      ["rename", "重命名", false],
+      ["reveal", "在文件夹显示", true],
+      ["archive-all", "归档所有会话", false],
+      ["delete", "删除工作区", false],
+    ],
+  );
+  assert.ok(menu.querySelector("hr.rsi-context-menu-sep"), "separator precedes Delete workspace");
+  assert.equal(items[3].classList.contains("is-danger"), true);
+
+  browser.dispose();
+  setLocale("en");
 });

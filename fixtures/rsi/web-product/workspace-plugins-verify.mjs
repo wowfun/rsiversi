@@ -39,7 +39,7 @@ try {
   await editor.reload();
   const viewer = await device('approval observer');
   for (const page of [editor,viewer]) {
-    await page.locator('[data-action="select-workspace"][data-workspace-id="' + id + '"]').click();
+    await page.locator('[data-action="new-workspace-session"][data-workspace-id="' + id + '"]').click();
     await page.locator('[data-action="open-plugins"]').click();
     await page.locator('[data-plugin-tab="workspace"]').click();
     await page.getByRole('button',{name:'Approve',exact:true}).waitFor();

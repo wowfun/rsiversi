@@ -265,7 +265,7 @@ test("a navigation reply supplies connection ownership until disconnect, includi
 
 test("only a started Session projection names its fixed preset, until the stream ends", () => {
   let stream;
-  const observed = observeSession({mux:{subscribe(_path, _request, callbacks) {
+  const observed = observeSession({observeCommandRevision() {}, mux:{subscribe(_path, _request, callbacks) {
     stream = callbacks;
     return () => {};
   }}}, "current");
@@ -299,7 +299,7 @@ test("only a started Session projection names its fixed preset, until the stream
 test("Team mode follows the shared projection stream, ignores fact-only updates and clears on disconnect", () => {
   let stream;
   let subscriptions = 0;
-  const observed = observeSession({mux:{
+  const observed = observeSession({observeCommandRevision() {}, mux:{
     subscribe(path, {target}, callbacks) {
       assert.match(path, /surface-observe/);
       assert.equal(target, "root");
@@ -2272,7 +2272,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   assert.equal(forks.length,2);
 });
 
-test("selecting the attached conversation keeps its live streams and unsent model override", async () => {
+test("selecting the attached conversation keeps its live streams and active summary", async () => {
   let histories = 0, subscriptions = 0, closes = 0;
   let observer, surfaces;
   const controller = new WorkbenchController({
@@ -2294,12 +2294,9 @@ test("selecting the attached conversation keeps its live streams and unsent mode
   await controller.selectSession("root");
   const attached = subscriptions;
   assert(attached > 0);
-  const override = {model:{deployment:"local", model:"fixture"}};
-  controller.setTurnModelOverride(override);
   assert.equal(await controller.forkLatestTurn(), null);
   assert(controller.store.getSnapshot().lastError);
   await controller.selectSession({sessionId:"root", title:"Found in search"});
-  assert.equal(controller.store.getSnapshot().turnModelOverride, override);
   assert.equal(controller.store.getSnapshot().activeSummary.title, "Found in search");
   assert.deepEqual([histories,subscriptions,closes], [2,attached,0]);
   for (let seq = 1; seq <= 6; seq++) {
@@ -2883,7 +2880,7 @@ test("recorded terminal colors survive arbitrary input splits without exposing c
 test("task progress uses the shared stream and only successful predecessors in loaded history", async () => {
   const {todoChanges, previousTodos} = await import("../src/features/composer/todo-dock.ts");
   let stream;
-  const observed = observeSession({mux:{subscribe(path, request, handlers) {
+  const observed = observeSession({observeCommandRevision() {}, mux:{subscribe(path, request, handlers) {
     stream = handlers; return () => {};
   }}},"session");
   observed.setScope("published");
@@ -3119,4 +3116,191 @@ test("shared options write only changes and remove the override when restored", 
     ["reset_field/1/mutation",6,"link_opening"],
     ["reset_field/1/mutation",7,"action_cards_enabled"],
   ]);
+});
+
+test("New Session reuses an eligible workspace blank, coalesces concurrent clicks, and hides non-current blanks", async () => {
+  const created = [];
+  const started = new Set();
+  const expired = new Set();
+  let pendingCreate;
+  const controller = new WorkbenchController({
+    connected: true,
+    onStatusChange: () => () => {},
+    subscribe() { return () => {}; },
+    close() {},
+    async call(path, req) {
+      if (path.includes("/session/create/")) {
+        created.push(req);
+        if (pendingCreate) await pendingCreate.promise;
+        return {
+          creation: { workspace_id: req.workspace_id, session_id: req.session_id },
+          draft: {
+            revision: 0,
+            header: {
+              session_id: req.session_id,
+              coordinates: { location: { kind: "local" }, path: "/" + req.workspace_id },
+              agent_preset_id: req.agent_preset_id ?? "standard",
+              fork_origin: req.fork ? {
+                kind: "independent",
+                history: { parent_session_id: req.fork.source_session_id, point: req.fork.point, requested_turns: req.fork.turns },
+              } : null,
+            },
+          },
+        };
+      }
+      if (path.includes("/session/conversation-history/")) {
+        if (expired.has(req.target)) {
+          throw new MuxCallError("domain", "Session not found", { code: "not_found" });
+        }
+        const published = started.has(req.target);
+        return {
+          target: req.target,
+          body: {
+            durable_control_seq: published ? 1 : 0,
+            durable_seq: published ? 1 : 0,
+            running: false,
+            entries: published ? [{ turn_id: "t1", role: "user", text: "Started elsewhere", fact_seq: 1 }] : [],
+          },
+        };
+      }
+      return { body: null };
+    },
+  });
+  controller.refreshWorkspacePlugins = async () => {};
+  try {
+    const wsA = { id: "a", name: "Alpha", path: "/a", location: { kind: "local" } };
+    const wsB = { id: "b", name: "Beta", path: "/b", location: { kind: "local" } };
+    const realA = { sessionId: "real_a", title: "Saved chat", cwd: "/a", workspaceId: "a", lastActivityMs: 100 };
+    controller.store.setState(s => ({
+      ...s,
+      workspaces: [wsA, wsB],
+      sessions: [realA],
+      activeWorkspaceId: "a",
+      activeWorkspace: wsA,
+    }));
+
+    // 1. Concurrent New Session calls coalesce into one creation.
+    pendingCreate = Promise.withResolvers();
+    const c1 = controller.startNewSession("a");
+    const c2 = controller.startNewSession("a");
+    assert.equal(created.length, 1);
+    pendingCreate.resolve();
+    pendingCreate = undefined;
+    await Promise.all([c1, c2]);
+    const blankA = controller.store.getSnapshot().activeSessionId;
+    assert.ok(blankA);
+    assert.equal(created.length, 1);
+
+    // 2. Clicking New Session repeatedly on the same blank reuses it and preserves its unsent draft.
+    controller.store.getSnapshot().draft.text = "Keep this unsent draft";
+    await controller.startNewSession("a");
+    await controller.startNewSession("a");
+    assert.equal(created.length, 1);
+    assert.equal(controller.store.getSnapshot().activeSessionId, blankA);
+    assert.equal(controller.store.getSnapshot().draft.text, "Keep this unsent draft");
+
+    // 3. Switching to a real conversation and clicking New Session returns to the SAME blank with its draft.
+    await controller.selectSession("real_a");
+    assert.equal(controller.store.getSnapshot().activeSessionId, "real_a");
+    await controller.startNewSession("a");
+    assert.equal(created.length, 1);
+    assert.equal(controller.store.getSnapshot().activeSessionId, blankA);
+    assert.equal(controller.store.getSnapshot().draft.text, "Keep this unsent draft");
+
+    // 4. Explicit preset mismatch skips blanks with a different preset; matching preset reuses.
+    await controller.startNewSession("a", { agentPreset: "chat" });
+    assert.equal(created.length, 2);
+    const chatBlankA = controller.store.getSnapshot().activeSessionId;
+    assert.notEqual(chatBlankA, blankA);
+    await controller.selectSession("real_a");
+    await controller.startNewSession("a", { agentPreset: "chat" });
+    assert.equal(created.length, 2);
+    assert.equal(controller.store.getSnapshot().activeSessionId, chatBlankA);
+
+    // 5. Declined blank (started elsewhere on Host) falls back to creating a fresh blank.
+    started.add(blankA);
+    started.add(chatBlankA);
+    await controller.selectSession("real_a");
+    await controller.startNewSession("a");
+    assert.equal(created.length, 3);
+    const freshA = controller.store.getSnapshot().activeSessionId;
+    assert.notEqual(freshA, blankA);
+    assert.notEqual(freshA, chatBlankA);
+
+    // 6. Expired blank (not_found on Host) drops stale row and creates a fresh blank.
+    expired.add(freshA);
+    await controller.selectSession("real_a");
+    await controller.startNewSession("a");
+    assert.equal(created.length, 4);
+    assert.equal(controller.store.getSnapshot().sessions.some(s => s.sessionId === freshA), false);
+
+    // 7. Manual fork draft is never reused as a blank New Session.
+    const forked = await controller.createSession("b", {
+      source_session_id: "real_a",
+      point: { kind: "through_turn", turn_id: "t1" },
+      turns: "all",
+    });
+    assert.ok(forked);
+    assert.equal(created.length, 5);
+    await controller.startNewSession("b");
+    assert.equal(created.length, 6);
+    assert.notEqual(controller.store.getSnapshot().activeSessionId, forked);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("WorkbenchController renameWorkspace and deleteWorkspace update store state via workspace/6 RPCs", async () => {
+  const calls = [];
+  const wsA = { id: "ws_a", name: "alpha", coordinates: { location: { kind: "local" }, path: "/repo/alpha" } };
+  const wsB = { id: "ws_b", name: "beta", coordinates: { location: { kind: "local" }, path: "/repo/beta" } };
+  const mux = {
+    connected: true,
+    onStatusChange: () => () => {},
+    async connect() {},
+    close() {},
+    async ensureHostEpoch() { return "ep_ws"; },
+    async call(path, req) {
+      calls.push({ path, req });
+      if (path.endsWith("/workspace/rename/6/mutation")) {
+        return { ...wsA, name: req.name };
+      }
+      if (path.endsWith("/workspace/delete/6/mutation")) {
+        return true;
+      }
+      return {};
+    },
+    subscribe: () => () => {},
+  };
+  const controller = new WorkbenchController(mux);
+  try {
+    controller.store.setState(s => ({
+      ...s,
+      workspaces: [
+        { id: "ws_a", name: "alpha", location: { kind: "local" }, path: "/repo/alpha" },
+        { id: "ws_b", name: "beta", location: { kind: "local" }, path: "/repo/beta" },
+      ],
+      activeWorkspaceId: "ws_a",
+      activeWorkspace: { id: "ws_a", name: "alpha", location: { kind: "local" }, path: "/repo/alpha" },
+    }));
+
+    const renamed = await controller.renameWorkspace("ws_a", "alpha-renamed");
+    assert.equal(renamed.name, "alpha-renamed");
+    assert.equal(controller.store.getSnapshot().workspaces[0].name, "alpha-renamed");
+    assert.equal(controller.store.getSnapshot().activeWorkspace?.name, "alpha-renamed");
+
+    const deleted = await controller.deleteWorkspace("ws_a");
+    assert.equal(deleted, true);
+    assert.deepEqual(controller.store.getSnapshot().workspaces.map(w => w.id), ["ws_b"]);
+    assert.equal(controller.store.getSnapshot().activeWorkspaceId, "ws_b");
+    assert.deepEqual(
+      calls.map(c => [c.path.split("/").slice(-3).join("/"), c.req]),
+      [
+        ["rename/6/mutation", { id: "ws_a", name: "alpha-renamed" }],
+        ["delete/6/mutation", { id: "ws_a" }],
+      ],
+    );
+  } finally {
+    controller.dispose();
+  }
 });

@@ -138,7 +138,7 @@ export function observeNavigation(
 }
 
 export function conversationTitle(title: string | null, draftKind?: DraftKind): string {
-  return title ?? t(draftKind === "shared" ? "nav.sharedDraft" : draftKind === "local" ? "nav.draft" : "nav.untitled");
+  return title ?? t(draftKind ? "nav.newSession" : "nav.untitled");
 }
 
 /** Pins have their own order and are omitted from the Host's ordinary pages. */

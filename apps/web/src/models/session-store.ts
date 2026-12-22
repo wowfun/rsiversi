@@ -119,6 +119,8 @@ export interface SessionSummaryItem {
   sessionId: string;
   title: string | null;
   draftKind?: DraftKind;
+  agentPresetId?: string;
+  isFork?: boolean;
   cwd: string;
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
@@ -131,6 +133,8 @@ export function sortSessionsForFlatList(
   sessions: readonly SessionSummaryItem[],
   activeSessionId: string | null,
 ): readonly SessionSummaryItem[] {
+  const visible = (item: SessionSummaryItem) =>
+    !item.archived && (!item.draftKind || item.sessionId === activeSessionId);
   const group = (item: SessionSummaryItem) =>
     item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned ? 1 : 2;
   const compare = (a: SessionSummaryItem, b: SessionSummaryItem) =>
@@ -138,8 +142,8 @@ export function sortSessionsForFlatList(
     (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
   for (let i = 0; i < sessions.length; i++) {
     const item = sessions[i]!;
-    if (item.archived || (i > 0 && compare(sessions[i - 1]!, item) > 0)) {
-      return sessions.filter(row => !row.archived).sort(compare);
+    if (!visible(item) || (i > 0 && compare(sessions[i - 1]!, item) > 0)) {
+      return sessions.filter(visible).sort(compare);
     }
   }
   return sessions;
@@ -352,6 +356,12 @@ export type ConversationNotice =
   | {kind:"compaction"; summary_seq:number}
   | {kind:"retry"; number:number; delay_ms:number};
 
+export interface ToolIntentMeta {
+  taskName?: string;
+  target?: string;
+  message?: string;
+}
+
 export interface ConversationEntry extends LiveCursors {
   notice?: ConversationNotice;
   imported?: ImportedRow;
@@ -370,6 +380,7 @@ export interface ConversationEntry extends LiveCursors {
   files?: readonly PublishedFileRef[];
   reasoning?: string;
   toolName?: string;
+  toolMeta?: ToolIntentMeta;
   toolResult?: Record<string, unknown>;
   historicalSurface?: HistoricalSurfaceSummary;
   isError?: boolean;
@@ -502,6 +513,48 @@ export function sameCommandRevision(a: CommandRevisionWire | null, b: CommandRev
   return a?.kind === "durable" && b?.kind === "durable" && a.control_seq === b.control_seq;
 }
 
+function outcomeToRevision(outcome: CommandOutcome | undefined): CommandRevisionWire | null {
+  if (!outcome) return null;
+  if (outcome.kind === "draft_changed" && Number.isSafeInteger(outcome.revision) && outcome.revision >= 0) {
+    return { kind: "draft", revision: outcome.revision };
+  }
+  if (outcome.kind === "committed" && Number.isSafeInteger(outcome.control_seq) && outcome.control_seq >= 0) {
+    return { kind: "durable", control_seq: outcome.control_seq };
+  }
+  return null;
+}
+
+function domainErrorCode(error: unknown): string | undefined {
+  return error instanceof MuxCallError && error.kind === "domain"
+    ? (error.detail as { code?: string } | null)?.code
+    : undefined;
+}
+
+function isCommandRevisionConflict(error: unknown): boolean {
+  return domainErrorCode(error) === "command_revision_conflict";
+}
+
+function laterRevision(
+  a: CommandRevisionWire | null,
+  b: CommandRevisionWire | null,
+): CommandRevisionWire | null {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.kind === "durable") {
+    return b.kind === "durable" && b.control_seq > a.control_seq ? b : a;
+  }
+  if (b.kind === "durable") return b;
+  return b.revision > a.revision ? b : a;
+}
+
+function commandRevisionConflictActual(error: unknown): CommandRevisionWire | null {
+  if (!isCommandRevisionConflict(error)) return null;
+  const actual = ((error as MuxCallError).detail as { actual?: CommandRevisionWire } | null)?.actual;
+  if (actual?.kind === "draft" && Number.isSafeInteger(actual.revision) && actual.revision >= 0) return actual;
+  if (actual?.kind === "durable" && Number.isSafeInteger(actual.control_seq) && actual.control_seq >= 0) return actual;
+  return null;
+}
+
 type BrowserExportWritable = Pick<FileSystemWritableFileStream, "write" | "close" | "abort">;
 
 export type SandboxMode = "" | PermissionMode;
@@ -557,7 +610,6 @@ export interface WorkbenchModelState {
   viewMode: "chat" | "trajectory";
   sessionModelSelection: ModelSelectionWire | null;
   sessionModelUnavailableReason: string | null;
-  turnModelOverride: ModelSelectionWire | null;
   earlierHistoryBefore: number | InheritedCursor | null;
   inheritedEntries: ConversationEntry[];
   loadingEarlierHistory: boolean;
@@ -619,6 +671,38 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
   return undefined;
 }
 
+function extractAgentToolMeta(name: string, args: unknown): ToolIntentMeta | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const obj = args as Record<string, unknown>;
+  const str = (key: string) => {
+    const v = obj[key];
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  };
+  switch (name) {
+    case "spawn_agent": {
+      const taskName = str("task_name");
+      const message = str("message");
+      return taskName || message ? { taskName, message } : undefined;
+    }
+    case "send_message":
+    case "followup_task": {
+      const target = str("target");
+      const message = str("message");
+      return target || message ? { target, message } : undefined;
+    }
+    case "interrupt_agent": {
+      const target = str("target");
+      return target ? { target } : undefined;
+    }
+    case "read_agent_result": {
+      const target = str("child_session_id");
+      return target ? { target } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 interface ToolIntentSummary {
   turn_id: string;
   effect_id: string;
@@ -626,6 +710,7 @@ interface ToolIntentSummary {
   name: string;
   subcall?: ConversationSubcall;
   historical_surface?: HistoricalSurfaceSummary;
+  tool_meta?: ToolIntentMeta;
 }
 
 type PendingTools = Map<string, Map<string, ToolIntentSummary>>;
@@ -766,6 +851,7 @@ function projectConversationFact(
       name,
       ...(origin?.kind === "program" && {subcall: {parent_effect_id: origin.parent_effect_id, ordinal: origin.ordinal}}),
       historical_surface: name === "ui_mount" ? extractHistoricalSurfaceSummary(factBody.arguments) : undefined,
+      tool_meta: extractAgentToolMeta(name, factBody.arguments),
     });
   } else if (kind === "tool_result") {
     const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
@@ -785,6 +871,7 @@ function projectConversationFact(
       factSeq: seq,
       intentSeq: intent?.intent_seq,
       toolName,
+      ...(intent?.tool_meta && { toolMeta: intent.tool_meta }),
       subcall: intent?.subcall,
       historicalSurface,
       isError,
@@ -860,7 +947,6 @@ function sessionErrorMessage(error: unknown): string {
 interface UncertainSubmission {
   text: string;
   files: PublishedFileRef[];
-  override: ModelSelectionWire | null;
   input: {
     origin: "user"; delivery: Delivery; message_id: string; content: Array<Record<string, unknown>>;
     model: ModelSelectionWire["model"] | null; reasoning_effort: string | null; sandbox: SandboxMode | null;
@@ -1016,7 +1102,6 @@ export class WorkbenchController {
     viewMode: "chat",
     sessionModelSelection: null,
     sessionModelUnavailableReason: null,
-    turnModelOverride: null,
     entries: [],
     inheritedEntries: [], earlierHistoryBefore: null,
     loadingEarlierHistory: false,
@@ -1050,6 +1135,7 @@ export class WorkbenchController {
   #recordedReviewTurn?: string;
   #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
+  #startingBlank = new Map<string, { presetId: string | null; attempt: Promise<string | null> }>();
   #workspaceRead?: Promise<void>;
   onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
@@ -1511,6 +1597,55 @@ export class WorkbenchController {
     return workspace.id;
   }
 
+  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceItem> {
+    const record = await this.mux.call<WorkspaceRecord>(
+      `/api/v2/${WORKSPACE_API}/workspace/rename/6/mutation`, { id: workspaceId, name },
+    );
+    const workspace = workspaceItem(record);
+    this.store.setState(s => ({
+      ...s,
+      workspaces: s.workspaces.map(item => item.id === workspace.id ? workspace : item),
+      activeWorkspace: s.activeWorkspaceId === workspace.id ? workspace : s.activeWorkspace,
+    }));
+    return workspace;
+  }
+
+  async deleteWorkspace(workspaceId: string): Promise<boolean> {
+    const deleted = await this.mux.call<boolean>(
+      `/api/v2/${WORKSPACE_API}/workspace/delete/6/mutation`, { id: workspaceId },
+    );
+    this.#inactiveComposers.delete(`workspace:${workspaceId}`);
+    const state = this.store.getSnapshot();
+    const workspaces = state.workspaces.filter(item => item.id !== workspaceId);
+    if (state.activeWorkspaceId === workspaceId) {
+      if (state.activeSessionId) {
+        this.store.setState(s => ({
+          ...s,
+          workspaces,
+          activeWorkspaceId: null,
+        }));
+      } else {
+        const next = workspaces[0];
+        const nextId = next?.id ?? null;
+        const draft = this.#workspaceDraft(nextId);
+        ++this.#selectionSeq;
+        this.store.setState(s => ({
+          ...s,
+          workspaces,
+          activeWorkspaceId: nextId,
+          activeWorkspace: next,
+          draft,
+          lastError: draft.error,
+          ...emptyWorkspacePlugins(next),
+        }));
+        this.#watchWorkspacePlugins();
+      }
+    } else {
+      this.store.setState(s => ({ ...s, workspaces }));
+    }
+    return deleted;
+  }
+
   hasUnsentDrafts(): boolean {
     if (this.#childReplies.size || this.store.getSnapshot().draft.hasUnsentWork) return true;
     for (const draft of this.#inactiveComposers.values()) if (draft.hasUnsentWork) return true;
@@ -1540,7 +1675,8 @@ export class WorkbenchController {
     const ws = snap.workspaces.find(w => w.id === workspaceId);
     if (!ws && workspaceId !== null) return;
     const matching = ws && conversation === "recent" && snap.sessions.find(s =>
-      s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
+      !s.draftKind && !s.archived &&
+      (s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates)),
     );
     if (matching) {
       void this.selectSession(matching.sessionId);
@@ -1570,7 +1706,6 @@ export class WorkbenchController {
       activeSessionRunning: false,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
-      turnModelOverride: null,
       entries: [],
       inheritedEntries: [], earlierHistoryBefore: null,
       loadingEarlierHistory: false,
@@ -1780,21 +1915,181 @@ export class WorkbenchController {
     });
   }
 
-  async startNewSession(workspaceId: string): Promise<void> {
+  #rememberSessionPreset(target: string, presetId: string): void {
+    const local = this.#localDrafts.get(target);
+    if (local && local.agentPresetId !== presetId) {
+      this.#localDrafts.set(target, { ...local, agentPresetId: presetId });
+    }
+    this.store.setState(s => {
+      const i = s.sessions.findIndex(row => row.sessionId === target);
+      if (i < 0 || s.sessions[i]!.agentPresetId === presetId) return s;
+      return { ...s, sessions: s.sessions.with(i, { ...s.sessions[i]!, agentPresetId: presetId }) };
+    });
+  }
+
+  #isReusableBlank(
+    item: SessionSummaryItem,
+    workspaceId: string,
+    ws: WorkspaceItem | undefined,
+    requestedPreset: string | null,
+    state: WorkbenchModelState,
+  ): boolean {
+    if (!item.draftKind || item.archived || item.isFork) return false;
+    const inWorkspace = item.workspaceId
+      ? item.workspaceId === workspaceId
+      : Boolean(ws && sameWorkspace(ws, item.workspaceCoordinates));
+    if (!inWorkspace) return false;
+    if (item.sessionId === state.activeSessionId) {
+      if (
+        state.entries.length > 0 ||
+        state.inheritedEntries.length > 0 ||
+        state.liveEntries.length > 0 ||
+        state.activeSessionRunning ||
+        state.queue.items.length > 0 ||
+        state.draft.submitting > 0 ||
+        this.#observedFactSeq > 0
+      ) {
+        return false;
+      }
+    } else if ((this.#inactiveComposers.get(`session:${item.sessionId}`)?.submitting ?? 0) > 0) {
+      return false;
+    }
+    if (requestedPreset !== null) {
+      return item.agentPresetId === requestedPreset;
+    }
+    return true;
+  }
+
+  #findReusableBlank(workspaceId: string, requestedPreset: string | null): SessionSummaryItem | undefined {
+    const state = this.store.getSnapshot();
+    const ws = state.workspaces.find(w => w.id === workspaceId);
+    if (state.activeSessionId) {
+      const currentRow = state.sessions.find(row => row.sessionId === state.activeSessionId) ??
+        (state.activeSummary?.draftKind ? {
+          sessionId: state.activeSessionId,
+          title: state.activeSummary.title,
+          draftKind: state.activeSummary.draftKind,
+          archived: state.activeSummary.archived,
+          cwd: state.activeSummary.cwd ?? state.activeWorkspace?.path ?? "",
+          workspaceId: state.activeWorkspaceId ?? undefined,
+          workspaceCoordinates: state.activeWorkspace,
+          agentPresetId: this.#localDrafts.get(state.activeSessionId)?.agentPresetId ?? state.draft.preset?.id,
+        } : undefined);
+      if (currentRow && this.#isReusableBlank(currentRow, workspaceId, ws, requestedPreset, state)) {
+        return currentRow;
+      }
+    }
+    return state.sessions.find(item => this.#isReusableBlank(item, workspaceId, ws, requestedPreset, state));
+  }
+
+  #dropExpiredDraft(sessionId: string): void {
+    this.#localDrafts.delete(sessionId);
+    this.#inactiveComposers.delete(`session:${sessionId}`);
+    this.store.setState(s => ({
+      ...s,
+      sessions: s.sessions.filter(row => row.sessionId !== sessionId),
+      ...(s.activeSessionId === sessionId ? { activeSessionId: null, activeSummary: undefined, lastError: null } : {}),
+    }));
+  }
+
+  /**
+   * Ensure a candidate reusable blank is attached and still blank on the Host.
+   * Returns `true` when the request is complete (reused, superseded, or hit a non-contention failure),
+   * or `false` when the candidate has already started or expired so caller can create a fresh blank.
+   */
+  async #reopenReusableBlank(reusable: SessionSummaryItem): Promise<boolean> {
+    const state = this.store.getSnapshot();
+    const alreadyAttached = reusable.sessionId === state.activeSessionId &&
+      state.historyLoaded &&
+      (!this.mux.connected || Boolean(this.#stopObservation || this.#pendingStreamAttach));
+    if (alreadyAttached) return true;
+
+    const outcome = await this.#attachSession(reusable);
+    if (outcome === "superseded") return true;
+    if (outcome !== "attached") {
+      if (domainErrorCode(outcome.error) === "not_found") {
+        this.#dropExpiredDraft(reusable.sessionId);
+        return false;
+      }
+      return true;
+    }
+    const after = this.store.getSnapshot();
+    if (after.activeSessionId !== reusable.sessionId) return true;
+    if (
+      this.#observedFactSeq > 0 ||
+      after.entries.length > 0 ||
+      after.inheritedEntries.length > 0 ||
+      after.activeSessionRunning ||
+      after.queue.items.length > 0
+    ) {
+      const labels = this.#publishedLabels(after.activeSummary);
+      if (labels) this.store.setState(s => ({ ...s, ...labels }));
+      if (after.inheritedEntries.length > 0) {
+        this.store.setState(s => {
+          const i = s.sessions.findIndex(row => row.sessionId === reusable.sessionId);
+          return i < 0 ? s : { ...s, sessions: s.sessions.with(i, { ...s.sessions[i]!, isFork: true }) };
+        });
+      }
+      return false;
+    }
+    return true;
+  }
+
+  async startNewSession(workspaceId: string, options?: { agentPreset?: string | null }): Promise<void> {
     const current = this.store.getSnapshot();
-    if (current.activeSessionId || current.activeWorkspaceId !== workspaceId) {
+    const fromWindowBlank = !current.activeSessionId && current.activeWorkspaceId === workspaceId;
+    const requestedPreset = options?.agentPreset !== undefined
+      ? options.agentPreset
+      : (fromWindowBlank ? current.draft.preset?.id ?? null : null);
+
+    const inflight = this.#startingBlank.get(workspaceId);
+    if (inflight) {
+      await inflight.attempt;
+      if (inflight.presetId === requestedPreset) return;
+      return this.startNewSession(workspaceId, options);
+    }
+
+    const reusable = this.#findReusableBlank(workspaceId, requestedPreset);
+    if (reusable) {
+      if (reusable.sessionId !== current.activeSessionId &&
+          fromWindowBlank && current.draft.retained && !current.draft.creating && !current.draft.submitting) {
+        const targetKey = `session:${reusable.sessionId}`;
+        if (!this.#inactiveComposers.get(targetKey)?.retained) {
+          this.#inactiveComposers.set(targetKey, current.draft);
+          this.#composerKey = targetKey;
+        }
+      }
+      if (await this.#reopenReusableBlank(reusable)) return;
+    }
+
+    const latest = this.store.getSnapshot();
+    if (latest.activeSessionId || latest.activeWorkspaceId !== workspaceId) {
       this.selectWorkspace(workspaceId, "blank");
     }
     const draft = this.store.getSnapshot().draft;
-    if (draft.creating) return;
-    const sessionId = await this.#materializeDraft(workspaceId, draft);
+    if (draft.creating) {
+      await draft.creating;
+      return;
+    }
+    const presetOverride = options?.agentPreset !== undefined ? options.agentPreset : undefined;
+    const attempt = this.#materializeDraft(workspaceId, draft, presetOverride).finally(() => {
+      if (this.#startingBlank.get(workspaceId)?.attempt === attempt) {
+        this.#startingBlank.delete(workspaceId);
+      }
+    });
+    this.#startingBlank.set(workspaceId, { presetId: requestedPreset, attempt });
+    const sessionId = await attempt;
     if (sessionId && this.store.getSnapshot().activeSessionId === sessionId && !draft.submitting) {
       await this.selectSession(sessionId);
     }
   }
 
-  #materializeDraft(workspaceId: string | undefined, draft: ComposerDraft): Promise<string | null> {
-    return draft.creating ??= this.createSession(workspaceId, undefined, draft)
+  #materializeDraft(
+    workspaceId: string | undefined,
+    draft: ComposerDraft,
+    presetIdOverride?: string | null,
+  ): Promise<string | null> {
+    return draft.creating ??= this.createSession(workspaceId, undefined, draft, presetIdOverride)
       .finally(() => { draft.creating = null; });
   }
 
@@ -1834,12 +2129,14 @@ export class WorkbenchController {
     workspaceIdOverride?: string,
     fork?: ConversationFork | null,
     inherit?: ComposerDraft,
+    presetIdOverride?: string | null,
   ): Promise<string | null> {
     const selection = this.#selectionSeq;
     const opening = this.store.getSnapshot();
     let wsId = workspaceIdOverride ?? opening.activeWorkspaceId;
-    const preset = !fork && !opening.activeSessionId && wsId === opening.activeWorkspaceId
+    const preset = presetIdOverride === undefined && !fork && !opening.activeSessionId && wsId === opening.activeWorkspaceId
       ? opening.draft.preset : null;
+    const presetId = presetIdOverride !== undefined ? presetIdOverride : (preset?.id ?? null);
     if (!wsId) {
       await this.refreshWorkspaces();
       wsId = this.store.getSnapshot().activeWorkspaceId;
@@ -1850,9 +2147,13 @@ export class WorkbenchController {
     }
     const sessionId = `sess_${randomHex(16)}`;
     try {
-      const {header, cwd, revision} = await this.#createDraft(wsId, sessionId, preset?.id ?? null, fork);
-      const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
-        workspaceId:wsId, workspaceCoordinates:header.coordinates};
+      const {header, cwd, revision} = await this.#createDraft(wsId, sessionId, presetId, fork);
+      const draftItem: SessionSummaryItem = {
+        sessionId, title:null, draftKind:"local",
+        ...(header.agent_preset_id ? { agentPresetId: header.agent_preset_id } : {}),
+        ...(fork ? { isFork: true } : {}),
+        cwd, workspaceId:wsId, workspaceCoordinates:header.coordinates,
+      };
       this.#localDrafts.set(sessionId, draftItem);
       const draft = inherit && selection === this.#selectionSeq
         ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
@@ -1924,7 +2225,7 @@ export class WorkbenchController {
       }
       return Promise.resolve();
     }
-    return this.#attachSession(selection);
+    return this.#attachSession(selection).then(() => undefined);
   }
 
   #flushPendingStreamAttach(): void {
@@ -1947,7 +2248,7 @@ export class WorkbenchController {
     };
   }
 
-  async #attachSession(selection: string | ConversationLabel): Promise<void> {
+  async #attachSession(selection: string | ConversationLabel): Promise<"attached" | "superseded" | { error: unknown }> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#disposeSessionStreams();
@@ -1985,7 +2286,6 @@ export class WorkbenchController {
       reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
-      turnModelOverride: bindingPending ? s.turnModelOverride : null,
       inheritedEntries: [], loadingEarlierHistory: false,
       liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
       terminalCatalog: sameSession ? s.terminalCatalog : null,
@@ -1997,7 +2297,7 @@ export class WorkbenchController {
     let page: HistoryPageSnapshot;
     try {
       page = await read;
-      if (seq !== this.#selectionSeq) return;
+      if (seq !== this.#selectionSeq) return "superseded";
       const current = this.store.getSnapshot();
       const pending = bindingPending && current.entries.length ? Array.from(current.entries) : undefined;
       this.#includePageUsage(page);
@@ -2032,10 +2332,11 @@ export class WorkbenchController {
       }));
       if (resolved && resolved.activeWorkspaceId !== current.activeWorkspaceId) this.#watchWorkspacePlugins();
     } catch (error) {
-      if (seq === this.#selectionSeq) this.store.setState(s => ({
+      if (seq !== this.#selectionSeq) return "superseded";
+      this.store.setState(s => ({
         ...s, lastError: error instanceof Error ? error.message : String(error),
       }));
-      return;
+      return { error };
     }
     const { durableSeq, durableControlSeq } = page;
     for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
@@ -2226,6 +2527,7 @@ export class WorkbenchController {
     } else {
       startLiveSubscriptions();
     }
+    return "attached";
   }
 
   #ensureSurfacesSubscription(
@@ -2632,7 +2934,7 @@ export class WorkbenchController {
       model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
       sandbox: null,
     };
-    return {text, files:attachments, override, input};
+    return {text, files:attachments, input};
   }
 
   async #sendUserMessage(target: string, draft: Pick<ComposerDraft, "retry" | "error">, message: UncertainSubmission) {
@@ -2648,7 +2950,7 @@ export class WorkbenchController {
       return "accepted";
     } catch (err) {
       if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
-        (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
+        domainErrorCode(err) === "message_outcome_unknown")) {
         const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
           `/api/v2/${SESSION_API}/session/message-status/4/read`, {target, input:messageId},
         ).catch(() => null);
@@ -2683,8 +2985,8 @@ export class WorkbenchController {
     }
     const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
 
-    const message = this.#userMessage(draft.retry, snap.turnModelOverride, delivery, text, hasText, attachments, references);
-    const {input, override} = message;
+    const message = this.#userMessage(draft.retry, null, delivery, text, hasText, attachments, references);
+    const {input} = message;
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
@@ -2706,7 +3008,6 @@ export class WorkbenchController {
       const reload = !historyLoaded || result === "reconciled";
       if (attachments.length) this.#retainSubmittedPreviews(attachments);
       if (selected()) {
-        if (override && this.store.getSnapshot().turnModelOverride === override) this.setTurnModelOverride(null);
         if (reload) await this.#attachSession(activeSessionId);
         else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
       }
@@ -3010,7 +3311,7 @@ export class WorkbenchController {
     const status = await this.mux.call<{
       servers: Array<{ ready: boolean; tools: Array<{selected: boolean}> }>;
     }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null);
-    if (!status) return null;
+    if (!status || !Array.isArray(status.servers)) return null;
     const summary = { total: status.servers.length, ready: 0, tools: 0 };
     for (const server of status.servers) {
       if (!server.ready) continue;
@@ -3039,6 +3340,7 @@ export class WorkbenchController {
         };
       }>(`/api/v2/${SESSION_API}/session/commands/2/read`, { target: sessionId, input: null }, signal);
       const body = res?.body;
+      if (body?.revision) this.observeCommandRevision(sessionId, body.revision);
       const commands: SessionCommandDescriptor[] = (body?.commands ?? [])
         .filter(cmd => cmd.composer_input || cmd.id === "rsi.goal.command")
         .map(cmd => ({
@@ -3060,11 +3362,17 @@ export class WorkbenchController {
     try {
       const {body} = await this.mux.call<{body:CommandReceipt}>(
         `/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {target, input});
+      this.observeCommandRevision(target, outcomeToRevision(body?.outcome));
       return body;
     } catch (error) {
       if (uncertainCommandOutcome(error)) {
         const receipt = await readCommandReceipt(this.mux, target, input.request_id, input.command);
-        if (receipt) return receipt;
+        if (receipt) {
+          this.observeCommandRevision(target, outcomeToRevision(receipt.outcome));
+          return receipt;
+        }
+      } else {
+        this.observeCommandRevision(target, commandRevisionConflictActual(error));
       }
       throw error;
     }
@@ -3080,7 +3388,7 @@ export class WorkbenchController {
     const {activeSessionId, activeWorkspaceId, draft} = this.store.getSnapshot();
     const target = activeSessionId ?? await this.#materializeDraft(activeWorkspaceId ?? undefined, draft);
     if (!target || this.store.getSnapshot().activeSessionId !== target) return false;
-    const revision = expectedRevision ?? this.#commandRevision;
+    const revision = this.#latestRevision(expectedRevision);
     const retry = draft.uncertainCommand;
     const requestId = retry?.target === target && retry.command === command && retry.argument === argument
       && sameCommandRevision(retry.revision, revision)
@@ -3104,6 +3412,7 @@ export class WorkbenchController {
       return false;
     }
     if (draft.uncertainCommand?.requestId === requestId) delete draft.uncertainCommand;
+    if (receipt?.outcome) this.observeCommandRevision(target, outcomeToRevision(receipt.outcome));
     if (files.length) {
       this.#retainSubmittedPreviews(files);
       draft.media.setState(state => {
@@ -3919,17 +4228,21 @@ export class WorkbenchController {
     if (reply.target !== target || reply.body?.type !== "done") throw new Error(t("terminal.closeUnknown"));
   }
 
+  observeCommandRevision(target: string, revision: CommandRevisionWire | null | undefined): void {
+    if (!revision || target !== this.store.getSnapshot().activeSessionId) return;
+    this.#observeRevision(revision);
+  }
+
+  #latestRevision(expected: CommandRevisionWire | null): CommandRevisionWire | null {
+    return laterRevision(this.#commandRevision, expected);
+  }
+
   #observeControlRevision(control_seq: number) {
-    if (this.#commandRevision?.kind !== "durable" || this.#commandRevision.control_seq < control_seq) {
-      this.#commandRevision = {kind:"durable", control_seq};
-    }
+    this.#observeRevision({ kind: "durable", control_seq });
   }
 
   #observeRevision(revision: CommandRevisionWire) {
-    if (revision.kind === "durable") this.#observeControlRevision(revision.control_seq);
-    else if (!this.#commandRevision || (this.#commandRevision.kind === "draft" && this.#commandRevision.revision < revision.revision)) {
-      this.#commandRevision = revision;
-    }
+    this.#commandRevision = laterRevision(this.#commandRevision, revision);
   }
 
   async sessionPreset(target: string, signal: AbortSignal) {
@@ -3941,29 +4254,45 @@ export class WorkbenchController {
         (revision !== null && (!Number.isSafeInteger(seq) || seq < 0))) {
       throw new Error(t("preset.unknown"));
     }
+    this.observeCommandRevision(target, revision);
+    this.#rememberSessionPreset(target, preset_id);
     return reply.body;
   }
 
   async selectSessionPreset(target: string, preset_id: string, expected: CommandRevisionWire) {
     const scope = this.#selectionSeq;
-    let next: CommandRevisionWire;
-    if (expected.kind === "draft") {
-      const reply = await this.mux.call<{target:string; body:CreatedConversation["draft"]}>(
-        `/api/v2/${SESSION_API}/session/select-preset/10/mutation`,
-        {target, input:{preset_id, expected_revision:expected.revision}});
-      const {header, revision} = reply.body;
-      if (reply.target !== target || header.session_id !== target || header.agent_preset_id !== preset_id ||
-          !Number.isSafeInteger(revision) || revision !== expected.revision + 1) throw new Error(t("preset.unknown"));
-      next = {kind:"draft", revision};
-    } else {
+    const isActive = () => scope === this.#selectionSeq && target === this.store.getSnapshot().activeSessionId;
+    const apply = async (base: CommandRevisionWire): Promise<CommandRevisionWire> => {
+      if (base.kind === "draft") {
+        const reply = await this.mux.call<{target:string; body:CreatedConversation["draft"]}>(
+          `/api/v2/${SESSION_API}/session/select-preset/10/mutation`,
+          {target, input:{preset_id, expected_revision:base.revision}});
+        const {header, revision} = reply.body;
+        if (reply.target !== target || header.session_id !== target || header.agent_preset_id !== preset_id ||
+            !Number.isSafeInteger(revision) || revision !== base.revision + 1) throw new Error(t("preset.unknown"));
+        return {kind:"draft", revision};
+      }
       const reply = await this.mux.call<{target:string; body:number}>(
         `/api/v2/${SESSION_API}/session/select-published-preset/1/mutation`,
-        {target, input:{preset_id, control_seq:expected.control_seq}});
+        {target, input:{preset_id, control_seq:base.control_seq}});
       if (reply.target !== target || !Number.isSafeInteger(reply.body) ||
-          (reply.body !== expected.control_seq && reply.body !== expected.control_seq + 1)) throw new Error(t("preset.unknown"));
-      next = {kind:"durable", control_seq:reply.body};
+          (reply.body !== base.control_seq && reply.body !== base.control_seq + 1)) throw new Error(t("preset.unknown"));
+      return {kind:"durable", control_seq:reply.body};
+    };
+    const initial = isActive() ? (this.#latestRevision(expected) ?? expected) : expected;
+    let next: CommandRevisionWire;
+    try {
+      next = await apply(initial);
+    } catch (error) {
+      const actual = commandRevisionConflictActual(error);
+      if (actual) this.observeCommandRevision(target, actual);
+      if (!isActive() || !isCommandRevisionConflict(error)) throw error;
+      const retryBase = actual ?? (await this.sessionPreset(target, new AbortController().signal).catch(() => null))?.revision;
+      if (!retryBase || sameCommandRevision(retryBase, initial)) throw error;
+      next = await apply(retryBase);
     }
-    if (scope === this.#selectionSeq && target === this.store.getSnapshot().activeSessionId) this.#observeRevision(next);
+    if (isActive()) this.#observeRevision(next);
+    this.#rememberSessionPreset(target, preset_id);
     return next;
   }
 
@@ -3988,8 +4317,9 @@ export class WorkbenchController {
     try {
       const {body} = await this.mux.call<{body:{revision:CommandRevisionWire; current_model:SessionModelRead}}>(
         `/api/v2/${SESSION_API}/session/model-selection/1/read`, {target, input:null});
-      if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return false;
+      if (expectedSeq !== this.#selectionSeq) return false;
       this.#observeRevision(body.revision);
+      if (edit !== this.#modelEdit) return false;
       this.#applySessionModel(body.current_model, catalog);
       return true;
     } catch {
@@ -3997,13 +4327,8 @@ export class WorkbenchController {
     }
   }
 
-  setTurnModelOverride(override: ModelSelectionWire | null): void {
-    this.store.setState(s => ({ ...s, turnModelOverride: override }));
-  }
-
   async selectSessionModel(selection: ModelSelectionWire): Promise<boolean> {
-    const snap = this.store.getSnapshot();
-    const { activeSessionId } = snap;
+    const { activeSessionId } = this.store.getSnapshot();
     const scope = this.#selectionSeq;
     const edit = ++this.#modelEdit;
     const current = () => scope === this.#selectionSeq && edit === this.#modelEdit;
@@ -4023,12 +4348,14 @@ export class WorkbenchController {
 
     const target = activeSessionId;
     let request = this.#modelRequests.get(activeSessionId);
+    let reusedPending = true;
     if (
       !request ||
       request.selection.model.deployment !== selection.model.deployment ||
       request.selection.model.model !== selection.model.model ||
       request.selection.reasoning_effort !== selection.reasoning_effort
     ) {
+      reusedPending = false;
       let expected = this.#commandRevision;
       if (!expected) {
         await this.refreshSessionModelAndRevision(activeSessionId, scope);
@@ -4043,30 +4370,59 @@ export class WorkbenchController {
       this.#modelRequests.set(activeSessionId, request);
     }
 
-    try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/select-model/1/mutation`, {
-        target, input: request,
-      });
-    } catch (err) {
-      let confirmed = false;
-      if (uncertainCommandOutcome(err)) {
-        confirmed = !!await readCommandReceipt(this.mux, target, request.request_id, "rsi.model-selection.command");
-      } else {
-        if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
-        if (current() && err instanceof MuxCallError && err.kind === "domain") {
-          await this.refreshSessionModelAndRevision(activeSessionId, scope);
+    const sendWithReceipt = async (attempt: NonNullable<typeof request>): Promise<{ ok: true } | { ok: false; err: unknown }> => {
+      try {
+        const reply = await this.mux.call<{body?: CommandReceipt}>(`/api/v2/${SESSION_API}/session/select-model/1/mutation`, {
+          target, input: attempt,
+        });
+        if (scope === this.#selectionSeq) {
+          this.observeCommandRevision(activeSessionId, outcomeToRevision(reply?.body?.outcome));
         }
+        return { ok: true };
+      } catch (err) {
+        if (uncertainCommandOutcome(err)) {
+          const receipt = await readCommandReceipt(this.mux, target, attempt.request_id, "rsi.model-selection.command");
+          if (receipt) {
+            if (scope === this.#selectionSeq) this.observeCommandRevision(activeSessionId, outcomeToRevision(receipt.outcome));
+            return { ok: true };
+          }
+          return { ok: false, err };
+        }
+        if (this.#modelRequests.get(activeSessionId) === attempt) this.#modelRequests.delete(activeSessionId);
+        return { ok: false, err };
       }
-      if (!confirmed) {
-        if (current()) this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
-        return false;
+    };
+
+    let attemptResult = await sendWithReceipt(request);
+    if (!attemptResult.ok && !reusedPending && isCommandRevisionConflict(attemptResult.err)) {
+      const actual = commandRevisionConflictActual(attemptResult.err);
+      if (actual && scope === this.#selectionSeq) {
+        this.observeCommandRevision(activeSessionId, actual);
+      } else if (scope === this.#selectionSeq) {
+        await this.refreshSessionModelAndRevision(activeSessionId, scope);
+      }
+      const reconciled = this.#commandRevision;
+      if (current() && reconciled && !sameCommandRevision(reconciled, request.expected_revision)) {
+        request = { request_id: `model_sel_${randomHex(16)}`, expected_revision: reconciled, selection };
+        this.#modelRequests.set(activeSessionId, request);
+        attemptResult = await sendWithReceipt(request);
       }
     }
+    if (!attemptResult.ok) {
+      if (current() && attemptResult.err instanceof MuxCallError && attemptResult.err.kind === "domain") {
+        await this.refreshSessionModelAndRevision(activeSessionId, scope);
+      }
+      if (current()) {
+        this.store.setState(s => ({
+          ...s,
+          lastError: attemptResult.err instanceof Error ? attemptResult.err.message : String(attemptResult.err),
+        }));
+      }
+      return false;
+    }
+
     if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
     if (current()) {
-      if (snap.turnModelOverride && this.store.getSnapshot().turnModelOverride === snap.turnModelOverride) {
-        this.setTurnModelOverride(null);
-      }
       const refreshed = await this.refreshSessionModelAndRevision(activeSessionId, scope);
       if (!refreshed && current()) {
         this.store.setState(s => ({ ...s, sessionModelSelection: selection, sessionModelUnavailableReason: null }));

@@ -182,7 +182,7 @@ export function createChildChat(controller: WorkbenchController, slots: SlotRegi
     if (current?.parent !== parent || current.target !== target || current.label !== label) {
       close();
       const remove = registrar.register({
-        slot: "sidebar.right.tab", id: "chat", title: label, order: 90,
+        slot: "sidebar.right.tab", id: "chat", title: label, icon: "agents-outline", order: 90,
         render: host => {
           const trail = typeof target !== "string" && siblings
             ? agentBreadcrumb(host.ownerDocument, {agent:target, siblings}, () => dock.toggleRight(),

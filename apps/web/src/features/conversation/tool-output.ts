@@ -1,4 +1,5 @@
 import { appendAnsi } from "../../primitives/ansi.ts";
+import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import { createFenceBlock } from "../../primitives/syntax-highlight.ts";
 import type { Todo } from "../../models/session-observations.ts";
 import { renderTodoResult } from "../composer/todo-dock.ts";
@@ -6,6 +7,110 @@ import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import type { ConversationEntry, RecordedToolResult } from "../../models/session-store.ts";
 import { sanitizeLinkHref } from "../../plugins/markdown.ts";
+
+const SUBAGENT_TOOLS = new Set([
+  "spawn_agent", "wait_agent", "list_agents", "send_message", "followup_task", "interrupt_agent", "read_agent_result",
+]);
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function lastPathSegment(value: unknown): string | undefined {
+  if (Array.isArray(value) && value.length) {
+    const last = value[value.length - 1];
+    return typeof last === "string" ? last : typeof last === "number" ? String(last) : undefined;
+  }
+  return str(value);
+}
+
+function toolLeadingIcon(name: string): WorkbenchIcon {
+  if (SUBAGENT_TOOLS.has(name)) return "agents-outline";
+  if (name === "bash" || name === "pwsh") return "terminal";
+  if (name === "read" || name === "file_read") return "browse-outline";
+  if (name === "edit" || name === "write" || name === "apply_patch") return "edit-outline";
+  if (name === "grep" || name === "glob") return "search";
+  if (name === "todo_write") return "list";
+  if (name === "web_fetch" || name === "web_search") return "globe";
+  return "cube";
+}
+
+function createDetailsCard(doc: Document): { root: HTMLElement; list: HTMLUListElement } {
+  const root = doc.createElement("div");
+  root.className = "rsi-tool-details";
+  const list = doc.createElement("ul");
+  list.className = "rsi-tool-details-list";
+  root.append(list);
+  return { root, list };
+}
+
+function appendDetailFields(doc: Document, parent: HTMLElement, rows: readonly [string, string][]) {
+  if (!rows.length) return;
+  const dl = doc.createElement("dl");
+  dl.className = "rsi-tool-details-fields";
+  for (const [label, value] of rows) {
+    const wrap = doc.createElement("div");
+    wrap.className = "rsi-tool-details-field";
+    const dt = doc.createElement("dt");
+    dt.textContent = label;
+    const dd = doc.createElement("dd");
+    dd.textContent = value;
+    wrap.append(dt, dd);
+    dl.append(wrap);
+  }
+  parent.append(dl);
+}
+
+function appendDetailGroup(doc: Document, parent: HTMLElement, label: string, bodyText: string) {
+  const group = doc.createElement("details");
+  group.className = "rsi-tool-details-group";
+  const summary = doc.createElement("summary");
+  summary.append(icon(doc, "chevron-right"), doc.createTextNode(label));
+  const content = doc.createElement("pre");
+  content.className = "rsi-tool-details-prose";
+  content.textContent = bodyText;
+  group.append(summary, content);
+  parent.append(group);
+}
+
+function createStatusBadge(doc: Document, label: string, tone: "info" | "success" | "warning" | "error" | "neutral") {
+  const badge = doc.createElement("span");
+  badge.className = "rsi-tool-details-badge";
+  if (tone !== "neutral") badge.dataset.tone = tone;
+  badge.textContent = label;
+  return badge;
+}
+
+function createOpenSubagentAction(
+  doc: Document,
+  sessionId: string,
+  label: string,
+  onOpenSubagent?: (sessionId: string, label: string) => void,
+) {
+  if (!onOpenSubagent) return null;
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = "rsi-btn-ghost rsi-tool-details-open";
+  btn.dataset.action = "open-subagent-sidebar";
+  btn.dataset.sessionId = sessionId;
+  btn.append(doc.createTextNode(t("tool.subagent.openInSidebar")), icon(doc, "chevron-right"));
+  btn.onclick = () => onOpenSubagent(sessionId, label);
+  return btn;
+}
+
+export type OpenSubagentFromTool = (sessionId: string, label: string) => void;
+
+/** Exact wire result shapes emitted by `crates/rsi-agent/tools/src/lib.rs` and `structured.rs`. */
+type AgentNodeWireState = "running" | "ready" | "idle";
+type AgentMessageWireState = "pending" | "claimed" | "discarded";
+
+function agentNodeState(value: unknown): AgentNodeWireState | undefined {
+  return value === "running" || value === "ready" || value === "idle" ? value : undefined;
+}
+
+function agentMessageState(value: unknown): AgentMessageWireState | undefined {
+  return value === "pending" || value === "claimed" || value === "discarded" ? value : undefined;
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -17,9 +122,10 @@ type RecordedImage = {id:string; mime:string; width:number; height:number; bytes
 /** Build a settled result on disclosure. All content comes from the recorded call. */
 export function renderToolOutput(
   doc: Document,
-  entry: Pick<ConversationEntry, "toolName" | "toolResult" | "isError" | "text">,
+  entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
   gallery?: (parent: HTMLElement, images: RecordedImage[]) => void,
   baseline?: () => Todo[] | null | undefined,
+  onOpenSubagent?: OpenSubagentFromTool,
 ): HTMLElement {
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
@@ -82,7 +188,7 @@ export function renderToolOutput(
         }
         if (stream.truncated) text("p", t("tool.streamTruncated", {stream: t("tool." + key)}));
       }
-      if (!body.hasChildNodes()) text("p", t("tool.noOutput"));
+      if (!body.childNodes.length) text("p", t("tool.noOutput"));
       break;
     }
     case "file_read":
@@ -168,8 +274,205 @@ export function renderToolOutput(
       if (Array.isArray(value?.todos) && !entry.isError) renderTodoResult(body, value.todos, baseline?.());
       break;
     }
+    case "spawn_agent": {
+      if (!value || entry.isError || result?.is_error) break;
+      const sessionId = str(value.session_id);
+      const messageId = str(value.message_id);
+      const taskName = entry.toolMeta?.taskName ?? lastPathSegment(value.path);
+      const pathText = Array.isArray(value.path) ? value.path.join(" / ") : undefined;
+      const { root, list } = createDetailsCard(doc);
+      const li = doc.createElement("li");
+      li.className = "rsi-tool-details-item";
+      const heading = doc.createElement("div");
+      heading.className = "rsi-tool-details-heading";
+      const headingText = doc.createElement("span");
+      headingText.className = "rsi-tool-details-text";
+      headingText.textContent = t("tool.subagent.started");
+      heading.append(headingText);
+      const openBtn = sessionId ? createOpenSubagentAction(doc, sessionId, taskName || sessionId, onOpenSubagent) : null;
+      if (openBtn) heading.append(openBtn);
+      li.append(heading);
+      const fields: [string, string][] = [];
+      if (taskName) fields.push([t("tool.subagent.fieldName"), taskName]);
+      if (sessionId) fields.push([t("tool.subagent.fieldId"), sessionId]);
+      if (pathText && pathText !== taskName) fields.push([t("tool.subagent.fieldPath"), pathText]);
+      if (messageId) fields.push([t("tool.subagent.fieldMessageId"), messageId]);
+      appendDetailFields(doc, li, fields);
+      if (entry.toolMeta?.message) {
+        appendDetailGroup(doc, li, t("tool.subagent.taskContent"), entry.toolMeta.message);
+      }
+      list.append(li);
+      body.append(root);
+      break;
+    }
+    case "wait_agent": {
+      if (!value || entry.isError || result?.is_error) break;
+      const status = str(value.status);
+      if (!status) break;
+      const { root, list } = createDetailsCard(doc);
+      const li = doc.createElement("li");
+      li.className = "rsi-tool-details-item";
+      const heading = doc.createElement("div");
+      heading.className = "rsi-tool-details-heading";
+      const headingText = doc.createElement("span");
+      headingText.className = "rsi-tool-details-text";
+      headingText.textContent = t("tool.subagent.waitResult");
+      const badgeLabel = status === "changed" ? t("tool.subagent.statusChanged")
+        : status === "timed_out" ? t("tool.subagent.statusTimedOut")
+        : status === "no_progress" ? t("tool.subagent.statusNoProgress") : status;
+      const tone = status === "changed" ? "success" : status === "timed_out" ? "warning" : "neutral";
+      heading.append(headingText, createStatusBadge(doc, badgeLabel, tone));
+      li.append(heading);
+      list.append(li);
+      body.append(root);
+      break;
+    }
+    case "list_agents": {
+      if (!value || entry.isError || result?.is_error || !Array.isArray(value.agents)) break;
+      const { root, list } = createDetailsCard(doc);
+      if (!value.agents.length) {
+        const empty = doc.createElement("p");
+        empty.className = "rsi-tool-details-empty";
+        empty.textContent = t("tool.subagent.noAgents");
+        root.replaceChildren(empty);
+      } else {
+        for (const raw of value.agents) {
+          const item = record(raw);
+          if (!item) continue;
+          const li = doc.createElement("li");
+          li.className = "rsi-tool-details-item";
+          const sessionId = str(item.session_id);
+          const taskName = str(item.task_name) ?? sessionId ?? "";
+          const state = agentNodeState(item.state);
+          const heading = doc.createElement("div");
+          heading.className = "rsi-tool-details-heading";
+          const titleEl = doc.createElement("span");
+          titleEl.className = "rsi-tool-details-text";
+          titleEl.textContent = taskName;
+          heading.append(titleEl);
+          if (state) {
+            const label = state === "running" ? t("sessionPanel.running")
+              : state === "ready" ? t("tool.subagent.stateReady")
+              : t("sessionPanel.idle");
+            const tone = state === "running" ? "info" : state === "ready" ? "warning" : "neutral";
+            heading.append(createStatusBadge(doc, label, tone));
+          }
+          const openBtn = sessionId ? createOpenSubagentAction(doc, sessionId, taskName || sessionId, onOpenSubagent) : null;
+          if (openBtn) heading.append(openBtn);
+          li.append(heading);
+          const pathText = Array.isArray(item.path) ? item.path.join(" / ") : undefined;
+          const fields: [string, string][] = [];
+          if (sessionId && sessionId !== taskName) fields.push([t("tool.subagent.fieldId"), sessionId]);
+          if (pathText && pathText !== taskName) fields.push([t("tool.subagent.fieldPath"), pathText]);
+          appendDetailFields(doc, li, fields);
+          list.append(li);
+        }
+      }
+      body.append(root);
+      break;
+    }
+    case "send_message":
+    case "followup_task": {
+      if (!value || entry.isError || result?.is_error) break;
+      const state = agentMessageState(value.state);
+      const messageId = str(value.message_id);
+      if (!state && !messageId) break;
+      const targetId = entry.toolMeta?.target;
+      const { root, list } = createDetailsCard(doc);
+      const li = doc.createElement("li");
+      li.className = "rsi-tool-details-item";
+      const heading = doc.createElement("div");
+      heading.className = "rsi-tool-details-heading";
+      const headingText = doc.createElement("span");
+      headingText.className = "rsi-tool-details-text";
+      headingText.textContent = t(entry.toolName === "followup_task" ? "tool.subagent.followup" : "tool.subagent.send");
+      heading.append(headingText);
+      if (state) {
+        const badgeLabel = state === "pending" ? t("tool.subagent.queued")
+          : state === "claimed" ? t("tool.subagent.delivered")
+          : t("tool.subagent.discarded");
+        const tone = state === "claimed" ? "success" : state === "pending" ? "info" : "error";
+        heading.append(createStatusBadge(doc, badgeLabel, tone));
+      }
+      const openBtn = targetId ? createOpenSubagentAction(doc, targetId, targetId, onOpenSubagent) : null;
+      if (openBtn) heading.append(openBtn);
+      li.append(heading);
+      const fields: [string, string][] = [];
+      if (targetId) fields.push([t("tool.subagent.fieldTarget"), targetId]);
+      if (messageId) fields.push([t("tool.subagent.fieldMessageId"), messageId]);
+      appendDetailFields(doc, li, fields);
+      if (entry.toolMeta?.message) {
+        appendDetailGroup(doc, li, t("tool.subagent.messageContent"), entry.toolMeta.message);
+      }
+      list.append(li);
+      body.append(root);
+      break;
+    }
+    case "interrupt_agent": {
+      if (!value || entry.isError || result?.is_error) break;
+      if (typeof value.accepted !== "boolean" && typeof value.already_terminal !== "boolean") break;
+      const targetId = entry.toolMeta?.target;
+      const { root, list } = createDetailsCard(doc);
+      const li = doc.createElement("li");
+      li.className = "rsi-tool-details-item";
+      const heading = doc.createElement("div");
+      heading.className = "rsi-tool-details-heading";
+      const headingText = doc.createElement("span");
+      headingText.className = "rsi-tool-details-text";
+      headingText.textContent = t("tool.subagent.interrupt");
+      const badgeLabel = value.already_terminal === true ? t("tool.subagent.alreadyTerminal")
+        : value.accepted === true ? t("tool.subagent.interrupted")
+        : t("tool.subagent.notAccepted");
+      const tone = value.already_terminal === true ? "neutral" : value.accepted === true ? "warning" : "neutral";
+      heading.append(headingText, createStatusBadge(doc, badgeLabel, tone));
+      const openBtn = targetId ? createOpenSubagentAction(doc, targetId, targetId, onOpenSubagent) : null;
+      if (openBtn) heading.append(openBtn);
+      li.append(heading);
+      if (targetId) appendDetailFields(doc, li, [[t("tool.subagent.fieldTarget"), targetId]]);
+      list.append(li);
+      body.append(root);
+      break;
+    }
+    case "read_agent_result": {
+      if (!value || entry.isError || result?.is_error || typeof value.fragment !== "string") break;
+      const locator = record(value.locator);
+      const childId = entry.toolMeta?.target ?? str(locator?.child_session_id);
+      const { root, list } = createDetailsCard(doc);
+      const li = doc.createElement("li");
+      li.className = "rsi-tool-details-item";
+      const heading = doc.createElement("div");
+      heading.className = "rsi-tool-details-heading";
+      const headingText = doc.createElement("span");
+      headingText.className = "rsi-tool-details-text";
+      headingText.textContent = t("tool.subagent.readResult");
+      const complete = value.complete === true;
+      heading.append(
+        headingText,
+        createStatusBadge(doc, t(complete ? "tool.subagent.resultComplete" : "tool.subagent.resultPartial"), complete ? "success" : "info"),
+      );
+      const openBtn = childId ? createOpenSubagentAction(doc, childId, childId, onOpenSubagent) : null;
+      if (openBtn) heading.append(openBtn);
+      li.append(heading);
+      const fields: [string, string][] = [];
+      if (childId) fields.push([t("tool.subagent.fieldTarget"), childId]);
+      if (typeof value.total_bytes === "number") {
+        const offset = typeof value.offset === "number" ? value.offset : 0;
+        const end = typeof value.next_offset === "number" ? value.next_offset : value.total_bytes;
+        fields.push([t("tool.subagent.fieldBytes"), `${offset}–${end} / ${value.total_bytes} B`]);
+      }
+      appendDetailFields(doc, li, fields);
+      if (value.fragment) {
+        const pre = doc.createElement("pre");
+        pre.className = "rsi-tool-details-prose";
+        pre.textContent = value.fragment;
+        li.append(pre);
+      }
+      list.append(li);
+      body.append(root);
+      break;
+    }
   }
-  if (!body.hasChildNodes()) {
+  if (!body.childNodes.length) {
     const structured = images ? result?.value : result ?? {};
     const output = recordedText() || entry.text || (structured != null && JSON.stringify(structured, null, 2));
     if (output) {
@@ -192,7 +495,7 @@ function recordedResult(doc: Document, read: ReadRecordedTool) {
   const element = doc.createElement("details");
   element.className = "rsi-recorded-result";
   const summary = doc.createElement("summary");
-  summary.textContent = t("tool.raw");
+  summary.append(icon(doc, "chevron-right"), doc.createTextNode(t("tool.raw")));
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
   element.append(summary, body);
@@ -252,17 +555,82 @@ export function createToolDisclosure(
   read?: ReadRecordedTool,
   imageView?: SlotAuthorityHandle,
   baseline?: () => Todo[] | null | undefined,
+  onOpenSubagent?: OpenSubagentFromTool,
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
   const name = entry.toolName ?? "tool";
   element.dataset.toolName = name;
   const summary = doc.createElement("summary");
-  summary.textContent = entry.toolName || t("tool.result");
-  if (entry.isError) summary.append(" · ", t("tool.failed"));
-  else if (name === "read" || name === "file_read") {
+
+  const leading = doc.createElement("span");
+  leading.className = "rsi-process-leading";
+  leading.setAttribute("aria-hidden", "true");
+  const baseIcon = icon(doc, toolLeadingIcon(name));
+  baseIcon.classList.add("rsi-tool-icon-base");
+  const toggleIcon = icon(doc, "chevron-down");
+  toggleIcon.classList.add("rsi-tool-icon-toggle");
+  leading.append(baseIcon, toggleIcon);
+
+  const value = record(entry.toolResult?.value);
+  let titleText = entry.toolName || t("tool.result");
+  let summaryText: string | undefined;
+  let summaryError = false;
+
+  if (name === "spawn_agent") {
+    titleText = t("tool.subagent.spawn");
+    summaryText = entry.toolMeta?.taskName ?? lastPathSegment(value?.path) ?? str(value?.session_id);
+  } else if (name === "wait_agent") {
+    const waitStatus = str(value?.status);
+    titleText = waitStatus === "changed" ? t("tool.subagent.waitChanged")
+      : waitStatus === "timed_out" ? t("tool.subagent.waitTimedOut")
+      : waitStatus === "no_progress" ? t("tool.subagent.waitIdle")
+      : t("tool.subagent.wait");
+  } else if (name === "list_agents") {
+    titleText = t("tool.subagent.list");
+    if (Array.isArray(value?.agents)) summaryText = t("tool.subagent.listCount", { count: value.agents.length });
+  } else if (name === "send_message") {
+    titleText = t("tool.subagent.send");
+    summaryText = entry.toolMeta?.target;
+  } else if (name === "followup_task") {
+    titleText = t("tool.subagent.followup");
+    summaryText = entry.toolMeta?.target;
+  } else if (name === "interrupt_agent") {
+    titleText = t("tool.subagent.interrupt");
+    summaryText = entry.toolMeta?.target;
+  } else if (name === "read_agent_result") {
+    titleText = t("tool.subagent.readResult");
+    summaryText = entry.toolMeta?.target ?? str(record(value?.locator)?.child_session_id);
+  }
+
+  const titleEl = doc.createElement("span");
+  titleEl.className = "rsi-process-title";
+  titleEl.textContent = titleText;
+  summary.append(leading, titleEl);
+
+  const appendDot = () => {
+    const sep = doc.createElement("span");
+    sep.className = "rsi-process-sep";
+    sep.setAttribute("aria-hidden", "true");
+    summary.append(sep);
+  };
+
+  if (entry.isError) {
+    summaryError = true;
+    appendDot();
+    const fail = doc.createElement("span");
+    fail.className = "rsi-process-summary is-error";
+    fail.textContent = t("tool.failed");
+    summary.append(fail);
+  } else if (summaryText) {
+    appendDot();
+    const detail = doc.createElement("span");
+    detail.className = "rsi-process-summary";
+    detail.textContent = summaryText;
+    summary.append(detail);
+  } else if (name === "read" || name === "file_read") {
     let label: unknown;
-    if (name === "read") label = record(entry.toolResult?.value)?.path;
+    if (name === "read") label = value?.path;
     else {
       const content = entry.toolResult?.content;
       const first = Array.isArray(content) ? content[0] : undefined;
@@ -272,21 +640,26 @@ export function createToolDisclosure(
       }
     }
     if (typeof label === "string" && label) {
+      appendDot();
       const path = doc.createElement("bdi");
+      path.className = "rsi-process-summary";
       path.textContent = path.title = label;
-      summary.append(" · ", path);
+      summary.append(path);
     }
   }
-  if (name === "bash" || name === "pwsh") {
-    const value = record(entry.toolResult?.value);
+  if (!summaryError && (name === "bash" || name === "pwsh")) {
     if (typeof value?.exit_code === "number") {
       const badge = doc.createElement("span");
       badge.className = "rsi-exit-code" + (value.exit_code === 0 ? " is-success" : "");
       badge.textContent = t("tool.exit", {code:value.exit_code});
-      summary.append(" ", badge);
+      summary.append(badge);
     }
     if (typeof value?.signal === "number" || typeof value?.signal === "string") {
-      summary.append(" · ", t("tool.signal", {signal: value.signal}));
+      appendDot();
+      const sig = doc.createElement("span");
+      sig.className = "rsi-process-summary";
+      sig.textContent = t("tool.signal", {signal: value.signal});
+      summary.append(sig);
     }
   }
   const output = doc.createElement("div");
@@ -296,7 +669,7 @@ export function createToolDisclosure(
   let mounted = false;
   function sync() {
     if (element.open && mounted) {
-      if (outlet || output.hasChildNodes()) return;
+      if (outlet || output.childNodes.length) return;
       if (owner) outlet = owner.mountOutlet(output, {
         entryKey: name,
         instanceId: entry.id,
@@ -310,12 +683,12 @@ export function createToolDisclosure(
               props:{images, align:"start"},
               onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
             });
-          }), baseline));
+          }), baseline, onOpenSubagent));
           return gallery?.dispose;
         },
         onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
       });
-      else output.append(renderToolOutput(doc, entry, undefined, baseline));
+      else output.append(renderToolOutput(doc, entry, undefined, baseline, onOpenSubagent));
       if (read) {
         raw = recordedResult(doc, read);
         element.append(raw.element);
@@ -325,7 +698,7 @@ export function createToolDisclosure(
       raw = undefined;
       outlet?.dispose();
       outlet = undefined;
-      if (output.hasChildNodes()) output.replaceChildren();
+      if (output.childNodes.length) output.replaceChildren();
     }
   }
   element.ontoggle = sync;

@@ -53,7 +53,10 @@ export async function verifyConversationDrafts(page) {
     assert.equal(await quotes.getAttribute('title'), quoted);
     await quotes.locator('button').click();
     assert.equal(await quotes.count(), 0);
-    await page.locator(`[data-session-id="${other}"]`).click();
+    // Non-current blank rows stay hidden in the sidebar; New Session returns to the same blank and its draft.
+    assert.equal(await page.locator(`[data-session-id="${other}"]`).count(), 0);
+    await page.locator('[data-action="new-session"]').click();
+    await page.waitForFunction(id => document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === id, other);
     assert.equal(await prompt.inputValue(), 'Independent second draft');
     assert.equal(await chip.count(), 0);
     return {upload_status:receipt.status(), uploaded_bytes:file.bytes, isolated_drafts:2};

@@ -17,6 +17,7 @@ import {
   SESSION_API,
   WorkbenchController,
 } from "../src/models/session-store.ts";
+import { observeSession } from "../src/models/session-observations.ts";
 import {
   CONFIG_API,
   SetupController,
@@ -416,14 +417,12 @@ test("late model-selection replies belong to their original conversation", async
     await sent.promise;
     await controller.selectSession("next");
     await new Promise(resolve => setImmediate(resolve));
-    controller.setTurnModelOverride(nextModel);
     const before = calls.filter(path => path.includes("session/model-selection")).length;
     if (outcome === "confirmed") reply.resolve({});
     else reply.reject(new MuxCallError(outcome==="refused" ? "domain" : "outcome_unknown","old reply"));
     assert.equal(await saving,outcome !== "refused");
     const state = controller.store.getSnapshot();
     assert.deepEqual(state.sessionModelSelection,nextModel);
-    assert.equal(state.turnModelOverride,nextModel);
     assert.equal(state.lastError,null);
     assert.equal(calls.filter(path => path.includes("session/model-selection")).length,before);
   }
@@ -460,13 +459,10 @@ test("an explicit retry of an uncertain model change preserves the dispatched co
     control_seq = 5;
     await controller.refreshSessionModelAndRevision("here");
     const saving = controller.selectSessionModel(selection);
-    const override = { model: { deployment: "lab", model: "turn" }, reasoning_effort: null };
-    controller.setTurnModelOverride(override);
     retry.resolve({});
     assert.equal(await saving, true);
     assert.deepEqual(requests[1], requests[0]);
     assert.equal(requests[1].expected_revision.control_seq, 2);
-    assert.equal(controller.store.getSnapshot().turnModelOverride, override);
     assert.equal(await controller.selectSessionModel(selection), true);
     assert.notEqual(requests[2].request_id, requests[1].request_id);
     assert.equal(requests[2].expected_revision.control_seq, 5);
@@ -1034,38 +1030,12 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     "session-scoped selectSessionModel must not overwrite global rsi.agent defaults",
   );
 
-  // `turnModelOverride` clears on session switch (`R11`)!
-  controller.setTurnModelOverride({
-    model: { deployment: "deepseek", model: "m-001" },
-    reasoning_effort: "low",
-  });
-  assert.ok(controller.store.getSnapshot().turnModelOverride);
+  // Switching sessions refreshes session-level selection and ordinary submitPrompt inherits it (`model: null`).
   await controller.selectSession("sess_m2");
-  assert.equal(
-    controller.store.getSnapshot().turnModelOverride,
-    null,
-    "switching sessions must clear turnModelOverride",
-  );
-
-  // Ordinary submitPrompt sends `model: null, reasoning_effort: null` (inheriting Session selection)
   await controller.submitPrompt("Hello inherited model");
   const subInherited = calls.findLast(c => c.path.includes("session/submit/8"));
   assert.equal(subInherited.payload.input.model, null);
   assert.equal(subInherited.payload.input.reasoning_effort, null);
-
-  // Explicit single-Turn override sends `{ model, reasoning_effort }` once and resets!
-  controller.setTurnModelOverride({
-    model: { deployment: "deepseek", model: "m-001" },
-    reasoning_effort: "low",
-  });
-  await controller.submitPrompt("Hello overridden turn");
-  const subOverridden = calls.findLast(c => c.path.includes("session/submit/8"));
-  assert.deepEqual(subOverridden.payload.input.model, {
-    deployment: "deepseek",
-    model: "m-001",
-  });
-  assert.equal(subOverridden.payload.input.reasoning_effort, "low");
-  assert.equal(controller.store.getSnapshot().turnModelOverride, null);
 });
 
 test("export owns the selected file across connection failure, picker cancellation and open failure", async () => {
@@ -1522,4 +1492,177 @@ test("HTTP JSON uses the response text once, including no-body replies and domai
   await assert.rejects(mux.httpCall("/domain",{},undefined,false), {kind:"domain",detail:{reason:"重试"}});
   await assert.rejects(mux.httpCall("/lost/mutation",{},undefined,false), {kind:"outcome_unknown"});
   assert.deepEqual(decoded,["/read","/empty","/domain","/lost/mutation"]);
+});
+
+test("draft commands, projection cursors, and revision conflicts keep model selection in sync", async () => {
+  let draftRevision = 0;
+  let currentModel = { model: { deployment: "deepseek", model: "deepseek-flash" }, reasoning_effort: "high" };
+  let emitSurface;
+  const selectRevisions = [];
+  const controller = new WorkbenchController({
+    connected: true,
+    onStatusChange() {},
+    close() {},
+    subscribe(path, _req, handlers) {
+      if (path.includes("/surface-observe/")) emitSurface = handlers.onItem;
+      return () => {};
+    },
+    async call(path, req) {
+      if (path.includes("/session/create/")) {
+        return {
+          creation: { workspace_id: req.workspace_id, session_id: req.session_id },
+          draft: {
+            revision: draftRevision,
+            header: {
+              session_id: req.session_id,
+              coordinates: { location: { kind: "local" }, path: "/repo" },
+              agent_preset_id: "standard",
+              fork_origin: null,
+            },
+          },
+        };
+      }
+      if (path.includes("/session/conversation-history/")) {
+        return { target: req.target, body: { entries: [], durable_control_seq: 0, durable_seq: 0, running: false } };
+      }
+      if (path.includes("/session/model-selection/")) {
+        return {
+          body: {
+            revision: { kind: "draft", revision: draftRevision },
+            current_model: { selection: currentModel, availability: { status: "unavailable", reason: "offline" } },
+          },
+        };
+      }
+      if (path.includes("/session/execute-command/")) {
+        const expected = req.input.expected_revision;
+        if (!expected || expected.kind !== "draft" || expected.revision !== draftRevision) {
+          throw new MuxCallError("domain", "Domain operation failed: command_revision_conflict", {
+            code: "command_revision_conflict",
+            expected,
+            actual: { kind: "draft", revision: draftRevision },
+          });
+        }
+        draftRevision += 1;
+        return { body: { command: req.input.command, request_id: req.input.request_id, outcome: { kind: "draft_changed", revision: draftRevision } } };
+      }
+      if (path.includes("/session/select-model/")) {
+        const expected = req.input.expected_revision;
+        selectRevisions.push(expected?.revision);
+        if (!expected || expected.kind !== "draft" || expected.revision !== draftRevision) {
+          throw new MuxCallError("domain", "Domain operation failed: command_revision_conflict", {
+            code: "command_revision_conflict",
+            expected,
+            actual: { kind: "draft", revision: draftRevision },
+          });
+        }
+        draftRevision += 1;
+        currentModel = req.input.selection;
+        return { body: { command: "rsi.model-selection.command", request_id: req.input.request_id, outcome: { kind: "draft_changed", revision: draftRevision } } };
+      }
+      return {};
+    },
+  });
+  try {
+    const ws = { id: "ws-1", name: "repo", path: "/repo", location: { kind: "local" } };
+    controller.store.setState(s => ({ ...s, workspaces: [ws], activeWorkspaceId: ws.id, activeWorkspace: ws }));
+    // 1. User changes permission on an unmaterialized draft (rev 0 -> 1), then switches model.
+    assert.equal(await controller.executeSessionCommand("rsi.permission.select", "danger-full-access", null), true);
+    const activeId = controller.store.getSnapshot().activeSessionId;
+    assert.ok(activeId);
+    const observations = observeSession(controller, activeId);
+    observations.setScope("draft");
+
+    const nextModel = { model: { deployment: "deepseek", model: "deepseek-v4-pro" }, reasoning_effort: "high" };
+    assert.equal(await controller.selectSessionModel(nextModel), true, "model select after permission change must not conflict");
+    assert.equal(controller.store.getSnapshot().lastError, null);
+    assert.deepEqual(selectRevisions, [1]);
+
+    // 2. Projection stream advances draft revision (e.g. another command or window: rev 2 -> 3).
+    draftRevision = 3;
+    emitSurface({ source: "projections", body: { cursor: { kind: "draft", revision: 3 }, entries: [] } });
+    const thirdModel = { model: { deployment: "deepseek", model: "deepseek-flash" }, reasoning_effort: "low" };
+    assert.equal(await controller.selectSessionModel(thirdModel), true);
+    assert.equal(controller.store.getSnapshot().lastError, null);
+    assert.deepEqual(selectRevisions, [1, 3]);
+
+    // 3. Genuine concurrent race on Host (rev jumped 4 -> 5 without client seeing it yet): reconciles & succeeds.
+    draftRevision = 5;
+    const fourthModel = { model: { deployment: "deepseek", model: "deepseek-v4-pro" }, reasoning_effort: null };
+    assert.equal(await controller.selectSessionModel(fourthModel), true, "concurrent revision conflict must reconcile once");
+    assert.equal(controller.store.getSnapshot().lastError, null);
+    assert.deepEqual(selectRevisions, [1, 3, 4, 5]);
+    observations.dispose();
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("draft preset selection tracks latest command revision and reconciles one revision conflict", async () => {
+  let draftRevision = 0;
+  const presetExpected = [];
+  const controller = new WorkbenchController({
+    connected: true,
+    onStatusChange() {},
+    close() {},
+    subscribe() { return () => {}; },
+    async call(path, req) {
+      if (path.includes("/session/create/")) {
+        return {
+          creation: { workspace_id: req.workspace_id, session_id: req.session_id },
+          draft: {
+            revision: draftRevision,
+            header: {
+              session_id: req.session_id,
+              coordinates: { location: { kind: "local" }, path: "/repo" },
+              agent_preset_id: "standard",
+              fork_origin: null,
+            },
+          },
+        };
+      }
+      if (path.includes("/session/execute-command/")) {
+        draftRevision += 1;
+        return { body: { command: req.input.command, request_id: req.input.request_id, outcome: { kind: "draft_changed", revision: draftRevision } } };
+      }
+      if (path.includes("/session/select-preset/")) {
+        presetExpected.push(req.input.expected_revision);
+        if (req.input.expected_revision !== draftRevision) {
+          throw new MuxCallError("domain", "Domain operation failed: command_revision_conflict", {
+            code: "command_revision_conflict",
+            expected: { kind: "draft", revision: req.input.expected_revision },
+            actual: { kind: "draft", revision: draftRevision },
+          });
+        }
+        draftRevision += 1;
+        return {
+          target: req.target,
+          body: {
+            revision: draftRevision,
+            header: { session_id: req.target, agent_preset_id: req.input.preset_id },
+          },
+        };
+      }
+      return {};
+    },
+  });
+  try {
+    const ws = { id: "ws-1", name: "repo", path: "/repo", location: { kind: "local" } };
+    controller.store.setState(s => ({ ...s, workspaces: [ws], activeWorkspaceId: ws.id, activeWorkspace: ws }));
+    await controller.executeSessionCommand("rsi.permission.select", "danger-full-access", null);
+    const id = controller.store.getSnapshot().activeSessionId;
+    // Caller holds a stale rev 0 from initial mount; controller already knows rev 1.
+    assert.deepEqual(
+      await controller.selectSessionPreset(id, "chat", { kind: "draft", revision: 0 }),
+      { kind: "draft", revision: 2 },
+    );
+    // Simulate out-of-band advance (rev 2 -> 4): selectSessionPreset reconciles via actual and retries once.
+    draftRevision = 4;
+    assert.deepEqual(
+      await controller.selectSessionPreset(id, "standard", { kind: "draft", revision: 2 }),
+      { kind: "draft", revision: 5 },
+    );
+    assert.deepEqual(presetExpected, [1, 2, 4]);
+  } finally {
+    controller.dispose();
+  }
 });

@@ -4,7 +4,12 @@ Only a Host owner sees the option to save the decision for a prepared
 Tool marked `can_remember`. After the one-time answer succeeds, the client
 sends a separate revision-checked change to the Session that owns the
 request. A refused or lost answer never causes a rule write. Unknown rule
-outcomes use the normal command receipt lookup. The [permission domain](../../../crates/rsi-agent/permission/README.md)
+outcomes use the normal command receipt lookup. For session control commands
+(`session/select-preset`, `session/select-model`, and slash commands), the
+controller tracks the newest observed `CommandRevisionWire` for the active
+Session (`durable` control sequences outrank `draft` revisions), sends that
+latest known revision as `expected_revision`, and on `command_revision_conflict`
+reconciles against the Host's actual revision and retries once. The [permission domain](../../../crates/rsi-agent/permission/README.md)
 is the source of saved rules and the automatic review switch.
 
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
@@ -432,7 +437,10 @@ finishes against its original draft.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
 mode. The Host owner can leave Plan mode at the displayed revision. Drafts
-observe projections alone. The first durable Fact, from a history read or
+observe projections alone; observed projection cursors and accepted command
+receipts advance the active Session's command revision alongside durable control
+sequences so subsequent commands (such as model or preset selection) use the
+current predecessor. The first durable Fact, from a history read or
 a live update, ends the draft in both the header and the sidebar. A pending
 submission alone does not. Older blank rows from Navigation cannot override
 the selected Session's Fact cursor. The projection stream then carries the job

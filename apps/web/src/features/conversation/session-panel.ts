@@ -235,9 +235,28 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     section.dataset.panelSection = id;
     const head = doc.createElement("div");
     head.className = "rsi-panel-heading";
-    const title = doc.createElement("h2");
-    title.className = "rsi-session-panel-head";
-    head.append(title);
+    const headingEl = doc.createElement("h2");
+    headingEl.className = "rsi-session-panel-head";
+    const collapseBtn = doc.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "rsi-panel-head-toggle";
+    collapseBtn.dataset.sectionCollapse = id;
+    collapseBtn.setAttribute("aria-expanded", "true");
+    const title = doc.createElement("span");
+    title.className = "rsi-panel-head-title";
+    const foldIcon = doc.createElement("span");
+    foldIcon.className = "rsi-panel-head-chevron";
+    foldIcon.setAttribute("aria-hidden", "true");
+    foldIcon.append(icon(doc, "chevron-down"));
+    collapseBtn.append(title, foldIcon);
+    headingEl.append(collapseBtn);
+    collapseBtn.onclick = () => {
+      const nextCollapsed = !section.hasAttribute("data-section-collapsed");
+      section.toggleAttribute("data-section-collapsed", nextCollapsed);
+      collapseBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+      foldIcon.replaceChildren(icon(doc, nextCollapsed ? "chevron-right" : "chevron-down"));
+    };
+    head.append(headingEl);
     section.append(head);
     const actions = options.panelSlots?.["conversation.session.panel.section.actions"]
       ?.mountOutlet(doc.createElement("div"), {entryKey:id, visible, focusOnRemoval});
@@ -247,6 +266,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   const environment = doc.createElement("section");
   const heading = sectionHeading(environment, "environment", false);
+  const envBody = doc.createElement("div");
+  envBody.className = "rsi-panel-section-body rsi-panel-env-body";
   const rows = doc.createElement("div");
   const sections = doc.createElement("div");
   const ordered = createPanelSections(sections, storage);
@@ -277,12 +298,17 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   folder.dataset.action = "session-details";
   folder.className = "rsi-session-folder";
   folder.setAttribute("aria-expanded", "false");
+  const folderPath = doc.createElement("span");
+  folderPath.className = "rsi-session-folder-path";
   const name = doc.createElement("span");
+  name.className = "rsi-session-folder-name";
   const origin = doc.createElement("span");
+  origin.className = "rsi-session-folder-parent";
   const locationLabel = doc.createElement("bdi");
   locationLabel.dir = "ltr";
   origin.append(locationLabel);
-  folder.append(icon(doc, "folder"), name, origin, icon(doc, "chevron-down"));
+  folderPath.append(name, origin);
+  folder.append(icon(doc, "folder"), folderPath, icon(doc, "chevron-down"));
   folder.addEventListener("click", toggleDetails);
   const details = doc.createElement("div");
   details.className = "rsi-session-details";
@@ -292,7 +318,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const usage = doc.createElement("section");
   usage.className = "rsi-session-panel-section";
   usage.dataset.panelSection = "usage";
-  environment.append(details, rows);
+  envBody.append(details, rows);
+  environment.append(envBody);
 
   const mcpLine = doc.createElement("p");
   mcpLine.className = "rsi-session-panel-note";
@@ -498,15 +525,17 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const {cwd, location} = lastData;
     heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
-      if (!folder.parentNode) environment.insertBefore(folder, details);
+      if (!folder.parentNode) envBody.insertBefore(folder, details);
       const label = directoryLabel(cwd);
       name.textContent = label.name;
-      origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
-      locationLabel.textContent = location.kind === "ssh"
+      const parentText = location.kind === "ssh"
         ? t("sessionPanel.targetSsh", {target:location.target}) : label.parent;
+      origin.hidden = !parentText;
+      origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
+      locationLabel.textContent = parentText;
       folder.title = t("sessionPanel.workingFolder") + " · " + cwd;
       folder.setAttribute("aria-label", t("sessionPanel.details", {folder:cwd}) +
-        (location.kind === "ssh" ? " · " + locationLabel.textContent : ""));
+        (location.kind === "ssh" ? " · " + parentText : ""));
     } else {
       folder.remove();
     }

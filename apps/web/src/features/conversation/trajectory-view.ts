@@ -25,7 +25,10 @@ function roleLabel(entry: Entry) {
 export function matchesTrajectory(entry: Entry, query: RegExp): boolean {
   if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
     || (entry.toolName && query.test(entry.toolName))) return true;
-  if (entry.notice && query.test(noticeLabel(entry))) return true;
+  if (entry.notice) {
+    if (query.test(noticeLabel(entry))) return true;
+    if (entry.notice.kind === "context" && query.test(t("history.source." + entry.notice.source))) return true;
+  }
   const content = entry.toolResult?.content;
   return Array.isArray(content) && content.some(block => block?.type === "text"
     && typeof block.text === "string" && query.test(block.text));
