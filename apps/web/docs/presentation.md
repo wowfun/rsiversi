@@ -63,30 +63,35 @@ navigation, `main` conversation/trajectory surface, and `rightAside` workspace
 inspector dock) across `1440x900` desktop, `1024px` narrow-rail, and `390x844`
 narrow viewports with accessible contrast tokens in both light and dark themes,
 keyed transcript DOM reconciliation during streaming model updates, and sanitized
-GFM Markdown / code-block rendering. The right dock presents Start, Files,
-Diff Review, Terminal and Tasks alongside open documents, browser tabs and
-`sidebar.right.tab` plugin contributions. Plugin tabs follow built-ins in
-`(order, pluginId, id)` order. Truncate labels at 24 characters and keep
-the full title in the tooltip. Unmounting the selected plugin returns
-to Start or closes a panel opened by that plugin. The right dock has one header. A replacement for the whole
-inspector keeps Close available. Returning from that presentation
-restores the selected view. The built-in inspector's scrollable
-WAI-ARIA `tablist` names the active view beside the available layout controls
-and Close. Left, Right, Home and End move focus between tabs. Enter or Space
-selects the focused tab so browsing the strip cannot start a terminal or
-load a comparison. Opening a tab menu also leaves selection unchanged.
-More actions and the tab strip show the same tab list. Browser availability
-controls creation and restoration. Disabling it clears those tabs.
+GFM Markdown / code-block rendering. The right dock opens dynamically on a
+single Start tab and adds Files, Diff Review, Terminal, Tasks, documents,
+browser tabs, and `sidebar.right.tab` plugin contributions as open tabs when
+chosen. Plugin tabs follow built-ins in `(order, pluginId, id)` order when
+listed in Start. Truncate labels at 24 characters and keep the full title in
+the tooltip. Unmounting the selected plugin returns to Start or closes a panel
+opened by that plugin. The right dock has one borderless tab strip header. A
+replacement for the whole inspector keeps Collapse available. Returning from
+that presentation restores the selected view. The built-in inspector's
+scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
+overlaid close controls beside the New tab (`+`) control (shown while the pane
+holds no Start tab), Split, Fullscreen and Collapse. When Start is the sole
+docked tab, it sits quiet with no close control. Closing the sole non-Start
+tab closes it and collapses the dock so the next expansion opens freshly on
+Start. Left, Right, Home and End move focus between tabs. Enter or Space
+selects the focused tab so browsing the strip cannot start a terminal or load
+a comparison. Opening a tab menu also leaves selection unchanged. Browser
+availability controls creation and restoration. Disabling it clears those tabs.
 On Desktop the Browser tab positions a separate native guest over its
 viewport. It withdraws the guest while a workbench dialog is covering the
 panel. A normal browser uses its sandboxed frame. The address field and
 navigation commands belong to the workbench in both environments.
-More actions groups the inspector choices together. An extension can
-present the choices or a single entry, or add actions to the group.
-Choosing a destination dismisses the popover. The tab context menu
-can show an inactive tab, hide the active panel or close a
-Browser tab. Escape returns focus to the originating tab.
-Repeatable tabs support close and middle-click actions.
+Start groups workspace tools as rounded cards (Workspace files, New terminal,
+optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
+and plugins) and hosts the `sidebar.right.tab.guide` extension slots. Choosing
+a card replaces the Start tab with that destination. The tab context menu
+offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
+menu items. Escape returns focus to the originating tab.
+Closable tabs support close buttons and middle-click actions.
 Switching the primary tab retains the header and any unchanged secondary
 pane, including its input, scroll position, active viewer and directory
 watch. Selecting the secondary destination as primary ends the split.
@@ -238,14 +243,22 @@ the original line spacing. The final text updates the same
 body, with message actions added after it. A replacement snapshot or
 settlement may revise earlier text.
 Chat and Trajectory offer a separate disclosure for nonblank reasoning
-provided with a message. It starts closed in every Work details mode.
+provided with a message. It starts closed in every Work details mode and uses
+a compact 24px header with a leading think glyph (swapping to a down chevron on
+hover while collapsed and an up chevron when expanded, without a native marker),
+the localized Think label, a 2px dot separator, and the single-line preview.
 While the reply streams, its preview advances to a new paragraph only
 when the first line ends. A settled preview uses the first nonempty line,
 except in Compact. Opening the disclosure renders the full reasoning as
-Markdown. Closing it releases the rendered body. Reasoning updates with
+Markdown indented beneath the title without a left border bar. Closing it releases the rendered body. Reasoning updates with
 the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing work open when it would hide that focus.
+Context injection and system prompt rows render as compact 24px disclosures
+with leading icons (`Context injection · <source>` and `System prompt`, without
+trailing angle brackets or button hover frames). Turn-fold headers use a 0.5px
+bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
+while user bubbles and assistant replies retain clean vertical separation.
 Fenced code groups its language label and copy button in a header above the
 snippet. Once the opening line ends, the source and Copy control stay mounted
 as the code arrives and when the fence closes. Copy uses the code displayed at
@@ -311,12 +324,13 @@ or the window menu. The blank header centers its controls in a 40 CSS pixel
 row that grows to fit the controls without adding vertical padding. Header
 actions on touch screens have at least 44 × 44 CSS pixels of hit area.
 
-New Session centers its icon and label in the expanded sidebar. Hover or
-keyboard focus shows its current shortcut. The rail keeps the named icon
+New Session centers its icon and label across the full button width in the
+expanded sidebar so revealing its current shortcut on hover or keyboard focus
+never shifts the centered icon and label. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
 With the drawer closed, a compact Desktop conversation or blank page keeps
 the same New Session control beside the navigation toggle in its header or
-window menu. Its circled plus uses a single outline. Web keeps the action
+window menu. Its new-chat glyph uses a single outline. Web keeps the action
 in the drawer. Starting a session from the
 drawer closes it and focuses the composer when a workspace is selected.
 Opening Plugins or returning to the conversation changes the current navigation
@@ -337,7 +351,7 @@ disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
 visible beside the name and row controls in both groupings have separate hit areas of
 at least 44 × 44 CSS pixels. The sidebar shows connection trouble only while disconnected.
-One compact Settings and account button at the foot of the expanded sidebar opens
+One compact More button at the foot of the expanded sidebar opens
 Settings, keyboard shortcuts and Sign Out. The rail has direct access
 to Settings. The popover supports Tab, Escape and outside dismissal.
 Closing a command returns focus to the visible launcher. On coarse pointers
@@ -397,7 +411,9 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
-The composer's rounded surface carries the keyboard focus ring. The message
+The composer and text-entry inputs across the workbench omit unnecessary focus
+borders and outlines while preserving validation borders and keyboard focus rings
+on non-text interactive controls. The message
 field keeps its accessible name across workspace and Session changes.
 Each input event shares one text value between the draft, its actions and
 suggestions. The [Session guidance](renderers.md) and the default hint
@@ -425,7 +441,7 @@ A new conversation centers the workspace and composer in the same column.
 The initial editor keeps room for two lines on desktop. An active conversation
 can use a shorter composer until the input grows.
 The blank composer paints its rounded edge, shadows and contents as one surface.
-Its keyboard focus ring and menus remain visible beyond that edge.
+Its menus remain visible beyond that edge.
 Devices with configuration access can choose an Agent preset beside the
 workspace picker. Opening the preset picker reads the current Host catalog.
 Each available description appears below its preset name and is available
@@ -519,14 +535,14 @@ wraps above the title when the two no longer fit together. A short draft
 starts with room for two lines. Longer drafts
 expand the editor up to fourteen lines, then scroll inside it. A short
 viewport leaves room for the controls below the editor.
-Its header offers navigation and one workspace tools button. The button opens
-the available inspector choices. Conversation views and export actions appear
-after attaching a Session. The attached conversation has a heading with
-its saved title, using the same localized blank or untitled label as its
-navigation row when unnamed. The heading stays visible with the sidebar
-closed and follows renames without moving keyboard focus. Selecting a saved
-search result outside the loaded directory page supplies the title for both
-the heading and the current sidebar row.
+Its header offers navigation and one right-sidebar toggle button that opens the
+inspector directly and hides while the panel is open on desktop. Conversation
+views and export actions appear after attaching a Session. The attached
+conversation has a heading with its saved title, using the same localized blank
+or untitled label as its navigation row when unnamed. The heading stays visible
+with the sidebar closed and follows renames without moving keyboard focus.
+Selecting a saved search result outside the loaded directory page supplies the
+title for both the heading and the current sidebar row.
 The conversation header shares the conversation background. Navigation,
 the title, active Jobs, the Session panel list, More conversation actions
 and the Workspace Inspector opener share the first row. After a first Turn,
@@ -539,27 +555,27 @@ changing inspector tabs preserve the title, keyboard focus on retained actions
 and the Chat and Trajectory tabs. Navigation and inspector openers appear or
 disappear independently. Only controls owned by the header participate in
 these updates, even if an extension uses the same action name.
-Changes to the inspector choices retire the old
-menu contents and use the current set on the next open. The opener appears while the
-inspector is closed. It restores the selected tab just like the inspector
-shortcut. Restoring a tab does not start a new terminal or reset a review. The second row keeps Chat and Trajectory (对话 and 轨迹 in
-Chinese) visible beside any local Open in control by default. Session plugins
-can add views. In a workbench with a More views menu, narrow rows keep Chat
-and fold additional tabs into that menu. Opening a view leaves its pin
-unchanged. Removing the active view returns to the built-in transcript
-and preserves the composer. The More views button names the active view
-when its tab is folded. A tab only references a mounted panel. The two rows normally occupy 76 pixels
-including the bottom rule. On touch screens the navigation, action and
-panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
-More conversation actions groups Service extensions, the export formats
-and available inspector tabs, including plugin tabs. Build the choices
-when the menu opens. On Desktop both export formats stay disabled
-while the single native chooser or save operation is pending, even if the
-menu reopens or the selected conversation changes. The first enabled action
-receives focus when the menu opens. Escape returns focus to the button. Opening
-the inspector moves focus inside it. Closing it returns focus to the
-opener or to More when opened from the menu. Reselecting the active
-inspector tab keeps its contents and selection. The workbench remembers
+The opener appears while the inspector is closed and expands it directly,
+restoring the open tabs just like the inspector shortcut. Restoring a tab does
+not start a new terminal or reset a review. The second row keeps Chat and
+Trajectory (对话 and 轨迹 in Chinese) visible without an inline Open in split
+button. Session plugins can add views. In a workbench with a More views menu,
+narrow rows keep Chat and fold additional tabs into that menu. Opening a view
+leaves its pin unchanged. Removing the active view returns to the built-in
+transcript and preserves the composer. The More views button names the active
+view when its tab is folded. A tab only references a mounted panel. The two
+rows normally occupy 76 pixels including the bottom rule. On touch screens the
+navigation, action and panel buttons retain 44 pixel targets. Keyboard order
+follows the visible rows.
+More conversation actions groups export formats, an Open in submenu for local
+Session workspaces (when desktop applications are available), feedback, and
+Service extensions. Build the choices when the menu opens. On Desktop both
+export formats stay disabled while the single native chooser or save operation
+is pending, even if the menu reopens or the selected conversation changes. The
+first enabled action receives focus when the menu opens. Escape returns focus
+to the button. Opening the inspector moves focus inside it. Closing it returns
+focus to the opener. Reselecting the active inspector tab keeps its contents
+and selection. The workbench remembers
 the Review layout for its lifetime and the visible diff page until the
 loaded hunks change. Reopening hides the old patch during authorization.
 When the same parsed patch returns, its page and line index survive.
@@ -727,9 +743,11 @@ settlements to a single operation.
 Search includes the loaded records in collapsed Turns. Controls can fold
 Turns, tool results and subcalls and wrap long JSON strings. A row disclosure
 reveals the full message and its actions. Tool rows open their existing result
-disclosure. Structured data expands one branch at a time, in pages. Never
-stringify a record just to show its collapsed preview. Inspecting the
-arguments of a local program reads the original intent on demand. For
+disclosure as compact 24px rows with a leading tool glyph (swapping to a down
+chevron on hover while collapsed and an up chevron when expanded, without a
+native marker or left border bar). Structured data expands one branch at a time,
+in pages. Never stringify a record just to show its collapsed preview. Inspecting
+the arguments of a local program reads the original intent on demand. For
 `run_code`, show the highlighted JavaScript body and the original arguments
 as alternative views. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
@@ -738,7 +756,13 @@ file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
-Todo results list their declared states. A successful `report_result` disclosure
+Todo results list their declared states. Subagent tool rows (`spawn_agent`,
+`wait_agent`, `list_agents`, `send_message`, `followup_task`, `interrupt_agent`,
+and `read_agent_result`) use the leading agents glyph, localized tool titles and
+single-line summaries (task name, wait outcome, agent count, or target identifier),
+and expand into structured detail cards built from the tools' wire result shapes
+with labeled fields, status badges, optional collapsible task or message content,
+and an inline `Open in sidebar` action when a child Session ID is recorded. A successful `report_result` disclosure
 shows the submitted JSON object. An external Agent start, follow-up, cancel
 or close receipt names the operation, endpoint, state observed at that moment
 and local conversation ID. These snapshots do not imply a live connection,
@@ -972,21 +996,33 @@ Earlier pages and live subscriptions use the same ID. Long row labels use an ell
 visible along all four edges of the row inside the scrollable list. New sessions remain
 visible until their durable rows arrive.
 
-The sidebar groups conversations by their registered workspace. A workspace
-name selects its latest conversation or unsent draft. Its disclosure opens
-the list without changing the conversation. New Session creates a shared
-session. The pencil opens a draft in this window without creating a session.
-An expanded workspace shows the draft in place of the pencil when it has
-content or pending work, or when selected alongside saved conversations.
-An empty workspace needs only its pencil for a blank composer. Leaving an empty draft removes the
-row. The draft does not count against the five conversations shown initially.
-More conversations are available on request.
+The sidebar groups conversations by their registered workspace. Clicking a
+workspace row or its disclosure toggles its group expansion without switching
+away from the current conversation; at rest the leading slot shows an open or
+closed folder (accented when the workspace is active) and swaps to a filled
+expand triangle on pointer hover. Registered workspace rows keep their entire
+rounded row highlight across hover and open-menu states and reveal two trailing
+actions on hover, focus, open menu, or touch: a **More** (`...`) workspace menu
+trigger (also accessible via right-click and keyboard context menu) and a
+new-chat action that expands the group and starts or reuses a blank session in
+that workspace. New Session reuses the workspace's first eligible unarchived
+blank session (preserving its unsent composer draft and coalescing concurrent
+creation attempts for the same workspace and preset) or creates a fresh blank
+session when none is eligible, including when an explicit preset differs or a
+reused blank has already started or expired. When an unsent window-local draft
+is retained for a workspace without a session ID, it renders as a single row
+ahead of saved conversations and disappears once cleared. Neither a retained
+window draft nor the active blank session counts against the five saved
+conversations shown initially.
+Only the currently selected blank session appears in the sidebar (pinned first in
+its workspace group and in the flat list); other blank sessions remain hidden
+until reopened by New Session. More conversations are available on request.
 The selected conversation, pins, and conversations needing attention among
 the first fifty also appear in their directory order. Revealing one of these
 rows keeps the other pages folded until requested.
-Saved titles appear in the sidebar and conversation search. A newly created
-draft appears immediately in its creating workbench as Draft. A blank returned
-by the shared directory is labeled Shared draft. Creating a local draft keeps
+Saved titles appear in the sidebar and conversation search. Active blank sessions
+appear in the sidebar labeled **New Session** (`新会话`) without trailing pin,
+archive, or row menu controls. Creating a local draft keeps
 the loaded directory pages and pins. Other unnamed conversations use the
 localized untitled label. The sidebar exposes the identity of unnamed
 rows in their tooltip and accessible description.
@@ -994,7 +1030,8 @@ Connection changes update the status indicator in place. The workspace list
 keeps each visible group and conversation control across selection and
 directory updates, including a reorder. Keyboard focus, scroll position and a
 pending pin action stay with their row. Folding a group releases its rows. Opening a conversation reveals its row. Pins remain available after a reload
-and unregistered conversations remain accessible in their own group. Folding
+and unregistered conversations remain accessible in their own **Ungrouped**
+(`未分组`) group. Folding
 and paging a group are local to the open document. Showing more titles retains
 the existing rows and their actions, inserts newly exposed sessions in directory
 order and moves keyboard focus to the first newly exposed title. Group expansion
@@ -1007,14 +1044,19 @@ displayed conversation in the current grouping. Long errors wrap inside the side
 In flat view the heading reads Sessions. Scrolling near the end can request
 another page. Automatic paging continues as new pages arrive. A skipped
 read never retries itself while another request is pending.
-Both groupings offer the same Session actions. Pin and archive icons
+Both groupings offer the same Session actions for non-blank conversations, and
+double-clicking a saved conversation title opens Rename. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
-Pinning is independent of permission to archive. When the Host permits archiving
-and a registered workspace holds active conversations, its workspace header
-offers an **Archive workspace** action (`navigation/archive-workspace/1`) that
-archives all active conversations in that workspace together (prompting before
-stopping active work). In workspace grouping, saved conversations within the
-same workspace can be reordered manually via `navigation/reorder-session/1`
+Pinning is independent of permission to archive. A registered workspace's
+context menu offers **Rename** (`workspace/rename/6`), **Reveal in folder**
+(`directory-picker/reveal/1`, disabled when unavailable or for remote
+workspaces), **Archive all sessions** (`navigation/archive-workspace/1`,
+disabled when no active unarchived conversations exist or archiving is not
+permitted), and—after a separator—destructive **Delete workspace**
+(`workspace/delete/6`, confirming before removing the registration while keeping
+folder files and moving its conversations to Ungrouped). In workspace grouping,
+saved conversations within the same workspace can be reordered manually via
+`navigation/reorder-session/1`
 (drag-and-drop or keyboard move actions). Live navigation metadata changes are
 observed via `navigation/observe/1` so sidebar revisions refresh across windows
 and devices without polling. A recycled row's labels,
@@ -1087,29 +1129,39 @@ Search sessions and Add workspace keep their localized names in the sidebar.
 The title of each button includes its current shortcut when assigned, and
 `aria-keyshortcuts` exposes the same keys. An unassigned action keeps its
 name alone. Search keeps its binding in the collapsed rail.
-The folder with a plus sign beside the workspace selector opens Add workspace
-for a directory on the Host or a named SSH target. Location selects the
-source and reveals the required SSH target only for SSH. Browse reads the directory
-picker on request and displays the returned physical directory and its
-selectable children. The dialog heading names its caller or SSH source.
-After selecting a child, keep the listed level on the left and show the
-child's contents on the right. Breadcrumbs navigate physical ancestors.
-Back reuses the previous level while it is displayed. On small screens the
-current list has priority. A prefix filter applies to the last column.
-Show hidden reveals Host-flagged entries. Both controls operate locally.
+The folder with a plus sign beside the workspace selector opens the Select
+Workspace Directory dialog for a directory on the Host or a named SSH target.
+A compact location control in the dialog header selects Local or SSH and reveals
+the SSH target input only when SSH is selected. Opening Local loads the Host
+home directory immediately without an extra Browse button. A unified header
+breadcrumb bar displays clickable physical ancestors (collapsing the Host home
+prefix to a localized Home crumb when inside home) and a trailing edit-path zone
+with a pencil icon. Clicking the edit zone switches the bar into an inline path
+editor seeded with the current path; typing prefix-filters the active column
+(dot-led prefixes also surface matching hidden folders), typing across separators
+debounces live two-pane navigation, Enter commits navigation back to breadcrumbs,
+and Escape or leaving the card cancels editing without closing the dialog.
+Selecting a folder in the left Miller column highlights it with an open-folder
+icon and shows its children in the right column; selecting a folder in the right
+column advances the columns by one level. Slow listings surface a floating
+Loading indicator only after 300 ms without shifting column height. The footer
+places `+ New folder`, a borderless `Show hidden files` toggle with a trailing
+checkmark when active (and any available native OS picker action) on the left,
+and `Cancel` / `Open` on the right; `Open` confirms the selected folder or the
+current listed directory and remains disabled while editing a path draft or
+while a listing or adoption is in flight.
 
-New folder opens a separate confirmation naming the displayed parent. A
-successful [creation](../../../crates/rsi/directory-picker-api/README.md)
-selects the returned directory. Add workspace remains a separate action.
-A new selection, edit, registration or dismissal cancels
-an outstanding browse. Only the current result may update the dialog.
-On Desktop the Host source offers one native chooser at a time.
-Selecting a folder in the native desktop dialog clears the previous listing
-and Back history and focuses the new path. Cancelling the native dialog
-preserves the prior selection. When navigation removes the focused directory
-or Back button, focus moves to the displayed path. A failed read keeps that
-path available for manual entry. On narrow screens or touch devices, fields
-and buttons have a minimum height of 44 pixels.
+New folder opens a compact nested dialog naming the target folder's leaf name
+with a single rounded folder-name input. A successful
+[creation](../../../crates/rsi/directory-picker-api/README.md) reloads the parent
+and selects the newly created folder; opening it as a workspace remains a
+separate `Open` action. A new selection, path edit, registration or dismissal
+cancels an outstanding browse so only the current request may update the dialog.
+On Desktop or when the Host advertises native picking, the local source offers
+one native chooser at a time; picking a native folder adopts or updates the
+active listing cleanly while cancelling preserves the prior state. On narrow
+screens the Miller row scrolls horizontally to keep the active pane in view,
+and touch devices keep interactive controls at least 44 pixels tall.
 A [directory picker extension](renderers.md) can supply a local directory.
 The workbench owns confirmation, the busy state, errors and focus recovery.
 After dismissal it restores the opener only if focus has no new destination.
@@ -1182,10 +1234,14 @@ or insert files into the visible conversation. A failed first submission
 keeps its error and prompt in the originating workspace draft. Creating a
 session binds its sidebar draft to the requested session and workspace. Its search path comes
 from the returned Header even if the user has switched workspaces. A manual
-fork must match the requested source and Turn boundary before it can appear.
-New Session opens the workspace composer immediately and carries its text,
-attachments and subsequent edits into the new Session. A first send while
-creation is pending joins the same request. Switching away keeps the prior
+fork must match the requested source and Turn boundary before it can appear and
+is never reused as a blank New Session.
+New Session reuses an existing eligible blank in that workspace (returning to its
+unsent draft without creating a duplicate) or opens the workspace composer
+immediately and carries its text, attachments and subsequent edits into the new
+Session. Concurrent New Session requests for the same workspace and preset share
+one creation attempt, and a first send while creation is pending joins the same
+request. Switching away keeps the prior
 conversation's composer. Sending directly from a workspace draft also carries
 it into its new Session.
 The composer submits to the newly created Session ID and opens history and
@@ -1573,7 +1629,8 @@ open beside the parent. A recorded `run_workflow` tool disclosure in Chat render
 its recorded tool output without extra workflow detail requests. Closing the
 inspector or switching Sessions releases its reads and rows.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
-model menu shows the saved Agent teamwork mode and an expandable setting.
+model menu shows an Agent teamwork root cell with its saved state that drills
+into a settings pane with the toggle and explanation.
 When enabled the model button carries a Team label beside the icon. Compact
 buttons retain the icon and accessible description. A confirmed mode change
 shows a dismissible status in Chat under the same lifetime as other command
@@ -1804,13 +1861,15 @@ reasoning efforts for the new one.
 The composer shows the selected model while closed. When the Session reports
 its selection unavailable, the trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
-The stored selection is preserved until a replacement is chosen. A single-Turn
-override shows its own route and efforts. Option elements exist only while
-the model menu is open. In a contributed detail pane, Back or Escape returns
-to the invoking option and preserves the search. A second Escape closes
-the menu. Switching composers closes the menu. Retired choices
-cannot change a model. In search, the current matching deployment and model
-start highlighted. Otherwise the first match does. Arrow navigation stays
+The stored selection is preserved until a replacement is chosen. Option elements
+exist only while the model menu is open. Selecting a model or effort in the
+composer updates the active Session and, when settings writes are permitted,
+synchronizes that choice as the default for new conversations. In a contributed
+detail pane, Escape or Shift+Tab returns to the invoking option and preserves
+the search. A second Escape closes the menu. Switching composers closes the
+menu. Retired choices cannot change a model. In search, the current matching
+deployment and model start highlighted. Otherwise the first match does. Arrow
+navigation stays
 with that exact pair across catalog updates. If it leaves the results the
 highlight returns to the current selection or the first match. Keep the
 active option in view and its badges inside its hit area. Enter in model
@@ -1841,23 +1900,32 @@ permission, workspace and preset choices back into view after a resize,
 even when the target already had focus. The workspace search box keeps
 Home and End for editing text.
 
-Opening Models reads the provider deployments and requests credential status
-once for the distinct provider and slot pairs on the page. An empty list
-opens the DeepSeek editor with its default slot. With configured providers,
-the editor reads an additional slot only when needed. A failed status read
-leaves the provider list usable and does not assert that a key is missing.
-A confirmed credential change takes precedence over an earlier status read.
-Every provider editor names the key it will use. The field trims outer
-whitespace and an empty name selects `default`. Status, Save Key, Clear
-Stored Key, discovery and the saved provider all use that same name.
-Typing changes the displayed status immediately. Leaving the field checks
-an unknown name once. The result belongs to the edited address. A check
-updates the field and its actions in place. It neither adds typed names
-to the list of configured credentials nor restarts unrelated controls.
-A result for an old address cannot replace the current status.
-Only an editable saved key offers removal. An
-environment fallback identifies the variable and cannot be cleared here.
-A removal receipt distinguishes an already absent key from a deletion.
+Opening Models shows its section heading, intro, optional default conversation
+model selector, configured provider rows and a full-width dashed add action. It
+reads the provider deployments and requests credential status once for the
+distinct provider and slot pairs on the page. An empty list opens the DeepSeek
+setup card with its default slot. With configured providers, editing a row
+expands its editor in place on the module surface while hiding that row's Edit
+button, and opening the add card switches between built-in providers and a
+custom model API through a segmented control that keeps visited panels mounted
+so drafts survive mode switches and locks switching while a write or model fetch
+is in flight. A failed status read leaves the provider list usable and does not
+assert that a key is missing. A confirmed credential change takes precedence
+over an earlier status read.
+Every provider editor names the key slot it will use inside Advanced settings
+(or beside the custom Provider ID). The field trims outer whitespace and an
+empty name selects `default`. Status, key storage, staged key removal, model
+discovery and the saved provider all use that same name. Typing changes the
+displayed status immediately. Leaving the field checks an unknown name once.
+The result belongs to the edited address. A check updates the field and its
+actions in place. It neither adds typed names to the list of configured
+credentials nor restarts unrelated controls. A result for an old address cannot
+replace the current status. When a writable saved key exists, the API key row
+shows a masked preview with Replace and Clear icon actions; replacing opens a
+password field with a reveal toggle for non-empty drafts and clearing stages
+removal until Save (Cancel discards the staged removal). An environment
+fallback identifies the variable and cannot be cleared here. A removal receipt
+distinguishes an already absent key from a deletion.
 
 While teamwork is enabled the model button identifies the mode through
 its accessible description and a team glyph. The glyph remains visible
@@ -1868,67 +1936,80 @@ The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
 protocol's 1–255 non-whitespace printable ASCII characters.
-The provider overview shows each deployment's endpoint and credential status.
+The provider overview shows each deployment's name, custom/family tag, endpoint
+and credential status dot (with explicit text when a key is missing).
 Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
 Visible field labels also name the provider controls for assistive technology.
-On touch screens the provider editor offers 44-pixel targets. Adding,
-choosing or removing a model focuses the corresponding row or the add
-action. Refreshing the dialog can restore focus to an action for any
-valid deployment name, including names with quotation marks.
-The DeepSeek protocol picker shows the product names. The field label gives
-the selected request path, including on compact screens.
-An operator can create a named custom route, choose Responses or
-compatible Chat, and edit its endpoint and request path. Each model can
-inherit or declare image input, ordered reasoning levels and an
-optional default. Text is always available. The API value for Off can
-be customized on routes with configurable wire values. A blank Off API
-value selects the protocol's disable instruction. A literal `off` remains
-a literal value across edits. DeepSeek shows
-the fixed mapping for its selected protocol. A model with no reasoning
-levels sends no effort. Only edited values are written.
+On touch screens the provider editor offers 44-pixel targets. Model rows start
+folded (showing the model ID followed by its optional display name, and
+supporting drag-and-drop reordering while folded) and expand on demand for
+Model ID and optional Display name side by side (stacking on narrow cards),
+capacities, input types and reasoning levels; newly added blank rows start
+expanded. Leaving Display name blank omits `model_names` for that row so the
+model ID is displayed. Discovered models adopt any distinct reported name as
+their initial display name. Adding or removing a model focuses the corresponding
+row or the add action. Refreshing the dialog can restore focus to an action for
+any valid deployment name, including names with quotation marks.
+Secondary provider fields—endpoint, DeepSeek wire protocol (showing `/responses`
+or `/chat/completions`), request path, family, deployment name, key slot and
+retry policy—sit inside a collapsed-by-default Advanced settings fold on catalog
+and existing-provider cards, while custom route creation exposes Provider ID,
+API protocol and Base URL directly. Each model can inherit or declare image
+input via Text/Image checkboxes, and toggle ordered reasoning levels via a
+switch plus level/API-value rows and optional default. Text is always enabled.
+The API value for Off can be customized on routes with configurable wire values.
+A blank Off API value selects the protocol's disable instruction. A literal
+`off` remains a literal value across edits. DeepSeek shows the fixed mapping
+for its selected protocol. A model with no reasoning levels sends no effort.
+Only edited values are written.
 
-The optional retry editor distinguishes inheritance, no automatic retries
-and a bounded custom policy. It explains the cost of regeneration after
-dispatch. It groups failure kinds with the retry limit and delay settings
-and lets the user restore the deployment default. The controls follow the
+The optional retry editor inside Advanced settings distinguishes inheritance,
+no automatic retries and a bounded custom policy, placing delay and jitter
+fields inside a nested Backoff disclosure. It explains the cost of regeneration
+after dispatch, groups failure kinds as checkboxes with the retry limit, and
+lets the user restore the deployment default. The controls follow the
 [managed model contract](../../../crates/rsi/configuration-api/README.md#managed-models).
 
 Each model row identifies its numbered fields and removal action in the active
-language. Setup confirmations identify the completed action in that language.
-A provider form saves against the revision the operator opened. Refreshing
-the list keeps the draft at that revision. A conflicting save preserves the
-draft and the other editor's configuration. A refused form save focuses
-the explanation beside its Save button. Creating a deployment requires
-an unused [managed deployment name](../../../crates/rsi/managed-providers/README.md).
+language. Setup confirmations announce the completed action in that language.
+A provider form saves against the revision the operator opened from a sticky
+footer with Cancel and Save/Create actions. Refreshing the list keeps the draft
+at that revision. A conflicting save preserves the draft and the other editor's
+configuration. A refused form save unfolds any closed section containing an
+invalid field and focuses the explanation beside the footer actions. Creating a
+deployment requires an unused
+[managed deployment name](../../../crates/rsi/managed-providers/README.md).
 New drafts suggest a free name and a key name unused by other deployments of
 the same provider family. Operators can still choose to share a key. Changing
 the family in an existing editor keeps the deployment being edited and clears
 the previous family's key input and provider-specific fields.
-Saving the form writes an entered key only after the Host
-accepts the provider definition. Save Key remains an independent action.
+Saving the form writes an entered key or removes a staged cleared key only after
+the Host accepts the provider definition.
 The editor offers to make its first model the default for new conversations.
 Only first-time setup with no configured default preselects that option.
-Changing the provider family keeps the user's choice. Saving the same default
-preserves its reasoning effort and avoids another settings write. Saving a
-different default leaves the current session and any turn override untouched.
+Changing the provider family keeps the user's choice. Saving the same default preserves its reasoning effort and avoids another settings
+write. Saving a different default in Settings leaves the current session untouched.
 Only an explicit selection in the composer changes the active session model.
-An open removal confirmation expires when the provider revision changes.
+Deleting a provider opens a native modal confirmation dialog with Cancel focused
+by default; an open confirmation expires when the provider revision changes.
 The password field owns the unsubmitted key for one visible editor.
 Refreshing that editor keeps the field. Changing or cancelling the editor,
 losing edit access, leaving Models or closing Settings clears it. Other
 draft fields survive a visit to another section. Detached controls cannot
 edit the draft, start a discovery or submit changes. Leaving a section
 does not cancel a save the user has already submitted.
-Discover Models reads a single listing for the open editor, endpoint and
-key name. An entered key is used once and cleared from the field. A changed
-endpoint, key or editor, leaving Models or closing Settings retires the
-listing and cancels a pending read. Other settings remain usable. An empty
-listing and an unsuccessful request each offer a path to manual entry.
-Operators can search every returned model ID, including those past the
-first group. Choosing an existing ID focuses its row without overwriting
-edited limits. New rows use decimal capacity notation just like manual
-entry. A discovery result never becomes a provider setting until saved.
+Fetch available models in the Models section header reads a single listing for
+the open editor, endpoint and key name. An entered key is used once without
+persisting it, and changing endpoint, key or editor, leaving Models or closing
+Settings retires any open picker and cancels a pending read. Other settings
+remain usable. An empty listing and an unsuccessful request report inline under
+the Models heading and leave manual entry available. Returned models open in a
+native modal checklist with search and select-all/deselect-all for visible
+matches; confirming updates the drafted rows while preserving edited limits on
+kept rows, keeping unlisted rows intact and refusing to empty a non-empty list.
+New rows use decimal capacity notation just like manual entry. A discovery
+result never becomes a provider setting until saved.
 
 A new provider quota failure announces a non-modal notice without
 taking focus or covering navigation. It sits below the workbench panes
@@ -1948,11 +2029,11 @@ Closing the editor or leaving Models discards account readings. They do
 not enter preferences, transcripts or exports.
 
 Unedited provider fields keep their values, including model identifiers
-that match JavaScript object property names. Reasoning profiles (including
-an explicit empty list and an omitted default), image input overrides and
-default output token limits belong to their exact model ID. Removing or
-renaming a row drops that ID’s overrides. Opening an image-only OpenAI
-deployment keeps its language model list empty and the provider cannot
+that match JavaScript object property names. Model display names (`model_names`),
+reasoning profiles (including an explicit empty list and an omitted default),
+image input overrides and default output token limits belong to their exact model
+ID. Removing or renaming a row drops that ID’s overrides. Opening an image-only
+OpenAI deployment keeps its language model list empty and the provider cannot
 be set as the default conversation model until a model is added.
 The Settings header offers “Open configuration file” in `settings.action`
 only when the Host reports an editable document for this local operator.
@@ -2021,36 +2102,38 @@ preference controls. Retained controls cannot open another panel or change a
 preference after release. A save already sent can still complete.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
-tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
-On a compact screen Plugins can open the navigation drawer in place.
-Closing the drawer returns focus to its toggle. Back still returns to the
-conversation. Neither scrolling a long list nor resizing the window hides
-Back. On phones built-in tabs use icons with accessible names and reveal the
-label on focus or selection. The five built-in tabs and contributed tabs have distinct selected
-and focused states. Arrow keys move focus. Enter or Space opens a tab.
-Switching updates the previous and current controls. Additional rows
-scroll within the header to keep the selected panel
-reachable. Touch controls in the header provide 44 CSS pixels in each
-dimension.
+tabs. Plugins also opens a main-panel workspace from the sidebar or rail, laid out as
+a single centered column (`max-width: 960px`) with a title, concise subtitle,
+Refresh and Back actions, and segmented pill tabs (`Installed`,
+`Official enhancements`, `Discover`, `Workspace`, `Connectors`, `Host profile`,
+plus contributed tabs). On a compact screen Plugins can open the navigation
+drawer in place. Closing the drawer returns focus to its toggle. Back still
+returns to the conversation. Neither scrolling a long list nor resizing the
+window hides Back. On phones built-in tabs use icons with accessible names and
+reveal the label on focus or selection. Built-in tabs and contributed tabs have
+distinct selected and focused states. Arrow keys move focus. Enter or Space
+opens a tab. Switching updates the previous and current controls. Additional
+rows scroll within the header to keep the selected panel reachable. Touch
+controls in the header provide 44 CSS pixels in each dimension.
 
-Installed keeps a list of built-in settings beside the selected page where
-space permits. Its labelled separator adjusts the list from 228 to 320 CSS
-pixels by dragging, with Left and Right for 16-pixel steps and Home and End
-for the limits. The width belongs to the open Plugins view. Resizing keeps
-the selection, filter and unsaved fields. On a narrow panel the page replaces
-the list and the separator leaves the tab order. Each row names its control.
-Brief descriptions remain available on keyboard focus, through
-assistive technology and in the setting itself. Filtering matches names,
-short descriptions and the English setting key locally. The filter belongs
-to this view. It never searches drafts or fetches Host data. Escape clears
-a nonempty filter. Enter opens the first match outside text composition.
-Reselecting the current row focuses the page without discarding edits.
-Back restores the filtered list and focuses the originating row, or the
-filter if that row is no longer visible. Host plugin status is a disclosure.
-Opening Plugins or a settings page does not query the Host inventory.
-Closing Plugins cancels the inventory read and releases its tabs, shortcuts,
-disclosure and Back action. A retained control cannot start work or close a
-later panel.
+Installed presents a single-column list of grouped plugin cards: Built-in plugin
+settings, contributed Extensions, an inline Official enhancements preview with a
+More shortcut to the full Enhancements tab, and a collapsible Host plugin status
+disclosure at the foot. Each entry displays a 48×48 rounded icon tile with
+fixed-palette plugin artwork, its title, and a visible one-line description.
+Filtering inside Built-in plugin settings matches names, short descriptions and
+the English setting key locally without searching drafts or fetching Host data.
+Escape clears a nonempty filter and Enter opens the first match outside text
+composition. Selecting an entry replaces the list with a centered detail view
+(`max-width: 720px`) carrying a Back to Installed crumb, 48×48 artwork hero,
+heading, description, and card-grouped settings controls with toggle switches
+for boolean options. Reselecting the current row focuses the page without
+discarding edits. Back restores the filtered list and focuses the originating
+row, or the filter if that row is no longer visible. Host plugin status is a
+clean disclosure without a native marker. Opening Plugins or a settings page
+does not query the Host inventory. Closing Plugins cancels the inventory read
+and releases its tabs, shortcuts, disclosure and Back action. A retained control
+cannot start work or close a later panel.
 A configurable Host instance opens its own page with the observed status,
 module and instance name. Back returns to the originating control. Removing
 its renderer restores the inventory and focuses the disclosure if the
@@ -2200,7 +2283,11 @@ least 4.5 to 1 contrast against their backgrounds. Select arrows have at
 least 3 to 1 contrast against the control.
 Default permission edits the versioned `rsi.agent.permission_default`
 setting for future Sessions. A Full access confirmation explicitly names
-that scope. An existing draft or conversation retains its own policy.
+that scope. A private blank composer previews the accepted Host default
+permission and updates live when Settings changes it; re-picking that already
+active default closes the menu without creating a Session, while choosing a
+different preset materializes the draft with that policy. An existing draft or
+conversation retains its own policy.
 The chooser shows the accepted Host value. A conflicting update or a lost
 reply triggers one read of the current setting, never a second write. A lost
 reply remains unconfirmed. A read-only refusal explains the missing access.
@@ -2269,22 +2356,27 @@ the Host. A confirmed receipt identifies the operation. Removal also reports
 whether a stored key existed. Missing or malformed receipts leave the result
 unknown and never cause an automatic retry. The panel keeps the latest three operation receipts in memory,
 newest first, separately from provider convergence diagnostics and the
-default model selection. The composer distinguishes persistent Session model
-selection (`session/select-model/1`) from single-Turn overrides (`session/submit/8`),
-populating reasoning-effort choices from `models/describe/1`.
+default model selection. The composer model control updates the active Session's model directly via
+`session/select-model/1` (and persists the Host default model in the background
+when settings access is permitted, without blocking or failing the Session
+selection) without exposing a separate scope selector, or updates the Host
+default directly when no Session is active. Reasoning-effort choices come from
+`models/describe/1`.
 A model-selection reply updates the composer that requested it. Switching
-conversations preserves the new conversation's model, single-Turn override
-and errors. Choosing a single-Turn override while a Session write is pending
-keeps that override for the next submission. A confirmed write to an inactive conversation is visible when
-that conversation is reopened.
+conversations preserves the new conversation's model and errors. A confirmed
+write to an inactive conversation is visible when that conversation is reopened.
 An uncertain model change keeps its original request ID, selection and
 predecessor for an explicit retry. The workbench checks the receipt once
 after a lost reply. Opening a conversation reads its model and predecessor
 together from `session/model-selection/1`. The workbench opens its live
 observation at the control and Fact watermarks of the first history page.
-Live control watermarks advance
-the predecessor for the next model choice without notifying views. A model
-read already in flight cannot rewind the observed predecessor. Usage reduction and command
+Live control watermarks, projection cursors, and accepted command receipts
+advance the active Session's observed command revision (both draft revisions
+and durable control sequences) without notifying views. A read already in flight
+cannot rewind the observed predecessor. If a model or draft preset command still
+encounters `command_revision_conflict` from a concurrent writer, the workbench
+reconciles to the authoritative revision and retries once with a fresh request ID.
+Usage reduction and command
 discovery run when their respective consumers request them.
 The composer and Settings share route descriptions for the current catalog.
 A returned Session description also serves subsequent picker reads. The
@@ -2338,7 +2430,7 @@ for readings so their arrival leaves the composer in place. The row aligns with 
 including the scrollbar gutter. Compact controls preserve a 44px touch
 target and keep the context percentage visible. In narrow touch Chat the
 editor, actions and readings use three adjacent rows of non-overlapping
-targets. The rounded surface and its focus ring stop before the readings.
+targets. The rounded surface stops before the readings.
 Tapping unused space between action groups or the padding of the composer
 focuses the prompt without opening an adjacent control. Attachment and
 Send show a smaller circle inside their full hit areas. The bottom edge
@@ -2399,20 +2491,22 @@ Wider headers also name the source when only one kind of work is active.
 An open panel or Trajectory keeps the list glyph. Completed work contributes
 no count. The Jobs action opens Tasks directly.
 
-The built-in panel initially shows the working folder, any SSH target,
-current activity, shared tasks and background jobs. Environment stays first.
-When at least two other sections have content, use their handles to drag
-them, press Up or Down on a focused handle, or open the handle's move menu.
+The built-in panel initially shows the collapsible Environment section with the
+compact working folder row (`name · parent`), any SSH target, current activity,
+shared tasks and background jobs. Environment stays first, and clicking any
+section header collapses or expands that section. When at least two other
+sections have content, use their handles to drag them, press Up or Down on a
+focused handle, or open the handle's move menu.
 A line marks the insertion point. Escape cancels the gesture. The
 [section order](persistence.md) applies to every Session. Extensions can
 add rows beneath the same Environment heading and sections with their own
 heading actions. Empty contributions leave no visible heading or spacing.
 A focused contribution that is removed returns focus to the panel toggle.
-The folder button
-opens session details with the execution target, current permission preset,
-context usage, Tools & MCP and Work details controls. The context meter
-beneath the composer also opens these details. The disclosure closes with the panel or a
-change of session. Its state is local to the view.
+The folder row
+opens compact session details with the execution target, current permission
+preset, context usage, Tools & MCP and a segmented Work details switcher. The
+context meter beneath the composer also opens these details. The disclosure
+closes with the panel or a change of session. Its state is local to the view.
 
 The composer meter uses the last finished request's observed input and
 context window. Both counts must be available. Use whole percentages, with
@@ -2502,11 +2596,12 @@ leaves the dock preference intact.
 
 ### Inspector documents
 
-Opening a fresh inspector shows Start. Its Workspace files and Terminal
-cards describe the workspace they act on. More tools opens the remaining
-available commands. A choice selects the same tab and performs the same
-action as its ordinary control. The Start tab stays available when the
-workspace is open. A Session with no selection starts on this page.
+Opening a fresh inspector shows a single quiet Start tab. Its Workspace files,
+New terminal, and optional Browser cards describe the workspace they act on,
+and More tools opens Diff Review, Tasks, Web Browser toggle, and plugins.
+Picking a destination replaces Start with that tab (or focuses an already open
+tab and closes Start), and the `+` button in the tab strip opens a new Start
+tab whenever none is present. A Session with no open tabs starts on this page.
 
 The right pane keeps each Session's selected tab and open documents while
 switching Sessions in this window. A file, plan or compaction summary gets
@@ -2605,12 +2700,13 @@ preview without moving focus. Enter or a click jumps
 to the turn's actual row, even when messages above it have different heights.
 
 View options in the directory header offers the other grouping and Refresh
-at every directory size. Workspace groups show five Sessions at a time,
-keeping selected and pinned Sessions visible when expanded. The flat list
+at every directory size. Workspace groups show five saved Sessions at a time,
+keeping the active blank, selected, and pinned Sessions visible when expanded
+while hiding non-current blanks. The flat list
 virtualizes more than 48 Sessions with a 34 CSS pixel row pitch, or 44 pixels
-on coarse pointers. It preserves the order of the current blank, pinned, then
-ordinary Sessions (newest activity first, Session ID ascending for ties)
-and loads up to 256 more rows per request as the user scrolls.
+on coarse pointers. It hides non-current blanks and preserves the order of the
+current blank, pinned, then ordinary Sessions (newest activity first, Session ID
+ascending for ties) and loads up to 256 more rows per request as the user scrolls.
 
 Slash commands include session commands and the installed `/permission`
 picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
@@ -2627,9 +2723,8 @@ including repeated quotes. Only sending turns them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count
 limit. One blank line separates quotes and precedes any body text. At this
 boundary typed line breaks survive, as does whitespace at the end of the body.
-The composer includes a single searchable **`ModelSelection`** list inside
-`.rsi-model-menu` with capability badges (`Vision`, `Reasoning`, `Tools`,
-context window),
+The composer includes a compact two-level **`ModelSelection`** menu inside
+`.rsi-model-menu`,
 **`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed
 `Full access` via native modal `<dialog>`), and an accessible native
 `<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
@@ -2647,19 +2742,25 @@ localized explanation with its alt text, omitting the destination. A linked
 image keeps its link. A standalone failure offers no preview. A failure in
 the open viewer keeps the explanation and Close, without zoom controls.
 
-The model picker groups routes under their provider (deployment) in catalog
-order, with one heading per group. Filtering and arrow navigation traverse
-the visible groups in order. Selecting reasoning effort opens a detail pane
-with the provider default and supported overrides. Back or Escape restores
-the filtered catalog and the effort button. A selection applies to the chosen
-scope, without changing the search. As with extension panes, closing the
-popover releases the detail controls.
-
-The picker retains each route's deployment and model as separate values
-for mouse and keyboard selection. The search field announces the active
-option on arrow navigation. Enter applies it in the chosen scope. An unavailable
-route has no selected option. Search uses cached descriptions and leaves the
-network idle. The picker releases its rows on close.
+When a model is currently selected and routable, opening `.rsi-model-menu` shows
+a compact root menu with rows for Model, Effort (when the selected model advertises
+reasoning efforts), Agent teamwork (when projected), and any session-scoped
+`conversation.input.model.options` entries. When no model is selected or the
+saved route is unavailable, the menu opens directly to the model list.
+The model list groups routes under their provider (deployment) in catalog order,
+with one heading per group and model display names (falling back to the model ID
+when unset) marked by a trailing check when selected (without capability badge
+pills or a separate scope selector). The composer trigger, root Model row,
+default conversation model selector, and child composer show the same resolved
+display name. The search field appears only when the catalog contains more than
+four models; filtering matches display name, model ID, and deployment, and arrow
+navigation traverses the visible groups in order. Choosing a
+model or reasoning effort closes the menu and returns focus to the trigger
+without a focus ring (choosing the already-selected route or effort closes
+without issuing a mutation). Escape or Shift+Tab returns from a drilled pane to
+its invoking root cell and otherwise closes the menu. As with extension panes,
+closing the popover releases the detail controls and list rows. Search uses
+cached metadata and leaves the network idle.
 
 
 The composer lists commands declaring composer input. When the catalog exposes

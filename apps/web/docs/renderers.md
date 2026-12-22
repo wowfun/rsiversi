@@ -158,16 +158,13 @@ and enforce the complete client composition contract:
   A contributed menu adds a `contextMenu.button` beside the title. This
   root factory receives `target`, an accessible `label`, `size:"row"` and
   `toggle(button)`. The button announces a menu and its expanded state.
-- In an active Session the inspector choices in More actions use the
-  `sidebar.right.tab.guide` chain. Its default contains the current
-  tab entries and `sidebar.right.tab.guide.actions`. Both guide and
-  actions receive `entries` (tab ID, full title and selection as
-  `tabId`, `title`, `selected`), `open(tabId)` and `dismiss()`.
-  `open` accepts a listed ID and invokes its tab choice. Each
-  `sidebar.right.tab.guide.entry` uses the tab title slot's key,
-  gets the three fields and has an `open()` bound to that tab.
-  Use named buttons. The workbench keeps export and management actions
-  separate. Closing the popover retires all guide contributions.
+- The right sidebar Start tab uses the `sidebar.right.tab.guide` chain. Its
+  default contains the workspace tool cards and `sidebar.right.tab.guide.actions`.
+  Both guide and actions receive `entries` (tab ID, full title and selection as
+  `tabId`, `title`, `selected`), `open(tabId)` and `dismiss()`. `open` accepts
+  a listed ID and invokes its tab choice. Each `sidebar.right.tab.guide.entry`
+  uses the tab title slot's key, gets the three fields and has an `open()`
+  bound to that tab. Closing or leaving Start retires its guide contributions.
 - Right-click, Shift+F10 and the context menu key on an inspector tab
   target that tab in the current Session. `contextMenu.content` with
   key `tab` gets `target: {kind:"tab", value:{sessionId, tab}}` and
@@ -1035,27 +1032,30 @@ Directory selection uses the single root `conversation.hero.workspace.directoryF
 in the empty conversation, `sidebar.workspaces.directoryFlow` in the sidebar
 and New Session action, and `workspace.picker.directoryFlow` for a caller
 choosing a workspace in Schedule. Each request mounts its picker in the
-Add workspace dialog. It supplies `open`, the live `busy` flag,
+Select directory dialog. It supplies `open`, the live `busy` flag,
 `onPicked(path)` for a local directory, `onError(message)` and `onCancel()`.
-The dialog disables the picker while the Host is registering the directory.
-Dismissal and replacement invalidate the previous request's actions.
+The dialog keeps a dialog-level heading, Cancel button and alert region available
+whenever a contributed renderer replaces the built-in directory view, and disables
+picker controls while the Host is registering the directory. Dismissal and
+replacement invalidate the previous request's actions.
 An unoccupied flow mounts the root factory `directory.browser`. It shares
-the same callbacks and can call `placeContent(host)` to show manual entry,
-browsing and the native desktop chooser. A caller-specific renderer takes
+the same callbacks and can call `placeContent(host)` to show the built-in
+column-based directory browser, inline path editor, hidden-files toggle, new-folder
+dialog and native desktop chooser. A caller-specific renderer takes
 precedence over this shared factory. The dialog releases the previous
-form and cancels any pending listing before handing over. Only the manual
-form uses the dialog's Add workspace submit button.
+view and cancels any pending listing before handing over.
 
-The manual form offers one directory source at a time. The Host uses
-`directory.browser.web`, SSH uses `directory.browser.dialog`. Both root
-factories receive the dialog `title`, current `path` and the registration state `busy`
-through getters. `placeContent(host)` places the default browsing controls.
-A renderer can instead request `listDirectory(path)` and call
-`onPicked(path)` to fill the path without registering it. A null
-listing path means the source's home. Each new listing, form edit, source
-change or replacement cancels the preceding read. A superseded listing
-resolves without a value. Invalid SSH targets stay in the form for correction.
-The dialog owns location, manual entry, errors and final confirmation.
+The built-in directory browser offers one directory source at a time (`Local` or
+`SSH`). Local uses `directory.browser.web` (opening immediately at the Host home
+directory); SSH uses `directory.browser.dialog`. Both root factories receive the
+dialog `title`, current `path` and registration state `busy` through getters.
+`placeContent(host)` places the default two-column directory view. A renderer can
+instead request `listDirectory(path)` and call `onPicked(path)` to navigate to a
+path without registering it. A null listing path means the source's home. Each new
+listing, path edit, source change or replacement cancels the preceding read. A
+superseded listing resolves without a value. Invalid SSH targets report validity
+without issuing a browse request. The dialog owns location switching, path editing,
+error presentation and final confirmation through the footer Open action.
 
 Only the default Host controls on Desktop mount `directory.browser.native`
 in the Choose folder button. The factory can render the localized `label`

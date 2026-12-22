@@ -1,0 +1,504 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setLocale } from "../src/kernel/i18n.ts";
+import { MuxCallError } from "../src/kernel/mux-client.ts";
+import { SlotRegistry } from "../src/kernel/slots.ts";
+import { SetupController } from "../src/models/setup-store.ts";
+import { createModelsSettingsController } from "../src/plugins/models-settings.ts";
+import { openRenameWorkspace } from "../src/plugins/workspace-dialogs.ts";
+import { createSearchableModelPicker } from "../src/features/composer/model-selection.ts";
+
+globalThis.CSS ??= { escape: value => String(value).replace(/["\\]/g, "\\$&") };
+
+function createTestDom() {
+  class TestNode {
+    constructor(doc, tag) {
+      this.ownerDocument = doc;
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.dataset = {};
+      this.style = { setProperty() {}, removeProperty() {} };
+      this.listeners = new Map();
+      this.className = "";
+      this.id = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.readOnly = false;
+      this.checked = false;
+      this.selected = false;
+      this.open = false;
+      this.value = "";
+      this.title = "";
+      this.type = "";
+      this.placeholder = "";
+      this.tabIndex = 0;
+      this._text = "";
+      this.scrollIntoView = () => {};
+      this.classList = {
+        add: (...cls) => {
+          const set = new Set((this.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this.className = [...set].join(" ");
+        },
+        remove: (...cls) => {
+          const set = new Set((this.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this.className = [...set].join(" ");
+        },
+        toggle: (c, force) => {
+          const set = new Set((this.className || "").split(/\s+/).filter(Boolean));
+          const on = force === undefined ? !set.has(c) : Boolean(force);
+          if (on) set.add(c); else set.delete(c);
+          this.className = [...set].join(" ");
+        },
+        contains: c => (this.className || "").split(/\s+/).includes(c),
+      };
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur.parentNode) cur = cur.parentNode;
+      return cur === this.ownerDocument.body;
+    }
+    get childNodes() { return this.children; }
+    get childElementCount() { return this.children.filter(c => c instanceof TestNode).length; }
+    get firstChild() { return this.children[0] ?? null; }
+    get textContent() {
+      if (!this.children.length) return this._text;
+      return this.children.map(c => c.textContent ?? "").join("");
+    }
+    set textContent(v) {
+      this.children = [];
+      this._text = String(v ?? "");
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n == null) continue;
+        if (typeof n === "string") {
+          this.children.push({ textContent: n, parentNode: this });
+        } else {
+          if (n.parentNode) n.remove?.();
+          n.parentNode = this;
+          this.children.push(n);
+        }
+      }
+    }
+    prepend(...nodes) {
+      const added = [];
+      for (const n of nodes) {
+        if (n == null) continue;
+        if (typeof n === "string") {
+          added.push({ textContent: n, parentNode: this });
+        } else {
+          if (n.parentNode) n.remove?.();
+          n.parentNode = this;
+          added.push(n);
+        }
+      }
+      this.children.unshift(...added);
+    }
+    appendChild(n) { this.append(n); return n; }
+    replaceChildren(...nodes) {
+      for (const c of this.children) if (c && typeof c === "object") c.parentNode = null;
+      this.children = [];
+      this._text = "";
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === "id") this.id = String(v); }
+    getAttribute(k) { return k === "id" ? (this.id || null) : (this.attrs.get(k) ?? null); }
+    removeAttribute(k) { this.attrs.delete(k); if (k === "id") this.id = ""; }
+    addEventListener(type, fn, opts) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+      if (opts?.signal) {
+        opts.signal.addEventListener("abort", () => {
+          const arr = this.listeners.get(type);
+          if (arr) {
+            const i = arr.indexOf(fn);
+            if (i >= 0) arr.splice(i, 1);
+          }
+        }, { once: true });
+      }
+    }
+    dispatchEvent(event) {
+      event.target ??= this;
+      event.preventDefault ??= () => { event.defaultPrevented = true; };
+      event.stopPropagation ??= () => {};
+      const list = [...(this.listeners.get(event.type) ?? [])];
+      for (const fn of list) fn(event);
+      if (event.type === "click" && typeof this.onclick === "function") this.onclick(event);
+      if (event.type === "input" && typeof this.oninput === "function") this.oninput(event);
+      if (event.type === "keydown" && typeof this.onkeydown === "function") this.onkeydown(event);
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent({ type: "click" });
+    }
+    focus() { this.ownerDocument.activeElement = this; }
+    select() {}
+    scrollIntoView() {}
+    checkVisibility() { return !this.hidden; }
+    showModal() { this.open = true; }
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      this.dispatchEvent({ type: "close" });
+    }
+    contains(target) {
+      if (target === this) return true;
+      for (const c of this.children) {
+        if (c instanceof TestNode && c.contains(target)) return true;
+      }
+      return false;
+    }
+    _matches(sel) {
+      const s = sel.trim();
+      if (s.includes(" ")) {
+        const parts = s.split(/\s+/);
+        if (!this._matches(parts[parts.length - 1])) return false;
+        let p = this.parentNode;
+        for (let i = parts.length - 2; i >= 0; i--) {
+          while (p && !(p instanceof TestNode && p._matches(parts[i]))) p = p?.parentNode;
+          if (!p) return false;
+          p = p.parentNode;
+        }
+        return true;
+      }
+      if (s.startsWith("#")) return this.id === s.slice(1);
+      if (s.startsWith(".")) return this.classList.contains(s.slice(1));
+      const attrMatch = s.match(/^([a-z0-9]*)?\[([^=\]]+)(?:="([^"]*)")?\]$/i);
+      if (attrMatch) {
+        const [, tag, attr, val] = attrMatch;
+        if (tag && this.tagName !== tag.toUpperCase()) return false;
+        let actual;
+        if (attr.startsWith("data-")) {
+          const camel = attr.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          actual = this.dataset[camel];
+        } else if (attr === "type") actual = this.type;
+        else actual = this.getAttribute(attr);
+        return val === undefined ? actual !== undefined && actual !== null : actual === val;
+      }
+      return this.tagName === s.toUpperCase();
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const c of node.children) {
+          if (c instanceof TestNode) {
+            if (c._matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  }
+
+  const doc = {
+    activeElement: null,
+    createElement: tag => new TestNode(doc, tag),
+    createElementNS: (_ns, tag) => new TestNode(doc, tag),
+    createTextNode: text => ({ textContent: String(text), parentNode: null }),
+    hasFocus: () => true,
+  };
+  doc.body = new TestNode(doc, "body");
+  doc.activeElement = doc.body;
+  return { doc, root: doc.body };
+}
+
+test("finding #27: refused provider save re-enables Models editor and resets Applying label", async () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const panel = doc.createElement("div");
+  const dialogHost = doc.createElement("div");
+  root.append(panel, dialogHost);
+
+  const setup = new SetupController({
+    async call(path) {
+      if (path.includes("providers/replace/1/mutation")) {
+        throw new MuxCallError("domain", "Provider endpoint rejected", { code: "invalid" });
+      }
+      if (path.includes("provider-credentials/status/3/read")) return [];
+      throw new Error(`unexpected call: ${path}`);
+    },
+  });
+  setup.store.setState(s => ({
+    ...s,
+    allowed: true,
+    loading: false,
+    providersSnapshot: {
+      desired_revision: "1",
+      applied_revision: "1",
+      applying: false,
+      diagnostic: null,
+      deployments: [
+        {
+          provider: "deepseek",
+          config: {
+            deployment: "deepseek",
+            endpoint: "https://api.deepseek.com",
+            protocol: "responses",
+            credential: { owner: "rsi.ai.provider.deepseek", slot: "default" },
+            language_models: {
+              "deepseek-flash": {
+                context_window_tokens: 128000,
+                default_output_reserve_tokens: 4096,
+                max_output_reserve_tokens: 8192,
+              },
+            },
+          },
+        },
+      ],
+    },
+  }));
+
+  const slots = new SlotRegistry();
+  const controller = { setup };
+  let disposeRender;
+  const modelsCtrl = createModelsSettingsController(doc, controller, slots, {}, {
+    rerender: () => {
+      disposeRender?.(false);
+      panel.replaceChildren();
+      disposeRender = modelsCtrl.render(panel);
+    },
+    focusSelectedTab: () => {},
+    dialogHost: () => dialogHost,
+  });
+
+  const rerender = () => {
+    disposeRender?.(false);
+    panel.replaceChildren();
+    disposeRender = modelsCtrl.render(panel);
+  };
+  setup.store.subscribe(() => rerender());
+  rerender();
+
+  // Open Edit on deepseek, then click Apply — host refuses.
+  const editBtn = panel.querySelector('[data-action="edit-provider-deepseek"]');
+  assert.ok(editBtn);
+  editBtn.click();
+
+  const saveBtn = panel.querySelector('[data-action="save-provider"]');
+  assert.ok(saveBtn);
+  saveBtn.click();
+  await new Promise(r => setTimeout(r, 15));
+
+  const saveBtnAfter = panel.querySelector('[data-action="save-provider"]');
+  assert.ok(saveBtnAfter, "editor must stay open after refused save");
+  assert.equal(saveBtnAfter.disabled, false, "Apply button must be re-enabled after refused save");
+  assert.equal(saveBtnAfter.textContent, "Apply", "label must return from Applying… to Apply");
+  disposeRender?.(true);
+});
+
+test("findings #28 and #30: discovery survives store rebuilds, unlocks tabs, keeps toggle focus, and adopts into live rows", async () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const panel = doc.createElement("div");
+  const dialogHost = doc.createElement("div");
+  root.append(panel, dialogHost);
+
+  let resolveDiscover;
+  let discoverRequest;
+  const setup = new SetupController({
+    async call(path, payload) {
+      if (path.includes("providers/discover/2/read")) {
+        discoverRequest = payload.request;
+        return await new Promise(resolve => { resolveDiscover = resolve; });
+      }
+      if (path.includes("provider-credentials/status/3/read")) return [];
+      throw new Error(`unexpected call: ${path}`);
+    },
+  });
+  setup.store.setState(s => ({
+    ...s,
+    allowed: true,
+    loading: false,
+    providersSnapshot: {
+      desired_revision: "1",
+      applied_revision: "1",
+      applying: false,
+      diagnostic: null,
+      deployments: [
+        {
+          provider: "deepseek",
+          config: {
+            deployment: "deepseek",
+            endpoint: "https://api.deepseek.com",
+            protocol: "responses",
+            credential: { owner: "rsi.ai.provider.deepseek", slot: "default" },
+            language_models: {
+              "deepseek-flash": {
+                context_window_tokens: 128000,
+                default_output_reserve_tokens: 4096,
+                max_output_reserve_tokens: 8192,
+              },
+            },
+          },
+        },
+      ],
+    },
+  }));
+
+  const slots = new SlotRegistry();
+  const controller = { setup };
+  let disposeRender;
+  const rerender = () => {
+    disposeRender?.(false);
+    panel.replaceChildren();
+    disposeRender = modelsCtrl.render(panel);
+  };
+  const modelsCtrl = createModelsSettingsController(doc, controller, slots, {}, {
+    rerender,
+    focusSelectedTab: () => {},
+    dialogHost: () => dialogHost,
+  });
+  setup.store.subscribe(() => rerender());
+  rerender();
+
+  // Open Add provider card (Catalog mode) and click Discover.
+  panel.querySelector('[data-action="add-provider"]').click();
+  panel.querySelector('[data-action="discover-models"]').click();
+  await new Promise(r => setTimeout(r, 5));
+  assert.ok(resolveDiscover, "discovery request must be in flight");
+  assert.equal(panel.querySelector("#rsi-add-mode-catalog").disabled, true);
+  assert.equal(panel.querySelector("#rsi-add-mode-custom").disabled, true);
+
+  // Simulate an unrelated store rebuild while discovery is pending.
+  setup.store.setState(s => ({ ...s, receipts: [] }));
+  assert.equal(panel.querySelector("#rsi-add-mode-catalog").disabled, true);
+
+  // Resolve discovery after the rebuild.
+  resolveDiscover({
+    request: discoverRequest,
+    models: [
+      { id: "m1", name: "Model One", context_window_tokens: 128000, max_output_tokens: 8192 },
+      { id: "m2", name: "Model Two", context_window_tokens: 256000, max_output_tokens: 16384 },
+    ],
+  });
+  await new Promise(r => setTimeout(r, 15));
+
+  // Tabs on the LIVE rebuilt DOM must be unlocked!
+  assert.equal(panel.querySelector("#rsi-add-mode-catalog").disabled, false, "Catalog tab must unlock after rebuild");
+  assert.equal(panel.querySelector("#rsi-add-mode-custom").disabled, false, "Custom tab must unlock after rebuild");
+
+  // Finding #30: toggling a candidate checkbox must keep DOM node & keyboard focus intact!
+  const checkboxes = dialogHost.querySelectorAll('input[type="checkbox"]');
+  assert.equal(checkboxes.length, 2);
+  const [firstCb, secondCb] = checkboxes;
+  firstCb.checked = true;
+  firstCb.dispatchEvent({ type: "change" });
+  secondCb.focus();
+  secondCb.checked = true;
+  secondCb.dispatchEvent({ type: "change" });
+  assert.equal(doc.activeElement, secondCb, "toggling a candidate must preserve keyboard focus");
+  assert.equal(dialogHost.querySelectorAll('input[type="checkbox"]')[1], secondCb, "rows must update in place without rebuilding");
+
+  // Adopt both m1 and m2 -> LIVE panel rows must reflect m1 and m2 immediately!
+  dialogHost.querySelector('[data-action="adopt-discovered-models"]').click();
+  const visibleModelIds = panel.querySelectorAll(".rsi-models-summary-id").map(el => el.textContent);
+  assert.ok(visibleModelIds.includes("m1") && visibleModelIds.includes("m2"), `live rows must include adopted models, got ${JSON.stringify(visibleModelIds)}`);
+  disposeRender?.(true);
+});
+
+test("finding #31: pressing Tab in model search does not select the highlighted model", () => {
+  setLocale("en");
+  const { doc } = createTestDom();
+  const selected = [];
+  const picker = createSearchableModelPicker({
+    doc,
+    onSelect: ref => selected.push(ref),
+    describeCached: () => null,
+    searchThreshold: 4,
+  });
+  picker.update(
+    [
+      { deployment: "lab", model: "alpha" },
+      { deployment: "lab", model: "beta" },
+      { deployment: "lab", model: "gamma" },
+      { deployment: "lab", model: "delta" },
+      { deployment: "lab", model: "epsilon" },
+      { deployment: "lab", model: "zeta" },
+    ],
+    null,
+    null,
+  );
+
+  picker.searchInput.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+  const tabEvent = { type: "keydown", key: "Tab", shiftKey: false, defaultPrevented: false };
+  picker.searchInput.dispatchEvent(tabEvent);
+  assert.equal(selected.length, 0, "Tab must never commit the highlighted model");
+  assert.equal(tabEvent.defaultPrevented, false, "Tab must not be prevented");
+
+  // Enter still commits the highlighted model.
+  picker.searchInput.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.equal(selected.length, 1);
+  assert.equal(selected[0].model, "beta");
+});
+
+test("findings #41 and #44: workspace rename prefills raw stored name, delegates uniqueness to Host, and localizes invalid_input", async () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const renames = [];
+  let nextError = null;
+  const sshWs = {
+    id: "ws-ssh",
+    name: "api",
+    path: "/srv/api",
+    location: { kind: "ssh", target: "box" },
+  };
+  const sameNameWs = {
+    id: "ws-other",
+    name: "proj",
+    path: "/home/u/proj",
+    location: { kind: "local" },
+  };
+  const controller = {
+    store: { getSnapshot: () => ({ workspaces: [sshWs, sameNameWs] }) },
+    async renameWorkspace(id, name) {
+      if (nextError) throw nextError;
+      renames.push([id, name]);
+    },
+  };
+
+  openRenameWorkspace(root, controller, sshWs, () => false);
+  const dialog = root.querySelector("dialog");
+  assert.ok(dialog);
+  const input = dialog.querySelector("input");
+  const saveBtn = dialog.querySelector(".rsi-btn-primary");
+
+  // Finding #41: seeded with raw stored name "api", NOT composite "api · box", and Save starts disabled.
+  assert.equal(input.value, "api");
+  assert.equal(saveBtn.disabled, true);
+  input.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.deepEqual(renames, [], "Enter without changing the stored name must not send a rename");
+
+  // Finding #44: renaming to another workspace's existing name ("proj") is allowed client-side (Host decides).
+  input.value = "proj";
+  input.dispatchEvent({ type: "input" });
+  assert.equal(saveBtn.disabled, false, "client must not block duplicate names allowed by Host");
+
+  // Host invalid_input surfaces localized error and re-enables form.
+  nextError = new MuxCallError("domain", "Domain operation failed: invalid_input", { code: "invalid_input" });
+  saveBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  const alert = dialog.querySelector('[role="alert"]');
+  assert.match(alert.textContent, /1–256 bytes/);
+  assert.equal(saveBtn.disabled, false);
+
+  // Successful rename sends exact trimmed name and closes dialog.
+  nextError = null;
+  saveBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(renames, [["ws-ssh", "proj"]]);
+  assert.equal(dialog.open, false);
+});

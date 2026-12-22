@@ -1,0 +1,2171 @@
+import { localeStore, t } from "../kernel/i18n.ts";
+import { createSlotRefresh, type SlotOutletController, type SlotRegistry } from "../kernel/slots.ts";
+import { icon } from "../primitives/icon.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { modelOption, selectedModel } from "./model-option.ts";
+import type { WorkbenchController } from "../models/session-store.ts";
+import {
+  DEFAULT_ENDPOINT_BY_KIND,
+  PROVIDER_OWNER_BY_KIND,
+  credentialMapKey,
+  formatCapacity,
+  modelDisplayName,
+  modelRouteKey,
+  providerSlot,
+  setupMessage,
+  supplementDiscoveredModel,
+  type CredentialStatusWire,
+  type DiscoveredModelWire,
+  type ManagedProviderWire,
+  type ProviderKind,
+} from "../models/setup-store.ts";
+import {
+  blankModelRow,
+  buildValidatedProviderDefinition,
+  createFoldSection,
+  createHelpButton,
+  createStyledCheckbox,
+  discoveredModelRow,
+  editProviderDraft,
+  mountModelRow,
+  mountRetryPolicyEditor,
+  newProviderDraft,
+  switchCustomRouteProtocol,
+  type ProviderEditorDraft,
+} from "./provider-options.ts";
+
+type AddMode = "catalog" | "custom";
+
+const SAVED_KEY_MASK = "•".repeat(8);
+const PROVIDER_FAMILY_CHOICES: readonly (readonly [ProviderKind, string])[] = [
+  ["deepseek", "DeepSeek"],
+  ["openai", "OpenAI"],
+  ["openai-compatible", "OpenAI-Compatible"],
+];
+
+function providerDisplayTag(provider: ProviderKind): string {
+  switch (provider) {
+    case "deepseek": return "DeepSeek";
+    case "openai": return "OpenAI";
+    case "openai-compatible": return t("settings.models.customTag");
+  }
+}
+
+function makeField(
+  doc: Document,
+  id: string,
+  labelText: string,
+  control: HTMLElement,
+  opts?: { help?: HTMLElement; suffix?: Node },
+): HTMLDivElement {
+  const wrap = doc.createElement("div");
+  wrap.className = "rsi-models-field";
+  const lbl = doc.createElement("label");
+  lbl.className = "rsi-models-field-label";
+  lbl.htmlFor = id;
+  lbl.append(labelText);
+  if (opts?.suffix) lbl.append(" · ", opts.suffix);
+  if (opts?.help) lbl.append(opts.help);
+  control.id = id;
+  wrap.append(lbl, control);
+  return wrap;
+}
+
+function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
+  if (!draft) return;
+  if (draft.keyField) {
+    draft.keyField.value = "";
+    delete draft.keyField;
+  }
+  draft.keyRevealed = false;
+  draft.keyEditMode = "readOnly";
+  draft.pendingKeyRemoval = false;
+  delete draft.lookup;
+}
+
+function hasWritableStoredKey(status?: CredentialStatusWire): boolean {
+  return (
+    status?.availability.kind === "configured" &&
+    status.availability.source.kind !== "environment" &&
+    status.editable !== false
+  );
+}
+
+function hasStoredFileOrKeyringKey(status?: CredentialStatusWire): boolean {
+  return (
+    status?.availability.kind === "configured" &&
+    status.availability.source.kind !== "environment"
+  );
+}
+
+function isExclusiveCredential(
+  deployments: readonly ManagedProviderWire[],
+  target: ManagedProviderWire,
+): boolean {
+  const targetSlot = providerSlot(target);
+  return deployments.every(
+    other =>
+      other.config.deployment === target.config.deployment ||
+      other.provider !== target.provider ||
+      providerSlot(other) !== targetSlot,
+  );
+}
+
+export interface ModelsSettingsController {
+  render(panel: HTMLElement): (leaving: boolean) => void;
+  resetOnClose(): void;
+  clearValidation(): void;
+  hasOpenSubModal(): boolean;
+  closeTopSubModal(): boolean;
+}
+
+export function createModelsSettingsController(
+  doc: Document,
+  controller: WorkbenchController,
+  slots: SlotRegistry,
+  handles: InstalledWorkbenchComposition["handles"],
+  opts: {
+    rerender: () => void;
+    focusSelectedTab: () => void;
+    dialogHost: () => HTMLElement;
+  },
+): ModelsSettingsController {
+  // Active row-edit or first-run setup draft.
+  let rowDraft: ProviderEditorDraft | null = null;
+  let dismissedSetup = false;
+
+  // Dual-mode Add card state: preserve drafts across catalog <-> custom switches.
+  let addOpen = false;
+  let addMode: AddMode = "catalog";
+  let catalogDraft: ProviderEditorDraft | null = null;
+  let customDraft: ProviderEditorDraft | null = null;
+  let catalogFetching = false;
+  let customFetching = false;
+  let savingDraft: ProviderEditorDraft | null = null;
+
+  let localValidationError: string | null = null;
+  let savedDeployment: string | null = null;
+
+  // Active discovery request + Choose models sub-modal (controller-owned across store rebuilds).
+  let activeDiscovery: {
+    owner: ProviderEditorDraft;
+    controller: AbortController;
+    pending: boolean;
+    dialog?: HTMLDialogElement;
+  } | undefined;
+  let discoveryNoticeText: { owner: ProviderEditorDraft; text: string } | null = null;
+  let livePanel: HTMLElement | null = null;
+  let liveEditor: {
+    owner: ProviderEditorDraft;
+    renderModelRows: () => void;
+    syncDiscoveryUi: () => void;
+    discoverBtn: HTMLButtonElement;
+  } | null = null;
+  let liveAddModeSync: (() => void) | null = null;
+
+  // Active delete confirmation sub-modal.
+  let deleteModal: {
+    deployment: string;
+    provider: ProviderKind;
+    slot: string;
+    revision: string;
+    removesCredential: boolean;
+    deleting: boolean;
+    error: string | null;
+    dialog: HTMLDialogElement;
+    trigger: HTMLElement | null;
+  } | undefined;
+
+  function abortDiscovery(closeDialog = true): void {
+    if (!activeDiscovery) return;
+    const prev = activeDiscovery;
+    activeDiscovery = undefined;
+    catalogFetching = false;
+    customFetching = false;
+    if (discoveryNoticeText?.owner === prev.owner) discoveryNoticeText = null;
+    prev.controller.abort();
+    if (closeDialog && prev.dialog) {
+      if (prev.dialog.open) prev.dialog.close();
+      prev.dialog.remove();
+    }
+    liveAddModeSync?.();
+    liveEditor?.syncDiscoveryUi();
+  }
+
+  function closeDeleteDialog(restoreFocus = false): void {
+    if (!deleteModal) return;
+    const prev = deleteModal;
+    deleteModal = undefined;
+    if (prev.dialog.open) prev.dialog.close();
+    prev.dialog.remove();
+    if (restoreFocus && prev.trigger?.isConnected) prev.trigger.focus();
+  }
+
+  function closeAddCard(): void {
+    abortDiscovery();
+    wipeDraftSecret(catalogDraft);
+    wipeDraftSecret(customDraft);
+    catalogDraft = null;
+    customDraft = null;
+    addOpen = false;
+    catalogFetching = false;
+    customFetching = false;
+    localValidationError = null;
+  }
+
+  function closeRowDraft(): void {
+    abortDiscovery();
+    wipeDraftSecret(rowDraft);
+    rowDraft = null;
+    localValidationError = null;
+  }
+
+  function activeDraft(): ProviderEditorDraft | null {
+    if (addOpen) return addMode === "catalog" ? catalogDraft : customDraft;
+    return rowDraft;
+  }
+
+  function openDeleteDialog(
+    entry: ManagedProviderWire,
+    revision: string,
+    removesCredential: boolean,
+    trigger: HTMLElement | null,
+  ): void {
+    closeDeleteDialog(false);
+    const depName = entry.config.deployment;
+    const slot = providerSlot(entry);
+
+    const dialog = doc.createElement("dialog");
+    dialog.className = "rsi-models-dialog is-delete";
+    dialog.setAttribute("aria-labelledby", "rsi-models-delete-title");
+    dialog.setAttribute("aria-describedby", "rsi-models-delete-desc");
+
+    const state = {
+      deployment: depName,
+      provider: entry.provider,
+      slot,
+      revision,
+      removesCredential,
+      deleting: false,
+      error: null as string | null,
+      dialog,
+      trigger,
+    };
+    deleteModal = state;
+
+    const header = doc.createElement("div");
+    header.className = "rsi-models-dialog-header";
+    const title = doc.createElement("h3");
+    title.id = "rsi-models-delete-title";
+    title.className = "rsi-models-dialog-title";
+    title.textContent = t("settings.models.deleteTitle", { provider: depName });
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rsi-models-dialog-close";
+    closeBtn.setAttribute("aria-label", t("settings.close"));
+    closeBtn.textContent = "×";
+    header.append(title, closeBtn);
+
+    const desc = doc.createElement("p");
+    desc.id = "rsi-models-delete-desc";
+    desc.className = "rsi-models-dialog-desc";
+    desc.textContent = t(
+      removesCredential
+        ? "settings.models.deleteDescriptionWithCredential"
+        : "settings.models.deleteDescription",
+      { provider: depName },
+    );
+
+    const errorEl = doc.createElement("p");
+    errorEl.className = "rsi-models-error rsi-models-dialog-error";
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    const footer = doc.createElement("div");
+    footer.className = "rsi-models-dialog-footer";
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "rsi-models-btn-secondary";
+    cancelBtn.autofocus = true;
+    cancelBtn.textContent = t("settings.cancel");
+
+    const confirmBtn = doc.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "rsi-models-btn-secondary is-delete-confirm";
+    confirmBtn.dataset.action = `confirm-remove-${depName}`;
+    confirmBtn.textContent = t("settings.models.confirmRemove", { provider: depName });
+
+    footer.append(cancelBtn, confirmBtn);
+    dialog.append(header, desc, errorEl, footer);
+
+    const dismiss = () => {
+      if (state.deleting) return;
+      closeDeleteDialog(true);
+    };
+
+    closeBtn.addEventListener("click", dismiss);
+    cancelBtn.addEventListener("click", dismiss);
+    dialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      dismiss();
+    });
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) dismiss();
+    });
+
+    confirmBtn.addEventListener("click", () => {
+      if (state.deleting) return;
+      state.deleting = true;
+      state.error = null;
+      errorEl.hidden = true;
+      cancelBtn.disabled = true;
+      closeBtn.disabled = true;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = t("settings.models.deleting", { provider: depName });
+
+      void (async () => {
+        try {
+          if (state.removesCredential) {
+            const credRemoved = await controller.setup.unsetCredential(state.provider, state.slot);
+            if (!credRemoved) {
+              const diag = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.removalUnconfirmed");
+              state.error = diag;
+              errorEl.textContent = diag;
+              errorEl.hidden = false;
+              return;
+            }
+          }
+          const removed = await controller.setup.removeProviderDeployment(state.deployment, state.revision);
+          if (!removed) {
+            const diag = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.providerUnconfirmed");
+            state.error = diag;
+            errorEl.textContent = diag;
+            errorEl.hidden = false;
+            return;
+          }
+          if (rowDraft?.baseDefinition?.config.deployment === state.deployment) {
+            closeRowDraft();
+          }
+          savedDeployment = null;
+          closeDeleteDialog(false);
+          opts.rerender();
+          const nextFocus =
+            livePanel?.querySelector<HTMLElement>('[data-action^="edit-provider-"]:not([disabled])') ??
+            livePanel?.querySelector<HTMLElement>('[data-action="add-provider"]:not([disabled])');
+          nextFocus?.focus();
+        } finally {
+          if (deleteModal === state) {
+            state.deleting = false;
+            cancelBtn.disabled = false;
+            closeBtn.disabled = false;
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = t("settings.models.confirmRemove", { provider: depName });
+          }
+        }
+      })();
+    });
+
+    opts.dialogHost().append(dialog);
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    cancelBtn.focus();
+  }
+
+  function openChooseModelsDialog(
+    d: ProviderEditorDraft,
+    request: { provider: ProviderKind; endpoint: string; slot: string },
+    found: DiscoveredModelWire[],
+    onAdopt: () => void,
+    resolveTrigger: () => HTMLElement | null,
+  ): HTMLDialogElement {
+    const deduped = [...new Map(found.map(m => [m.id, m])).values()];
+    const configuredIds = new Set(d.rows.map(r => r.id.trim()).filter(Boolean));
+    const pickedByDefault = (id: string) => configuredIds.size === 0 || configuredIds.has(id);
+    const flipped = new Set<string>();
+    const isPicked = (id: string) => pickedByDefault(id) !== flipped.has(id);
+    const listed = new Set(deduped.map(m => m.id));
+    let query = "";
+
+    const dialog = doc.createElement("dialog");
+    dialog.className = "rsi-models-dialog is-fetch";
+    dialog.setAttribute("aria-labelledby", "rsi-models-fetch-title");
+    dialog.setAttribute("aria-describedby", "rsi-models-fetch-desc");
+
+    const header = doc.createElement("div");
+    header.className = "rsi-models-dialog-header";
+    const title = doc.createElement("h3");
+    title.id = "rsi-models-fetch-title";
+    title.className = "rsi-models-dialog-title";
+    title.textContent = t("settings.models.fetchTitle");
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rsi-models-dialog-close";
+    closeBtn.setAttribute("aria-label", t("settings.close"));
+    closeBtn.textContent = "×";
+    header.append(title, closeBtn);
+
+    const desc = doc.createElement("p");
+    desc.id = "rsi-models-fetch-desc";
+    desc.className = "rsi-models-dialog-desc";
+    desc.textContent = t("settings.models.fetchDescription");
+
+    const body = doc.createElement("div");
+    body.className = "rsi-models-dialog-body";
+
+    const toolbar = doc.createElement("div");
+    toolbar.className = "rsi-models-candidate-toolbar";
+    const search = doc.createElement("input");
+    search.type = "search";
+    search.className = "rsi-models-input rsi-models-candidate-search";
+    search.placeholder = t("settings.models.fetchSearch");
+    search.setAttribute("aria-label", t("settings.models.fetchSearch"));
+    const selectAllBtn = doc.createElement("button");
+    selectAllBtn.type = "button";
+    selectAllBtn.className = "rsi-models-btn-ghost is-sm";
+    toolbar.append(search, selectAllBtn);
+
+    const listHost = doc.createElement("div");
+    body.append(toolbar, listHost);
+
+    const footer = doc.createElement("div");
+    footer.className = "rsi-models-dialog-footer";
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "rsi-models-btn-secondary";
+    cancelBtn.textContent = t("settings.cancel");
+    const adoptBtn = doc.createElement("button");
+    adoptBtn.type = "button";
+    adoptBtn.className = "rsi-models-btn-secondary";
+    adoptBtn.dataset.action = "adopt-discovered-models";
+    adoptBtn.textContent = t("settings.models.fetchAdopt");
+    footer.append(cancelBtn, adoptBtn);
+
+    dialog.append(header, desc, body, footer);
+
+    const close = () => {
+      if (activeDiscovery?.dialog === dialog) activeDiscovery.dialog = undefined;
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      const trigger = resolveTrigger();
+      if (trigger?.isConnected) trigger.focus();
+    };
+
+    const computeSelection = () => {
+      const removedIndices = new Set<number>();
+      d.rows.forEach((row, idx) => {
+        const id = row.id.trim();
+        if (id && listed.has(id) && !isPicked(id)) removedIndices.add(idx);
+      });
+      const kept = d.rows.filter((_row, idx) => !removedIndices.has(idx));
+      const keptIds = new Set(kept.map(r => r.id.trim()).filter(Boolean));
+      const added = deduped
+        .filter(c => isPicked(c.id) && !keptIds.has(c.id))
+        .map(c => discoveredModelRow(supplementDiscoveredModel(request, c)));
+      const nonEmptyKept = added.length > 0 ? kept.filter(r => r.id.trim().length > 0) : kept;
+      const emptiesList = configuredIds.size > 0 && nonEmptyKept.length === 0 && added.length === 0;
+      return { kept: nonEmptyKept, added, emptiesList };
+    };
+
+    const numbers = new Intl.NumberFormat(localeStore.getSnapshot());
+    const matchesQuery = (c: DiscoveredModelWire, q: string) =>
+      !q || c.id.toLowerCase().includes(q) || Boolean(c.name && c.name.toLowerCase().includes(q));
+
+    const emptyEl = doc.createElement("p");
+    emptyEl.className = "rsi-models-candidate-empty";
+    emptyEl.setAttribute("role", "status");
+    emptyEl.textContent = t("settings.models.fetchNoMatches");
+    emptyEl.hidden = true;
+
+    const ul = doc.createElement("ul");
+    ul.className = "rsi-models-candidate-list";
+
+    type CandidateRow = { candidate: DiscoveredModelWire; li: HTMLLIElement; cb: HTMLInputElement };
+    const candidateRows: CandidateRow[] = [];
+
+    const syncControls = () => {
+      const visible = candidateRows.filter(row => !row.li.hidden);
+      const allVisiblePicked = visible.length > 0 && visible.every(row => isPicked(row.candidate.id));
+      selectAllBtn.disabled = visible.length === 0;
+      selectAllBtn.textContent = t(
+        allVisiblePicked ? "settings.models.fetchDeselectAll" : "settings.models.fetchSelectAll",
+      );
+      const { emptiesList } = computeSelection();
+      adoptBtn.disabled = emptiesList;
+      if (emptiesList) adoptBtn.title = t("settings.models.fetchKeepOne");
+      else adoptBtn.removeAttribute("title");
+      emptyEl.hidden = visible.length > 0;
+      ul.hidden = visible.length === 0;
+    };
+
+    for (const candidate of deduped) {
+      const li = doc.createElement("li");
+      li.className = "rsi-models-candidate";
+      const rowLabel = doc.createElement("label");
+      rowLabel.className = "rsi-models-candidate-label";
+      rowLabel.dataset.candidateId = candidate.id;
+
+      const cbWrap = doc.createElement("span");
+      cbWrap.className = "rsi-models-checkbox-control";
+      const cb = doc.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = isPicked(candidate.id);
+      cb.addEventListener("change", () => {
+        if (pickedByDefault(candidate.id) === cb.checked) flipped.delete(candidate.id);
+        else flipped.add(candidate.id);
+        syncControls();
+      });
+      const mark = doc.createElement("span");
+      mark.className = "rsi-models-checkbox-mark";
+      mark.setAttribute("aria-hidden", "true");
+      mark.append(icon(doc, "check"));
+      cbWrap.append(cb, mark);
+
+      const idSpan = doc.createElement("span");
+      idSpan.className = "rsi-models-candidate-id";
+      const candidateName = typeof candidate.name === "string" ? candidate.name.trim() : "";
+      idSpan.title = candidateName || candidate.id;
+      idSpan.textContent = candidate.id;
+      rowLabel.append(cbWrap, idSpan);
+      if (candidateName && candidateName !== candidate.id) {
+        const nameSpan = doc.createElement("span");
+        nameSpan.className = "rsi-models-summary-name";
+        nameSpan.textContent = candidateName;
+        rowLabel.append(nameSpan);
+      }
+
+      if (candidate.context_window_tokens) {
+        const cap = doc.createElement("span");
+        cap.className = "rsi-models-candidate-meta";
+        cap.textContent = formatCapacity(candidate.context_window_tokens);
+        cap.title = t("settings.models.candidate", {
+          id: candidate.id,
+          context: numbers.format(candidate.context_window_tokens),
+        });
+        rowLabel.append(cap);
+      }
+
+      li.append(rowLabel);
+      ul.append(li);
+      candidateRows.push({ candidate, li, cb });
+    }
+    listHost.append(emptyEl, ul);
+
+    const applyFilter = () => {
+      const q = query.trim().toLowerCase();
+      for (const row of candidateRows) {
+        row.li.hidden = !matchesQuery(row.candidate, q);
+      }
+      syncControls();
+    };
+
+    search.addEventListener("input", () => {
+      query = search.value;
+      applyFilter();
+    });
+
+    selectAllBtn.addEventListener("click", () => {
+      const visible = candidateRows.filter(row => !row.li.hidden);
+      const target = !(visible.length > 0 && visible.every(row => isPicked(row.candidate.id)));
+      for (const row of visible) {
+        if (pickedByDefault(row.candidate.id) === target) flipped.delete(row.candidate.id);
+        else flipped.add(row.candidate.id);
+        row.cb.checked = target;
+      }
+      syncControls();
+    });
+
+    adoptBtn.addEventListener("click", () => {
+      const { kept, added, emptiesList } = computeSelection();
+      if (emptiesList) return;
+      d.rows = [...kept, ...added];
+      if (!d.rows.length) d.setAsDefault = false;
+      close();
+      onAdopt();
+    });
+
+    closeBtn.addEventListener("click", close);
+    cancelBtn.addEventListener("click", close);
+    dialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      close();
+    });
+    dialog.addEventListener("click", event => {
+      if (event.target === dialog) close();
+    });
+
+    applyFilter();
+    opts.dialogHost().append(dialog);
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    search.focus();
+    return dialog;
+  }
+
+  function render(panel: HTMLElement): (leaving: boolean) => void {
+    livePanel = panel;
+    liveEditor = null;
+    liveAddModeSync = null;
+    const lifetime = new AbortController();
+    const listeners = { signal: lifetime.signal };
+    const setupSnap = controller.setup.store.getSnapshot();
+    const deployments = setupSnap.providersSnapshot?.deployments ?? [];
+    const revision = setupSnap.providersSnapshot?.desired_revision;
+    const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
+
+    // Expire delete confirmation modal if revision changed out from under it.
+    if (deleteModal && !deleteModal.deleting && deleteModal.revision !== revision) {
+      closeDeleteDialog(false);
+    }
+
+    // First-run posture: auto-open a setup card when no deployments exist.
+    const showingFirstRunSetup =
+      deployments.length === 0 &&
+      !addOpen &&
+      !dismissedSetup &&
+      setupSnap.allowed &&
+      revision !== undefined;
+    if (showingFirstRunSetup && !rowDraft) {
+      rowDraft = newProviderDraft("deepseek", revision, deployments, firstSetup);
+    }
+
+    // If not allowed, hide editors and wipe any buffered secret without discarding non-secret draft metadata.
+    if (!setupSnap.allowed) {
+      abortDiscovery();
+      closeDeleteDialog(false);
+      wipeDraftSecret(rowDraft);
+      wipeDraftSecret(catalogDraft);
+      wipeDraftSecret(customDraft);
+    }
+
+    const section = doc.createElement("div");
+    section.className = "rsi-models-section";
+
+    // Section header: Title + Intro + subtle Refresh button
+    const sectionHeader = doc.createElement("div");
+    sectionHeader.className = "rsi-models-section-header";
+    const headingGroup = doc.createElement("div");
+    headingGroup.className = "rsi-models-section-heading";
+    const titleEl = doc.createElement("h3");
+    titleEl.className = "rsi-models-title";
+    titleEl.textContent = t("settings.tab.models");
+    const introEl = doc.createElement("p");
+    introEl.className = "rsi-models-intro";
+    introEl.textContent = t("settings.models.intro");
+    headingGroup.append(titleEl, introEl);
+
+    const refreshBtn = doc.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "rsi-models-btn-ghost is-sm rsi-models-refresh-btn";
+    refreshBtn.dataset.action = "refresh-setup";
+    refreshBtn.textContent = t("tasks.refresh");
+    refreshBtn.disabled = setupSnap.loading || Boolean(setupSnap.busyOperation);
+    refreshBtn.addEventListener("click", () => {
+      localValidationError = null;
+      void controller.setup.refreshProviderSettings();
+    }, listeners);
+
+    sectionHeader.append(headingGroup, refreshBtn);
+    section.append(sectionHeader);
+
+    // Status banners
+    if (!setupSnap.allowed && !setupSnap.loading) {
+      const ro = doc.createElement("p");
+      ro.className = "rsi-models-notice";
+      ro.textContent = t("settings.models.readOnly");
+      section.append(ro);
+    }
+
+    if (
+      setupSnap.providersSnapshot &&
+      (setupSnap.providersSnapshot.applying ||
+        setupSnap.providersSnapshot.applied_revision !== setupSnap.providersSnapshot.desired_revision ||
+        setupSnap.providersSnapshot.diagnostic)
+    ) {
+      const conv = doc.createElement("p");
+      conv.className = "rsi-models-notice";
+      conv.setAttribute("role", "status");
+      conv.textContent =
+        setupSnap.providersSnapshot.diagnostic ??
+        t("settings.models.applyingRevisions", {
+          desired: setupSnap.providersSnapshot.desired_revision,
+          applied: setupSnap.providersSnapshot.applied_revision,
+        });
+      section.append(conv);
+    }
+
+    if (savedDeployment) {
+      const savedNotice = doc.createElement("p");
+      savedNotice.className = "rsi-models-saved-notice";
+      savedNotice.setAttribute("role", "status");
+      savedNotice.setAttribute("aria-live", "polite");
+      savedNotice.textContent = t("settings.models.routeSaved", { deployment: savedDeployment });
+      section.append(savedNotice);
+    }
+
+    const currentEditorDraft = setupSnap.allowed ? activeDraft() : null;
+    const errorText = localValidationError ?? setupSnap.lastDiagnostic;
+    if (errorText && !currentEditorDraft) {
+      const topErr = doc.createElement("p");
+      topErr.className = "rsi-models-error rsi-provider-error";
+      topErr.setAttribute("role", "alert");
+      topErr.tabIndex = -1;
+      topErr.textContent = errorText;
+      section.append(topErr);
+    }
+
+    // Default conversation model card (when configured models exist)
+    if (setupSnap.configuredModels.length > 0) {
+      const defCard = doc.createElement("div");
+      defCard.className = "rsi-models-row-card rsi-models-default-card";
+
+      const routeSelect = doc.createElement("select");
+      routeSelect.className = "rsi-models-input rsi-models-select";
+      routeSelect.dataset.setting = "default-model";
+      routeSelect.disabled = !setupSnap.agentSettingsVersion || Boolean(setupSnap.busyOperation);
+
+      const currentDefaultKey = setupSnap.defaultModel ? modelRouteKey(setupSnap.defaultModel) : "";
+      const emptyOpt = doc.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = t("settings.models.selectDefault");
+      emptyOpt.selected = !currentDefaultKey;
+      routeSelect.append(emptyOpt);
+
+      for (const m of setupSnap.configuredModels) {
+        const opt = modelOption(doc, m, modelDisplayName(setupSnap.modelDisplayNames, m));
+        opt.selected = opt.value === currentDefaultKey;
+        routeSelect.append(opt);
+      }
+
+      const activeDesc = controller.setup.cachedDescription(currentDefaultKey);
+      if (!activeDesc && setupSnap.defaultModel) {
+        void controller.setup.describeModel(setupSnap.defaultModel);
+      }
+      const supportedEfforts = activeDesc?.profile?.reasoning_efforts?.supported ?? [];
+
+      const effortSelect = doc.createElement("select");
+      effortSelect.className = "rsi-models-input rsi-models-select";
+      effortSelect.dataset.setting = "default-effort";
+      effortSelect.disabled =
+        !setupSnap.defaultModel ||
+        !setupSnap.agentSettingsVersion ||
+        Boolean(setupSnap.busyOperation);
+      const defEffOpt = doc.createElement("option");
+      defEffOpt.value = "";
+      defEffOpt.textContent = t("composer.effort.default");
+      defEffOpt.selected = !setupSnap.defaultReasoningEffort;
+      effortSelect.append(defEffOpt);
+      for (const eff of supportedEfforts) {
+        const opt = doc.createElement("option");
+        opt.value = eff;
+        opt.textContent = eff;
+        opt.selected = setupSnap.defaultReasoningEffort === eff;
+        effortSelect.append(opt);
+      }
+
+      routeSelect.addEventListener("change", () => {
+        void controller.setup.setDefaultConversationModel(selectedModel(routeSelect), null);
+      }, listeners);
+      effortSelect.addEventListener("change", () => {
+        if (!setupSnap.defaultModel) return;
+        void controller.setup.setDefaultConversationModel(
+          setupSnap.defaultModel,
+          effortSelect.value || null,
+        );
+      }, listeners);
+
+      const pair = doc.createElement("div");
+      pair.className = "rsi-models-field-pair";
+      pair.append(
+        makeField(doc, "rsi-default-route", t("settings.models.defaultRoute"), routeSelect),
+        makeField(doc, "rsi-default-effort", t("composer.effort.label"), effortSelect),
+      );
+      defCard.append(pair);
+      section.append(defCard);
+    }
+
+    const rowAborts: AbortController[] = [];
+
+    const switchProviderOnDraft = (
+      d: ProviderEditorDraft,
+      nextProvider: ProviderKind,
+      replaceDraft: (next: ProviderEditorDraft) => void,
+    ) => {
+      localValidationError = null;
+      abortDiscovery();
+      if (d.customRoute && !d.baseDefinition && (nextProvider === "openai" || nextProvider === "openai-compatible")) {
+        replaceDraft(switchCustomRouteProtocol(d, nextProvider));
+        opts.rerender();
+        return;
+      }
+      const original = d.baseDefinition;
+      const next =
+        original?.provider === nextProvider
+          ? editProviderDraft(original, d.openedAt)
+          : newProviderDraft(nextProvider, d.openedAt, deployments, firstSetup, {
+              customRoute: d.customRoute,
+            });
+      next.setAsDefault = d.setAsDefault && next.rows.length > 0;
+      next.advancedOpen = d.advancedOpen;
+      if (original) {
+        next.baseDefinition = original;
+        next.deployment = d.deployment;
+      }
+      wipeDraftSecret(d);
+      replaceDraft(next);
+      opts.rerender();
+    };
+
+    const mountEditor = (
+      d: ProviderEditorDraft,
+      config: {
+        hideTitle: boolean;
+        providerInHeader?: boolean;
+        submitLabelKey: "settings.models.apply" | "settings.models.create";
+        submitBusyLabelKey: "settings.models.applying" | "settings.models.creating";
+        onCancel: () => void;
+        onSaved: (deployment: string) => void;
+        replaceDraft: (next: ProviderEditorDraft) => void;
+        onFetchBusyChange?: (busy: boolean) => void;
+      },
+    ): HTMLDivElement => {
+      const editorEl = doc.createElement("div");
+      editorEl.className = "rsi-models-editor";
+      editorEl.dataset.section = "provider-editor";
+      if (errorText) editorEl.dataset.footerNote = "true";
+
+      const busy = Boolean(setupSnap.busyOperation) || savingDraft === d;
+      const isCustomAdd = d.customRoute && !d.baseDefinition;
+
+      if (!config.hideTitle) {
+        const header = doc.createElement("div");
+        header.className = "rsi-models-editor-header";
+        const edTitle = doc.createElement("span");
+        edTitle.className = "rsi-models-editor-title";
+        edTitle.textContent = providerDisplayTag(d.provider);
+        header.append(edTitle);
+        if (d.deployment && d.deployment !== providerDisplayTag(d.provider)) {
+          const routeSpan = doc.createElement("span");
+          routeSpan.className = "rsi-models-editor-route";
+          routeSpan.textContent = d.deployment;
+          header.append(routeSpan);
+        }
+        editorEl.append(header);
+      }
+
+      // Reusable controls whose references are needed across sections
+      const protocolSyncs: (() => void)[] = [];
+      let updateDiscoverState: (() => void) | undefined;
+
+      const secretInput = (d.keyField ??= doc.createElement("input"));
+      secretInput.id = "rsi-prov-secret";
+      secretInput.autocomplete = "new-password";
+      secretInput.spellcheck = false;
+
+      const knownKey = () => setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
+      const currentKeyStatus = () =>
+        knownKey() ?? (d.lookup?.slot === d.slot ? d.lookup.status : undefined);
+
+      // Help button & status hint host for API key field
+      const keyFieldWrap = doc.createElement("div");
+      keyFieldWrap.className = "rsi-models-field";
+      const keyLabelEl = doc.createElement("label");
+      keyLabelEl.className = "rsi-models-field-label";
+      const keyHelpBtn = createHelpButton(
+        doc,
+        t("settings.models.authHelp"),
+        t("settings.models.keyHelp", { slot: d.slot }),
+      );
+      keyLabelEl.append(t("settings.models.apiKey"), keyHelpBtn);
+
+      const keyControlHost = doc.createElement("div");
+      const keyHintEl = doc.createElement("p");
+      keyHintEl.hidden = true;
+      keyFieldWrap.append(keyLabelEl, keyControlHost, keyHintEl);
+
+      let keyEvents: AbortController | undefined;
+      let keyModeRendered: "display" | "input" | null = null;
+      let keySyncVisual: (() => void) | undefined;
+      lifetime.signal.addEventListener("abort", () => keyEvents?.abort(), { once: true });
+
+      const renderKeyWidget = (focusTarget?: "input" | "replace") => {
+        const status = currentKeyStatus();
+        const available = status?.availability;
+        const readOnlyKey = status?.editable === false;
+        const stored = hasStoredFileOrKeyringKey(status);
+        const canClear = hasWritableStoredKey(status);
+        keyHelpBtn.title = t("settings.models.keyHelp", { slot: d.slot });
+
+        // Status hint below field
+        let hintText = "";
+        let hintClass = "rsi-models-hint";
+        if (d.pendingKeyRemoval) {
+          hintText = t("settings.models.keyRemovePending");
+          hintClass = "rsi-models-notice";
+        } else if (readOnlyKey) {
+          hintText = t("settings.models.keyReadOnly");
+          hintClass = "rsi-models-notice";
+        } else if (available?.kind === "configured" && available.source.kind === "environment") {
+          hintText = t("settings.models.keyFallbackDetected", { hint: available.source.variable });
+          hintClass = "rsi-models-saved-notice";
+        } else if (available?.kind === "unavailable") {
+          hintText = t("settings.models.keyUnavailable");
+          hintClass = "rsi-models-notice";
+        } else if (available?.kind === "missing" && !secretInput.value.trim()) {
+          hintText = t("settings.models.keyFallbackMissing", { slot: d.slot });
+          hintClass = "rsi-models-hint";
+        }
+        keyHintEl.className = hintClass;
+        keyHintEl.textContent = hintText;
+        keyHintEl.hidden = !hintText;
+
+        const wantDisplay = stored && !d.pendingKeyRemoval && d.keyEditMode !== "editing";
+
+        // Fast in-place update when already mounted in input mode (avoids DOM churn / focus loss).
+        if (!wantDisplay && keyModeRendered === "input" && keySyncVisual) {
+          secretInput.disabled = readOnlyKey || busy;
+          secretInput.placeholder = readOnlyKey
+            ? t("settings.models.keyReadOnly")
+            : stored && !d.pendingKeyRemoval
+              ? t("settings.models.keyReplacementPlaceholder")
+              : t("settings.models.keyPlaceholder");
+          keySyncVisual();
+          if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
+          return;
+        }
+
+        keyEvents?.abort();
+        keyEvents = new AbortController();
+        const kListeners = { signal: keyEvents.signal };
+        keyControlHost.replaceChildren();
+        keySyncVisual = undefined;
+
+        if (wantDisplay) {
+          keyModeRendered = "display";
+          keyLabelEl.removeAttribute("for");
+          const displayRow = doc.createElement("div");
+          displayRow.className = "rsi-models-key-display";
+          const valSpan = doc.createElement("span");
+          valSpan.className = "rsi-models-key-display-value";
+          const draftTrimmed = secretInput.value.trim();
+          valSpan.textContent = draftTrimmed
+            ? "•".repeat(Array.from(draftTrimmed).length)
+            : SAVED_KEY_MASK;
+          displayRow.append(valSpan);
+
+          if (!readOnlyKey) {
+            const replaceBtn = doc.createElement("button");
+            replaceBtn.type = "button";
+            replaceBtn.className = "rsi-models-icon-btn";
+            replaceBtn.dataset.action = "replace-credential";
+            replaceBtn.setAttribute("aria-label", t("settings.models.keyReplace"));
+            replaceBtn.title = t("settings.models.keyReplace");
+            replaceBtn.disabled = busy;
+            replaceBtn.append(icon(doc, "edit-outline"));
+            replaceBtn.addEventListener("click", () => {
+              d.keyEditMode = "editing";
+              renderKeyWidget("input");
+            }, kListeners);
+            displayRow.append(replaceBtn);
+            if (focusTarget === "replace") queueMicrotask(() => replaceBtn.focus());
+          }
+
+          if (canClear) {
+            const clearBtn = doc.createElement("button");
+            clearBtn.type = "button";
+            clearBtn.className = "rsi-models-icon-btn is-danger";
+            clearBtn.dataset.action = "unset-credential";
+            clearBtn.setAttribute("aria-label", t("settings.models.keyClear"));
+            clearBtn.title = t("settings.models.keyClear");
+            clearBtn.disabled = busy;
+            clearBtn.append(icon(doc, "trash"));
+            clearBtn.addEventListener("click", () => {
+              secretInput.value = "";
+              d.keyRevealed = false;
+              d.pendingKeyRemoval = true;
+              d.keyEditMode = "editing";
+              abortDiscovery();
+              renderKeyWidget("input");
+            }, kListeners);
+            displayRow.append(clearBtn);
+          }
+
+          keyControlHost.append(displayRow);
+          return;
+        }
+
+        keyModeRendered = "input";
+        keyLabelEl.htmlFor = "rsi-prov-secret";
+        // Editable password input with inline reveal button
+        const keyWrap = doc.createElement("div");
+        keyWrap.className = "rsi-models-key-input";
+        const canReveal = () => secretInput.value.length > 0 && !secretInput.disabled;
+        const syncSecretVisual = () => {
+          const revealAvailable = canReveal();
+          if (!revealAvailable) d.keyRevealed = false;
+          secretInput.type = d.keyRevealed ? "text" : "password";
+          secretInput.className = revealAvailable
+            ? "rsi-models-input is-key-filled"
+            : "rsi-models-input";
+          toggleBtn.hidden = !revealAvailable;
+          toggleBtn.setAttribute("aria-label", t(d.keyRevealed ? "settings.models.keyHide" : "settings.models.keyReveal"));
+          toggleBtn.setAttribute("aria-pressed", String(d.keyRevealed));
+          toggleBtn.replaceChildren(icon(doc, d.keyRevealed ? "eye-off" : "eye"));
+        };
+        keySyncVisual = syncSecretVisual;
+
+        secretInput.disabled = readOnlyKey || busy;
+        secretInput.placeholder = readOnlyKey
+          ? t("settings.models.keyReadOnly")
+          : stored && !d.pendingKeyRemoval
+            ? t("settings.models.keyReplacementPlaceholder")
+            : t("settings.models.keyPlaceholder");
+
+        const toggleBtn = doc.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "rsi-models-key-toggle";
+        toggleBtn.dataset.action = "toggle-key-visibility";
+        toggleBtn.addEventListener("mousedown", event => {
+          event.preventDefault();
+        }, kListeners);
+        toggleBtn.addEventListener("click", () => {
+          if (!canReveal()) return;
+          d.keyRevealed = !d.keyRevealed;
+          syncSecretVisual();
+        }, kListeners);
+
+        secretInput.addEventListener("input", () => {
+          abortDiscovery();
+          d.keyRevealed = false;
+          if (d.pendingKeyRemoval && secretInput.value.trim().length > 0) {
+            d.pendingKeyRemoval = false;
+            keyHintEl.hidden = true;
+          }
+          syncSecretVisual();
+        }, kListeners);
+
+        secretInput.addEventListener("keydown", event => {
+          if (
+            event.key !== "Enter" ||
+            event.isComposing ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            !hasStoredFileOrKeyringKey(currentKeyStatus()) ||
+            d.pendingKeyRemoval
+          ) {
+            return;
+          }
+          event.preventDefault();
+          d.keyRevealed = false;
+          d.keyEditMode = "readOnly";
+          renderKeyWidget("replace");
+        }, kListeners);
+
+        keyWrap.addEventListener("focusout", event => {
+          if (!hasStoredFileOrKeyringKey(currentKeyStatus()) || d.pendingKeyRemoval) return;
+          if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
+          if (event.relatedTarget instanceof Node && keyWrap.contains(event.relatedTarget)) return;
+          d.keyRevealed = false;
+          d.keyEditMode = "readOnly";
+          renderKeyWidget();
+        }, kListeners);
+
+        syncSecretVisual();
+        keyWrap.append(secretInput, toggleBtn);
+        keyControlHost.append(keyWrap);
+        if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
+      };
+
+      const checkKey = async () => {
+        const { provider, slot } = d;
+        if (knownKey() || (d.lookup?.slot === slot && d.lookup.status)) return;
+        const lookup: NonNullable<ProviderEditorDraft["lookup"]> = { slot, status: undefined };
+        d.lookup = lookup;
+        const status = await controller.setup.readCredentialStatus(provider, slot, lifetime.signal);
+        if (lifetime.signal.aborted) {
+          if (d.lookup === lookup) delete d.lookup;
+          return;
+        }
+        if (d.lookup !== lookup) return;
+        lookup.status = status;
+        if (d.slot === slot) renderKeyWidget();
+      };
+
+      // Build shared field controls (placed differently for custom add vs catalog/edit)
+      const makeFamilySelect = () => {
+        const kindSelect = doc.createElement("select");
+        kindSelect.className = "rsi-models-input rsi-models-select";
+        kindSelect.disabled = busy;
+        const familyChoices = isCustomAdd
+          ? ([
+              ["openai", t("settings.models.responses")],
+              ["openai-compatible", t("settings.models.compatibleChat")],
+            ] as const)
+          : PROVIDER_FAMILY_CHOICES;
+        for (const [val, label] of familyChoices) {
+          const opt = doc.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          opt.selected = d.provider === val;
+          kindSelect.append(opt);
+        }
+        kindSelect.addEventListener("change", () => {
+          switchProviderOnDraft(d, kindSelect.value as ProviderKind, config.replaceDraft);
+        }, listeners);
+        return kindSelect;
+      };
+
+      const depInput = doc.createElement("input");
+      depInput.type = "text";
+      depInput.className = "rsi-models-input";
+      depInput.spellcheck = false;
+      depInput.value = d.deployment;
+      depInput.placeholder = isCustomAdd ? "acme-gateway" : d.provider;
+      depInput.disabled = busy;
+      depInput.addEventListener("input", () => {
+        d.deployment = depInput.value;
+      }, listeners);
+
+      const epInput = doc.createElement("input");
+      epInput.type = "url";
+      epInput.className = "rsi-models-input";
+      epInput.spellcheck = false;
+      epInput.placeholder = isCustomAdd
+        ? "https://api.example.com"
+        : DEFAULT_ENDPOINT_BY_KIND[d.provider];
+      epInput.value = d.endpoint;
+      epInput.disabled = busy;
+      epInput.addEventListener("input", () => {
+        abortDiscovery();
+        d.endpoint = epInput.value;
+        updateDiscoverState?.();
+      }, listeners);
+
+      const slotInput = doc.createElement("input");
+      slotInput.type = "text";
+      slotInput.className = "rsi-models-input";
+      slotInput.spellcheck = false;
+      slotInput.autocomplete = "off";
+      slotInput.value = d.slot;
+      slotInput.placeholder = "default";
+      slotInput.disabled = busy;
+      slotInput.addEventListener("input", () => {
+        abortDiscovery();
+        d.slot = slotInput.value.trim() || "default";
+        renderKeyWidget();
+      }, listeners);
+      slotInput.addEventListener("change", () => {
+        slotInput.value = d.slot;
+        void checkKey();
+      }, listeners);
+
+      let protocolOrPathField: HTMLElement;
+      if (d.provider === "deepseek") {
+        const protoSelect = doc.createElement("select");
+        protoSelect.className = "rsi-models-input rsi-models-select";
+        protoSelect.disabled = busy;
+        for (const [val, label] of [
+          ["responses", t("settings.models.responses")],
+          ["chat-completions", "Chat Completions"],
+        ] as const) {
+          const opt = doc.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          opt.selected = d.deepseekProtocol === val;
+          protoSelect.append(opt);
+        }
+        const pathNode = doc.createTextNode(
+          d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions",
+        );
+        protoSelect.addEventListener("change", () => {
+          d.deepseekProtocol = protoSelect.value as ProviderEditorDraft["deepseekProtocol"];
+          pathNode.data = d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions";
+          for (const sync of protocolSyncs) sync();
+        }, listeners);
+        protocolOrPathField = makeField(doc, "rsi-prov-protocol", t("settings.models.protocol"), protoSelect, {
+          suffix: pathNode,
+        });
+      } else {
+        const pathInput = doc.createElement("input");
+        pathInput.type = "text";
+        pathInput.className = "rsi-models-input";
+        pathInput.spellcheck = false;
+        pathInput.placeholder = d.provider === "openai" ? "/v1/responses" : "/v1/chat/completions";
+        pathInput.value = d.requestPath;
+        pathInput.disabled = busy;
+        pathInput.addEventListener("input", () => {
+          d.requestPath = pathInput.value;
+        }, listeners);
+        protocolOrPathField = makeField(
+          doc,
+          "rsi-prov-path",
+          t(d.provider === "openai" ? "settings.models.responsesPath" : "settings.models.path"),
+          pathInput,
+        );
+      }
+
+      // Custom Add top fields match CustomProviderCard.tsx:
+      // Pair 1: Provider ID + Key name
+      // Pair 2: API protocol + Base URL
+      if (isCustomAdd) {
+        const pair1 = doc.createElement("div");
+        pair1.className = "rsi-models-field-pair";
+        pair1.append(
+          makeField(doc, "rsi-prov-deployment", t("settings.models.customRoute"), depInput),
+          makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
+        );
+        const pair2 = doc.createElement("div");
+        pair2.className = "rsi-models-field-pair";
+        pair2.append(
+          makeField(doc, "rsi-prov-family", t("settings.models.customApi"), makeFamilySelect()),
+          makeField(doc, "rsi-prov-endpoint", t("settings.models.baseUrl"), epInput),
+        );
+        editorEl.append(pair1, pair2);
+      }
+
+      // API Key field (primary first field for catalog/edit; third block for custom add)
+      renderKeyWidget();
+      if (!setupSnap.loading && !knownKey() && (!d.lookup || d.lookup.slot !== d.slot)) void checkKey();
+      editorEl.append(keyFieldWrap);
+
+      // Models FoldSection
+      const discoverBtn = doc.createElement("button");
+      discoverBtn.type = "button";
+      discoverBtn.className = "rsi-models-btn-secondary is-sm";
+      discoverBtn.dataset.action = "discover-models";
+
+      const discoveryNotice = doc.createElement("p");
+      discoveryNotice.className = "rsi-models-error";
+      discoveryNotice.setAttribute("role", "status");
+      discoveryNotice.hidden = true;
+
+      const isFetchingThis = () => activeDiscovery?.owner === d && activeDiscovery.pending;
+      updateDiscoverState = () => {
+        const fetchingNow = isFetchingThis();
+        const hasEndpoint = d.endpoint.trim().length > 0;
+        discoverBtn.textContent = t(fetchingNow ? "settings.models.fetching" : "settings.models.discover");
+        discoverBtn.disabled = busy || fetchingNow || !hasEndpoint;
+        if (!hasEndpoint) discoverBtn.title = t("settings.models.fetchNeedsBaseUrl");
+        else discoverBtn.removeAttribute("title");
+        const noticeText = discoveryNoticeText?.owner === d ? discoveryNoticeText.text : "";
+        discoveryNotice.textContent = noticeText;
+        discoveryNotice.hidden = !noticeText;
+      };
+      updateDiscoverState();
+
+      const modelsFold = createFoldSection(
+        doc,
+        {
+          title: t("settings.models.modelsList"),
+          open: isCustomAdd ? true : d.modelsOpen,
+          collapsible: !isCustomAdd,
+          actions: [discoverBtn],
+          notice: discoveryNotice,
+          onToggle: open => {
+            d.modelsOpen = open;
+          },
+        },
+        lifetime.signal,
+      );
+
+      const emptyModelsNote = doc.createElement("p");
+      emptyModelsNote.className = "rsi-models-empty";
+      emptyModelsNote.textContent = t("settings.models.modelsEmpty");
+
+      const modelListEl = doc.createElement("div");
+      modelListEl.className = "rsi-models-list";
+
+      const addModelBtn = doc.createElement("button");
+      addModelBtn.type = "button";
+      addModelBtn.className = "rsi-models-add-model-btn";
+      addModelBtn.dataset.action = "add-model-row";
+      addModelBtn.disabled = busy;
+      addModelBtn.append(icon(doc, "plus-sm"));
+      addModelBtn.append(t("settings.models.addModelRow"));
+
+      modelsFold.body.append(emptyModelsNote, modelListEl, addModelBtn);
+      editorEl.append(modelsFold.section);
+
+      // Default conversation model checkbox
+      const defaultCb = createStyledCheckbox(
+        doc,
+        {
+          label: t("settings.models.setDefaultOnSave"),
+          checked: d.setAsDefault,
+          disabled: busy || d.rows.length === 0,
+          id: "rsi-prov-set-default",
+          onChange: checked => {
+            d.setAsDefault = checked;
+          },
+        },
+        lifetime.signal,
+      );
+
+      const dragState: { draggedIndex: number | null } = { draggedIndex: null };
+      let rowsAbort: AbortController | undefined;
+      const renderModelRows = (focusTarget?: { kind: "id" | "toggle"; index: number } | "add") => {
+        rowsAbort?.abort();
+        rowsAbort = new AbortController();
+        rowAborts.push(rowsAbort);
+        protocolSyncs.length = 0;
+        modelListEl.replaceChildren();
+        emptyModelsNote.hidden = d.rows.length > 0;
+        defaultCb.input.checked = d.setAsDefault;
+        defaultCb.input.disabled = busy || d.rows.length === 0;
+
+        const allowEmptyModels = d.provider === "openai" && Boolean(d.baseDefinition?.config.image);
+        d.rows.forEach((row, idx) => {
+          const removable = d.rows.length > 1 || allowEmptyModels;
+          const entryNode = mountModelRow(doc, d, row, idx, {
+            disabled: busy,
+            removable,
+            signal: rowsAbort!.signal,
+            registerProtocolSync: fn => protocolSyncs.push(fn),
+            onToggle: () => {},
+            onRemove: () => {
+              d.rows.splice(idx, 1);
+              if (!d.rows.length) d.setAsDefault = false;
+              const nextIdx = Math.min(idx, d.rows.length - 1);
+              if (nextIdx >= 0) {
+                renderModelRows({ kind: d.rows[nextIdx]!.optionsOpen ? "id" : "toggle", index: nextIdx });
+              } else {
+                renderModelRows("add");
+              }
+            },
+            onReorder: (from, to) => {
+              const [moved] = d.rows.splice(from, 1);
+              if (!moved) return;
+              d.rows.splice(to, 0, moved);
+              renderModelRows();
+            },
+            dragState,
+          });
+          modelListEl.append(entryNode);
+        });
+
+        if (focusTarget === "add") {
+          addModelBtn.focus();
+        } else if (focusTarget?.kind === "id") {
+          modelListEl.querySelector<HTMLElement>(`#rsi-model-id-${focusTarget.index}`)?.focus();
+        } else if (focusTarget?.kind === "toggle") {
+          modelListEl.querySelector<HTMLElement>(`[data-action="toggle-model-row-${focusTarget.index}"]`)?.focus();
+        }
+      };
+
+      addModelBtn.addEventListener("click", () => {
+        d.rows.push(blankModelRow("", "128K", "8192", true));
+        renderModelRows({ kind: "id", index: d.rows.length - 1 });
+      }, listeners);
+
+      discoverBtn.addEventListener("click", async () => {
+        if (isFetchingThis() || busy || !d.endpoint.trim()) return;
+        abortDiscovery();
+        discoveryNoticeText = null;
+        const transient = secretInput.value;
+        const request = { provider: d.provider, endpoint: d.endpoint.trim(), slot: d.slot };
+        const abort = new AbortController();
+        const run = { owner: d, controller: abort, pending: true, dialog: undefined as HTMLDialogElement | undefined };
+        activeDiscovery = run;
+        if (d === catalogDraft) catalogFetching = true;
+        else if (d === customDraft) customFetching = true;
+        liveAddModeSync?.();
+        liveEditor?.syncDiscoveryUi();
+        let found: DiscoveredModelWire[];
+        try {
+          found = await controller.setup.discoverModels(request, transient, abort.signal);
+        } catch {
+          if (!abort.signal.aborted && activeDiscovery === run) {
+            discoveryNoticeText = { owner: d, text: t("settings.models.listFailed") };
+          }
+          return;
+        } finally {
+          run.pending = false;
+          if (d === catalogDraft) catalogFetching = false;
+          else if (d === customDraft) customFetching = false;
+          liveAddModeSync?.();
+          liveEditor?.syncDiscoveryUi();
+        }
+        if (abort.signal.aborted || activeDiscovery !== run) return;
+        if (!found.length) {
+          discoveryNoticeText = { owner: d, text: t("settings.models.empty") };
+          liveEditor?.syncDiscoveryUi();
+          return;
+        }
+        run.dialog = openChooseModelsDialog(
+          d,
+          request,
+          found,
+          () => {
+            if (liveEditor?.owner === d) liveEditor.renderModelRows();
+            else opts.rerender();
+          },
+          () => (liveEditor?.owner === d ? liveEditor.discoverBtn : null),
+        );
+      }, listeners);
+
+      liveEditor = {
+        owner: d,
+        renderModelRows: () => renderModelRows(),
+        syncDiscoveryUi: () => updateDiscoverState?.(),
+        discoverBtn,
+      };
+      renderModelRows();
+
+      // Advanced settings FoldSection (collapsed by default)
+      const advFold = createFoldSection(
+        doc,
+        {
+          title: t("settings.models.advanced"),
+          open: d.advancedOpen,
+          collapsible: true,
+          onToggle: open => {
+            d.advancedOpen = open;
+          },
+        },
+        lifetime.signal,
+      );
+
+      if (isCustomAdd) {
+        advFold.body.append(protocolOrPathField);
+      } else {
+        const epPair = doc.createElement("div");
+        epPair.className = "rsi-models-field-pair";
+        epPair.append(
+          makeField(doc, "rsi-prov-endpoint", t("settings.models.baseUrl"), epInput),
+          protocolOrPathField,
+        );
+        advFold.body.append(epPair);
+
+        if (config.providerInHeader) {
+          const idPair = doc.createElement("div");
+          idPair.className = "rsi-models-field-pair";
+          idPair.append(
+            makeField(doc, "rsi-prov-deployment", t("settings.models.deploymentName"), depInput),
+            makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
+          );
+          advFold.body.append(idPair);
+        } else {
+          const idPair = doc.createElement("div");
+          idPair.className = "rsi-models-field-pair";
+          idPair.append(
+            makeField(doc, "rsi-prov-family", t("settings.models.family"), makeFamilySelect()),
+            makeField(doc, "rsi-prov-deployment", t("settings.models.deploymentName"), depInput),
+          );
+          advFold.body.append(
+            idPair,
+            makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
+          );
+        }
+      }
+
+      advFold.body.append(mountRetryPolicyEditor(doc, d, busy, lifetime.signal));
+      editorEl.append(advFold.section);
+
+      // Default conversation model checkbox
+      editorEl.append(defaultCb.label);
+
+      // Sticky EditorFooter
+      const footer = doc.createElement("div");
+      footer.className = "rsi-models-editor-footer is-sticky";
+      const notes = doc.createElement("div");
+      notes.className = "rsi-models-editor-notes";
+      if (errorText) {
+        const err = doc.createElement("p");
+        err.className = "rsi-models-error rsi-provider-error";
+        err.setAttribute("role", "alert");
+        err.tabIndex = -1;
+        err.textContent = errorText;
+        notes.append(err);
+      }
+
+      const actions = doc.createElement("div");
+      actions.className = "rsi-models-editor-actions";
+      const cancelBtn = doc.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "rsi-models-btn-secondary";
+      cancelBtn.disabled = busy;
+      cancelBtn.textContent = t("settings.cancel");
+      cancelBtn.addEventListener("click", config.onCancel, listeners);
+
+      const submitBtn = doc.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "rsi-models-btn-primary";
+      submitBtn.dataset.action = "save-provider";
+      submitBtn.disabled = busy;
+      submitBtn.textContent = t(savingDraft === d ? config.submitBusyLabelKey : config.submitLabelKey);
+
+      submitBtn.addEventListener("click", () => {
+        if (busy) return;
+        void (async () => {
+          localValidationError = null;
+          savedDeployment = null;
+          const currentRevision = controller.setup.store.getSnapshot().providersSnapshot?.desired_revision;
+          const built =
+            currentRevision === d.openedAt
+              ? buildValidatedProviderDefinition(d)
+              : { error: t("settings.models.conflict") };
+          if ("error" in built) {
+            localValidationError = built.error;
+            if ("section" in built) {
+              if (built.section === "advanced" || built.section === "retry") d.advancedOpen = true;
+              if (built.section === "models") {
+                d.modelsOpen = true;
+                if (typeof built.rowIndex === "number" && d.rows[built.rowIndex]) {
+                  d.rows[built.rowIndex]!.optionsOpen = true;
+                }
+              }
+              if (built.backoff) d.retry.backoffOpen = true;
+            }
+            opts.rerender();
+            panel.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
+            return;
+          }
+
+          abortDiscovery();
+          savingDraft = d;
+          opts.rerender();
+
+          const key = secretInput.value;
+          const shouldClearKey = d.pendingKeyRemoval && !key.trim();
+          const slot = d.slot;
+          const model = { deployment: built.definition.config.deployment, model: built.firstModelId };
+          const setDefault = d.setAsDefault;
+          secretInput.value = "";
+          d.keyRevealed = false;
+
+          let completed = false;
+          try {
+            const saved = await controller.setup.saveProviderDeployment(
+              built.definition,
+              d.openedAt,
+              d.baseDefinition?.config.deployment ?? null,
+            );
+            if (!saved) return;
+            d.openedAt = saved.desired_revision;
+            d.baseDefinition = built.definition;
+
+            if (key.trim()) {
+              const keyOk = await controller.setup.saveCredential(d.provider, slot, key);
+              if (!keyOk) return;
+            } else if (shouldClearKey) {
+              const cleared = await controller.setup.unsetCredential(d.provider, slot);
+              if (!cleared) return;
+              d.pendingKeyRemoval = false;
+            }
+
+            if (saved.applying || saved.applied_revision !== saved.desired_revision || saved.diagnostic) {
+              return;
+            }
+            if (setDefault && built.firstModelId) {
+              const current = controller.setup.store.getSnapshot().defaultModel;
+              if (current?.deployment !== model.deployment || current.model !== model.model) {
+                if (!(await controller.setup.setDefaultConversationModel(model, null))) return;
+              }
+            }
+
+            completed = true;
+            savingDraft = null;
+            config.onSaved(built.definition.config.deployment);
+          } finally {
+            const wasSaving = savingDraft === d;
+            if (wasSaving) savingDraft = null;
+            if (wasSaving && !completed) {
+              opts.rerender();
+              if (activeDraft() === d) {
+                livePanel?.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
+              }
+            }
+          }
+        })();
+      }, listeners);
+
+      actions.append(cancelBtn, submitBtn);
+      footer.append(notes, actions);
+      editorEl.append(footer);
+      return editorEl;
+    };
+
+    const makeEditorConfig = (options: {
+      hideTitle: boolean;
+      providerInHeader?: boolean;
+      customCreate?: boolean;
+      close: () => void;
+      onCancel: () => void;
+      replaceDraft: (next: ProviderEditorDraft) => void;
+    }) => ({
+      hideTitle: options.hideTitle,
+      providerInHeader: options.providerInHeader,
+      submitLabelKey: (options.customCreate ? "settings.models.create" : "settings.models.apply") as
+        | "settings.models.apply"
+        | "settings.models.create",
+      submitBusyLabelKey: (options.customCreate ? "settings.models.creating" : "settings.models.applying") as
+        | "settings.models.applying"
+        | "settings.models.creating",
+      onCancel: options.onCancel,
+      onSaved: (deployment: string) => {
+        options.close();
+        savedDeployment = deployment;
+        opts.rerender();
+      },
+      replaceDraft: options.replaceDraft,
+    });
+
+    // Configured provider rows list
+    const rowsList = doc.createElement("ul");
+    rowsList.className = "rsi-models-rows";
+
+    const cards: {
+      card: HTMLElement;
+      entry: ManagedProviderWire;
+      keyConfigured: boolean;
+      outlet?: SlotOutletController;
+    }[] = [];
+
+    if (showingFirstRunSetup && rowDraft) {
+      const setupItem = doc.createElement("li");
+      setupItem.className = "rsi-models-setup-card";
+      const currentSetupDraft = rowDraft;
+      setupItem.append(
+        mountEditor(
+          currentSetupDraft,
+          makeEditorConfig({
+            hideTitle: false,
+            close: closeRowDraft,
+            onCancel: () => {
+              dismissedSetup = true;
+              closeRowDraft();
+              opts.rerender();
+            },
+            replaceDraft: next => {
+              rowDraft = next;
+            },
+          }),
+        ),
+      );
+      rowsList.append(setupItem);
+    } else {
+      for (const entry of deployments) {
+        const depName = entry.config.deployment;
+        const slot = providerSlot(entry);
+        const credStatus = setupSnap.credentialByKey[credentialMapKey(entry.provider, slot)];
+        const open =
+          setupSnap.allowed &&
+          !addOpen &&
+          rowDraft !== null &&
+          rowDraft.baseDefinition?.config.deployment === depName;
+
+        const li = doc.createElement("li");
+        li.className = open ? "rsi-models-row-card is-open" : "rsi-models-row-card";
+        li.dataset.deployment = depName;
+
+        const rowHead = doc.createElement("div");
+        rowHead.className = "rsi-models-row-head";
+
+        const identity = doc.createElement("span");
+        identity.className = "rsi-models-row-identity";
+        const nameEl = doc.createElement("span");
+        nameEl.className = "rsi-models-row-name";
+        nameEl.textContent = depName;
+        identity.append(nameEl);
+
+        if (open && depName !== entry.provider) {
+          const routeEl = doc.createElement("span");
+          routeEl.className = "rsi-models-editor-route";
+          routeEl.textContent = entry.provider;
+          identity.append(routeEl);
+        } else if (entry.provider === "openai-compatible" || depName !== entry.provider) {
+          const tagEl = doc.createElement("span");
+          tagEl.className = "rsi-models-row-tag";
+          tagEl.textContent = providerDisplayTag(entry.provider);
+          identity.append(tagEl);
+        }
+
+        const endpointUrl = typeof entry.config.endpoint === "string" ? entry.config.endpoint.trim() : "";
+        if (!open && endpointUrl) {
+          const endpointEl = doc.createElement("span");
+          endpointEl.className = "rsi-models-row-endpoint";
+          endpointEl.textContent = endpointUrl;
+          endpointEl.title = endpointUrl;
+          identity.append(endpointEl);
+        }
+
+        const avail = credStatus?.availability;
+        const keyConfigured = avail?.kind === "configured";
+        if (keyConfigured) {
+          const dot = doc.createElement("span");
+          dot.className = "rsi-models-cred-dot is-configured";
+          dot.setAttribute("role", "img");
+          const label =
+            avail.source.kind === "environment"
+              ? `${t("settings.models.keyConfigured")} (${avail.source.variable})`
+              : t("settings.models.keyConfigured");
+          dot.setAttribute("aria-label", label);
+          dot.title = label;
+          identity.append(dot);
+        } else if (avail?.kind === "missing" || avail?.kind === "unavailable") {
+          const missing = doc.createElement("span");
+          missing.className = "rsi-models-cred-missing";
+          const dot = doc.createElement("span");
+          dot.className = "rsi-models-cred-dot is-missing";
+          dot.setAttribute("aria-hidden", "true");
+          missing.append(
+            dot,
+            t(avail.kind === "missing" ? "settings.models.keyMissing" : "settings.models.keyUnavailable"),
+          );
+          identity.append(missing);
+        }
+
+        const tail = doc.createElement("div");
+        tail.className = "rsi-models-row-tail";
+
+        if (setupSnap.allowed && revision !== undefined) {
+          // Discreet balance check (inline, zero extra height until clicked)
+          const quota = doc.createElement("div");
+          quota.className = "rsi-provider-quota";
+          const check = doc.createElement("button");
+          check.type = "button";
+          check.className = "rsi-models-btn-ghost is-sm";
+          check.dataset.action = "check-quota";
+          check.textContent = t("quota.check");
+          const result = doc.createElement("span");
+          result.className = "rsi-models-quota-status";
+          result.setAttribute("role", "status");
+          check.addEventListener("click", async () => {
+            if (check.hasAttribute("aria-busy")) return;
+            check.setAttribute("aria-busy", "true");
+            result.textContent = t("quota.loading");
+            try {
+              const reading = await controller.setup.readProviderQuota(depName, revision, lifetime.signal);
+              if (lifetime.signal.aborted) return;
+              if (reading.status === "available") {
+                const amount = reading.balances.map(b => `${b.remaining} ${b.unit}`).join(" · ");
+                result.textContent = t(reading.sufficient ? "quota.available" : "quota.low", { amount });
+              } else {
+                result.textContent = t(`quota.${reading.status}`);
+              }
+            } catch {
+              if (!lifetime.signal.aborted) result.textContent = t("quota.unavailable");
+            } finally {
+              check.removeAttribute("aria-busy");
+            }
+          }, listeners);
+          quota.append(check, result);
+          tail.append(quota);
+
+          const actions = doc.createElement("span");
+          actions.className = "rsi-models-row-actions";
+
+          if (!open) {
+            const editBtn = doc.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "rsi-models-btn-secondary";
+            editBtn.dataset.action = `edit-provider-${depName}`;
+            editBtn.setAttribute("aria-label", t("settings.models.editProvider", { provider: depName }));
+            editBtn.disabled = Boolean(setupSnap.busyOperation);
+            editBtn.textContent = t("settings.models.edit");
+            editBtn.addEventListener("click", () => {
+              savedDeployment = null;
+              if (addOpen) closeAddCard();
+              if (rowDraft) closeRowDraft();
+              rowDraft = editProviderDraft(entry, revision);
+              opts.rerender();
+              const cardEl = panel.querySelector<HTMLElement>(
+                `[data-deployment="${CSS.escape(depName)}"] [data-section="provider-editor"]`,
+              );
+              const firstControl = cardEl?.querySelector<HTMLElement>(
+                '#rsi-prov-secret:not([disabled]), [data-action="replace-credential"]:not([disabled]), [data-action="discover-models"]:not([disabled])',
+              );
+              firstControl?.focus();
+            }, listeners);
+            actions.append(editBtn);
+          }
+
+          const delBtn = doc.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "rsi-models-btn-danger";
+          delBtn.dataset.action = `remove-provider-${depName}`;
+          delBtn.setAttribute("aria-label", t("settings.models.removeProvider", { provider: depName }));
+          delBtn.disabled = Boolean(setupSnap.busyOperation);
+          delBtn.textContent = t("settings.models.remove");
+          delBtn.addEventListener("click", () => {
+            savedDeployment = null;
+            const removesCred =
+              hasWritableStoredKey(credStatus) && isExclusiveCredential(deployments, entry);
+            openDeleteDialog(entry, revision, removesCred, delBtn);
+          }, listeners);
+          actions.append(delBtn);
+
+          tail.append(actions);
+        }
+
+        rowHead.append(identity, tail);
+        li.append(rowHead);
+
+        cards.push({ card: li, entry, keyConfigured });
+
+        if (open && rowDraft) {
+          const activeRowDraft = rowDraft;
+          li.append(
+            mountEditor(
+              activeRowDraft,
+              makeEditorConfig({
+                hideTitle: true,
+                close: closeRowDraft,
+                onCancel: () => {
+                  closeRowDraft();
+                  opts.rerender();
+                  panel
+                    .querySelector<HTMLElement>(`[data-action="${CSS.escape(`edit-provider-${depName}`)}"]`)
+                    ?.focus();
+                },
+                replaceDraft: next => {
+                  rowDraft = next;
+                },
+              }),
+            ),
+          );
+        }
+
+        rowsList.append(li);
+      }
+    }
+
+    if (rowsList.childElementCount > 0) {
+      section.append(rowsList);
+    }
+
+    // Plugin slot: settings.models.provider-card
+    const extras = handles["settings.models.provider-card"];
+    const focusCard = (card: HTMLElement) => {
+      const target =
+        card.querySelector<HTMLElement>('[data-action^="edit-provider-"]') ??
+        card.querySelector<HTMLElement>('[data-action^="remove-provider-"]');
+      if (target) target.focus();
+      else opts.focusSelectedTab();
+    };
+    const syncCards = createSlotRefresh(() => {
+      if (!extras) return;
+      const items = slots.contributionsFor(extras.name);
+      for (const row of cards) {
+        const { entry, card, keyConfigured, outlet } = row;
+        const entryKey = PROVIDER_OWNER_BY_KIND[entry.provider];
+        if (!items.some(item => item.key === entryKey)) {
+          if (!outlet) continue;
+          if (outlet.element.contains(doc.activeElement)) focusCard(card);
+          delete row.outlet;
+          outlet.dispose();
+          outlet.element.remove();
+        } else if (!outlet) {
+          const area = doc.createElement("div");
+          const editorChild = card.querySelector('[data-section="provider-editor"]');
+          if (editorChild) editorChild.before(area);
+          else card.append(area);
+          row.outlet = extras.mountOutlet(area, {
+            entryKey,
+            focusOnRemoval: () => focusCard(card),
+            props: {
+              provider: { id: entry.config.deployment, kind: entry.provider },
+              configured: true,
+              keyConfigured,
+            },
+          });
+        }
+      }
+    });
+    const unsubscribeCards = cards.length ? slots.subscribe("settings.models.provider-card", syncCards) : undefined;
+    if (unsubscribeCards && slots.contributionsFor("settings.models.provider-card").length) syncCards();
+
+    // Add provider block (full-width dashed button or dual-mode SegmentedControl card)
+    if (setupSnap.allowed && revision !== undefined && !showingFirstRunSetup) {
+      const addBlock = doc.createElement("div");
+      addBlock.className = "rsi-models-add-block";
+
+      if (addOpen) {
+        const addCard = doc.createElement("div");
+        addCard.className = "rsi-models-add-card";
+
+        const addModes = doc.createElement("div");
+        addModes.className = "rsi-models-add-modes";
+
+        const seg = doc.createElement("div");
+        seg.className = "rsi-segmented-control";
+        seg.setAttribute("role", "tablist");
+        seg.setAttribute("aria-label", t("settings.models.addMode"));
+        seg.style.setProperty("--rsi-segment-count", "2");
+        seg.style.setProperty("--rsi-segment-index", addMode === "catalog" ? "0" : "1");
+
+        const indicator = doc.createElement("span");
+        indicator.className = "rsi-segmented-indicator";
+        indicator.setAttribute("aria-hidden", "true");
+        seg.append(indicator);
+
+        const switchLocked =
+          Boolean(setupSnap.busyOperation) ||
+          savingDraft !== null ||
+          catalogFetching ||
+          customFetching;
+
+        const modeTabs: HTMLButtonElement[] = [];
+        const makeModeTab = (mode: AddMode, labelKey: string, extraAction?: string) => {
+          const tab = doc.createElement("button");
+          tab.type = "button";
+          tab.className = "rsi-segmented-tab";
+          tab.setAttribute("role", "tab");
+          tab.id = `rsi-add-mode-${mode}`;
+          tab.setAttribute("aria-selected", String(addMode === mode));
+          tab.setAttribute("aria-controls", `rsi-add-mode-${mode}-panel`);
+          tab.tabIndex = addMode === mode ? 0 : -1;
+          tab.dataset.addMode = mode;
+          if (extraAction) tab.dataset.action = extraAction;
+          tab.disabled = switchLocked;
+          tab.textContent = t(labelKey);
+          tab.addEventListener("click", () => {
+            if (switchLocked || addMode === mode) return;
+            localValidationError = null;
+            addMode = mode;
+            if (mode === "catalog" && !catalogDraft) {
+              catalogDraft = newProviderDraft("deepseek", revision, deployments, firstSetup);
+            } else if (mode === "custom" && !customDraft) {
+              customDraft = newProviderDraft("openai", revision, deployments, firstSetup, {
+                customRoute: true,
+              });
+            }
+            opts.rerender();
+          }, listeners);
+          modeTabs.push(tab);
+          return tab;
+        };
+
+        const catalogTab = makeModeTab("catalog", "settings.models.addCatalog");
+        const customTab = makeModeTab("custom", "settings.models.addCustom", "add-custom-route");
+        seg.append(catalogTab, customTab);
+
+        seg.addEventListener("keydown", event => {
+          if (switchLocked) return;
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const nextMode: AddMode =
+            event.key === "Home"
+              ? "catalog"
+              : event.key === "End"
+                ? "custom"
+                : addMode === "catalog"
+                  ? "custom"
+                  : "catalog";
+          if (nextMode !== addMode) {
+            const targetTab = nextMode === "catalog" ? catalogTab : customTab;
+            targetTab.click();
+            queueMicrotask(() => {
+              panel.querySelector<HTMLElement>(`#rsi-add-mode-${nextMode}`)?.focus();
+            });
+          }
+        }, listeners);
+
+        const modeHint = doc.createElement("p");
+        modeHint.className = "rsi-models-hint";
+        modeHint.textContent = t(
+          addMode === "catalog" ? "settings.models.addCatalogHint" : "settings.models.addCustomHint",
+        );
+
+        addModes.append(seg, modeHint);
+        addCard.append(addModes);
+
+        let providerSelectEl: HTMLSelectElement | undefined;
+        const syncAddModeLock = () => {
+          const locked =
+            Boolean(controller.setup.store.getSnapshot().busyOperation) ||
+            savingDraft !== null ||
+            catalogFetching ||
+            customFetching;
+          catalogTab.disabled = locked;
+          customTab.disabled = locked;
+          if (providerSelectEl) providerSelectEl.disabled = locked;
+        };
+        liveAddModeSync = syncAddModeLock;
+
+        // Catalog panel (role="tabpanel")
+        const catalogPanel = doc.createElement("div");
+        catalogPanel.id = "rsi-add-mode-catalog-panel";
+        catalogPanel.className = "rsi-models-add-panel";
+        catalogPanel.setAttribute("role", "tabpanel");
+        catalogPanel.setAttribute("aria-labelledby", "rsi-add-mode-catalog");
+        catalogPanel.hidden = addMode !== "catalog";
+
+        if (addMode === "catalog") {
+          catalogDraft ??= newProviderDraft("deepseek", revision, deployments, firstSetup);
+          const activeCatalogDraft = catalogDraft;
+
+          const providerSelect = doc.createElement("select");
+          providerSelectEl = providerSelect;
+          providerSelect.className = "rsi-models-input rsi-models-select";
+          providerSelect.disabled = Boolean(setupSnap.busyOperation) || savingDraft === activeCatalogDraft || catalogFetching;
+          for (const [val, label] of PROVIDER_FAMILY_CHOICES) {
+            const opt = doc.createElement("option");
+            opt.value = val;
+            opt.textContent = label;
+            opt.selected = activeCatalogDraft.provider === val;
+            providerSelect.append(opt);
+          }
+          providerSelect.addEventListener("change", () => {
+            switchProviderOnDraft(activeCatalogDraft, providerSelect.value as ProviderKind, next => {
+              catalogDraft = next;
+            });
+          }, listeners);
+
+          catalogPanel.append(
+            makeField(doc, "rsi-prov-family", t("settings.models.provider"), providerSelect),
+            mountEditor(
+              activeCatalogDraft,
+              makeEditorConfig({
+                hideTitle: true,
+                providerInHeader: true,
+                close: closeAddCard,
+                onCancel: () => {
+                  closeAddCard();
+                  opts.rerender();
+                  panel.querySelector<HTMLElement>('[data-action="add-provider"]')?.focus();
+                },
+                replaceDraft: next => {
+                  catalogDraft = next;
+                },
+              }),
+            ),
+          );
+        }
+
+        // Custom panel (role="tabpanel")
+        const customPanel = doc.createElement("div");
+        customPanel.id = "rsi-add-mode-custom-panel";
+        customPanel.className = "rsi-models-add-panel";
+        customPanel.setAttribute("role", "tabpanel");
+        customPanel.setAttribute("aria-labelledby", "rsi-add-mode-custom");
+        customPanel.hidden = addMode !== "custom";
+
+        if (addMode === "custom") {
+          customDraft ??= newProviderDraft("openai", revision, deployments, firstSetup, {
+            customRoute: true,
+          });
+          const activeCustomDraft = customDraft;
+          customPanel.append(
+            mountEditor(
+              activeCustomDraft,
+              makeEditorConfig({
+                hideTitle: true,
+                customCreate: true,
+                close: closeAddCard,
+                onCancel: () => {
+                  closeAddCard();
+                  opts.rerender();
+                  panel.querySelector<HTMLElement>('[data-action="add-provider"]')?.focus();
+                },
+                replaceDraft: next => {
+                  customDraft = next;
+                },
+              }),
+            ),
+          );
+        }
+
+        syncAddModeLock();
+        addCard.append(catalogPanel, customPanel);
+        addBlock.append(addCard);
+      } else {
+        const addActions = doc.createElement("div");
+        addActions.className = "rsi-models-add-actions";
+        const addBtn = doc.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "rsi-models-add-btn";
+        addBtn.dataset.action = "add-provider";
+        addBtn.disabled = Boolean(setupSnap.busyOperation);
+        addBtn.append(icon(doc, "plus-sm"));
+        addBtn.append(t("settings.models.addProvider"));
+        addBtn.addEventListener("click", () => {
+          savedDeployment = null;
+          if (rowDraft) closeRowDraft();
+          addOpen = true;
+          addMode = "catalog";
+          catalogDraft = newProviderDraft("deepseek", revision, deployments, firstSetup);
+          customDraft = null;
+          opts.rerender();
+          panel.querySelector<HTMLElement>("#rsi-add-mode-catalog")?.focus();
+        }, listeners);
+        addActions.append(addBtn);
+        addBlock.append(addActions);
+      }
+
+      section.append(addBlock);
+    }
+
+    // Operation receipts (compact caption lines preserving localization visibility)
+    if (setupSnap.receipts.length > 0) {
+      const recBox = doc.createElement("div");
+      recBox.className = "rsi-receipt-list rsi-models-receipts";
+      for (const rec of setupSnap.receipts) {
+        const item = doc.createElement("div");
+        item.className = `rsi-receipt is-${rec.outcome}`;
+        item.textContent =
+          typeof rec.message === "string"
+            ? `${t(`settings.operation.${rec.operation}`)} · ${rec.message}`
+            : setupMessage(rec.message);
+        recBox.append(item);
+      }
+      section.append(recBox);
+    }
+
+    panel.append(section);
+
+    return (leaving: boolean) => {
+      lifetime.abort();
+      for (const ac of rowAborts) ac.abort();
+      unsubscribeCards?.();
+      for (const row of cards) row.outlet?.dispose();
+
+      if (leaving || !controller.setup.store.getSnapshot().allowed) {
+        abortDiscovery();
+        closeDeleteDialog(false);
+        wipeDraftSecret(rowDraft);
+        wipeDraftSecret(catalogDraft);
+        wipeDraftSecret(customDraft);
+      } else if (activeDiscovery && activeDiscovery.owner !== activeDraft()) {
+        abortDiscovery();
+      }
+    };
+  }
+
+  return {
+    render,
+    resetOnClose() {
+      abortDiscovery();
+      closeDeleteDialog(false);
+      wipeDraftSecret(rowDraft);
+      wipeDraftSecret(catalogDraft);
+      wipeDraftSecret(customDraft);
+      localValidationError = null;
+      savedDeployment = null;
+      savingDraft = null;
+    },
+    clearValidation() {
+      localValidationError = null;
+    },
+    hasOpenSubModal() {
+      return Boolean(
+        (deleteModal && deleteModal.dialog.open) ||
+        (activeDiscovery?.dialog && activeDiscovery.dialog.open),
+      );
+    },
+    closeTopSubModal() {
+      if (deleteModal && deleteModal.dialog.open) {
+        if (!deleteModal.deleting) closeDeleteDialog(true);
+        return true;
+      }
+      if (activeDiscovery?.dialog && activeDiscovery.dialog.open) {
+        const dlg = activeDiscovery.dialog;
+        activeDiscovery.dialog = undefined;
+        dlg.close();
+        dlg.remove();
+        return true;
+      }
+      return false;
+    },
+  };
+}

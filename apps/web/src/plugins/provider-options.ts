@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { icon } from "../primitives/icon.ts";
 import {
   DEFAULT_ENDPOINT_BY_KIND,
   PROVIDER_OWNER_BY_KIND,
@@ -33,8 +34,10 @@ export interface ModelReasoningDraft {
 }
 
 export interface ModelRowDraft {
+  key: number;
   sourceId: string | null;
   id: string;
+  name: string;
   contextText: string;
   outputText: string;
   imageInput: ImageInputDraft;
@@ -52,6 +55,7 @@ export interface RetryDraft {
   allowRegeneration: boolean;
   kinds: string[];
   open: boolean;
+  backoffOpen: boolean;
 }
 
 export interface ProviderEditorDraft {
@@ -69,7 +73,19 @@ export interface ProviderEditorDraft {
   rows: ModelRowDraft[];
   retry: RetryDraft;
   setAsDefault: boolean;
+  modelsOpen: boolean;
+  advancedOpen: boolean;
+  keyEditMode: "readOnly" | "editing";
+  keyRevealed: boolean;
+  pendingKeyRemoval: boolean;
 }
+
+export type ValidationFailure = {
+  error: string;
+  section?: "models" | "advanced" | "retry";
+  rowIndex?: number;
+  backoff?: boolean;
+};
 
 export const DEEPSEEK_LEVELS = ["off", "low", "high", "max"] as const;
 export const CONFIGURABLE_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -106,6 +122,11 @@ const GENERIC_DEFAULT_RETRY: RetryPolicyWire = {
 const EFFORT_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const WIRE_ID_PATTERN = /^[!-~]{1,248}$/;
 const STRICT_INT_PATTERN = /^\d+$/;
+
+let nextRowKey = 1;
+function allocateRowKey(): number {
+  return nextRowKey++;
+}
 
 export function defaultRetryPolicy(provider: ProviderKind): RetryPolicyWire {
   return provider === "deepseek" ? DEEPSEEK_DEFAULT_RETRY : GENERIC_DEFAULT_RETRY;
@@ -155,6 +176,7 @@ function emptyRetryDraft(provider: ProviderKind): RetryDraft {
     allowRegeneration: base.allow_language_regeneration,
     kinds: [...base.retryable_kinds],
     open: false,
+    backoffOpen: false,
   };
 }
 
@@ -162,20 +184,29 @@ function readRetryDraft(provider: ProviderKind, raw: unknown): RetryDraft {
   const base = emptyRetryDraft(provider);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
   const policy = raw as Partial<RetryPolicyWire>;
+  const defaults = defaultRetryPolicy(provider);
   const kinds = Array.isArray(policy.retryable_kinds)
     ? policy.retryable_kinds.filter((item): item is string => typeof item === "string")
     : base.kinds;
   const maxRetries = typeof policy.max_retries === "number" && Number.isInteger(policy.max_retries)
-    ? policy.max_retries : defaultRetryPolicy(provider).max_retries;
+    ? policy.max_retries : defaults.max_retries;
+  const initialDelayText = String(policy.initial_delay_ms ?? base.initialDelayText);
+  const maxDelayText = String(policy.max_delay_ms ?? base.maxDelayText);
+  const jitterText = String(policy.jitter_per_mille ?? base.jitterText);
+  const backoffCustomized =
+    initialDelayText !== String(defaults.initial_delay_ms) ||
+    maxDelayText !== String(defaults.max_delay_ms) ||
+    jitterText !== String(defaults.jitter_per_mille);
   return {
     mode: maxRetries === 0 ? "disabled" : "custom",
-    maxRetriesText: String(maxRetries === 0 ? defaultRetryPolicy(provider).max_retries : maxRetries),
-    initialDelayText: String(policy.initial_delay_ms ?? base.initialDelayText),
-    maxDelayText: String(policy.max_delay_ms ?? base.maxDelayText),
-    jitterText: String(policy.jitter_per_mille ?? base.jitterText),
+    maxRetriesText: String(maxRetries === 0 ? defaults.max_retries : maxRetries),
+    initialDelayText,
+    maxDelayText,
+    jitterText,
     allowRegeneration: policy.allow_language_regeneration === true,
     kinds: kinds.length > 0 ? [...new Set(kinds)] : base.kinds,
     open: false,
+    backoffOpen: maxRetries !== 0 && backoffCustomized,
   };
 }
 
@@ -216,31 +247,44 @@ function readModelReasoning(
   return { mode: "custom", levels, defaultLevel };
 }
 
-export function blankModelRow(id = "", contextText = "128K", outputText = "8192"): ModelRowDraft {
+export function blankModelRow(
+  id = "",
+  contextText = "128K",
+  outputText = "8192",
+  expanded?: boolean,
+  name = "",
+): ModelRowDraft {
   return {
+    key: allocateRowKey(),
     sourceId: null,
     id,
+    name,
     contextText,
     outputText,
     imageInput: "inherit",
     reasoning: emptyReasoningDraft(),
-    optionsOpen: false,
+    optionsOpen: expanded ?? id.trim().length === 0,
   };
 }
 
 export function discoveredModelRow(model: DiscoveredModelWire): ModelRowDraft {
   const context = model.context_window_tokens ?? 128_000;
   const output = model.max_output_tokens ?? 8_192;
+  const rawName = typeof model.name === "string" ? model.name.trim() : "";
+  const displayName = rawName && rawName !== model.id ? rawName : "";
   return blankModelRow(
     model.id,
     formatCapacity(context),
     formatCapacity(output < context ? output : Math.min(4_096, context - 1)),
+    false,
+    displayName,
   );
 }
 
 export function editProviderDraft(entry: ManagedProviderWire, openedAt: string): ProviderEditorDraft {
   const cfg = entry.config;
   const models = (cfg.language_models ?? {}) as Record<string, LanguageModelLimitsWire>;
+  const modelNames = (cfg.model_names ?? {}) as Record<string, string>;
   const efforts = (cfg.reasoning_efforts ?? {}) as Record<string, ReasoningEffortProfileWire>;
   const images = (cfg.image_input ?? {}) as Record<string, boolean>;
   const values = (cfg.reasoning_values ?? {}) as EffortValuesWire;
@@ -265,9 +309,14 @@ export function editProviderDraft(entry: ManagedProviderWire, openedAt: string):
       const imageInput: ImageInputDraft = !hasImage ? "inherit" : images[id] ? "enabled" : "disabled";
       const hasEffort = Object.hasOwn(efforts, id);
       const hasDefaultOut = Object.hasOwn(defaultOutputs, id) && typeof defaultOutputs[id] === "number";
+      const displayName = Object.hasOwn(modelNames, id) && typeof modelNames[id] === "string"
+        ? modelNames[id]!
+        : "";
       return {
+        key: allocateRowKey(),
         sourceId: id,
         id,
+        name: displayName,
         contextText: formatCapacity(limits.context_window_tokens),
         outputText: formatCapacity(limits.max_output_reserve_tokens),
         imageInput,
@@ -282,6 +331,11 @@ export function editProviderDraft(entry: ManagedProviderWire, openedAt: string):
     }),
     retry: readRetryDraft(entry.provider, cfg.retry_policy),
     setAsDefault: false,
+    modelsOpen: true,
+    advancedOpen: false,
+    keyEditMode: "readOnly",
+    keyRevealed: false,
+    pendingKeyRemoval: false,
   };
 }
 
@@ -306,12 +360,12 @@ export function newProviderDraft(
   let deployment: string = stem;
   for (let suffix = 2; taken.has(deployment); suffix++) deployment = `${stem}-${suffix}`;
   const row = customRoute
-    ? blankModelRow("", "128K", "8192")
+    ? blankModelRow("", "128K", "8192", true)
     : provider === "deepseek"
-      ? blankModelRow("deepseek-flash", "1M", "384K")
+      ? blankModelRow("deepseek-flash", "1M", "384K", false)
       : provider === "openai"
-        ? blankModelRow("gpt-5-mini", "400K", "128K")
-        : blankModelRow("", "128K", "8192");
+        ? blankModelRow("gpt-5-mini", "400K", "128K", false)
+        : blankModelRow("", "128K", "8192", true);
   return {
     openedAt,
     provider,
@@ -325,6 +379,11 @@ export function newProviderDraft(
     requestPath: provider === "openai-compatible" ? "/v1/chat/completions" : "",
     rows: [row],
     retry: emptyRetryDraft(provider),
+    modelsOpen: true,
+    advancedOpen: false,
+    keyEditMode: "readOnly",
+    keyRevealed: false,
+    pendingKeyRemoval: false,
   };
 }
 
@@ -354,19 +413,19 @@ function parseStrictInt(text: string): number {
 
 export function buildValidatedProviderDefinition(
   d: ProviderEditorDraft,
-): { definition: ManagedProviderWire; firstModelId: string } | { error: string } {
+): { definition: ManagedProviderWire; firstModelId: string } | ValidationFailure {
   const deployment = d.deployment.trim();
   if (!WIRE_ID_PATTERN.test(deployment)) {
-    return { error: t("settings.models.nameInvalid") };
+    return { error: t("settings.models.nameInvalid"), section: "advanced" };
   }
   const endpoint = d.endpoint.trim();
   try {
     const parsed = new URL(endpoint);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return { error: t("settings.models.endpointInvalid") };
+      return { error: t("settings.models.endpointInvalid"), section: "advanced" };
     }
   } catch {
-    return { error: t("settings.models.endpointInvalid") };
+    return { error: t("settings.models.endpointInvalid"), section: "advanced" };
   }
 
   let validatedPath: string | undefined;
@@ -374,20 +433,21 @@ export function buildValidatedProviderDefinition(
     const trimmedPath = d.requestPath.trim();
     if (trimmedPath) {
       if (!isValidRequestPath(trimmedPath, endpoint)) {
-        return { error: t("settings.models.pathInvalid") };
+        return { error: t("settings.models.pathInvalid"), section: "advanced" };
       }
       validatedPath = trimmedPath;
     }
   } else if (d.provider === "openai-compatible") {
     const trimmedPath = d.requestPath.trim() || "/v1/chat/completions";
     if (!isValidRequestPath(trimmedPath, endpoint)) {
-      return { error: t("settings.models.pathInvalid") };
+      return { error: t("settings.models.pathInvalid"), section: "advanced" };
     }
     validatedPath = trimmedPath;
   }
 
   const slot = d.slot;
   const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
+  const modelNames: Record<string, string> = Object.create(null);
   const reasoningEfforts: Record<string, ReasoningEffortProfileWire> = Object.create(null);
   const imageInput: Record<string, boolean> = Object.create(null);
   const reasoningValues: EffortValuesWire = Object.create(null);
@@ -398,16 +458,25 @@ export function buildValidatedProviderDefinition(
   const baseModels = (baseCfg?.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
   const deepseekAllowed = new Set<string>(DEEPSEEK_LEVELS);
 
-  for (const row of d.rows) {
+  for (let idx = 0; idx < d.rows.length; idx++) {
+    const row = d.rows[idx]!;
     const id = row.id.trim();
     if (!id) continue;
     if (!/^[!-~]{1,255}$/.test(id)) {
-      return { error: t("settings.models.modelInvalid") };
+      return { error: t("settings.models.modelInvalid"), section: "models", rowIndex: idx };
     }
     if (Object.hasOwn(languageModels, id)) {
-      return { error: t("settings.models.modelDuplicate", { id }) };
+      return { error: t("settings.models.modelDuplicate", { id }), section: "models", rowIndex: idx };
     }
     if (!firstModelId) firstModelId = id;
+
+    const displayName = row.name.trim();
+    if (displayName) {
+      if (new TextEncoder().encode(displayName).length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(displayName)) {
+        return { error: t("settings.models.modelNameInvalid"), section: "models", rowIndex: idx };
+      }
+      modelNames[id] = displayName;
+    }
 
     const enriched = supplementDiscoveredModel(
       { provider: d.provider, endpoint, slot },
@@ -420,10 +489,10 @@ export function buildValidatedProviderDefinition(
     const ctx = enriched.context_window_tokens;
     const out = enriched.max_output_tokens;
     if (typeof ctx !== "number" || !Number.isInteger(ctx) || ctx < 2) {
-      return { error: t("settings.models.contextInvalid", { id }) };
+      return { error: t("settings.models.contextInvalid", { id }), section: "models", rowIndex: idx };
     }
     if (typeof out !== "number" || !Number.isInteger(out) || out < 1 || out >= ctx) {
-      return { error: t("settings.models.outputInvalid", { id, context: formatCapacity(ctx) }) };
+      return { error: t("settings.models.outputInvalid", { id, context: formatCapacity(ctx) }), section: "models", rowIndex: idx };
     }
 
     const baseKey = row.sourceId && Object.hasOwn(baseModels, row.sourceId)
@@ -454,7 +523,7 @@ export function buildValidatedProviderDefinition(
       reasoningEfforts[id] = { supported: [] };
     } else if (row.reasoning.mode === "custom") {
       if (row.reasoning.levels.length === 0 || row.reasoning.levels.length > 16) {
-        return { error: t("settings.models.reasoningLevelsRequired", { id }) };
+        return { error: t("settings.models.reasoningLevelsRequired", { id }), section: "models", rowIndex: idx };
       }
       const supported: string[] = [];
       const seenLevels = new Set<string>();
@@ -463,13 +532,13 @@ export function buildValidatedProviderDefinition(
       for (const entry of row.reasoning.levels) {
         const level = entry.level.trim();
         if (!EFFORT_ID_PATTERN.test(level)) {
-          return { error: t("settings.models.reasoningLevelInvalid", { id, level: level || "?" }) };
+          return { error: t("settings.models.reasoningLevelInvalid", { id, level: level || "?" }), section: "models", rowIndex: idx };
         }
         if (d.provider === "deepseek" && !deepseekAllowed.has(level)) {
-          return { error: t("settings.models.reasoningLevelDeepSeek", { id }) };
+          return { error: t("settings.models.reasoningLevelDeepSeek", { id }), section: "models", rowIndex: idx };
         }
         if (seenLevels.has(level)) {
-          return { error: t("settings.models.reasoningLevelDuplicate", { id, level }) };
+          return { error: t("settings.models.reasoningLevelDuplicate", { id, level }), section: "models", rowIndex: idx };
         }
         seenLevels.add(level);
         supported.push(level);
@@ -482,7 +551,7 @@ export function buildValidatedProviderDefinition(
               hasValues = true;
             } else {
               if (!WIRE_ID_PATTERN.test(trimmedWire)) {
-                return { error: t("settings.models.reasoningApiValueInvalid", { id, level }) };
+                return { error: t("settings.models.reasoningApiValueInvalid", { id, level }), section: "models", rowIndex: idx };
               }
               if (trimmedWire !== "off") {
                 valuesForModel.off = trimmedWire;
@@ -491,7 +560,7 @@ export function buildValidatedProviderDefinition(
             }
           } else if (trimmedWire && trimmedWire !== level) {
             if (!WIRE_ID_PATTERN.test(trimmedWire)) {
-              return { error: t("settings.models.reasoningApiValueInvalid", { id, level }) };
+              return { error: t("settings.models.reasoningApiValueInvalid", { id, level }), section: "models", rowIndex: idx };
             }
             valuesForModel[level] = trimmedWire;
             hasValues = true;
@@ -500,7 +569,7 @@ export function buildValidatedProviderDefinition(
       }
       const defaultLevel = row.reasoning.defaultLevel;
       if (defaultLevel !== null && !seenLevels.has(defaultLevel)) {
-        return { error: t("settings.models.reasoningDefaultInvalid", { id }) };
+        return { error: t("settings.models.reasoningDefaultInvalid", { id }), section: "models", rowIndex: idx };
       }
       reasoningEfforts[id] = defaultLevel !== null
         ? { supported, default: defaultLevel }
@@ -512,7 +581,7 @@ export function buildValidatedProviderDefinition(
   }
 
   if (!firstModelId && (d.provider !== "openai" || !baseCfg?.image || d.setAsDefault)) {
-    return { error: t("settings.models.modelsRequired") };
+    return { error: t("settings.models.modelsRequired"), section: "models" };
   }
 
   let retryPolicy: RetryPolicyWire | undefined;
@@ -529,7 +598,7 @@ export function buildValidatedProviderDefinition(
   } else if (d.retry.mode === "custom") {
     const maxRetries = parseStrictInt(d.retry.maxRetriesText);
     if (!Number.isInteger(maxRetries) || maxRetries < 1 || maxRetries > 16) {
-      return { error: t("settings.models.retryMaxInvalid") };
+      return { error: t("settings.models.retryMaxInvalid"), section: "retry" };
     }
     const initialDelay = parseStrictInt(d.retry.initialDelayText);
     const maxDelay = parseStrictInt(d.retry.maxDelayText);
@@ -538,15 +607,15 @@ export function buildValidatedProviderDefinition(
       !Number.isInteger(maxDelay) || maxDelay < 1 || maxDelay > 60_000 ||
       initialDelay > maxDelay
     ) {
-      return { error: t("settings.models.retryDelayInvalid") };
+      return { error: t("settings.models.retryDelayInvalid"), section: "retry", backoff: true };
     }
     const jitter = parseStrictInt(d.retry.jitterText);
     if (!Number.isInteger(jitter) || jitter < 0 || jitter > 1_000) {
-      return { error: t("settings.models.retryJitterInvalid") };
+      return { error: t("settings.models.retryJitterInvalid"), section: "retry", backoff: true };
     }
     const kinds = [...new Set(d.retry.kinds)].slice(0, 16);
     if (kinds.length === 0) {
-      return { error: t("settings.models.retryKindsRequired") };
+      return { error: t("settings.models.retryKindsRequired"), section: "retry" };
     }
     retryPolicy = {
       max_retries: maxRetries,
@@ -569,6 +638,7 @@ export function buildValidatedProviderDefinition(
     if (Object.keys(map).length > 0) config[key] = map;
     else delete config[key];
   };
+  assignOrDelete("model_names", modelNames);
   assignOrDelete("reasoning_efforts", reasoningEfforts);
   assignOrDelete("image_input", imageInput);
   assignOrDelete("default_output_tokens", defaultOutputTokens);
@@ -597,375 +667,788 @@ export function buildValidatedProviderDefinition(
   };
 }
 
-function modelOptionsSummary(row: ModelRowDraft): string {
-  const parts: string[] = [];
-  if (row.imageInput !== "inherit") {
-    parts.push(t(row.imageInput === "enabled" ? "settings.models.imageEnabled" : "settings.models.imageDisabled"));
+export function createStyledCheckbox(
+  doc: Document,
+  opts: {
+    label: string;
+    checked: boolean;
+    disabled?: boolean;
+    id?: string;
+    dataset?: Record<string, string>;
+    onChange?: (checked: boolean) => void;
+  },
+  signal?: AbortSignal,
+): { label: HTMLLabelElement; input: HTMLInputElement } {
+  const label = doc.createElement("label");
+  label.className = "rsi-models-checkbox";
+  const control = doc.createElement("span");
+  control.className = "rsi-models-checkbox-control";
+  const input = doc.createElement("input");
+  input.type = "checkbox";
+  input.checked = opts.checked;
+  if (opts.disabled) input.disabled = true;
+  if (opts.id) input.id = opts.id;
+  if (opts.dataset) {
+    for (const [k, v] of Object.entries(opts.dataset)) input.dataset[k] = v;
   }
-  if (row.reasoning.mode === "none") {
-    parts.push(t("settings.models.reasoningNone"));
-  } else if (row.reasoning.mode === "custom") {
-    parts.push(`${t("settings.models.reasoning")} (${row.reasoning.levels.length})`);
+  if (opts.onChange) {
+    input.addEventListener("change", () => opts.onChange!(input.checked), signal ? { signal } : undefined);
   }
-  return parts.length > 0 ? parts.join(" · ") : t("settings.models.optionsInherited");
+  const mark = doc.createElement("span");
+  mark.className = "rsi-models-checkbox-mark";
+  mark.setAttribute("aria-hidden", "true");
+  mark.append(icon(doc, "check"));
+  control.append(input, mark);
+  const text = doc.createElement("span");
+  text.textContent = opts.label;
+  label.append(control, text);
+  return { label, input };
 }
 
-function retrySummary(retry: RetryDraft): string {
-  if (retry.mode === "disabled") return t("settings.models.retryDisabled");
-  if (retry.mode === "custom") {
-    return t("settings.models.retrySummaryCustom", { count: retry.maxRetriesText.trim() || "0" });
+export function createSwitchControl(
+  doc: Document,
+  opts: {
+    label: string;
+    checked: boolean;
+    disabled?: boolean;
+    dataset?: Record<string, string>;
+    onChange: (checked: boolean) => void;
+  },
+  signal?: AbortSignal,
+): HTMLButtonElement {
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = "rsi-models-switch";
+  btn.setAttribute("role", "switch");
+  btn.setAttribute("aria-checked", String(opts.checked));
+  btn.setAttribute("aria-label", opts.label);
+  if (opts.disabled) btn.disabled = true;
+  if (opts.dataset) {
+    for (const [k, v] of Object.entries(opts.dataset)) btn.dataset[k] = v;
   }
-  return t("settings.models.optionsInherited");
+  const thumb = doc.createElement("span");
+  thumb.className = "rsi-models-switch-thumb";
+  thumb.setAttribute("aria-hidden", "true");
+  btn.append(thumb);
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    const next = btn.getAttribute("aria-checked") !== "true";
+    btn.setAttribute("aria-checked", String(next));
+    opts.onChange(next);
+  }, signal ? { signal } : undefined);
+  return btn;
 }
 
-function makeLabeledField(doc: Document, id: string, labelText: string, control: HTMLElement): HTMLElement {
-  const wrap = doc.createElement("div");
-  wrap.className = "rsi-field";
-  const lbl = doc.createElement("label");
-  lbl.htmlFor = id;
+export function createHelpButton(doc: Document, ariaLabel: string, helpText: string): HTMLButtonElement {
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = "rsi-models-help-btn";
+  btn.setAttribute("aria-label", ariaLabel);
+  btn.title = helpText;
+  btn.textContent = "?";
+  return btn;
+}
+
+let foldCounter = 0;
+
+export function createFoldSection(
+  doc: Document,
+  opts: {
+    title: string;
+    open: boolean;
+    collapsible?: boolean;
+    status?: HTMLElement[];
+    actions?: HTMLElement[];
+    notice?: HTMLElement;
+    onToggle?: (open: boolean) => void;
+  },
+  signal?: AbortSignal,
+): {
+  section: HTMLElement;
+  body: HTMLDivElement;
+  notice: HTMLDivElement;
+  setOpen(open: boolean): void;
+} {
+  const section = doc.createElement("section");
+  section.className = "rsi-models-fold";
+  section.setAttribute("aria-label", opts.title);
+
+  const bodyId = `rsi-models-fold-body-${++foldCounter}`;
+  const head = doc.createElement("div");
+  head.className = "rsi-models-fold-head";
+
+  const collapsible = opts.collapsible !== false;
+  let open = collapsible ? opts.open : true;
+  let toggleBtn: HTMLButtonElement | undefined;
+  let chevronHost: HTMLSpanElement | undefined;
+
+  if (collapsible) {
+    toggleBtn = doc.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "rsi-models-fold-toggle";
+    toggleBtn.setAttribute("aria-expanded", String(open));
+    toggleBtn.setAttribute("aria-controls", bodyId);
+    const titleSpan = doc.createElement("span");
+    titleSpan.textContent = opts.title;
+    chevronHost = doc.createElement("span");
+    chevronHost.className = "rsi-models-fold-chevron";
+    chevronHost.setAttribute("aria-hidden", "true");
+    chevronHost.append(icon(doc, open ? "chevron-down" : "chevron-right"));
+    toggleBtn.append(titleSpan, chevronHost);
+    head.append(toggleBtn);
+  } else {
+    const titleSpan = doc.createElement("span");
+    titleSpan.className = "rsi-models-fold-title";
+    titleSpan.textContent = opts.title;
+    head.append(titleSpan);
+  }
+
+  if (opts.status?.length) {
+    for (const node of opts.status) head.append(node);
+  }
+  if (opts.actions?.length) {
+    const actWrap = doc.createElement("span");
+    actWrap.className = "rsi-models-fold-actions";
+    for (const node of opts.actions) actWrap.append(node);
+    head.append(actWrap);
+  }
+
+  const notice = doc.createElement("div");
+  notice.className = "rsi-models-fold-notice";
+  if (opts.notice) notice.append(opts.notice);
+
+  const body = doc.createElement("div");
+  body.id = bodyId;
+  body.className = "rsi-models-fold-body";
+  body.hidden = !open;
+
+  const setOpen = (next: boolean) => {
+    if (!collapsible) return;
+    open = next;
+    body.hidden = !open;
+    toggleBtn?.setAttribute("aria-expanded", String(open));
+    if (chevronHost) {
+      chevronHost.replaceChildren(icon(doc, open ? "chevron-down" : "chevron-right"));
+    }
+  };
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      const next = !open;
+      setOpen(next);
+      opts.onToggle?.(next);
+    }, signal ? { signal } : undefined);
+  }
+
+  section.append(head, notice, body);
+  return { section, body, notice, setOpen };
+}
+
+function makeLabeledField(
+  doc: Document,
+  id: string,
+  labelText: string,
+  control: HTMLElement,
+  extraClass = "",
+): HTMLElement {
+  const wrap = doc.createElement("label");
+  wrap.className = extraClass ? `rsi-models-model-field ${extraClass}` : "rsi-models-model-field";
+  wrap.htmlFor = id;
+  const lbl = doc.createElement("span");
+  lbl.className = "rsi-models-model-field-label";
   lbl.textContent = labelText;
   control.id = id;
   wrap.append(lbl, control);
   return wrap;
 }
 
-export function mountModelOptionsDisclosure(
+export interface ModelRowMountHooks {
+  disabled: boolean;
+  removable: boolean;
+  signal: AbortSignal;
+  registerProtocolSync: (fn: () => void) => void;
+  onRemove: () => void;
+  onToggle: (expanded: boolean) => void;
+  onReorder?: (fromIndex: number, toIndex: number) => void;
+  dragState?: { draggedIndex: number | null };
+}
+
+/**
+ * Mount one expandable, reorderable model row aligned with `ModelRow.tsx`,
+ * `ModelInputTypes.tsx`, and `ModelReasoningEfforts.tsx`.
+ * Inner options mount lazily only while the row is expanded.
+ */
+export function mountModelRow(
   doc: Document,
   d: ProviderEditorDraft,
   row: ModelRowDraft,
   idx: number,
-  disabled: boolean,
-  signal: AbortSignal,
-  registerProtocolSync: (fn: () => void) => void,
-): HTMLDetailsElement {
-  const details = doc.createElement("details");
-  details.className = "rsi-model-advanced";
-  details.dataset.modelOptionsRow = String(idx);
-  details.open = row.optionsOpen;
+  hooks: ModelRowMountHooks,
+): HTMLDivElement {
+  const { disabled, removable, signal, registerProtocolSync, onRemove, onToggle, onReorder, dragState } = hooks;
+  const position = idx + 1;
+  const entry = doc.createElement("div");
+  entry.className = "rsi-models-entry";
+  entry.dataset.modelOptionsRow = String(idx);
+  entry.dataset.rowKey = String(row.key);
 
-  const summary = doc.createElement("summary");
-  summary.className = "rsi-model-advanced-summary";
-  const titleSpan = doc.createElement("span");
-  titleSpan.textContent = t("settings.models.modelOptionsRow", { row: idx + 1 });
-  const badge = doc.createElement("span");
-  badge.className = "rsi-pill";
-  const updateSummary = () => {
-    badge.textContent = modelOptionsSummary(row);
-    const customized = row.imageInput !== "inherit" || row.reasoning.mode !== "inherit";
-    badge.className = customized ? "rsi-pill is-ok" : "rsi-pill";
-  };
-  updateSummary();
-  summary.append(titleSpan, badge);
-  details.append(summary);
+  const rowEl = doc.createElement("div");
+  rowEl.className = "rsi-models-row";
 
-  const body = doc.createElement("div");
-  body.className = "rsi-model-advanced-body";
-  let bodyAbort: AbortController | undefined;
-  signal.addEventListener("abort", () => bodyAbort?.abort(), { once: true });
+  let rowAbort: AbortController | undefined;
+  signal.addEventListener("abort", () => rowAbort?.abort(), { once: true });
 
-  const renderBody = () => {
-    bodyAbort?.abort();
-    bodyAbort = new AbortController();
-    const listeners = { signal: bodyAbort.signal };
-    body.replaceChildren();
-    if (!details.open) return;
+  const renderEntry = () => {
+    rowAbort?.abort();
+    rowAbort = new AbortController();
+    const listeners = { signal: rowAbort.signal };
+    const expanded = row.optionsOpen;
+    entry.replaceChildren();
+    rowEl.replaceChildren();
+    if (expanded) rowEl.dataset.expanded = "true";
+    else delete rowEl.dataset.expanded;
 
-    const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
-    const inheritedImages = inheritedImagesForModel(d.provider, row.id, baseCfg);
-
-    // Input types: Text is always enabled; Image input can inherit/enable/disable.
-    const inputsBox = doc.createElement("div");
-    inputsBox.className = "rsi-model-subgrid";
-    const textBadge = doc.createElement("span");
-    textBadge.className = "rsi-pill";
-    textBadge.textContent = t("settings.models.inputTextAlways");
-
-    const imageSelect = doc.createElement("select");
-    imageSelect.className = "rsi-select";
-    imageSelect.dataset.modelImage = String(idx);
-    imageSelect.disabled = disabled;
-    for (const [val, label] of [
-      ["inherit", t(inheritedImages ? "settings.models.imageInheritYes" : "settings.models.imageInheritNo")],
-      ["enabled", t("settings.models.imageEnabled")],
-      ["disabled", t("settings.models.imageDisabled")],
-    ] as const) {
-      const opt = doc.createElement("option");
-      opt.value = val;
-      opt.textContent = label;
-      opt.selected = row.imageInput === val;
-      imageSelect.append(opt);
+    const draggable = !expanded && !disabled && Boolean(onReorder && dragState);
+    if (draggable) {
+      entry.draggable = true;
+      const grip = doc.createElement("span");
+      grip.className = "rsi-models-grip";
+      grip.setAttribute("aria-hidden", "true");
+      grip.append(icon(doc, "drag-dots"));
+      entry.append(grip);
+    } else {
+      entry.draggable = false;
     }
-    imageSelect.addEventListener("change", () => {
-      row.imageInput = imageSelect.value as ImageInputDraft;
-      updateSummary();
-    }, listeners);
-    inputsBox.append(
-      makeLabeledField(doc, `rsi-model-img-${idx}`, t("settings.models.imageInput"), imageSelect),
-      textBadge,
-    );
-    body.append(inputsBox);
 
-    // Reasoning mode
-    const modeSelect = doc.createElement("select");
-    modeSelect.className = "rsi-select";
-    modeSelect.dataset.modelReasoningMode = String(idx);
-    modeSelect.disabled = disabled;
-    for (const [val, label] of [
-      ["inherit", t("settings.models.reasoningInherit")],
-      ["none", t("settings.models.reasoningNone")],
-      ["custom", t("settings.models.reasoningCustom")],
-    ] as const) {
-      const opt = doc.createElement("option");
-      opt.value = val;
-      opt.textContent = label;
-      opt.selected = row.reasoning.mode === val;
-      modeSelect.append(opt);
-    }
-    modeSelect.addEventListener("change", () => {
-      const nextMode = modeSelect.value as ReasoningModeDraft;
-      row.reasoning.mode = nextMode;
-      if (nextMode === "custom" && row.reasoning.levels.length === 0) {
-        const defaults = d.provider === "deepseek" ? ["off", "low", "high", "max"] : ["low", "medium", "high"];
-        row.reasoning.levels = defaults.map(level => ({
-          level,
-          apiValue: "",
-          useProtocolDisable: level === "off",
-        }));
-        row.reasoning.defaultLevel = d.provider === "deepseek" ? "high" : null;
-      }
-      updateSummary();
-      renderBody();
-      details.querySelector<HTMLElement>(`#rsi-model-reason-mode-${idx}`)?.focus();
-    }, listeners);
-    body.append(makeLabeledField(doc, `rsi-model-reason-mode-${idx}`, t("settings.models.reasoning"), modeSelect));
-
-    if (row.reasoning.mode === "custom") {
-      const offered: readonly string[] = d.provider === "deepseek" ? DEEPSEEK_LEVELS : CONFIGURABLE_LEVELS;
-      const used = new Set(row.reasoning.levels.map(item => item.level));
-      const levelsBox = doc.createElement("div");
-      levelsBox.className = "rsi-reasoning-list";
-
-      if (d.provider !== "deepseek") {
-        const hint = doc.createElement("p");
-        hint.className = "rsi-muted-note";
-        hint.textContent = t("settings.models.reasoningOffHint");
-        levelsBox.append(hint);
-      }
-
-      row.reasoning.levels.forEach((entry, levelIdx) => {
-        const line = doc.createElement("div");
-        line.className = "rsi-reasoning-row";
-        line.dataset.reasoningLevelIndex = String(levelIdx);
-
-        const levelSelect = doc.createElement("select");
-        levelSelect.className = "rsi-select";
-        levelSelect.disabled = disabled;
-        levelSelect.setAttribute("aria-label", `${t("settings.models.reasoningLevel")} ${levelIdx + 1}`);
-        const choices = offered.includes(entry.level) ? offered : [entry.level, ...offered];
-        for (const choice of choices) {
-          if (choice !== entry.level && used.has(choice)) continue;
-          const opt = doc.createElement("option");
-          opt.value = choice;
-          opt.textContent = choice;
-          opt.selected = choice === entry.level;
-          levelSelect.append(opt);
-        }
-        levelSelect.addEventListener("change", () => {
-          const prev = entry.level;
-          const next = levelSelect.value;
-          if (row.reasoning.defaultLevel === prev) row.reasoning.defaultLevel = next;
-          entry.level = next;
-          if (next === "off") {
-            entry.apiValue = "";
-            entry.useProtocolDisable = true;
-          } else if (prev === "off") {
-            entry.apiValue = "";
-            entry.useProtocolDisable = false;
+    if (onReorder && dragState) {
+      const rowHalf = (event: DragEvent): "before" | "after" => {
+        const rect = entry.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      };
+      if (draggable) {
+        entry.addEventListener("dragstart", event => {
+          dragState.draggedIndex = idx;
+          entry.dataset.dragging = "true";
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("application/x-rsi-model-order", String(position));
           }
-          renderBody();
         }, listeners);
-        line.append(levelSelect);
-
-        if (d.provider === "deepseek") {
-          const mapping = doc.createElement("span");
-          mapping.className = "rsi-pill rsi-reasoning-fixed";
-          mapping.dataset.deepseekFixedMapping = entry.level;
-          const refreshMapping = () => {
-            const protoName = d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions";
-            mapping.textContent = `${deepseekFixedMapping(d.deepseekProtocol, entry.level)} · ${protoName}`;
-          };
-          refreshMapping();
-          registerProtocolSync(() => {
-            if (mapping.isConnected) refreshMapping();
-          });
-          line.append(mapping);
-        } else {
-          const wireInput = doc.createElement("input");
-          wireInput.type = "text";
-          wireInput.className = "rsi-input";
-          wireInput.spellcheck = false;
-          wireInput.disabled = disabled;
-          wireInput.dataset.reasoningApiValue = entry.level;
-          wireInput.value = entry.level === "off" && entry.useProtocolDisable ? "" : entry.apiValue;
-          wireInput.placeholder = entry.level === "off"
-            ? t("settings.models.reasoningOffPlaceholder")
-            : entry.level;
-          wireInput.setAttribute("aria-label", `${entry.level} ${t("settings.models.reasoningApiValue")}`);
-          wireInput.addEventListener("input", () => {
-            entry.apiValue = wireInput.value;
-            if (entry.level === "off") {
-              entry.useProtocolDisable = wireInput.value.trim() === "";
-            }
-          }, listeners);
-          line.append(wireInput);
-        }
-
-        const actions = doc.createElement("div");
-        actions.className = "rsi-inline-row";
-        if (row.reasoning.levels.length > 1) {
-          const upBtn = doc.createElement("button");
-          upBtn.type = "button";
-          upBtn.className = "rsi-btn-ghost";
-          upBtn.textContent = "↑";
-          upBtn.disabled = disabled || levelIdx === 0;
-          upBtn.setAttribute("aria-label", t("settings.models.reasoningMoveUp", { level: entry.level }));
-          upBtn.addEventListener("click", () => {
-            const prev = row.reasoning.levels[levelIdx - 1]!;
-            row.reasoning.levels[levelIdx - 1] = entry;
-            row.reasoning.levels[levelIdx] = prev;
-            renderBody();
-          }, listeners);
-
-          const downBtn = doc.createElement("button");
-          downBtn.type = "button";
-          downBtn.className = "rsi-btn-ghost";
-          downBtn.textContent = "↓";
-          downBtn.disabled = disabled || levelIdx === row.reasoning.levels.length - 1;
-          downBtn.setAttribute("aria-label", t("settings.models.reasoningMoveDown", { level: entry.level }));
-          downBtn.addEventListener("click", () => {
-            const next = row.reasoning.levels[levelIdx + 1]!;
-            row.reasoning.levels[levelIdx + 1] = entry;
-            row.reasoning.levels[levelIdx] = next;
-            renderBody();
-          }, listeners);
-          actions.append(upBtn, downBtn);
-        }
-
-        const rmBtn = doc.createElement("button");
-        rmBtn.type = "button";
-        rmBtn.className = "rsi-btn-ghost";
-        rmBtn.textContent = "✕";
-        rmBtn.disabled = disabled;
-        rmBtn.dataset.action = `remove-reasoning-level-${idx}-${levelIdx}`;
-        rmBtn.setAttribute("aria-label", t("settings.models.reasoningRemoveLevel", { level: entry.level }));
-        rmBtn.addEventListener("click", () => {
-          row.reasoning.levels.splice(levelIdx, 1);
-          if (row.reasoning.defaultLevel === entry.level) row.reasoning.defaultLevel = null;
-          updateSummary();
-          renderBody();
+        entry.addEventListener("dragend", () => {
+          dragState.draggedIndex = null;
+          delete entry.dataset.dragging;
+          delete entry.dataset.dropTarget;
         }, listeners);
-        actions.append(rmBtn);
-        line.append(actions);
-        levelsBox.append(line);
-      });
-
-      const nextUnused = offered.find(choice => !used.has(choice));
-      const addLevelBtn = doc.createElement("button");
-      addLevelBtn.type = "button";
-      addLevelBtn.className = "rsi-btn-ghost";
-      addLevelBtn.dataset.action = `add-reasoning-level-${idx}`;
-      addLevelBtn.textContent = `+ ${t("settings.models.reasoningAddLevel")}`;
-      addLevelBtn.disabled = disabled || !nextUnused || row.reasoning.levels.length >= 16;
-      addLevelBtn.addEventListener("click", () => {
-        if (!nextUnused) return;
-        row.reasoning.levels.push({
-          level: nextUnused,
-          apiValue: "",
-          useProtocolDisable: nextUnused === "off",
-        });
-        updateSummary();
-        renderBody();
-      }, listeners);
-
-      const defaultSelect = doc.createElement("select");
-      defaultSelect.className = "rsi-select";
-      defaultSelect.dataset.modelReasoningDefault = String(idx);
-      defaultSelect.disabled = disabled || row.reasoning.levels.length === 0;
-      const noneOpt = doc.createElement("option");
-      noneOpt.value = "";
-      noneOpt.textContent = t("settings.models.reasoningDefaultNone");
-      noneOpt.selected = row.reasoning.defaultLevel === null;
-      defaultSelect.append(noneOpt);
-      for (const entry of row.reasoning.levels) {
-        const opt = doc.createElement("option");
-        opt.value = entry.level;
-        opt.textContent = entry.level;
-        opt.selected = row.reasoning.defaultLevel === entry.level;
-        defaultSelect.append(opt);
       }
-      defaultSelect.addEventListener("change", () => {
-        row.reasoning.defaultLevel = defaultSelect.value || null;
+      entry.addEventListener("dragover", event => {
+        if (disabled || dragState.draggedIndex === null || dragState.draggedIndex === idx) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        entry.dataset.dropTarget = rowHalf(event);
+      }, listeners);
+      entry.addEventListener("dragleave", event => {
+        if (event.relatedTarget instanceof Node && entry.contains(event.relatedTarget)) return;
+        delete entry.dataset.dropTarget;
+      }, listeners);
+      entry.addEventListener("drop", event => {
+        if (disabled || dragState.draggedIndex === null) return;
+        event.preventDefault();
+        const from = dragState.draggedIndex;
+        const half = rowHalf(event);
+        dragState.draggedIndex = null;
+        delete entry.dataset.dropTarget;
+        const insertion = idx + (half === "after" ? 1 : 0);
+        const to = insertion > from ? insertion - 1 : insertion;
+        if (from !== to) onReorder(from, to);
+      }, listeners);
+    }
+
+    const modelLabel = t("settings.models.modelId");
+    const nameLabel = t("settings.models.modelName");
+    const contextLabel = t("settings.models.contextWindow");
+    const outputLabel = t("settings.models.maxOutput");
+
+    let ctxInput: HTMLInputElement | undefined;
+    let outInput: HTMLInputElement | undefined;
+
+    if (expanded) {
+      const idField = doc.createElement("label");
+      idField.className = "rsi-models-model-field";
+      const idInput = doc.createElement("input");
+      idInput.id = `rsi-model-id-${idx}`;
+      idInput.type = "text";
+      idInput.className = "rsi-models-input";
+      idInput.placeholder = modelLabel;
+      idInput.value = row.id;
+      idInput.disabled = disabled;
+      idInput.spellcheck = false;
+      idInput.setAttribute("aria-label", `${modelLabel} ${position}`);
+      idInput.addEventListener("input", () => {
+        row.id = idInput.value;
+        const auto = supplementDiscoveredModel(
+          { provider: d.provider, endpoint: d.endpoint, slot: d.slot },
+          { id: row.id.trim() },
+        );
+        if (auto.context_window_tokens && !row.contextText) {
+          row.contextText = formatCapacity(auto.context_window_tokens);
+          if (ctxInput) ctxInput.value = row.contextText;
+        }
+        if (auto.max_output_tokens && !row.outputText) {
+          row.outputText = formatCapacity(auto.max_output_tokens);
+          if (outInput) outInput.value = row.outputText;
+        }
+      }, listeners);
+      idInput.addEventListener("blur", () => {
+        const trimmed = idInput.value.trim();
+        if (trimmed !== idInput.value) {
+          row.id = trimmed;
+          idInput.value = trimmed;
+        }
+      }, listeners);
+      idField.append(idInput);
+
+      const nameField = doc.createElement("label");
+      nameField.className = "rsi-models-model-field rsi-models-name-field";
+      const nameFieldLabel = doc.createElement("span");
+      nameFieldLabel.className = "rsi-models-model-field-label rsi-models-name-label";
+      nameFieldLabel.textContent = nameLabel;
+      const nameInput = doc.createElement("input");
+      nameInput.id = `rsi-model-name-${idx}`;
+      nameInput.type = "text";
+      nameInput.className = "rsi-models-input";
+      nameInput.placeholder = t("settings.models.modelNamePlaceholder");
+      nameInput.value = row.name;
+      nameInput.disabled = disabled;
+      nameInput.setAttribute("aria-label", `${nameLabel} ${position}`);
+      nameInput.addEventListener("input", () => {
+        row.name = nameInput.value;
+      }, listeners);
+      nameInput.addEventListener("blur", () => {
+        const trimmed = nameInput.value.trim();
+        if (trimmed !== nameInput.value) {
+          row.name = trimmed;
+          nameInput.value = trimmed;
+        }
+      }, listeners);
+      nameField.append(nameFieldLabel, nameInput);
+
+      rowEl.append(idField, nameField);
+    } else {
+      const summary = doc.createElement("div");
+      summary.className = "rsi-models-summary";
+      const idSpan = doc.createElement("span");
+      idSpan.className = "rsi-models-summary-id";
+      const trimmedId = row.id.trim();
+      if (!trimmedId) {
+        idSpan.dataset.unnamed = "true";
+        idSpan.textContent = modelLabel;
+      } else {
+        idSpan.textContent = trimmedId;
+      }
+      summary.append(idSpan);
+      const trimmedName = row.name.trim();
+      if (trimmedName) {
+        const nameSpan = doc.createElement("span");
+        nameSpan.className = "rsi-models-summary-name";
+        nameSpan.textContent = trimmedName;
+        summary.append(" ", nameSpan);
+      }
+      summary.addEventListener("click", () => {
+        row.optionsOpen = true;
+        onToggle(true);
+        renderEntry();
+      }, listeners);
+      rowEl.append(summary);
+    }
+
+    const toggleBtn = doc.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "rsi-models-icon-btn";
+    toggleBtn.dataset.action = `toggle-model-row-${idx}`;
+    toggleBtn.setAttribute("aria-label", t("settings.models.modelOptionsRow", { row: position }));
+    toggleBtn.setAttribute("aria-expanded", String(expanded));
+    toggleBtn.title = t("settings.models.modelOptions");
+    toggleBtn.append(icon(doc, expanded ? "chevron-down" : "chevron-right"));
+    toggleBtn.addEventListener("click", () => {
+      row.optionsOpen = !row.optionsOpen;
+      onToggle(row.optionsOpen);
+      renderEntry();
+      entry.querySelector<HTMLButtonElement>(`[data-action="toggle-model-row-${idx}"]`)?.focus();
+    }, listeners);
+    rowEl.append(toggleBtn);
+
+    const rmBtn = doc.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "rsi-models-icon-btn is-danger";
+    rmBtn.dataset.action = `remove-model-row-${idx}`;
+    rmBtn.setAttribute("aria-label", t("settings.models.removeModel", { row: position }));
+    rmBtn.title = t("settings.models.removeModel", { row: position });
+    rmBtn.disabled = disabled || !removable;
+    rmBtn.append(icon(doc, "trash"));
+    rmBtn.addEventListener("click", () => {
+      if (!rmBtn.disabled) onRemove();
+    }, listeners);
+    rowEl.append(rmBtn);
+
+    if (expanded) {
+      const advanced = doc.createElement("div");
+      advanced.className = "rsi-models-advanced";
+
+      ctxInput = doc.createElement("input");
+      ctxInput.type = "text";
+      ctxInput.className = "rsi-models-input";
+      ctxInput.placeholder = "128K";
+      ctxInput.value = row.contextText;
+      ctxInput.disabled = disabled;
+      ctxInput.setAttribute("aria-label", `${contextLabel} ${position}`);
+      ctxInput.addEventListener("input", () => {
+        row.contextText = ctxInput!.value;
       }, listeners);
 
-      levelsBox.append(
-        addLevelBtn,
-        makeLabeledField(doc, `rsi-model-reason-def-${idx}`, t("settings.models.reasoningDefault"), defaultSelect),
+      outInput = doc.createElement("input");
+      outInput.type = "text";
+      outInput.className = "rsi-models-input";
+      outInput.placeholder = "8192";
+      outInput.value = row.outputText;
+      outInput.disabled = disabled;
+      outInput.setAttribute("aria-label", `${outputLabel} ${position}`);
+      outInput.addEventListener("input", () => {
+        row.outputText = outInput!.value;
+      }, listeners);
+
+      advanced.append(
+        makeLabeledField(doc, `rsi-model-ctx-${idx}`, contextLabel, ctxInput),
+        makeLabeledField(doc, `rsi-model-out-${idx}`, outputLabel, outInput),
       );
-      body.append(levelsBox);
+
+      // Input types: Text (always enabled) & Image checkbox matching ModelInputTypes.tsx
+      const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
+      const inheritedImages = inheritedImagesForModel(d.provider, row.id, baseCfg);
+      const effectiveImages = row.imageInput === "inherit" ? inheritedImages : row.imageInput === "enabled";
+
+      const inputTypes = doc.createElement("fieldset");
+      inputTypes.className = "rsi-models-input-types";
+      inputTypes.setAttribute("aria-label", `${t("settings.models.inputTypes")} ${position}`);
+      const legend = doc.createElement("legend");
+      legend.className = "rsi-models-model-field-label";
+      legend.textContent = t("settings.models.inputTypes");
+      const choices = doc.createElement("div");
+      choices.className = "rsi-models-input-choices";
+
+      const textCb = createStyledCheckbox(doc, {
+        label: t("settings.models.modelInputText"),
+        checked: true,
+        disabled: true,
+      }, listeners.signal);
+      const imageCb = createStyledCheckbox(doc, {
+        label: t("settings.models.modelInputImage"),
+        checked: effectiveImages,
+        disabled,
+        id: `rsi-model-img-${idx}`,
+        dataset: { modelImage: String(idx) },
+        onChange: checked => {
+          row.imageInput = checked ? "enabled" : "disabled";
+        },
+      }, listeners.signal);
+      choices.append(textCb.label, imageCb.label);
+      inputTypes.append(legend, choices);
+      advanced.append(inputTypes);
+
+      // Reasoning levels matching ModelReasoningEfforts.tsx
+      const reasoningGroup = doc.createElement("div");
+      reasoningGroup.className = "rsi-models-reasoning";
+      reasoningGroup.setAttribute("role", "group");
+      reasoningGroup.setAttribute("aria-label", `${t("settings.models.reasoning")} ${position}`);
+
+      const renderReasoning = () => {
+        reasoningGroup.replaceChildren();
+        const head = doc.createElement("div");
+        head.className = "rsi-models-reasoning-head";
+
+        const labelSpan = doc.createElement("span");
+        labelSpan.className = "rsi-models-model-field-label rsi-models-reasoning-label";
+        labelSpan.append(
+          t("settings.models.reasoning"),
+          createHelpButton(doc, t("settings.models.reasoningHelp"), t("settings.models.reasoningHelpText")),
+        );
+
+        const rightControls = doc.createElement("span");
+        rightControls.className = "rsi-models-reasoning-controls";
+
+        if (row.reasoning.mode !== "inherit" || row.imageInput !== "inherit") {
+          const resetBtn = doc.createElement("button");
+          resetBtn.type = "button";
+          resetBtn.className = "rsi-models-text-action";
+          resetBtn.dataset.action = `reset-model-options-${idx}`;
+          resetBtn.textContent = t("settings.models.resetModelOptions");
+          resetBtn.disabled = disabled;
+          resetBtn.addEventListener("click", () => {
+            row.imageInput = "inherit";
+            row.reasoning = emptyReasoningDraft();
+            renderEntry();
+          }, listeners);
+          rightControls.append(resetBtn);
+        } else if (d.provider === "deepseek") {
+          const disableBtn = doc.createElement("button");
+          disableBtn.type = "button";
+          disableBtn.className = "rsi-models-text-action";
+          disableBtn.dataset.action = `disable-model-reasoning-${idx}`;
+          disableBtn.textContent = t("settings.models.reasoningDisable");
+          disableBtn.disabled = disabled;
+          disableBtn.addEventListener("click", () => {
+            row.reasoning = { mode: "none", levels: [], defaultLevel: null };
+            renderReasoning();
+          }, listeners);
+          rightControls.append(disableBtn);
+        }
+
+        const sw = createSwitchControl(doc, {
+          label: `${t("settings.models.reasoning")} ${position}`,
+          checked: row.reasoning.mode === "custom",
+          disabled,
+          dataset: { modelReasoningSwitch: String(idx) },
+          onChange: checked => {
+            if (checked) {
+              row.reasoning.mode = "custom";
+              if (row.reasoning.levels.length === 0) {
+                const defaults = d.provider === "deepseek" ? ["off", "low", "high", "max"] : ["low", "medium", "high"];
+                row.reasoning.levels = defaults.map(level => ({
+                  level,
+                  apiValue: "",
+                  useProtocolDisable: level === "off",
+                }));
+                row.reasoning.defaultLevel = d.provider === "deepseek" ? "high" : null;
+              }
+            } else {
+              row.reasoning.mode = "none";
+              row.reasoning.levels = [];
+              row.reasoning.defaultLevel = null;
+            }
+            renderReasoning();
+            reasoningGroup.querySelector<HTMLElement>(`[data-model-reasoning-switch="${idx}"]`)?.focus();
+          },
+        }, listeners.signal);
+        rightControls.append(sw);
+        head.append(labelSpan, rightControls);
+        reasoningGroup.append(head);
+
+        if (row.reasoning.mode === "none") {
+          const note = doc.createElement("p");
+          note.className = "rsi-models-hint";
+          note.textContent = t("settings.models.reasoningNone");
+          reasoningGroup.append(note);
+        } else if (row.reasoning.mode === "custom") {
+          const offered: readonly string[] = d.provider === "deepseek" ? DEEPSEEK_LEVELS : CONFIGURABLE_LEVELS;
+          const used = new Set(row.reasoning.levels.map(item => item.level));
+
+          if (row.reasoning.levels.length > 0) {
+            const cols = doc.createElement("div");
+            cols.className = "rsi-models-reasoning-row";
+            cols.setAttribute("aria-hidden", "true");
+            const lCol = doc.createElement("span");
+            lCol.className = "rsi-models-model-field-label";
+            lCol.textContent = t("settings.models.reasoningLevel");
+            const vCol = doc.createElement("span");
+            vCol.className = "rsi-models-model-field-label";
+            vCol.textContent = t("settings.models.reasoningApiValue");
+            cols.append(lCol, vCol);
+            reasoningGroup.append(cols);
+          }
+
+          row.reasoning.levels.forEach((levelEntry, levelIdx) => {
+            const line = doc.createElement("div");
+            line.className = "rsi-models-reasoning-row";
+            line.dataset.reasoningLevelIndex = String(levelIdx);
+
+            const levelSelect = doc.createElement("select");
+            levelSelect.className = "rsi-models-input rsi-models-select";
+            levelSelect.disabled = disabled;
+            levelSelect.setAttribute("aria-label", `${t("settings.models.reasoningLevel")} ${levelIdx + 1}`);
+            const levelChoices = offered.includes(levelEntry.level) ? offered : [levelEntry.level, ...offered];
+            for (const choice of levelChoices) {
+              if (choice !== levelEntry.level && used.has(choice)) continue;
+              const opt = doc.createElement("option");
+              opt.value = choice;
+              opt.textContent = choice;
+              opt.selected = choice === levelEntry.level;
+              levelSelect.append(opt);
+            }
+            levelSelect.addEventListener("change", () => {
+              const prev = levelEntry.level;
+              const next = levelSelect.value;
+              if (row.reasoning.defaultLevel === prev) row.reasoning.defaultLevel = next;
+              levelEntry.level = next;
+              if (next === "off") {
+                levelEntry.apiValue = "";
+                levelEntry.useProtocolDisable = true;
+              } else if (prev === "off") {
+                levelEntry.apiValue = "";
+                levelEntry.useProtocolDisable = false;
+              }
+              renderReasoning();
+            }, listeners);
+            line.append(levelSelect);
+
+            const wireInput = doc.createElement("input");
+            wireInput.type = "text";
+            wireInput.className = "rsi-models-input rsi-models-mono-input";
+            wireInput.spellcheck = false;
+            if (d.provider === "deepseek") {
+              wireInput.disabled = true;
+              wireInput.dataset.deepseekFixedMapping = levelEntry.level;
+              const refreshMapping = () => {
+                const protoName = d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions";
+                wireInput.value = `${deepseekFixedMapping(d.deepseekProtocol, levelEntry.level)} · ${protoName}`;
+              };
+              refreshMapping();
+              registerProtocolSync(() => {
+                if (wireInput.isConnected) refreshMapping();
+              });
+              wireInput.setAttribute("aria-label", `${levelEntry.level} ${t("settings.models.reasoningApiValue")}`);
+            } else {
+              wireInput.disabled = disabled;
+              wireInput.dataset.reasoningApiValue = levelEntry.level;
+              wireInput.value = levelEntry.level === "off" && levelEntry.useProtocolDisable ? "" : levelEntry.apiValue;
+              wireInput.placeholder = levelEntry.level === "off"
+                ? t("settings.models.reasoningOffPlaceholder")
+                : levelEntry.level;
+              wireInput.setAttribute("aria-label", `${levelEntry.level} ${t("settings.models.reasoningApiValue")}`);
+              wireInput.addEventListener("input", () => {
+                levelEntry.apiValue = wireInput.value;
+                if (levelEntry.level === "off") {
+                  levelEntry.useProtocolDisable = wireInput.value.trim() === "";
+                }
+              }, listeners);
+            }
+            line.append(wireInput);
+
+            const rmLevelBtn = doc.createElement("button");
+            rmLevelBtn.type = "button";
+            rmLevelBtn.className = "rsi-models-icon-btn is-danger";
+            rmLevelBtn.disabled = disabled;
+            rmLevelBtn.dataset.action = `remove-reasoning-level-${idx}-${levelIdx}`;
+            rmLevelBtn.setAttribute("aria-label", t("settings.models.reasoningRemoveLevel", { level: levelEntry.level }));
+            rmLevelBtn.title = t("settings.models.reasoningRemoveLevel", { level: levelEntry.level });
+            rmLevelBtn.append(icon(doc, "trash"));
+            rmLevelBtn.addEventListener("click", () => {
+              row.reasoning.levels.splice(levelIdx, 1);
+              if (row.reasoning.defaultLevel === levelEntry.level) row.reasoning.defaultLevel = null;
+              renderReasoning();
+            }, listeners);
+            line.append(rmLevelBtn);
+            reasoningGroup.append(line);
+          });
+
+          const nextUnused = offered.find(choice => !used.has(choice));
+          const addLevelBtn = doc.createElement("button");
+          addLevelBtn.type = "button";
+          addLevelBtn.className = "rsi-models-add-model-btn";
+          addLevelBtn.dataset.action = `add-reasoning-level-${idx}`;
+          addLevelBtn.disabled = disabled || !nextUnused || row.reasoning.levels.length >= 16;
+          addLevelBtn.append(icon(doc, "plus-sm"));
+          addLevelBtn.append(t("settings.models.reasoningAddLevel"));
+          addLevelBtn.addEventListener("click", () => {
+            if (!nextUnused) return;
+            row.reasoning.levels.push({
+              level: nextUnused,
+              apiValue: "",
+              useProtocolDisable: nextUnused === "off",
+            });
+            renderReasoning();
+          }, listeners);
+          reasoningGroup.append(addLevelBtn);
+
+          const defaultSelect = doc.createElement("select");
+          defaultSelect.className = "rsi-models-input rsi-models-select";
+          defaultSelect.dataset.modelReasoningDefault = String(idx);
+          defaultSelect.disabled = disabled || row.reasoning.levels.length === 0;
+          const noneOpt = doc.createElement("option");
+          noneOpt.value = "";
+          noneOpt.textContent = t("settings.models.reasoningDefaultNone");
+          noneOpt.selected = row.reasoning.defaultLevel === null;
+          defaultSelect.append(noneOpt);
+          for (const entryItem of row.reasoning.levels) {
+            const opt = doc.createElement("option");
+            opt.value = entryItem.level;
+            opt.textContent = entryItem.level;
+            opt.selected = row.reasoning.defaultLevel === entryItem.level;
+            defaultSelect.append(opt);
+          }
+          defaultSelect.addEventListener("change", () => {
+            row.reasoning.defaultLevel = defaultSelect.value || null;
+          }, listeners);
+          reasoningGroup.append(
+            makeLabeledField(doc, `rsi-model-reason-def-${idx}`, t("settings.models.reasoningDefault"), defaultSelect),
+          );
+        }
+      };
+
+      renderReasoning();
+      advanced.append(reasoningGroup);
+      rowEl.append(advanced);
     }
 
-    if (row.imageInput !== "inherit" || row.reasoning.mode !== "inherit") {
-      const resetBtn = doc.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "rsi-btn-ghost";
-      resetBtn.dataset.action = `reset-model-options-${idx}`;
-      resetBtn.textContent = t("settings.models.resetModelOptions");
-      resetBtn.disabled = disabled;
-      resetBtn.addEventListener("click", () => {
-        row.imageInput = "inherit";
-        row.reasoning = emptyReasoningDraft();
-        updateSummary();
-        renderBody();
-      }, listeners);
-      body.append(resetBtn);
-    }
+    entry.append(rowEl);
   };
 
-  details.append(body);
-  if (details.open) renderBody();
-  details.addEventListener("toggle", () => {
-    row.optionsOpen = details.open;
-    renderBody();
-  }, { signal });
-  return details;
+  renderEntry();
+  return entry;
 }
 
+/**
+ * Mount the retry-policy editor aligned with `RetryPolicyEditor.tsx`:
+ * mode select (`Default` / `Disabled` / `Custom`), lazily mounted error-code checkboxes,
+ * max retries, regeneration toggle, and a nested `<details>` Backoff fold.
+ */
 export function mountRetryPolicyEditor(
   doc: Document,
   d: ProviderEditorDraft,
   disabled: boolean,
   signal: AbortSignal,
-): HTMLDetailsElement {
-  const details = doc.createElement("details");
-  details.className = "rsi-retry-section";
-  details.dataset.section = "retry-policy";
-  details.open = d.retry.open;
+): HTMLDivElement {
+  const wrap = doc.createElement("div");
+  wrap.className = "rsi-models-field";
+  wrap.dataset.section = "retry-policy";
+  wrap.setAttribute("role", "group");
+  wrap.setAttribute("aria-labelledby", "rsi-retry-policy-label");
 
-  const summary = doc.createElement("summary");
-  summary.className = "rsi-model-advanced-summary";
-  const titleSpan = doc.createElement("span");
-  titleSpan.textContent = t("settings.models.retryHeading");
-  const badge = doc.createElement("span");
-  const updateSummary = () => {
-    badge.textContent = retrySummary(d.retry);
-    badge.className = d.retry.mode === "inherit" ? "rsi-pill" : "rsi-pill is-ok";
-  };
-  updateSummary();
-  summary.append(titleSpan, badge);
-  details.append(summary);
+  const labelRow = doc.createElement("div");
+  labelRow.className = "rsi-models-field-label-row";
+  const labelSpan = doc.createElement("span");
+  labelSpan.id = "rsi-retry-policy-label";
+  labelSpan.className = "rsi-models-field-label";
+  labelSpan.textContent = t("settings.models.retryHeading");
+  labelRow.append(labelSpan);
+
+  const resetBtn = doc.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "rsi-models-text-action";
+  resetBtn.dataset.action = "reset-retry-policy";
+  resetBtn.textContent = t("settings.models.retryReset");
+  resetBtn.disabled = disabled;
+  labelRow.append(resetBtn);
+
+  const modeSelect = doc.createElement("select");
+  modeSelect.id = "rsi-retry-mode";
+  modeSelect.className = "rsi-models-input rsi-models-select";
+  modeSelect.dataset.retryMode = "true";
+  modeSelect.setAttribute("aria-labelledby", labelSpan.id);
+  modeSelect.disabled = disabled;
+  for (const [val, label] of [
+    ["inherit", t("settings.models.retryInherit")],
+    ["disabled", t("settings.models.retryDisabled")],
+    ["custom", t("settings.models.retryCustom")],
+  ] as const) {
+    const opt = doc.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    opt.selected = d.retry.mode === val;
+    modeSelect.append(opt);
+  }
 
   const body = doc.createElement("div");
-  body.className = "rsi-model-advanced-body";
+  body.className = "rsi-models-retry-body";
+
   let bodyAbort: AbortController | undefined;
   signal.addEventListener("abort", () => bodyAbort?.abort(), { once: true });
 
@@ -974,144 +1457,118 @@ export function mountRetryPolicyEditor(
     bodyAbort = new AbortController();
     const listeners = { signal: bodyAbort.signal };
     body.replaceChildren();
-    if (!details.open) return;
+    resetBtn.hidden = d.retry.mode === "inherit";
+    body.hidden = d.retry.mode !== "custom";
+    if (d.retry.mode !== "custom") return;
 
-    const modeSelect = doc.createElement("select");
-    modeSelect.className = "rsi-select";
-    modeSelect.dataset.retryMode = "true";
-    modeSelect.disabled = disabled;
-    for (const [val, label] of [
-      ["inherit", t("settings.models.retryInherit")],
-      ["disabled", t("settings.models.retryDisabled")],
-      ["custom", t("settings.models.retryCustom")],
-    ] as const) {
-      const opt = doc.createElement("option");
-      opt.value = val;
-      opt.textContent = label;
-      opt.selected = d.retry.mode === val;
-      modeSelect.append(opt);
-    }
-    modeSelect.addEventListener("change", () => {
-      d.retry.mode = modeSelect.value as RetryModeDraft;
-      updateSummary();
-      renderBody();
-      details.querySelector<HTMLElement>("#rsi-retry-mode")?.focus();
-    }, listeners);
-    body.append(makeLabeledField(doc, "rsi-retry-mode", t("settings.models.retryMode"), modeSelect));
-
-    if (d.retry.mode === "custom") {
-      const numGrid = doc.createElement("div");
-      numGrid.className = "rsi-grid-2";
-
-      const makeNumInput = (
-        id: string,
-        labelKey: string,
-        value: string,
-        onInput: (val: string) => void,
-      ) => {
-        const input = doc.createElement("input");
-        input.type = "text";
-        input.inputMode = "numeric";
-        input.className = "rsi-input";
-        input.value = value;
-        input.disabled = disabled;
-        input.addEventListener("input", () => {
-          onInput(input.value);
-          updateSummary();
-        }, listeners);
-        return makeLabeledField(doc, id, t(labelKey), input);
-      };
-
-      numGrid.append(
-        makeNumInput("rsi-retry-max", "settings.models.retryMaxRetries", d.retry.maxRetriesText, v => {
-          d.retry.maxRetriesText = v;
-        }),
-        makeNumInput("rsi-retry-jitter", "settings.models.retryJitter", d.retry.jitterText, v => {
-          d.retry.jitterText = v;
-        }),
-        makeNumInput("rsi-retry-initial-delay", "settings.models.retryInitialDelay", d.retry.initialDelayText, v => {
-          d.retry.initialDelayText = v;
-        }),
-        makeNumInput("rsi-retry-max-delay", "settings.models.retryMaxDelay", d.retry.maxDelayText, v => {
-          d.retry.maxDelayText = v;
-        }),
-      );
-      body.append(numGrid);
-
-      const regenLabel = doc.createElement("label");
-      regenLabel.className = "rsi-leaf-toggle";
-      const regenCb = doc.createElement("input");
-      regenCb.type = "checkbox";
-      regenCb.id = "rsi-retry-regen";
-      regenCb.checked = d.retry.allowRegeneration;
-      regenCb.disabled = disabled;
-      regenCb.addEventListener("change", () => {
-        d.retry.allowRegeneration = regenCb.checked;
-      }, listeners);
-      const regenSpan = doc.createElement("span");
-      regenSpan.textContent = t("settings.models.retryRegenerate");
-      regenLabel.append(regenCb, regenSpan);
-
-      const regenWarn = doc.createElement("p");
-      regenWarn.className = "rsi-muted-note rsi-retry-warn";
-      regenWarn.textContent = t("settings.models.retryRegenerateWarn");
-      body.append(regenLabel, regenWarn);
-
-      const kindsFieldset = doc.createElement("fieldset");
-      kindsFieldset.className = "rsi-retry-kinds";
-      const legend = doc.createElement("legend");
-      legend.textContent = t("settings.models.retryKinds");
-      kindsFieldset.append(legend);
-      const kindsGrid = doc.createElement("div");
-      kindsGrid.className = "rsi-retry-kinds-grid";
-      const allKinds = [...new Set([...RETRY_KINDS, ...d.retry.kinds])];
-      for (const kind of allKinds) {
-        const lbl = doc.createElement("label");
-        lbl.className = "rsi-retry-kind";
-        const cb = doc.createElement("input");
-        cb.type = "checkbox";
-        cb.dataset.retryKind = kind;
-        cb.checked = d.retry.kinds.includes(kind);
-        cb.disabled = disabled;
-        cb.addEventListener("change", () => {
-          if (cb.checked) {
+    // Error codes fieldset matching RetryPolicyEditor.tsx
+    const kindsFieldset = doc.createElement("fieldset");
+    kindsFieldset.className = "rsi-models-input-types";
+    const legend = doc.createElement("legend");
+    legend.className = "rsi-models-model-field-label";
+    legend.textContent = t("settings.models.retryKinds");
+    kindsFieldset.append(legend);
+    const kindsGrid = doc.createElement("div");
+    kindsGrid.className = "rsi-models-retry-codes";
+    const allKinds = [...new Set([...RETRY_KINDS, ...d.retry.kinds])];
+    for (const kind of allKinds) {
+      const key = `settings.models.retryKind.${kind}`;
+      const translated = t(key);
+      const { label } = createStyledCheckbox(doc, {
+        label: translated === key ? kind : translated,
+        checked: d.retry.kinds.includes(kind),
+        disabled,
+        dataset: { retryKind: kind },
+        onChange: checked => {
+          if (checked) {
             if (!d.retry.kinds.includes(kind)) d.retry.kinds.push(kind);
           } else {
             d.retry.kinds = d.retry.kinds.filter(item => item !== kind);
           }
-        }, listeners);
-        const span = doc.createElement("span");
-        const key = `settings.models.retryKind.${kind}`;
-        const translated = t(key);
-        span.textContent = translated === key ? kind : translated;
-        lbl.append(cb, span);
-        kindsGrid.append(lbl);
-      }
-      kindsFieldset.append(kindsGrid);
-      body.append(kindsFieldset);
+        },
+      }, listeners.signal);
+      kindsGrid.append(label);
     }
+    kindsFieldset.append(kindsGrid);
+    body.append(kindsFieldset);
 
-    if (d.retry.mode !== "inherit") {
-      const resetBtn = doc.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "rsi-btn-ghost";
-      resetBtn.dataset.action = "reset-retry-policy";
-      resetBtn.textContent = t("settings.models.retryReset");
-      resetBtn.disabled = disabled;
-      resetBtn.addEventListener("click", () => {
-        d.retry = { ...emptyRetryDraft(d.provider), open: true };
-        updateSummary();
-        renderBody();
-      }, listeners);
-      body.append(resetBtn);
-    }
+    const makeNumInput = (
+      id: string,
+      labelKey: string,
+      value: string,
+      onInput: (val: string) => void,
+      extraClass = "",
+    ) => {
+      const input = doc.createElement("input");
+      input.type = "text";
+      input.inputMode = "numeric";
+      input.className = "rsi-models-input";
+      input.value = value;
+      input.disabled = disabled;
+      input.addEventListener("input", () => onInput(input.value), listeners);
+      return makeLabeledField(doc, id, t(labelKey), input, extraClass);
+    };
+
+    body.append(
+      makeNumInput("rsi-retry-max", "settings.models.retryMaxRetries", d.retry.maxRetriesText, v => {
+        d.retry.maxRetriesText = v;
+      }, "rsi-models-retry-count"),
+    );
+
+    const regenCb = createStyledCheckbox(doc, {
+      label: t("settings.models.retryRegenerate"),
+      checked: d.retry.allowRegeneration,
+      disabled,
+      id: "rsi-retry-regen",
+      onChange: checked => {
+        d.retry.allowRegeneration = checked;
+      },
+    }, listeners.signal);
+    const regenWarn = doc.createElement("p");
+    regenWarn.className = "rsi-models-hint rsi-retry-warn";
+    regenWarn.textContent = t("settings.models.retryRegenerateWarn");
+    body.append(regenCb.label, regenWarn);
+
+    // Nested Backoff disclosure matching RetryPolicyEditor.tsx `.retryFold`
+    const backoffDetails = doc.createElement("details");
+    backoffDetails.className = "rsi-models-retry-fold";
+    backoffDetails.open = d.retry.backoffOpen;
+    const backoffSummary = doc.createElement("summary");
+    backoffSummary.className = "rsi-models-customized-summary";
+    backoffSummary.textContent = t("settings.models.retryBackoff");
+    const backoffGrid = doc.createElement("div");
+    backoffGrid.className = "rsi-models-retry-backoff";
+    backoffGrid.append(
+      makeNumInput("rsi-retry-initial-delay", "settings.models.retryInitialDelay", d.retry.initialDelayText, v => {
+        d.retry.initialDelayText = v;
+      }),
+      makeNumInput("rsi-retry-max-delay", "settings.models.retryMaxDelay", d.retry.maxDelayText, v => {
+        d.retry.maxDelayText = v;
+      }),
+      makeNumInput("rsi-retry-jitter", "settings.models.retryJitter", d.retry.jitterText, v => {
+        d.retry.jitterText = v;
+      }),
+    );
+    backoffDetails.addEventListener("toggle", () => {
+      d.retry.backoffOpen = backoffDetails.open;
+    }, listeners);
+    backoffDetails.append(backoffSummary, backoffGrid);
+    body.append(backoffDetails);
   };
 
-  details.append(body);
-  if (details.open) renderBody();
-  details.addEventListener("toggle", () => {
-    d.retry.open = details.open;
+  modeSelect.addEventListener("change", () => {
+    d.retry.mode = modeSelect.value as RetryModeDraft;
+    renderBody();
+    modeSelect.focus();
+  }, { signal });
+
+  resetBtn.addEventListener("click", () => {
+    d.retry = emptyRetryDraft(d.provider);
+    modeSelect.value = "inherit";
     renderBody();
   }, { signal });
-  return details;
+
+  wrap.append(labelRow, modeSelect, body);
+  renderBody();
+  return wrap;
 }

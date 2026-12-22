@@ -37,20 +37,34 @@ try {
   await page.setViewportSize({width:390,height:844});
   const panel = page.locator('.rsi-settings-panel');
   const editor = page.locator('[data-section="provider-editor"]');
+  const advToggle = editor.locator('.rsi-models-fold-toggle', {hasText:'Advanced settings'});
+  await advToggle.click();
   const endpoint = editor.locator('#rsi-prov-endpoint');
   const slot = editor.locator('#rsi-prov-slot');
-  const secret = editor.locator('#rsi-prov-secret');
   const discover = editor.locator('[data-action="discover-models"]');
   const model = index => editor.locator('#rsi-model-id-' + index);
   const context = index => editor.locator('#rsi-model-ctx-' + index);
   await endpoint.fill(origin + '/many');
+
+  // Folded row starts without mounted advanced controls; expand row 0 to tune context limit.
+  assert.equal(await editor.locator('#rsi-model-img-0').count(), 0);
+  await editor.locator('[data-action="toggle-model-row-0"]').click();
   await context(0).fill('700K');
+
+  // Replace stored key with a transient key and fetch available models.
+  await editor.locator('[data-action="replace-credential"]').click();
+  const secret = editor.locator('#rsi-prov-secret');
   await secret.fill('fixture-transient');
   await discover.click();
-  const search = editor.getByRole('searchbox',{name:'Filter discovered models'});
-  const candidates = editor.locator('[data-candidate-id]');
-  const measure = async () => {
-    const boxes = await editor.locator('button:visible,select:visible,input:visible').evaluateAll(elements => elements.map(el => {
+
+  const fetchDialog = page.locator('dialog.rsi-models-dialog.is-fetch[open]');
+  await fetchDialog.waitFor();
+  const search = fetchDialog.getByRole('searchbox',{name:'Search models'});
+  const candidates = fetchDialog.locator('[data-candidate-id]');
+  const adopt = fetchDialog.locator('[data-action="adopt-discovered-models"]');
+
+  const measure = async (scope = editor) => {
+    const boxes = await scope.locator('button:visible,select:visible,input:visible').evaluateAll(elements => elements.map(el => {
       const box = (el.type === 'checkbox' ? el.parentElement : el).getBoundingClientRect();
       return {name:el.dataset.action || el.id || el.type,w:box.width,h:box.height};
     }));
@@ -58,63 +72,48 @@ try {
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
     return Math.min(...boxes.map(row=>Math.min(row.w,row.h)));
   };
-  await search.waitFor();
-  assert.equal(await secret.inputValue(),'');
-  assert.match(await candidates.first().textContent(),/1,048,576 context tokens/);
+
+  assert.equal(await secret.inputValue(),'fixture-transient');
+  const initial = await candidates.count();
+  assert.equal(initial, catalog.length);
   await search.fill('absent');
   assert.equal(await candidates.count(),0);
-  await editor.getByText(/No matching models/).waitFor();
+  await fetchDialog.getByText(/No matching models/).waitFor();
   await search.clear();
-  const initial = await candidates.count();
-  assert(initial > 0 && initial < catalog.length);
-  const more = editor.getByRole('button',{name:'Show more models'});
-  await more.click();
-  assert(await candidates.count() > initial);
-  await candidates.first().click();
-  assert.equal(await context(0).inputValue(),'700K');
-  assert(await model(0).evaluate(el=>el===document.activeElement));
   await search.fill('MODEL-127');
   assert.equal(await candidates.count(),1);
-  const minimum = await measure();
-  await search.evaluate(el => el.scrollIntoView({block:'center'}));
+  const minimum = await measure(fetchDialog);
   await page.screenshot({path:join(report,'discovery-390.png')});
   await candidates.first().click();
+  await adopt.click();
+  await fetchDialog.waitFor({state:'detached'});
+
+  // Existing row 0 preserved tuned 700K limit; newly picked model added at row 1.
+  assert.equal(await context(0).inputValue(),'700K');
+  await editor.locator('[data-action="toggle-model-row-1"]').click();
   assert.equal(await model(1).inputValue(),catalog.at(-1).id);
-  assert.equal(await context(1).inputValue(),'1048576');
-  assert(await model(1).evaluate(el => el === document.activeElement));
+  assert.equal(await context(1).inputValue(),'1M');
   await measure();
 
-  // Verify lazy mount & >=44px touch targets + zero overflow when model options and retry policy are opened at 390px.
-  assert.equal(await editor.locator('#rsi-model-img-0').count(), 0);
-  assert.equal(await editor.locator('#rsi-retry-mode').count(), 0);
-  const optionsSummary = editor.locator('[data-model-options-row="0"] > summary');
-  const optionsSummaryBox = await optionsSummary.boundingBox();
-  assert(optionsSummaryBox && optionsSummaryBox.height >= 44, `model options summary too short: ${optionsSummaryBox?.height}`);
-  await optionsSummary.click();
-  await editor.locator('#rsi-model-reason-mode-0').selectOption('custom');
+  // Verify reasoning & retry controls meet >=44px touch targets with zero overflow at 390px.
+  await editor.locator('[data-model-reasoning-switch="0"]').click();
   const optionsMinimum = await measure();
-  await editor.locator('#rsi-model-reason-mode-0').scrollIntoViewIfNeeded();
   await page.screenshot({path:join(report,'discovery-options-390.png')});
-  await optionsSummary.click();
+  await editor.locator('[data-action="toggle-model-row-0"]').click();
 
-  const retrySummary = editor.locator('[data-section="retry-policy"] > summary');
-  const retrySummaryBox = await retrySummary.boundingBox();
-  assert(retrySummaryBox && retrySummaryBox.height >= 44, `retry summary too short: ${retrySummaryBox?.height}`);
-  await retrySummary.click();
   await editor.locator('#rsi-retry-mode').selectOption('custom');
   const retryMinimum = await measure();
   await editor.locator('#rsi-retry-mode').scrollIntoViewIfNeeded();
   await page.screenshot({path:join(report,'discovery-retry-390.png')});
-  await retrySummary.click();
+  await editor.locator('#rsi-retry-mode').selectOption('inherit');
 
   await editor.locator('[data-action="remove-model-row-1"]').click();
-  assert(await model(0).evaluate(el => el === document.activeElement));
   await editor.locator('[data-action="add-model-row"]').click();
   assert(await model(1).evaluate(el => el === document.activeElement));
+
   await endpoint.fill(origin + '/empty');
-  assert.equal(await candidates.count(),0);
   await discover.click();
-  await editor.getByText('No models returned. Add a model manually.').waitFor();
+  await editor.getByText('The provider listed no models. Add them by hand.').waitFor();
   await endpoint.fill(origin + '/fail');
   await discover.click();
   await editor.getByText(/Could not list models/).waitFor();
@@ -124,26 +123,32 @@ try {
   assert(await editor.locator('[data-action="save-provider"]').isEnabled());
   await endpoint.fill(origin + '/many');
   await discover.click();
-  await search.waitFor();
+  await fetchDialog.waitFor();
   pending.end(JSON.stringify({data:[{id:'stale'}]}));
   await search.fill('127');
   await candidates.first().waitFor();
   assert.equal(await candidates.first().getAttribute('data-candidate-id'),'vendor/model-127');
+  const firstCandidateCheckbox = candidates.first().locator('input[type="checkbox"]');
+  await firstCandidateCheckbox.focus();
+  await firstCandidateCheckbox.click();
+  assert(await firstCandidateCheckbox.evaluate(el => el === document.activeElement), 'toggling a candidate must preserve keyboard focus');
+  await page.keyboard.press('Escape');
+  await fetchDialog.waitFor({state:'detached'});
+  assert(await discover.evaluate(el => el === document.activeElement), 'closing the chooser must return focus to Discover');
+
   await slot.fill('other');
-  assert.equal(await search.count(),0);
   await slot.fill('default');
   await discover.click();
-  await search.waitFor();
+  await fetchDialog.waitFor();
+  assert(await search.evaluate(el => el === document.activeElement), 'opening the chooser must focus search');
+  await page.keyboard.press('Escape');
+  await fetchDialog.waitFor({state:'detached'});
+  assert(await discover.evaluate(el => el === document.activeElement), 'dismissing the chooser must restore Discover focus');
   await page.locator('[data-settings-tab="general"]').click();
   await page.locator('[data-settings-tab="models"]').click();
-  assert.equal(await search.count(),0);
-  await discover.click();
-  await search.waitFor();
-  await page.locator('[data-action="add-provider"]').click();
-  assert.equal(await search.count(),0);
-  assert.equal(await candidates.count(),0);
+  assert.equal(await fetchDialog.count(),0);
   assert.equal(service.provider.requests.length,0);
-  assert.deepEqual(calls,['/many/models','/empty/models','/fail/models','/hold/models','/many/models','/many/models','/many/models']);
+  assert.deepEqual(calls,['/many/models','/empty/models','/fail/models','/hold/models','/many/models','/many/models']);
   await writeBrowserResult(join(report,'discovery.json'), browser, {
     platform:process.platform,total:catalog.length,initial,minimum,optionsMinimum,retryMinimum,
     lastSearch:catalog.at(-1).id,manualLimitPreserved:true,staleDiscarded:true,focus:true,

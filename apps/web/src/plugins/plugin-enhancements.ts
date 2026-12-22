@@ -15,7 +15,7 @@ export interface EnhancementNavCallbacks {
   openDiscover(): void;
 }
 
-const KNOWN_ITEMS = new Set([
+export const KNOWN_ITEMS = new Set([
   "node-runtime",
   "browser",
   "deploy-check",

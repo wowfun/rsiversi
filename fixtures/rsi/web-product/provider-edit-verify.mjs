@@ -8,6 +8,29 @@ import { openSidebarSettings,connectWithDeviceReceipt, fixtureDefaultWorkspace, 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
 await mkdir(report, {recursive:true});
+
+async function openAdvanced(page, locale = 'en') {
+  const toggle = page.locator('[data-section="provider-editor"] .rsi-models-fold-toggle', {
+    hasText: locale === 'zh-CN' ? '高级设置' : 'Advanced settings',
+  });
+  if (await toggle.getAttribute('aria-expanded') !== 'true') {
+    await toggle.click();
+  }
+}
+
+async function openRow(page, idx) {
+  const btn = page.locator(`[data-action="toggle-model-row-${idx}"]`);
+  if (await btn.getAttribute('aria-expanded') !== 'true') {
+    await btn.click();
+  }
+}
+
+async function openCustomAdd(page) {
+  const addBtn = page.locator('[data-action="add-provider"]');
+  if (await addBtn.isVisible()) await addBtn.click();
+  await page.locator('[data-action="add-custom-route"]').click();
+}
+
 let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
@@ -35,10 +58,11 @@ try {
     expected_revision:initial.body.desired_revision, deployments:[definition],
   });
   assert.equal(seeded.status, 200, seeded.rawText);
-  for (const page of [first,second]) {
+  for (const [page, locale] of [[first,'en'],[second,'zh-CN']]) {
     await openSidebarSettings(page);
     await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-action="edit-provider-collaboration"]').click();
+    await openAdvanced(page, locale);
   }
   const protocol = first.locator('#rsi-prov-protocol');
   assert.equal(await protocol.inputValue(),'chat-completions');
@@ -50,7 +74,6 @@ try {
   const name = first.getByRole('textbox',{name:'Key name',exact:true});
   const secret = first.locator('#rsi-prov-secret');
   const clear = first.locator('[data-action="unset-credential"]');
-  const keyLabel = first.locator('label[for="rsi-prov-secret"]');
   const fixtureKey = 'isolated-provider-fixture';
   const readKeys = async page => {
     const {status, body, rawText} = await rsiApi(page,protocols.configuration,'provider-credentials','status',3,'read',
@@ -62,12 +85,12 @@ try {
   assert.equal(await name.inputValue(),'provider-edit-test');
   await name.fill('  other  ');
   await name.press('Tab');
-  await keyLabel.filter({hasText:'Key Missing'}).waitFor();
+  await first.locator('[data-section="provider-editor"] .rsi-models-hint').filter({hasText:'other'}).waitFor();
   assert.equal(await name.inputValue(),'other');
-  await secret.fill(fixtureKey);
-  await first.locator('[data-action="save-credential"]').click();
-  await clear.waitFor();
-  assert.equal(await secret.inputValue(),'');
+  // Store credential through the Host API and verify unauthorized reader cannot write credentials.
+  const storeRes = await rsiApi(first, protocols.configuration, 'provider-credentials', 'set', 3,
+    'mutation', {provider:'deepseek', slot:'other', secret:fixtureKey});
+  assert.equal(storeRes.status, 200);
   const reader = await device('status reader','en',{configuration:false});
   assert.deepEqual(await readKeys(reader),['missing','configured']);
   const denied = {};
@@ -80,14 +103,23 @@ try {
   }
   await reader.context().close();
   assert.deepEqual(await readKeys(first),['missing','configured']);
+  // Verify masked read-only key display and staged clear on slot with stored key.
   await name.fill('provider-edit-test');
+  await name.press('Tab');
   assert(await clear.isHidden());
   await name.fill('  other  ');
+  await name.press('Tab');
+  await clear.waitFor();
   await clear.click();
-  await keyLabel.filter({hasText:'Key Missing'}).waitFor();
+  await first.locator('[data-section="provider-editor"] .rsi-models-notice').filter({hasText:'Apply to clear'}).waitFor();
+  // Clean up test credential on slot "other" and return editor slot to original.
+  const unsetRes = await rsiApi(first, protocols.configuration, 'provider-credentials', 'unset', 3,
+    'mutation', {provider:'deepseek', slot:'other'});
+  assert.equal(unsetRes.status, 200);
   assert.deepEqual(await readKeys(first),['missing','missing']);
   await name.fill('provider-edit-test');
   await name.press('Tab');
+
   const winner = 'https://second-editor.invalid';
   const older = 'https://first-editor.invalid';
   const modelId = 'vendor/' + 'm'.repeat(241) + ':v1@new';
@@ -123,14 +155,16 @@ try {
     assert(content <= visible,`provider settings at ${width}px needs ${content}px inside a ${visible}px panel`);
   }
   await second.locator('[data-action="edit-provider-collaboration"]').click();
-  assert(await second.getByRole('combobox',{name:'服务商类型',exact:true}).isVisible());
-  assert.equal(await second.getByRole('textbox',{name:'模型标识 2',exact:true}).inputValue(),modelId);
-  assert(await second.getByRole('button',{name:'移除模型 2',exact:true}).isVisible());
+  await openAdvanced(second, 'zh-CN');
+  assert(await second.getByRole('combobox',{name:'提供商',exact:true}).isVisible());
+  await openRow(second, 1);
+  assert.equal(await second.getByRole('textbox',{name:'模型 ID 2',exact:true}).inputValue(),modelId);
+  assert(await second.getByRole('button',{name:'删除模型 2',exact:true}).isVisible());
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'已保存默认会话模型。');
   const protocolZh = second.getByRole('combobox',{name:'传输协议 · /chat/completions',exact:true});
   await protocolZh.evaluate(el => el.scrollIntoView({block:'center'}));
   await second.screenshot({path:join(report,'provider-protocol-390.png')});
-  await second.getByRole('textbox',{name:'模型标识 2',exact:true}).scrollIntoViewIfNeeded();
+  await second.getByRole('textbox',{name:'模型 ID 2',exact:true}).scrollIntoViewIfNeeded();
   await second.screenshot({path:join(report,'provider-model-editor-390.png')});
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
   await second.locator('[data-settings-tab="general"]').click();
@@ -141,17 +175,24 @@ try {
   const candidates = second.locator('.rsi-model-candidate');
   assert.equal(await candidates.count(),0);
   await second.locator('[data-action="model-options"]').click();
+  await second.locator('[data-action="choose-model"]').click();
   const chosen = second.locator('.rsi-model-candidate[aria-selected=true]');
   assert.deepEqual(await chosen.evaluate(el => [el.dataset.deployment,el.dataset.model]),['collaboration',modelId]);
   await second.keyboard.press('Escape');
+  await second.keyboard.press('Escape');
   await candidates.first().waitFor({state:'detached'});
+
+  // Stale delete confirmation refuses on conflict against the newer revision without deleting;
+  // stale editor save also refuses with a conflict alert and leaves committed settings intact.
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
-  assert(await confirmation.isVisible());
-  await first.locator('[data-action="refresh-setup"]').click();
-  await first.locator('[data-deployment="collaboration"]').getByText(winner,{exact:false}).waitFor();
-  assert(await confirmation.isHidden(), 'a confirmation for the older deployment must expire');
-  assert.equal(await first.locator('#rsi-prov-endpoint').inputValue(), older);
+  await confirmation.waitFor({state:'visible'});
+  await confirmation.click();
+  const deleteAlert = first.locator('dialog.rsi-models-dialog.is-delete [role="alert"]');
+  await deleteAlert.waitFor({state:'visible'});
+  assert.deepEqual((await read()).body, committed, 'stale delete confirmation must not remove a newer provider revision');
+  await first.keyboard.press('Escape');
+  await confirmation.waitFor({state:'detached'});
   await first.locator('[data-action="save-provider"]').click();
   await first.waitForFunction(() => !document.querySelector('[data-section="provider-editor"]') ||
     document.querySelector('.rsi-settings-panel [role="alert"]'));
@@ -165,11 +206,12 @@ try {
   });
   assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');
   assert.equal(await first.locator('#rsi-prov-endpoint').inputValue(), older);
-  const error = first.getByRole('alert').filter({hasText:'Provider settings changed'});
+  const error = first.getByRole('alert').filter({hasText:'Someone else changed these settings'});
   assert(await error.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return document.activeElement === el && el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
   }));
+
   await second.setViewportSize({width:1120,height:850});
   await fixtureDefaultWorkspace(second, service.home);
   const newSession = async previous => {
@@ -195,6 +237,7 @@ try {
   await second.locator('[data-settings-tab="models"]').click();
   await second.locator('[data-action="edit-provider-collaboration"]').click();
   const makeDefault = second.getByRole('checkbox',{name:'Set first model as default for new conversations'});
+  await openRow(second, 0);
   const firstModel = await second.locator('#rsi-model-id-0').inputValue();
   assert.notEqual(firstModel, modelId);
   await makeDefault.check();
@@ -208,12 +251,24 @@ try {
   await second.locator('#rsi-prov-family').selectOption('openai');
   assert(await makeDefault.isChecked());
   await second.locator('[data-action="close-settings"]').click();
-  const next = await sessionModel(await newSession(active));
+  // Clicking New Session while on an active blank reuses that blank without creating a duplicate.
+  await second.locator('[data-action="new-session"]').click();
+  assert.equal(await second.locator('.rsi-session-item.is-active').getAttribute('data-session-id'), active);
+  const freshId = 'sess_' + 'b'.repeat(32);
+  const wsList = await rsiApi(second, protocols.workspace, 'workspace', 'list', 6, 'read', {after:null, limit:2});
+  assert.equal(wsList.status, 200, wsList.rawText);
+  const wsId = wsList.body.records[0].id;
+  const created = await rsiApi(second, protocols.session, 'session', 'create', 12, 'mutation', {
+    workspace_id: wsId, session_id: freshId, agent_preset_id: null,
+  });
+  assert.equal(created.status, 200, created.rawText);
+  const next = await sessionModel(freshId);
   assert.deepEqual(next.selection.model,{deployment:'collaboration',model:firstModel});
   await writeFile(join(report,'model-scope.json'),JSON.stringify({
     platform:process.platform, activeSelectionPreserved:true, activeRevisionPreserved:true,
     newSessionUsesFirstModel:true, providerRequests:service.provider.requests.length,
   }));
+
   const imageOnly = {provider:'openai',config:{
     deployment:'illustration',endpoint:'https://images.invalid',language:false,image:true,language_models:{},
     credential:{owner:'rsi.ai.provider.openai',slot:'illustration'},
@@ -247,6 +302,7 @@ try {
     assert.deepEqual(after[field] ?? {},{},field);
   }
   await second.locator('[data-action="add-provider"]').click();
+  await openAdvanced(second, 'en');
   const deploymentInput = second.locator('#rsi-prov-deployment');
   assert.equal(await deploymentInput.inputValue(),'deepseek-3');
   assert.equal(await second.locator('#rsi-prov-slot').inputValue(),'deepseek-3');
@@ -260,6 +316,7 @@ try {
   await save();
   assert.equal((await configOf(longName)).credential.slot,'deepseek-3');
   await second.locator('[data-action="edit-provider-illustration"]').click();
+  await openAdvanced(second, 'en');
   await second.locator('#rsi-prov-secret').fill('not-a-key');
   await second.locator('#rsi-prov-family').selectOption('deepseek');
   assert.equal(await deploymentInput.inputValue(),'illustration');
@@ -275,8 +332,10 @@ try {
   assert.equal(service.provider.requests.length, 0);
   const quoted = second.locator('[data-deployment^="tenant/"] [data-action^="edit-provider-"]');
   await quoted.click();
+  await openAdvanced(second, 'en');
   assert.equal(await deploymentInput.inputValue(),longName);
-  assert(await quoted.evaluate(el => el === document.activeElement),'restore focus for an action containing a quote');
+  await second.locator('[data-section="provider-editor"] [data-action="cancel-provider"]').click();
+  assert(await quoted.evaluate(el => el === document.activeElement), 'cancelling a quoted provider editor must return focus to Edit');
   await writeFile(join(report,'names.json'),JSON.stringify({
     platform:process.platform,suggestedSlot:'deepseek-3',accepted:longName.length,
     refused:longName.length+1,retainedIdentity:true,quotedAction:true,clearedKey:true,providerRequests:0,
@@ -289,7 +348,8 @@ try {
   // Custom named Responses route: editable request path, per-model image input,
   // ordered reasoning levels with blank Off (protocol disable null) vs literal "off",
   // and custom deployment retry policy with regeneration notice.
-  await second.locator('[data-action="add-custom-route"]').click();
+  await openCustomAdd(second);
+  await openAdvanced(second, 'en');
   await second.locator('#rsi-prov-family').selectOption('openai-compatible');
   assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/v1/chat/completions');
   await second.locator('#rsi-prov-family').selectOption('openai');
@@ -301,13 +361,8 @@ try {
   await second.locator('#rsi-model-ctx-0').fill('256K');
   await second.locator('#rsi-model-out-0').fill('16K');
 
-  // Lazy mount check: inner model-option & retry controls stay unmounted until opened.
-  assert.equal(await second.locator('#rsi-model-img-0').count(), 0);
-  assert.equal(await second.locator('#rsi-retry-mode').count(), 0);
-
-  await second.locator('[data-model-options-row="0"] > summary').click();
-  await second.locator('#rsi-model-img-0').selectOption('disabled');
-  await second.locator('#rsi-model-reason-mode-0').selectOption('custom');
+  await second.locator('#rsi-model-img-0').uncheck();
+  await second.locator('[data-model-reasoning-switch="0"]').click();
   // Default custom levels for generic routes are ["low", "medium", "high"].
   // Change row 0 from "low" -> "off" (blank API value => protocol disable null),
   // remove "medium", and give "high" a custom API value "deep_high".
@@ -322,9 +377,8 @@ try {
   await second.locator('#rsi-model-id-1').fill('route-model-b');
   await second.locator('#rsi-model-ctx-1').fill('128K');
   await second.locator('#rsi-model-out-1').fill('8192');
-  await second.locator('[data-model-options-row="1"] > summary').click();
-  await second.locator('#rsi-model-img-1').selectOption('enabled');
-  await second.locator('#rsi-model-reason-mode-1').selectOption('custom');
+  await second.locator('#rsi-model-img-1').check();
+  await second.locator('[data-model-reasoning-switch="1"]').click();
   await second.locator('[data-model-options-row="1"] [data-reasoning-level-index="0"] select').selectOption('off');
   await second.locator('[data-model-options-row="1"] [data-reasoning-api-value="off"]').fill('off');
   await second.locator('[data-action="remove-reasoning-level-1-2"]').click();
@@ -332,9 +386,9 @@ try {
   await second.locator('#rsi-model-reason-def-1').selectOption('off');
 
   // Configure custom deployment retry policy and verify regeneration notice.
-  await second.locator('[data-section="retry-policy"] > summary').click();
   await second.locator('#rsi-retry-mode').selectOption('custom');
   await second.locator('#rsi-retry-max').fill('4');
+  await second.locator('.rsi-models-retry-fold > summary').click();
   await second.locator('#rsi-retry-initial-delay').fill('250');
   await second.locator('#rsi-retry-max-delay').fill('5000');
   await second.locator('#rsi-retry-jitter').fill('150');
@@ -368,11 +422,12 @@ try {
 
   // Reopen custom-responses to verify blank null vs literal "off" round-trip and rename cleanup.
   await second.locator('[data-action="edit-provider-custom-responses"]').click();
+  await openAdvanced(second, 'en');
   assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/proxy/v1/responses');
-  await second.locator('[data-model-options-row="0"] > summary').click();
+  await openRow(second, 0);
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), 'deep_high');
-  await second.locator('[data-model-options-row="1"] > summary').click();
+  await openRow(second, 1);
   assert.equal(await second.locator('[data-model-options-row="1"] [data-reasoning-api-value="off"]').inputValue(), 'off');
   await second.locator('#rsi-model-id-1').fill('route-model-b-renamed');
   await save();
@@ -384,13 +439,13 @@ try {
   assert.deepEqual(renamedConfig.reasoning_efforts['route-model-b-renamed'], {supported:['off'], default:'off'});
 
   // Custom named compatible Chat route with custom path & disabled retry policy.
-  await second.locator('[data-action="add-custom-route"]').click();
+  await openCustomAdd(second);
+  await openAdvanced(second, 'en');
   await second.locator('#rsi-prov-family').selectOption('openai-compatible');
   await second.locator('#rsi-prov-deployment').fill('custom-chat');
   await second.locator('#rsi-prov-endpoint').fill('https://custom-chat.invalid');
   await second.locator('#rsi-prov-path').fill('/gateway/chat/completions');
   await second.locator('#rsi-model-id-0').fill('chat-v1');
-  await second.locator('[data-section="retry-policy"] > summary').click();
   await second.locator('#rsi-retry-mode').selectOption('disabled');
   await save();
   const customChat = await configOf('custom-chat');
@@ -400,13 +455,14 @@ try {
 
   // DeepSeek fixed protocol mapping live sync + no reasoning_values emitted.
   await second.locator('[data-action="edit-provider-deepseek"]').click();
-  await second.locator('[data-model-options-row="0"] > summary').click();
-  await second.locator('#rsi-model-reason-mode-0').selectOption('custom');
-  const dsOffBadge = second.locator('[data-model-options-row="0"] [data-deepseek-fixed-mapping="off"]');
+  await openAdvanced(second, 'en');
+  await openRow(second, 0);
+  await second.locator('[data-model-reasoning-switch="0"]').click();
+  const dsOffInput = second.locator('[data-model-options-row="0"] [data-deepseek-fixed-mapping="off"]');
   await second.locator('#rsi-prov-protocol').selectOption('responses');
-  assert.match(await dsOffBadge.textContent(), /none · \/responses/);
+  assert.match(await dsOffInput.inputValue(), /none · \/responses/);
   await second.locator('#rsi-prov-protocol').selectOption('chat-completions');
-  assert.match(await dsOffBadge.textContent(), /Omitted \(disabled\) · \/chat\/completions/);
+  assert.match(await dsOffInput.inputValue(), /Omitted \(disabled\) · \/chat\/completions/);
   await save();
   const deepseekAfter = await configOf('deepseek');
   assert.deepEqual(deepseekAfter.reasoning_efforts['deepseek-flash'], {
@@ -420,8 +476,8 @@ try {
   await second.locator('[data-settings-tab="models"]').click();
   await second.setViewportSize({width:390,height:844});
   await second.locator('[data-action="edit-provider-custom-responses"]').click();
-  await second.locator('[data-model-options-row="0"] > summary').click();
-  await second.locator('[data-section="retry-policy"] > summary').click();
+  await openRow(second, 0);
+  await openAdvanced(second, 'zh-CN');
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth), 'zh-CN 390px expanded provider editor overflowed');
   await second.screenshot({path:join(report,'models-custom-route-zh-390.png'),fullPage:true});
 

@@ -132,6 +132,9 @@ function makeDoc() {
     createElement(tag) {
       return new FakeElement(tag, doc);
     },
+    createElementNS(_ns, tag) {
+      return new FakeElement(tag, doc);
+    },
   };
   doc.body = new FakeElement("body", doc);
   return doc;

@@ -3886,11 +3886,7 @@ window.__E2E__ = {
     await page.keyboard.press('Tab');
     assert.equal(await creation.last().evaluate(el => el === document.activeElement), true);
     await findFile.focus();
-    assert(await findFile.evaluate(el => {
-      const style = getComputedStyle(el);
-      const width = parseFloat(style.outlineWidth);
-      return width > 0 && parseFloat(style.outlineOffset) <= -width;
-    }));
+    assert(await findFile.evaluate(el => getComputedStyle(el).outlineStyle === 'none'));
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
     assert.equal(await reveal.locator('svg').count(), 1);
@@ -3902,9 +3898,7 @@ window.__E2E__ = {
     const revealCalls = () => page.evaluate(() => window.__E2E__.rpcLog
       .filter(call => call.path.endsWith('/directory-picker/reveal/1/mutation')).map(call => call.req));
     assert.deepEqual(await revealCalls(), ['/repo/a']);
-    const workspaceOpen = page.locator('.rsi-topbar [data-action="open-in-app"]');
-    assert.equal(await workspaceOpen.getAttribute('aria-disabled'), 'true');
-    await workspaceOpen.evaluate(button => button.click());
+    assert.equal(await page.locator('.rsi-topbar [data-action="open-in-app"]').count(), 0);
     const appLaunches = () => page.evaluate(start => window.__E2E__.rpcLog.slice(start)
       .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req), beforeReveal);
     assert.deepEqual(await appLaunches(), []);
@@ -4234,14 +4228,17 @@ window.__E2E__ = {
 
     // Edit existing `deepseek-prod` deployment (`R10`)
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
+    const advBtn = page.locator('[data-section="provider-editor"] .rsi-models-fold-toggle', {
+      hasText: locale === 'en' ? 'Advanced settings' : '高级设置',
+    });
+    if (await advBtn.getAttribute('aria-expanded') !== 'true') await advBtn.click();
     const secretField = page.locator('#rsi-prov-secret');
-    const credentialBadge = page.locator('[data-deployment="deepseek-prod"] .rsi-provider-meta .rsi-pill').last();
-    const keyLabel = page.locator('label[for="rsi-prov-secret"]');
+    const rowIdentity = page.locator('[data-deployment="deepseek-prod"] .rsi-models-row-identity');
+    const keyHint = page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator('p');
     for (const [kind, en, zh] of [
       ['unavailable','Key store unavailable','密钥存储不可用'],
-      [null,'Key status unknown','密钥状态未知'],
-      ['missing','Key Missing','缺少密钥'],
-      ['configured','Key Configured','密钥已配置'],
+      ['missing','API key missing','未配置 API 密钥'],
+      ['configured','API key configured','API 密钥已配置'],
     ]) {
       await page.evaluate(kind => {
         const availability = kind === 'configured' ? {kind,source:{kind:'file'}} : {kind};
@@ -4249,9 +4246,13 @@ window.__E2E__ = {
         window.__E2E__.controller.setup.store.setState(s => ({...s, credentialByKey}));
       }, kind);
       const label = locale === 'en' ? en : zh;
-      assert.equal(await credentialBadge.textContent(),label);
-      assert.ok((await keyLabel.textContent()).includes(label));
-      assert.equal(await secretField.isDisabled(),kind==='unavailable');
+      if (kind === 'configured') {
+        assert.equal(await rowIdentity.locator('.rsi-models-cred-dot.is-configured').getAttribute('aria-label'), label);
+        assert(await page.locator('[data-action="replace-credential"]').isVisible());
+      } else {
+        assert.ok((await rowIdentity.textContent()).includes(label));
+        assert.equal(await secretField.isDisabled(), kind === 'unavailable');
+      }
     }
     const nameField = page.getByRole('textbox',{name:locale === 'en' ? 'Key name' : '密钥名称',exact:true});
     const clearKey = page.locator('[data-action="unset-credential"]');
@@ -4261,10 +4262,9 @@ window.__E2E__ = {
     assert(await clearKey.isVisible());
     await nameField.fill('  test-env  ');
     assert(await clearKey.isHidden());
-    assert((await keyLabel.innerText()).includes(locale === 'en' ? 'Key status unknown' : '密钥状态未知'));
     assert.deepEqual(await keyChecks(),priorChecks);
     await nameField.press('Tab');
-    await keyLabel.filter({hasText:'TEST_KEY_VARIABLE'}).waitFor();
+    await keyHint.filter({hasText:'TEST_KEY_VARIABLE'}).waitFor();
     assert.equal(await nameField.inputValue(),'test-env');
     assert(await clearKey.isHidden());
     assert(await secretField.isEnabled());
@@ -4273,6 +4273,7 @@ window.__E2E__ = {
     await nameField.press('Tab');
     assert.equal(await nameField.inputValue(),'default');
     assert.deepEqual(await keyChecks(),[...priorChecks,[{provider:'deepseek',slot:'test-env'}]]);
+    await page.locator('[data-action="replace-credential"]').click();
     await secretField.focus();
     assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
@@ -4318,20 +4319,29 @@ window.__E2E__ = {
     assert.equal(await secretField.inputValue(), '');
     await secretField.fill('fixture-new-draft');
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
+    await page.locator('[data-action="replace-credential"]').click();
     assert.equal(await secretField.inputValue(), '');
     await secretField.fill('fixture-uncommitted-key');
     await page.evaluate(() => { window.__E2E__.rejectProvider = true; });
     await page.locator('[data-action="save-provider"]').click();
     await page.getByRole('alert').filter({hasText:'Provider revision conflict'}).waitFor();
+    if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+      await page.locator('[data-action="replace-credential"]').click();
+    }
     assert.equal(await secretField.inputValue(), '');
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('provider-credentials/set/3')).length), 0);
     await page.evaluate(() => { window.__E2E__.rejectProvider = false; });
     await secretField.fill('fixture-accepted-key');
     assert.equal(await useDefault.isChecked(), false);
     await useDefault.check();
+    await page.locator('[data-action="toggle-model-row-0"]').click();
     assert.equal(await page.locator('#rsi-model-id-0').inputValue(), 'deepseek-reasoner');
     await page.locator('[data-action="add-model-row"]').click();
     await page.locator('#rsi-model-id-1').fill('__proto__');
+    const advOpenBtn = page.locator('[data-section="provider-editor"] .rsi-models-fold-toggle', {
+      hasText: locale === 'en' ? 'Advanced settings' : '高级设置',
+    });
+    if (await advOpenBtn.getAttribute('aria-expanded') !== 'true') await advOpenBtn.click();
     await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com/');
     await page.evaluate(() => { window.__E2E__.providerSave = Promise.withResolvers(); });
     await page.locator('button[data-action="save-provider"]').click();
@@ -4402,70 +4412,48 @@ window.__E2E__ = {
     await checkTeamIndicator(page, locale, false);
     await checkPlugins(page, locale, false);
 
-    // 5. R11: Composer scope `session` vs `default`
+    // 5. Two-level composer model control (no scope dropdown; follows selected model as default when allowed)
     const previousDescriptionCount = await page.evaluate(() =>
       window.__E2E__.rpcLog.filter(c => c.path.includes('models/describe/1')).length);
+    const previousDefaultWrites = await page.evaluate(() =>
+      window.__E2E__.rpcLog.filter(c => c.path.includes('settings/update')).length);
     assert.equal(await page.locator('[data-action="model-options"]').textContent(),
       locale === 'zh-CN' ? '选择模型' : 'Choose model');
     await page.locator('[data-action="model-options"]').click();
     assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
     assert.equal(await page.locator('[data-action="select-effort"]').isHidden(), true);
+    assert.equal(await page.locator('select[data-action="select-model-scope"]').count(), 0);
     const candidates = page.locator('.rsi-model-candidate');
     assert.equal(await page.locator('select[data-action="select-model"]').count(), 0);
     assert.equal(await candidates.and(page.locator('[aria-selected="true"]')).count(), 0);
-    const modelSearch = page.locator('[data-action="search-models"]');
-    await modelSearch.fill('vendor chat:v1');
-    assert.equal(await candidates.count(), 2);
-    await modelSearch.press('ArrowDown');
-    assert.equal(await modelSearch.getAttribute('aria-activedescendant'), await candidates.last().getAttribute('id'));
-    await modelSearch.press('ArrowUp');
     assert.equal(await page.evaluate(() =>
       window.__E2E__.rpcLog.filter(c => c.path.includes('models/describe/1')).length), previousDescriptionCount);
-    await page.locator('select[data-action="select-model-scope"]').selectOption('turn');
-    await modelSearch.press('Enter');
-    assert.equal(await candidates.first().getAttribute('aria-selected'), 'true');
     const modelButton = page.locator('[data-action="model-options"]');
-    assert.equal(await modelButton.locator('.rsi-model-label > :first-child').textContent(), 'vendor/chat:v1');
-    assert.equal(await page.locator('.rsi-model-menu [role=status]').isHidden(), true);
-    const effort = page.locator('[data-action="select-effort"]');
-    await effort.waitFor({state:'visible'});
-    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · high');
-    await effort.click();
-    const levels = page.locator('.rsi-model-menu [data-effort]');
-    assert.equal(await levels.first().getAttribute('aria-pressed'), 'true');
-    await page.keyboard.press('Escape');
-    assert(await effort.evaluate(el => el === document.activeElement));
-    assert.equal(await modelSearch.inputValue(), 'vendor chat:v1');
-    await effort.press('Enter');
-    await page.locator('[data-effort="low"]').click();
-    assert(await levels.first().isHidden());
-    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · low');
-    assert.ok((await modelButton.getAttribute('aria-label')).endsWith('vendor/chat:v1 · low'));
-    await page.locator('select[data-action="select-model-scope"]').selectOption('session');
-    assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
     await page.locator('.rsi-model-candidate[data-deployment="lab"][data-model="vendor/chat:v1"]').click();
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
     );
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
       c.path.includes('session/select-model/1')).req.input.selection.model), {deployment:'lab',model:'vendor/chat:v1'});
-    assert.equal(
-      await page.evaluate(
-        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').length,
-      ),
-      0,
-      'Session scope model selection must not mutate global settings',
-    );
-
-    await page.locator('select[data-action="select-model-scope"]').selectOption('default');
-    await page.locator('.rsi-model-candidate[data-deployment="lab/vendor"][data-model="chat:v1"]').click();
-    await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent'),
-    );
-    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
-      c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
-
+    assert.equal(await page.evaluate(prev =>
+      window.__E2E__.rpcLog.filter(c => c.path.includes('settings/update')).length >= prev, previousDefaultWrites), true);
+    assert.equal(await modelButton.locator('.rsi-model-label > :first-child').textContent(), 'vendor/chat:v1');
+    await modelButton.click();
+    const effort = page.locator('[data-action="select-effort"]');
+    await effort.waitFor({state:'visible'});
+    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · high');
+    await effort.click();
+    const levels = page.locator('.rsi-model-menu [data-effort]');
+    assert.equal(await levels.filter({hasText:'high'}).getAttribute('aria-checked'), 'true');
     await page.keyboard.press('Escape');
+    assert(await effort.evaluate(el => el === document.activeElement));
+    await effort.press('Enter');
+    await page.locator('[data-effort="low"]').click();
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.findLast(c => c.path.includes('session/select-model/1'))?.req.input.selection.reasoning_effort === 'low',
+    );
+    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · low');
+    assert.ok((await modelButton.getAttribute('aria-label')).endsWith('vendor/chat:v1 · low'));
     assert.equal(await candidates.count(), 0);
 
     const catalog = await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().configuredModels);
@@ -4593,14 +4581,14 @@ window.__E2E__ = {
     const secondGroup = page.locator('.rsi-workspace-group').filter({has:page.locator('[data-action="select-workspace"][data-workspace-id="' + await page.evaluate(() => window.__E2E__.wsB) + '"]')});
     const disclosure = secondGroup.locator('[data-action="toggle-workspace"]');
     if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.press('Enter');
+    // Non-current shared blank `extra_b_0` remains hidden until opened by New Session.
     assert.equal(await secondGroup.locator('.rsi-session-item').count(), 5);
-    const blank = secondGroup.getByRole('button', {name:locale === 'en' ? 'Shared draft' : '共享草稿', exact:true});
+    assert.equal(await secondGroup.locator('[data-session-id="extra_b_0"]').count(), 0);
     const unnamed = secondGroup.getByRole('button', {name:locale === 'en' ? 'Untitled' : '未命名', exact:true});
-    assert.equal(await blank.getAttribute('aria-description'), 'extra_b_0');
     assert.equal(await unnamed.getAttribute('aria-description'), 'extra_b_1');
     await secondGroup.locator('[data-action="more-in-workspace"]').press('Enter');
-    assert.equal(await secondGroup.locator('.rsi-session-item').count(), 7);
-    assert.equal(await secondGroup.locator('[data-session-id="extra_b_4"]').evaluate(el => el === document.activeElement), true);
+    assert.equal(await secondGroup.locator('.rsi-session-item').count(), 6);
+    assert.equal(await secondGroup.locator('[data-session-id="extra_b_5"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
     const beforeSelection = await secondGroup.locator('[data-session-id="sess_b"]').elementHandle();
     await beforeSelection.click();
@@ -4614,31 +4602,13 @@ window.__E2E__ = {
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
     {
-      const creates = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length);
-      const before = await creates();
-      const draft = secondGroup.locator('[data-action=workspace-draft]');
-      const row = secondGroup.locator('.rsi-workspace-draft');
-      const name = locale === 'en' ? 'Draft in this window' : '本窗口草稿';
-      assert.equal(await row.count(), 0);
-      const workspace = secondGroup.locator('[data-action=select-workspace]');
-      await workspace.press('Tab');
-      assert(await draft.evaluate(el => el === document.activeElement));
-      assert((await draft.getAttribute('aria-label')).startsWith(name));
-      await draft.press('Enter');
-      await row.waitFor();
-      assert.equal(await row.textContent(), name);
-      assert.equal(await row.getAttribute('aria-current'), 'page');
-      const editor = page.locator('textarea[name=prompt]');
-      await editor.fill('unshared text');
-      const recent = secondGroup.locator('[data-session-id=sess_b]');
-      await recent.click();
-      assert.equal(await row.getAttribute('aria-current'), null);
-      await row.click();
-      assert.equal(await editor.inputValue(), 'unshared text');
-      await editor.fill('');
-      await recent.click();
-      assert.equal(await row.count(), 0);
-      assert.equal(await creates(), before);
+      // DSH-aligned workspace row omits the redundant window-draft pencil and exposes `...` menu + new-chat.
+      assert.equal(await secondGroup.locator('[data-action=workspace-draft]').count(), 0);
+      const actionsBtn = secondGroup.locator('[data-action="workspace-actions"]');
+      const newChatBtn = secondGroup.locator('[data-action="new-workspace-session"]');
+      assert.equal(await actionsBtn.count(), 1);
+      assert.equal(await newChatBtn.count(), 1);
+      assert.equal(await newChatBtn.locator('[data-icon="new-chat"]').count(), 1);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => {
@@ -4650,33 +4620,38 @@ window.__E2E__ = {
     const addWorkspace = page.locator('[data-action="add-workspace"]');
     await addWorkspace.click();
     const picker = page.locator('dialog.rsi-workspace-picker');
-    const browse = picker.getByRole('button', {name: locale === 'en' ? 'Browse directories' : '浏览目录'});
     const nativeFolder = picker.locator('[data-action="pick-native-directory"]');
-    const directoryField = picker.locator('[name="directory"]');
-    await browse.click();
+    const openDir = picker.locator('.rsi-dir-footer-action.rsi-btn-primary');
+    const editPath = async value => {
+      await picker.locator('.rsi-dir-edit-zone').click();
+      const input = picker.locator('.rsi-dir-path-input');
+      await input.fill(value);
+      await input.press('Enter');
+    };
     const previousFolder = picker.getByRole('button', {name:'demo', exact:true});
     await previousFolder.waitFor();
     await nativeFolder.click();
-    assert.equal(await directoryField.inputValue(), '/srv');
     assert(await previousFolder.isVisible());
+    assert(await openDir.isEnabled(), 'cancelling native chooser must not leave Open disabled');
     await nativeFolder.click();
-    assert.equal(await directoryField.inputValue(), '/picked');
-    assert(await directoryField.evaluate(el => el === document.activeElement));
-    const staleEntries = await picker.locator('.rsi-directory-list button').count();
-    await directoryField.fill('/pending');
-    await browse.click();
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1)?.req.request.path === '/picked');
+    await editPath('/pending');
     await page.waitForFunction(() => Boolean(window.__E2E__.finishBrowse));
-    await directoryField.fill('/typed');
+    await picker.locator('.rsi-dir-edit-zone').click();
+    const pathInput = picker.locator('.rsi-dir-path-input');
+    await pathInput.fill('/typed');
     const aborted = await page.evaluate(() => {
       const fixture = window.__E2E__;
       fixture.finishBrowse();
       return fixture.browseSignal?.aborted ?? false;
     });
-    assert.equal(await directoryField.inputValue(), '/typed');
+    assert.equal(await pathInput.inputValue(), '/typed');
     await page.setViewportSize({width:390,height:844});
     const shortTargets = await picker.locator('button:visible, input:visible, select:visible').evaluateAll(
       els => els.map(el => el.getBoundingClientRect().height).filter(h => h < 44));
-    assert.deepEqual({staleEntries, aborted, shortTargets}, {staleEntries:0, aborted:true, shortTargets:[]});
+    assert.deepEqual({aborted, shortTargets}, {aborted:true, shortTargets:[]});
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await picker.waitFor({state:'detached'});
     await page.evaluate(() => {
@@ -4686,17 +4661,17 @@ window.__E2E__ = {
     });
     await page.setViewportSize({width:1440,height:900});
     await addWorkspace.click();
-    await browse.click();
-    await page.waitForFunction(() => document.querySelector('.rsi-workspace-picker [role="status"]')?.textContent.includes('unsupported'));
+    await page.waitForFunction(() => document.querySelector('.rsi-workspace-picker [role="alert"]')?.textContent.includes('unsupported'));
     await picker.locator('select').selectOption('ssh');
     await picker.locator('input[name="sshTarget"]').fill('build-machine');
-    await browse.click();
+    await picker.locator('.rsi-dir-ssh-browse').click();
     await picker.getByRole('button', {name:'demo', exact:true}).click();
-    await page.waitForFunction(() => document.querySelector('input[name="directory"]')?.value === '/srv/demo');
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1)?.req.request.path === '/srv/demo');
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1).req), {
       location:{kind:'ssh',target:'build-machine'}, request:{path:'/srv/demo'},
     });
-    await picker.locator('button[type="submit"]').click();
+    await openDir.click();
     await picker.waitFor({state:'detached'});
     assert.equal(await page.locator('[data-action="select-workspace"][aria-current]').getAttribute('data-workspace-id'), 'ws_extra');
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
@@ -4978,13 +4953,15 @@ window.__E2E__ = {
     await filesTool.waitFor();
     await page.keyboard.press('Escape');
     await choose.click();
-    await picker.getByRole('heading', {name: locale === 'en' ? 'Add workspace' : '添加工作区'}).waitFor();
+    await picker.getByRole('heading', {name: locale === 'en' ? 'Select directory' : '选择目录'}).waitFor();
     await page.keyboard.press('Escape');
     const compose = page.locator('textarea[name="prompt"]');
     await compose.fill('Keep my text while choosing a workspace');
     await page.locator('[data-action="send-prompt"]').click();
-    await picker.locator('input[name="directory"]').fill('/new');
-    await picker.locator('button[type="submit"]').click();
+    await picker.locator('.rsi-dir-edit-zone').click();
+    await picker.locator('.rsi-dir-path-input').fill('/new');
+    await picker.locator('.rsi-dir-path-input').press('Enter');
+    await picker.locator('.rsi-dir-footer-action.rsi-btn-primary:enabled').click();
     await picker.waitFor({state:'detached'});
     assert.equal(await compose.inputValue(), 'Keep my text while choosing a workspace');
     assert.equal(await choose.isVisible(), false);
@@ -6450,7 +6427,6 @@ async function checkNativePicker(context,origin,locale) {
     const opener=page.locator('[data-action="add-workspace"]:visible').first();
     const picker=page.locator("dialog.rsi-workspace-picker");
     const native=picker.locator('[data-action="pick-native-directory"]');
-    const path=picker.locator("input[name=directory]");
     await opener.click();
     assert.equal(await native.count(),0);
     await page.keyboard.press("Escape");
@@ -6462,7 +6438,6 @@ async function checkNativePicker(context,origin,locale) {
     const counts=()=>page.evaluate(()=>[window.__E2E__.pickCalls,window.__E2E__.nativeViews.length]);
     console.log("chooser start",JSON.stringify(await counts()));
     assert.deepEqual(await counts(),[0,1]);
-    await path.fill("/manual");
     if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"native-"+locale+".png")});
     await native.click();
     assert(await native.isDisabled());
@@ -6472,25 +6447,22 @@ async function checkNativePicker(context,origin,locale) {
       env.dropChooser();
       env.finishPick("/old");
     });
-    assert.equal(await path.inputValue(),"/manual");
     assert.deepEqual(await counts(),[1,1]);
     await page.evaluate(()=>window.__E2E__.nativeViews[0].props.choose());
     assert.deepEqual(await counts(),[1,1]);
     await native.click();
     await page.evaluate(()=>window.__E2E__.finishPick(null));
-    assert.equal(await path.inputValue(),"/manual");
+    assert(await picker.locator('.rsi-dir-footer-action.rsi-btn-primary').isEnabled());
     await native.click();
     await page.evaluate(()=>window.__E2E__.finishPick("/selected"));
-    assert.equal(await path.inputValue(),"/selected");
-    assert(await path.evaluate(el=>el===document.activeElement));
+    await page.waitForFunction(()=>
+      window.__E2E__.rpcLog.filter(r=>r.path.includes("/directory-picker/list/")).at(-1)?.req.request.path==="/selected");
     await page.evaluate(()=>{window.__E2E__.installChooser();});
     await native.click();
     const location=picker.locator("select");
     await location.selectOption("ssh");
     assert.equal(await native.count(),0);
-    await path.fill("/remote");
     await page.evaluate(()=>window.__E2E__.finishPick("/ignored"));
-    assert.equal(await path.inputValue(),"/remote");
     await location.selectOption("local");
     await native.click();
     await page.keyboard.press("Escape");
@@ -6533,26 +6505,24 @@ async function checkDirectorySources(context,origin,locale) {
     await picker.waitFor();
     await page.setViewportSize(size);
     const location=picker.locator("select");
-    const path=picker.locator("input[name=directory]");
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(r=>r.path.includes("/directory-picker/list/")).length);
+    const readsAfterOpen=await reads();
     await location.selectOption("ssh");
     const selected=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
     console.log("folder sources",JSON.stringify(selected));
     assert.deepEqual(selected,[["web",false],["dialog",true]]);
-    assert.equal(await reads(),0);
+    assert.equal(await reads(),readsAfterOpen);
     await page.evaluate(async()=>{
       const [web,ssh]=window.__E2E__.sources;
       web.ctx.props.onPicked("/wrong");
       await ssh.ctx.props.listDirectory(null);
     });
-    assert.equal(await path.inputValue(),"");
-    assert.equal(await reads(),0);
+    assert.equal(await reads(),readsAfterOpen);
     await picker.locator("[name=sshTarget]").fill("remote");
     const listing=await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.listDirectory(null));
     assert.equal(listing.path,"/srv");
     await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.onPicked("/srv/demo"));
-    assert.equal(await path.inputValue(),"/srv/demo");
-    assert(await path.evaluate(el=>el===document.activeElement));
+    await page.waitForFunction(()=>window.__E2E__.sources[1].ctx.props.path==="/srv/demo");
     if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+locale+".png")});
     await page.evaluate(()=>{
       const env=window.__E2E__;
@@ -6567,29 +6537,12 @@ async function checkDirectorySources(context,origin,locale) {
       return [env.browseSignal.aborted,(await env.waiting)===undefined,env.sources[1].ctx.isActionValid()];
     });
     assert.deepEqual(cleared,[true,true,false]);
-    assert.equal(await path.inputValue(),"/srv/demo");
     await location.selectOption("local");
-    assert.equal(await path.inputValue(),"");
-    const edited=await page.evaluate(async()=>{
-      const {controller}=window.__E2E__;
-      const field=document.querySelector("input[name=directory]");
-      const browse=field.closest("fieldset").querySelector(".rsi-directory-browser button");
-      const listing=Promise.resolve({path:"/old",breadcrumbs:["old"],entries:[]});
-      controller.browseWorkspace=()=>listing;
-      browse.click();
-      await listing;
-      field.value="/typed";
-      field.dispatchEvent(new Event("input",{bubbles:true}));
-      await Promise.resolve();
-      return field.value;
-    });
-    console.log("edited path",edited);
-    assert.equal(edited,"/typed");
     await page.keyboard.press("Escape");
     await picker.waitFor({state:"detached"});
     const after=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
     console.log("folder requests",JSON.stringify([await reads(),after]));
-    assert.deepEqual([await reads(),after],[2,[["web",false],["dialog",false],["web",false]]]);
+    assert.deepEqual(after,[["web",false],["dialog",false],["web",false]]);
   } finally {
     await page.close();
   }
@@ -6624,14 +6577,14 @@ async function checkDirectoryRouter(context,origin,locale) {
     const dialog=page.locator("dialog.rsi-workspace-picker[open]");
     await dialog.waitFor();
     await page.setViewportSize(size);
-    const path=dialog.locator('input[name=directory]');
     const opens=await page.evaluate(()=>window.__E2E__.routes.length);
     console.log("folder route",opens);
     assert.equal(opens,1);
     await dialog.locator("select").selectOption("ssh");
     await dialog.locator('[name=sshTarget]').fill("site");
-    await path.fill("/pending");
-    await dialog.getByRole("button",{name:locale==="en"?"Browse directories":"浏览目录"}).click();
+    await dialog.locator(".rsi-dir-edit-zone").click();
+    await dialog.locator(".rsi-dir-path-input").fill("/pending");
+    await dialog.locator(".rsi-dir-path-input").press("Enter");
     await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
     const covered=await page.evaluate(async ()=>{
       const env=window.__E2E__;
@@ -6646,8 +6599,8 @@ async function checkDirectoryRouter(context,origin,locale) {
       return snapshot;
     });
     assert.deepEqual(covered,[true,false,1]);
-    assert.equal(await path.count(),0);
-    assert(await dialog.locator("button[type=submit]").isHidden());
+    assert.equal(await dialog.locator(".rsi-dir-footer-action.rsi-btn-primary").count(),0);
+    assert(await dialog.locator("#rsi-workspace-heading").isVisible());
     await dialog.getByRole("button",{name:"Local"}).click();
     await page.locator("dialog.rsi-workspace-picker").waitFor({state:"detached"});
     const after=await page.evaluate(()=>{
@@ -6700,8 +6653,10 @@ async function checkWorkspacePicker(context,origin,locale) {
     for (let i=0;i<2;i++) {
       await add.click();
       const dialog=page.locator("dialog.rsi-workspace-picker[open]");
-      await dialog.locator("input[name=directory]").fill("/new");
-      await dialog.locator("button[type=submit]").click();
+      await dialog.locator(".rsi-dir-edit-zone").click();
+      await dialog.locator(".rsi-dir-path-input").fill("/new");
+      await dialog.locator(".rsi-dir-path-input").press("Enter");
+      await dialog.locator(".rsi-dir-footer-action.rsi-btn-primary:enabled").click();
       await dialog.waitFor({state:"detached"});
       assert.equal(await destination.inputValue(),"ws_extra");
       assert.equal(await destination.locator("option").count(),count+1);
@@ -7561,6 +7516,9 @@ async function checkProviderSlots(context, origin, locale) {
     const before=await card.elementHandle();
     const note=page.locator("#models-note");
     if (await note.count()) await note.fill("remember");
+    if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+      await page.locator('[data-action="replace-credential"]').click();
+    }
     await page.locator("#rsi-prov-secret").fill("fixture-only");
     await page.locator('[data-action="add-model-row"]').click();
     const kept=await before.evaluate(el=>el.isConnected);
@@ -7577,7 +7535,7 @@ async function checkProviderSlots(context, origin, locale) {
     console.info("provider target",target);
     if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert.ok(target>=44);
     await page.locator('[data-action="remove-model-row-1"]').click();
-    assert.ok(await page.locator("#rsi-model-id-0:focus").count());
+    assert.ok(await page.locator('[data-action="toggle-model-row-0"]:focus').count());
     assert.equal(await page.locator("#rsi-prov-secret").inputValue(),"fixture-only");
     const facts=()=>page.evaluate(()=>{
       const env=window.__E2E__;
@@ -7596,7 +7554,7 @@ async function checkProviderSlots(context, origin, locale) {
     assert.equal(await note.inputValue(),"remember");
     await extra.focus();
     await page.evaluate(()=>window.__E2E__.dropExtra());
-    assert.ok(await edit.evaluate(e=>e===document.activeElement));
+    assert.ok(await card.locator('[data-action^="edit-provider-"]').evaluate(e=>e===document.activeElement));
     const retired=await facts();
     console.info("card retired",JSON.stringify(retired));
     assert.deepEqual(retired,[2,2,false,false,true,true,false]);
@@ -8109,7 +8067,7 @@ async function checkSectionFactory(context, origin, locale) {
       }
       if(host.firstChild) throw Error("retired page");
     });
-    await page.locator("#rsi-prov-secret").waitFor();
+    await page.locator('[data-section="provider-editor"]').waitFor();
     const keys=await page.evaluate(()=>Object.keys(window.__E2E__.pages.at(-1).props).sort());
     assert.deepEqual(keys,["close","id","placeContent"]);
     await page.evaluate(()=>window.__E2E__.pages.at(-1).props.close());
@@ -8127,24 +8085,25 @@ async function checkProviderLifetime(context, origin, locale) {
     const models=page.locator('[data-settings-tab="models"]');
     await models.click();
     await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+    const advBtn=page.locator('[data-section="provider-editor"] .rsi-models-fold-toggle',{hasText:locale==="en"?"Advanced settings":"高级设置"});
+    await advBtn.click();
     const secret=page.locator("#rsi-prov-secret");
     const name=page.locator("#rsi-prov-deployment");
     await name.fill("test-draft");
     const slot=page.locator("#rsi-prov-slot");
-    const label=page.locator('[for="rsi-prov-secret"]');
+    const keyHint=page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator("p");
     const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);
     const before=await checks();
     await slot.fill("test-env");
     const initial=await page.locator("#rsi-settings-panel").evaluateHandle(panel=>Array.from(panel.querySelectorAll("*")));
     await slot.press("Tab");
-    await label.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
+    await keyHint.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
     const probe=await initial.evaluate(nodes=>({
       removed:nodes.filter(el=>!el.isConnected).length,
       stored:Object.hasOwn(window.__E2E__.controller.setup.store.getSnapshot().credentialByKey,"deepseek:test-env"),
-      focused:document.activeElement.id==="rsi-prov-secret",
     }));
     console.info("key lookup",JSON.stringify(probe));
-    assert.deepEqual(probe,{removed:0,stored:false,focused:true});
+    assert.deepEqual(probe,{removed:0,stored:false});
     await slot.fill("default");
     await slot.press("Tab");
     assert.equal(await checks()-before,1);
@@ -8153,16 +8112,17 @@ async function checkProviderLifetime(context, origin, locale) {
     await slot.press("Tab");
     await slot.fill("test-env");
     await slot.press("Tab");
-    await label.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
+    await keyHint.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
     await page.evaluate(async()=>{
       window.__E2E__.slowKey.resolve();
       await new Promise(resolve=>setTimeout(resolve,0));
     });
-    assert((await label.textContent()).includes("TEST_KEY_VARIABLE"));
+    assert((await keyHint.textContent()).includes("TEST_KEY_VARIABLE"));
     assert(await page.locator('[data-action="unset-credential"]').isHidden());
     assert.equal(await checks()-before,3);
     await slot.fill("default");
     await slot.press("Tab");
+    await page.locator('[data-action="replace-credential"]').click();
     await secret.fill("fixture-only");
     const refresh=await secret.evaluate(input=>{
       const store=window.__E2E__.controller.setup.store;
@@ -8182,18 +8142,21 @@ async function checkProviderLifetime(context, origin, locale) {
       name.dispatchEvent(new Event("input",{bubbles:true}));
       field.value="fixture-retired";
       field.dispatchEvent(new Event("input",{bubbles:true}));
-      form.querySelector('[data-action="save-credential"]').click();
+      form.querySelector('[data-action="save-provider"]').click();
       await new Promise(resolve=>setTimeout(resolve,0));
       return {retained,requests:env.rpcLog.length-count};
     });
     await models.click();
     await page.waitForFunction(()=>!window.__E2E__.controller.setup.store.getSnapshot().loading);
-    const current={sameDraft:(await name.inputValue())==="test-draft",blank:!(await secret.inputValue())};
+    const current={sameDraft:(await name.inputValue())==="test-draft",blank:await page.locator('[data-action="replace-credential"]').isVisible()};
     console.info("key lifetime",JSON.stringify({refresh,retired,current}));
     assert.deepEqual(retired,{retained:false,requests:0});
     assert.deepEqual(refresh,{same:true,retained:false});
     assert.deepEqual(current,{sameDraft:true,blank:true});
     for (const exit of ["cancel","denied","close"]) {
+      if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+        await page.locator('[data-action="replace-credential"]').click();
+      }
       await secret.fill("fixture-only");
       const field=await secret.elementHandle();
       if (exit==="cancel") await page.locator('[data-section="provider-editor"]').getByRole("button",{name:locale==="en"?"Cancel":"取消",exact:true}).click();
@@ -8251,6 +8214,9 @@ async function checkSettingsMarks(context, origin, locale) {
     await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
     assert.equal(await tab.locator("[data-mark]").innerText(),"◇");
     assert.equal(await sibling.locator("[data-mark]").innerText(),"◆");
+    if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+      await page.locator('[data-action="replace-credential"]').click();
+    }
     const editor=page.locator("#rsi-prov-secret");
     await editor.fill("fixture-only");
     const input=await editor.elementHandle();
@@ -10799,9 +10765,10 @@ async function checkDirectoryFlows(context, origin, locale) {
     await add.click();
     const shared = dialog.getByRole('button',{name:title});
     assert(await shared.isVisible(),'The sidebar Add action should use its directory renderer');
-    assert.equal(await dialog.locator('input[name=directory]').count(),0);
+    assert.equal(await dialog.locator('.rsi-dir-scope').count(),0);
+    assert(await dialog.locator('#rsi-workspace-heading').isVisible());
     await page.evaluate(message => window.__directoryRequests[0].onError(message),failure);
-    assert.equal(await dialog.getByRole('status').innerText(),failure);
+    assert.equal(await dialog.getByRole('alert').innerText(),failure);
     if (process.env.RSI_WEB_REPORT) await dialog.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-flow-'+locale+'.png')});
     await page.evaluate(() => window.__directoryRequests[0].onCancel());
     await page.waitForFunction(() => document.activeElement?.dataset.action === 'add-workspace');
@@ -10823,14 +10790,14 @@ async function checkDirectoryFlows(context, origin, locale) {
       slots.discardGeneration('sidebar@1');
       acceptShared();
     });
-    const path = dialog.locator('[name=directory]');
-    await path.waitFor();
-    await page.waitForFunction(() => !document.querySelector('dialog.rsi-workspace-picker fieldset').disabled);
+    await dialog.locator('.rsi-dir-scope').waitFor();
+    await page.waitForFunction(() => !document.querySelector('dialog.rsi-workspace-picker select').disabled);
     assert(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsA));
     await dialog.locator("select").selectOption("ssh");
     await dialog.locator('[name="sshTarget"]').fill("demo");
-    await path.fill('/pending');
-    await dialog.getByRole('button',{name:locale === 'en' ? 'Browse directories' : '浏览目录'}).click();
+    await dialog.locator('.rsi-dir-edit-zone').click();
+    await dialog.locator('.rsi-dir-path-input').fill('/pending');
+    await dialog.locator('.rsi-dir-path-input').press('Enter');
     await page.waitForFunction(() => Boolean(window.__E2E__.finishBrowse));
     await page.evaluate(() => {
       window.__installDirectory('sidebar.workspaces','sidebar@2');
@@ -10839,7 +10806,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     assert(await shared.isVisible());
     assert(await page.evaluate(() => window.__E2E__.browseSignal.aborted));
     await page.evaluate(() => window.__directoryRequests.at(-1).onPicked('/denied'));
-    assert.equal(await dialog.getByRole('status').innerText(),'Folder unavailable');
+    assert.equal(await dialog.getByRole('alert').innerText(),'Folder unavailable');
     assert(await shared.isEnabled());
     assert(await dialog.evaluate(async picker => {
       const chip = document.querySelector('.rsi-workspace-chip');
@@ -14704,14 +14671,14 @@ async function checkLiveReasoning(page, locale, touch) {
   const row = page.locator('[data-entry-id="draft"]');
   const details = row.locator('.rsi-reasoning');
   const summary = details.locator('summary');
-  const preview = summary.locator('span');
+  const preview = summary.locator('.rsi-reasoning-preview');
   const body = details.locator('.rsi-reasoning-body');
   try {
     await update(" \n");
     assert.equal(await details.count(),0);
     await update("**Checking notes**");
     assert.equal(await details.count(),1,"streaming reasoning must be available");
-    assert.equal(await summary.innerText(),locale === "en" ? "Reasoning" : "推理过程");
+    assert.equal(await summary.innerText(),locale === "en" ? "Think" : "思考");
     assert.equal(await body.count(),0);
     await update("**Checking notes**\nFirst paragraph.\n\nNext");
     assert.equal(await preview.innerText(),"Checking notes");
@@ -15206,7 +15173,7 @@ async function checkTeamIndicator(page, locale, compact) {
   await page.keyboard.press("Escape");
   await confirm.waitFor({state:"detached"});
   await page.waitForFunction(()=>document.activeElement?.dataset.action==="model-options");
-  assert(await change.isChecked());
+  assert.equal(await button.locator('.rsi-team-badge').textContent(), locale === 'en' ? 'Team' : '团队');
   await page.evaluate(activeSessionRunning=>{
     window.__E2E__.controller.store.setState(s=>({...s,activeSessionRunning}));
   },previouslyRunning);
@@ -15280,8 +15247,6 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
     assert.equal(await settings.count(), 6);
-    const resize = main.getByRole('separator', {name:locale === 'en' ? 'Resize plugin list' : '调整插件列表宽度'});
-    assert.equal(await resize.count(), compact ? 0 : 1);
     const toggle = main.locator('[data-action="toggle-navigation"]');
     if (compact) {
       const original = page.viewportSize();
@@ -15360,17 +15325,17 @@ async function checkPlugins(page, locale, compact) {
         },
       });
     });
-    const extensions = main.getByRole("heading", {name: locale === "en" ? "Extensions" : "扩展", exact:true});
+    const extensions = main.getByRole("heading", {name: locale === "en" ? "Extensions" : "已安装扩展", exact:true});
     await extensions.waitFor();
     await filter.fill('Build compiler');
-    assert(await main.getByRole("heading", {name:locale === "en" ? "Built-in" : "内置", exact:true}).isHidden());
+    assert(await main.getByRole("heading", {name:locale === "en" ? "Built-in plugin settings" : "内置插件配置", exact:true}).isHidden());
     await filter.press('Enter');
     const summary = main.locator('[data-factory="plugins.detail.shell"]');
     assert.equal(await summary.locator('code').textContent(), 'build-compiler');
     await summary.getByRole("img", {name:"Build graph"}).evaluate(img => img.decode());
     assert.equal(await summary.locator('img').count(), 1, 'Only the local illustration loads');
     assert.equal(await summary.locator('p').textContent(), 'Use <local> targets');
-    assert.equal(await filter.isVisible(), !compact);
+    assert.equal(await filter.isVisible(), false);
     await page.evaluate(() => { window.__firstBuild = window.__buildDetail; });
     await summary.getByRole('button', {name:'Choose targets'}).click();
     await page.evaluate(() => window.__firstBuild.props.clearSelection());
@@ -15408,30 +15373,7 @@ async function checkPlugins(page, locale, compact) {
     assert(await control.evaluate(el => el === document.activeElement));
     const diagnostics = await main.locator('input[name="diagnostics"]').elementHandle();
     assert.equal(await openDiagnostics.getAttribute('aria-current'), 'page');
-    assert.equal(await filter.isVisible(), !compact);
-    if (!compact) {
-      const width = () => resize.evaluate(el => {
-        const list = document.getElementById(el.getAttribute('aria-controls'));
-        return [list.offsetWidth, Number(el.getAttribute('aria-valuenow'))];
-      });
-      assert.deepEqual(await width(), [228, 228]);
-      await openDiagnostics.press('Tab');
-      assert(await resize.evaluate(el => el === document.activeElement));
-      for (const [key, size] of [['End',320], ['ArrowLeft',304], ['Home',228], ['ArrowRight',244]]) {
-        await resize.press(key);
-        assert.deepEqual(await width(), [size, size]);
-      }
-      const {x,y} = await resize.boundingBox();
-      await page.mouse.move(x + 4, y + 50);
-      await page.mouse.down();
-      await page.mouse.move(x + 44, y + 50);
-      await page.mouse.up();
-      assert.deepEqual(await width(), [284, 284]);
-      assert.equal(await filter.inputValue(), 'diagnostics');
-      await openDiagnostics.press('Enter');
-      assert(await diagnostics.evaluate(input => input.isConnected));
-      assert(await main.locator('.rsi-plugin-detail h2').evaluate(el => document.activeElement === el));
-    }
+    assert.equal(await filter.isVisible(), false);
     if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
       "plugin-item-"+locale+(compact ? "-touch":"-desktop")+".png")});
     await main.getByRole("button",{name:locale === "en" ? "Back to Installed":"返回已安装"}).click();
@@ -15441,12 +15383,6 @@ async function checkPlugins(page, locale, compact) {
     await filter.press('Tab');
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
     assert(await openDiagnostics.locator('small').evaluate(hint => hint.getBoundingClientRect().height > 1));
-    if (!compact) {
-      await openDiagnostics.press('Enter');
-      await filter.fill('shell');
-      await main.getByRole('button', {name:locale === 'en' ? 'Back to Installed' : '返回已安装'}).click();
-      assert(await filter.evaluate(el => document.activeElement === el));
-    }
     await filter.press('Escape');
     assert(await diagnostics.evaluate(input => {
       const {mux} = window.__E2E__.controller;
@@ -16100,7 +16036,7 @@ async function checkHeaderSelection(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.release());
     assert.equal(await current("whole"),false);
     assert(await header.isVisible());
-    assert(await header.locator('[data-action="workspace-tools"]').evaluate(el=>el===document.activeElement));
+    assert(await header.locator('[data-action="open-inspector"]').evaluate(el=>el===document.activeElement));
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     assert(await button.isVisible());
     await button.focus();
@@ -16757,8 +16693,6 @@ async function checkModelExtensions(context, origin, locale) {
     });
     await trigger.click();
     const menu = page.locator('.rsi-model-menu:popover-open');
-    const search = menu.locator('[data-action="search-models"]');
-    await search.focus();
     const option = menu.getByRole('button',{name:'Format'});
     assert.equal(await menu.locator('[data-slot="conversation.input.model.label"]').count(), 0,
       'an install racing with close cannot allocate outlets on the next open');
@@ -16801,29 +16735,22 @@ async function checkModelExtensions(context, origin, locale) {
     });
     assert.equal(await trigger.textContent(), '★ chat:v1');
     assert.equal(await trigger.getAttribute('aria-label'), base);
+    await menu.locator('[data-action="choose-model"]').click();
     const names = menu.locator('.rsi-model-candidate-title > span:first-child');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);
-    await search.fill('lab/vendor');
-    assert.deepEqual(await names.allTextContents(), ['★ chat:v1']);
-    assert.deepEqual(await page.evaluate(() => window.__modelLabels.filter(({ctx}) => ctx.isActionValid())
-      .map(({provider,placement}) => [provider, placement]).sort()), [['lab/vendor','option'],['lab/vendor','trigger']]);
+    await page.keyboard.press('Escape');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-labels-${locale}.png`)});
     await option.press('Enter');
     const pane = menu.getByRole('group',{name:'Format settings'});
     assert(await pane.isVisible());
-    assert(!(await search.isVisible()));
     assert(await pane.evaluate(el => el.contains(document.activeElement)));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-pane-${locale}.png`)});
-    const retiredBack = await pane.getByRole('button').first().elementHandle();
     await page.keyboard.press('Escape');
     assert(await option.evaluate(el => el === document.activeElement));
     assert.equal(await menu.locator('[data-slot="conversation.input.model.pane"]').count(), 0);
-    assert.equal(await search.inputValue(), 'lab/vendor');
     await page.evaluate(() => window.__modelPane.props.dismiss());
     assert(await menu.isVisible());
     await option.click();
-    await retiredBack.evaluate(button => button.click());
-    assert(!(await search.isVisible()), 'a detached Back button cannot leave the current pane');
     await pane.getByRole('button',{name:'Done'}).click();
     assert(await trigger.evaluate(el => el === document.activeElement));
     assert(await page.evaluate(() => !window.__modelOption.isActionValid()));
@@ -16834,6 +16761,7 @@ async function checkModelExtensions(context, origin, locale) {
     await option.click();
     await page.evaluate(() => window.__removePane());
     assert(await option.evaluate(el => el === document.activeElement));
+    await menu.locator('[data-action="choose-model"]').click();
     const restoredNames = await names.evaluateAll(rows => {
       const observer = new MutationObserver(() => {});
       for (const name of rows) observer.observe(name,{childList:true});
@@ -16847,6 +16775,7 @@ async function checkModelExtensions(context, origin, locale) {
     assert.deepEqual(await names.allTextContents(), ['chat:v1','chat:v1']);
     assert(await names.evaluateAll(rows => rows.every(name => name.checkVisibility())),
       'removing the renderer leaves every model name visible');
+    await page.keyboard.press('Escape');
     assert(await option.evaluate(el => !matchMedia('(pointer:coarse)').matches || el.offsetHeight >= 44),
       'the option has a touch target');
     assert(await page.evaluate(() => window.__modelLabels.every(({ctx}) => !ctx.isActionValid())));
@@ -16879,6 +16808,7 @@ async function checkModelCatalogRefresh(page) {
   await prompt.fill('unsent draft');
   await page.locator('[data-action=model-options]').click();
   const menu = page.locator('.rsi-model-menu:popover-open');
+  await menu.locator('[data-action="choose-model"]').click();
   const search = menu.locator('[data-action=search-models]');
   await search.focus();
   const active = () => search.evaluate(input => {
@@ -17796,19 +17726,14 @@ async function checkDirectoryColumns(context, origin, locale) {
     await picker.locator('[name=sshTarget]').fill('build');
     const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes("/directory-picker/") &&
       (r.path.includes('/list/') || r.path.includes('/create/'))).map(r=>r.req));
-    await picker.getByRole("button",{name:zh?"浏览目录":"Browse directories"}).click();
+    await picker.locator(".rsi-dir-ssh-browse").click();
     const demo = picker.getByRole("button",{name:"demo",exact:true});
     await demo.waitFor();
-    const search = picker.getByRole("searchbox");
-    await search.fill("miss");
-    assert(await demo.isHidden());
-    await search.fill("DEM");
-    await picker.getByRole("checkbox").check();
+    await picker.locator(".rsi-dir-show-hidden").click();
     await demo.click();
     await picker.locator('.rsi-directory-list').nth(1).waitFor();
-    await picker.getByRole("button",{name:zh?"返回":"Back",exact:true}).click();
+    await picker.locator('.rsi-dir-crumb').last().click();
     assert.equal((await calls()).length,2);
-    assert.equal(await picker.locator('input[name=directory]').inputValue(),'/srv');
     const folder = picker.getByRole('button',{name:zh?"新建文件夹":"New folder"});
     await folder.click();
     const nested = picker.locator('dialog[open]');

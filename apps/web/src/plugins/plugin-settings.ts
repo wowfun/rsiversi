@@ -2,6 +2,7 @@ import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
 import type { ModelRefWire } from "../models/setup-store.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
   changeSettings,
   credentialEditor,
@@ -29,6 +30,15 @@ const settings = {
   search: { namespace: "rsi.retrieval", fields: [["web_fetch"], ["web_search"]] },
 } satisfies Record<string, { namespace: string; fields: [string, number?, number?][] }>;
 
+export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
+  subagent: "plugin-artwork-subagent",
+  search: "plugin-artwork-search",
+  loop: "plugin-artwork-loop",
+  shell: "plugin-artwork-terminal",
+  mcp: "plugin-artwork-default",
+  diagnostics: "sliders",
+};
+
 export function mountPluginSettings(
   panel: HTMLElement,
   page: PluginPage,
@@ -37,19 +47,28 @@ export function mountPluginSettings(
   back?: () => void,
   control?: SlotAuthorityHandle,
 ) {
-  const { element, button } = pluginControls(panel.ownerDocument);
+  const doc = panel.ownerDocument;
+  const { element, button } = pluginControls(doc);
   const title = element("h2", t("pluginSettings." + page));
   title.tabIndex = -1;
-  const body = element("div");
+  const body = element("div", "", "rsi-plugin-detail-body");
   panel.dataset.pluginSettings = page;
+  const hero = element("div", "", "rsi-plugin-hero");
+  const iconBox = element("span", "", "rsi-plugin-hero-icon" + (page === "diagnostics" ? " is-mono" : ""));
+  iconBox.setAttribute("aria-hidden", "true");
+  iconBox.append(icon(doc, pageArtwork[page]));
   const heading = element("div", "", "rsi-plugin-heading");
   const actions = element("div");
   heading.append(title);
   if (control) heading.append(actions);
-  panel.replaceChildren(heading, element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note"), body);
+  const description = element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note rsi-plugin-hero-desc");
+  hero.append(iconBox, heading, description);
+  panel.replaceChildren(hero, body);
   const outlet = control?.mountOutlet(actions, { entryKey: page });
   if (back) {
-    panel.prepend(button(t("pluginSettings.back"), back, "rsi-btn-ghost"));
+    const backBtn = button(t("pluginSettings.back"), back, "rsi-btn-ghost rsi-plugin-back");
+    backBtn.prepend(icon(doc, "chevron-right"));
+    panel.prepend(backBtn);
     title.focus();
   }
   const content = page === "diagnostics"

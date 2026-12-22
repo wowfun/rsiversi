@@ -8,7 +8,7 @@ import { mountPresentations } from "./presentations.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
 import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
-import { createInspectorTabs, inspectorKey, mountInspectorGuide, mountInspectorStart } from "./inspector-tabs.ts";
+import { createInspectorTabs, inspectorKey, mountInspectorStart } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -80,6 +80,7 @@ import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-works
 import { createHistorySearch } from "./history-search.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
 import { openRenameSession } from "./rename-session.ts";
+import { openDeleteWorkspace, openRenameWorkspace } from "./workspace-dialogs.ts";
 import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
@@ -87,6 +88,7 @@ import { conversationTitle } from "../models/navigation.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
+import { createContextMenu } from "../primitives/context-menu.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
@@ -99,6 +101,7 @@ import {
   SIDEBAR_MIN,
   maxSidebarWidth,
   createDockStore,
+  isGuideTab,
   maxInspectorWidth,
   pluginDockKey,
   rightDockTabDatasetValue,
@@ -121,7 +124,7 @@ import {
   type WorkbenchModelState,
   canReference,
 } from "../models/session-store.ts";
-import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
+import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
@@ -187,7 +190,6 @@ export function mountWorkbenchApp(
   if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" | HTMLElement = "open-settings";
-  let modelScope: "session" | "turn" | "default" = "session";
 
   const shell = doc.createElement("div");
   shell.className = "rsi-workbench";
@@ -386,33 +388,28 @@ export function mountWorkbenchApp(
   addButton.append(icon(doc, "add"));
   addButton.dataset.action = "composer-actions";
 
-  const effortButton = doc.createElement("button");
-  effortButton.type = "button";
-  effortButton.className = "rsi-btn-ghost";
-  effortButton.dataset.action = "select-effort";
-
-  const scopeSelect = doc.createElement("select");
-  scopeSelect.className = "rsi-select";
-  scopeSelect.dataset.action = "select-model-scope";
-
   const modelMenu = doc.createElement("div");
   modelMenu.className = "rsi-model-menu";
   modelMenu.popover = "auto";
   const modelStatus = doc.createElement("p");
-  modelStatus.className = "rsi-muted-note";
+  modelStatus.className = "rsi-muted-note rsi-model-status";
   modelStatus.setAttribute("role", "status");
-  const modelRoot = doc.createElement("div");
-  modelRoot.append(modelStatus);
   const labelSlot = composition.handles["conversation.input.model.label"];
+  let currentRoutableModel: ModelRefWire | undefined;
   const searchableModelPicker = createSearchableModelPicker({
     doc,
     labels: labelSlot && {slots, handle:labelSlot},
     describeCached: ref => controller.setup.cachedDescription(modelRouteKey(ref)),
+    displayNameFor: ref => modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, ref),
+    showBadges: false,
+    searchThreshold: 4,
+    showCheckmark: true,
     onSelect: ref => {
-      applyComposerModelChange(ref, null);
+      const sameRoute = currentRoutableModel?.deployment === ref.deployment && currentRoutableModel.model === ref.model;
+      modelActions.close(true, true);
+      if (!sameRoute) applyComposerModelChange(ref, null);
     },
   });
-  modelRoot.append(searchableModelPicker.container);
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
@@ -422,69 +419,85 @@ export function mountWorkbenchApp(
   const modelLabel = doc.createElement("span");
   modelLabel.className = "rsi-model-label";
   modelLabel.append(modelCaption, modelEffort);
-  const teamMode = createTeamMode(doc, modelButton, modelMenu, composition.handles["conversation.input.model.teamIcon"], () => {
-    const state = controller.store.getSnapshot();
-    return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
-      ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
-  }, (enabled, revision) => executeSlash({id:"rsi.team.mode",name:"team"}, revision, enabled));
+  const teamMode = createTeamMode(
+    doc, modelButton, modelMenu, composition.handles["conversation.input.model.teamIcon"],
+    () => {
+      const state = controller.store.getSnapshot();
+      return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
+        ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
+    },
+    (enabled, revision) => executeSlash({id:"rsi.team.mode",name:"team"}, revision, enabled),
+    (origin, title, pane, focusTarget) => modelActions.openBuiltinPane(origin, title, pane, focusTarget),
+  );
   modelButton.append(icon(doc, "models"), teamMode.indicator, teamMode.badge, modelLabel, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
-  const scopeLabel = doc.createElement("label");
-  const scopeName = doc.createElement("span");
-  scopeLabel.append(scopeName, scopeSelect);
-  modelRoot.append(effortButton, scopeLabel);
 
   const configureModelBtn = doc.createElement("button");
   configureModelBtn.type = "button";
-  configureModelBtn.className = "rsi-btn-ghost";
-  modelRoot.append(configureModelBtn, teamMode.element);
-  const modelActions = createModelMenu(modelMenu, modelButton, modelRoot,
-    composition.handles["conversation.input.model.options"], composition.handles["conversation.input.model.pane"],
-    message => controller.store.setState(s => ({...s, lastError:message})), effortButton, applyComposerModelChange);
+  configureModelBtn.className = "rsi-btn-ghost rsi-model-configure";
+  const modelActions = createModelMenu({
+    menu: modelMenu,
+    trigger: modelButton,
+    picker: searchableModelPicker,
+    status: modelStatus,
+    configureButton: configureModelBtn,
+    teamCell: teamMode.element,
+    labelSlot: labelSlot && { slots, handle: labelSlot },
+    optionsSlot: composition.handles["conversation.input.model.options"],
+    panesSlot: composition.handles["conversation.input.model.pane"],
+    reportFailure: message => controller.store.setState(s => ({...s, lastError:message})),
+    chooseEffort: applyComposerModelChange,
+  });
   let captionSlot: SlotOutletController | undefined;
   let captionRoute: ModelRefWire | undefined;
+  let captionText = "";
 
   function showModelLabel(text: string, selected?: ModelRefWire | null) {
-    if (captionSlot && captionRoute === selected) return;
+    if (captionSlot && captionRoute === selected && captionText === text) return;
     captionSlot?.dispose();
     captionRoute = selected ?? undefined;
+    captionText = text;
     captionSlot = selected && labelSlot && slots.activeSessionId
-      ? mountModelLabel(labelSlot, modelCaption, selected, "trigger", true) : undefined;
+      ? mountModelLabel(labelSlot, modelCaption, selected, "trigger", true, text) : undefined;
     if (!captionSlot) {
       modelCaption.hidden = false;
       modelCaption.textContent = text;
     }
   }
 
+  let composerModelSeq = 0;
   function applyComposerModelChange(model: ModelRefWire, effort: string | null) {
+    const seq = ++composerModelSeq;
     const activeSessionId = controller.store.getSnapshot().activeSessionId;
-    const effectiveScope = !activeSessionId ? "default" : modelScope;
-    if (effectiveScope === "turn") {
-      controller.setTurnModelOverride({ model, reasoning_effort: effort });
-    } else if (effectiveScope === "default") {
-      controller.setTurnModelOverride(null);
-      void controller.setup.setDefaultConversationModel(model, effort).then(ok => {
-        if (!ok && controller.setup.store.getSnapshot().lastDiagnostic) {
-          controller.store.setState(s => ({
-            ...s,
-            lastError: controller.setup.store.getSnapshot().lastDiagnostic,
-          }));
-        }
-      });
-    } else {
-      controller.setTurnModelOverride(null);
-      void controller.selectSessionModel({ model, reasoning_effort: effort });
+    const syncDefault = async () => {
+      const setup = controller.setup.store.getSnapshot();
+      if (!setup.allowed) return;
+      if (
+        setup.defaultModel?.deployment === model.deployment &&
+        setup.defaultModel.model === model.model &&
+        setup.defaultReasoningEffort === effort
+      ) {
+        return;
+      }
+      const ok = await controller.setup.setDefaultConversationModel(model, effort);
+      if (!ok && seq === composerModelSeq && controller.setup.store.getSnapshot().lastDiagnostic) {
+        controller.store.setState(s => ({
+          ...s,
+          lastError: controller.setup.store.getSnapshot().lastDiagnostic,
+        }));
+      }
+    };
+    if (!activeSessionId) {
+      void syncDefault();
+      return;
     }
+    void controller.selectSessionModel({ model, reasoning_effort: effort }).then(ok => {
+      if (ok && seq === composerModelSeq) {
+        void syncDefault();
+      }
+    });
   }
-
-  scopeSelect.addEventListener("change", () => {
-    const val = scopeSelect.value;
-    modelScope = val === "turn" || val === "default" ? val : "session";
-    if (modelScope !== "turn" && controller.store.getSnapshot().turnModelOverride) {
-      controller.setTurnModelOverride(null);
-    }
-  });
 
   const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
   const todoDock = createTodoDock(doc, () => promptInput.focus());
@@ -1246,9 +1259,23 @@ export function mountWorkbenchApp(
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
   const {run:archive, runWorkspace:archiveWorkspace, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
+  const localLauncher = createLocalLauncher(root, controller.mux);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey),
-    archiveWorkspace);
+    {
+      renameWorkspace: ws => openRenameWorkspace(shell, controller, ws, isCompositionKey),
+      deleteWorkspace: (ws, displayTitle) => openDeleteWorkspace(shell, controller, ws, displayTitle),
+      archiveWorkspace,
+      canRevealWorkspace: async ws => {
+        if (ws.location.kind !== "local") return false;
+        await localLauncher.load();
+        return localLauncher.state.getSnapshot().apps.some(app => app.category === "file_manager");
+      },
+      revealWorkspace: async ws => {
+        const errorKey = await localLauncher.launch(ws.path);
+        if (errorKey) controller.store.setState(s => ({ ...s, lastError: t(errorKey) }));
+      },
+    });
   const REORDER_MIME = "application/x-rsi-session-reorder";
   workspaceBrowser.root.addEventListener("dragstart",event=>{
     const row = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[draggable=true]");
@@ -1333,7 +1360,6 @@ export function mountWorkbenchApp(
   shortcutButton.id = "rsi-edit-shortcuts";
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
-  const localLauncher = createLocalLauncher(root, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop, () => browserFeatureEnabled);
   let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
   let removePresetSettings: (() => void) | undefined;
@@ -1728,10 +1754,17 @@ export function mountWorkbenchApp(
   newBtn.type = "button";
   newBtn.className = "rsi-btn rsi-new-session";
   newBtn.dataset.action = "new-session";
+  const newSessionMask = doc.createElement("span");
+  newSessionMask.className = "rsi-new-session-mask";
+  const newSessionContent = doc.createElement("span");
+  newSessionContent.className = "rsi-new-session-content";
   const newSessionLabel = doc.createElement("span");
+  newSessionContent.append(icon(doc, "new-chat"), newSessionLabel);
+  newSessionMask.append(newSessionContent);
   const newSessionKeys = doc.createElement("kbd");
+  newSessionKeys.className = "rsi-new-session-shortcut";
   newSessionKeys.setAttribute("aria-hidden", "true");
-  newBtn.append(icon(doc, "plus"), newSessionLabel, newSessionKeys);
+  newBtn.append(newSessionMask, newSessionKeys);
   newBtn.addEventListener("click", startSession);
   const newAction = composition.handles["sidebar.session.action"]?.mountOutlet(doc.createElement("div"), {
     children:newBtn, visible:false,
@@ -1919,11 +1952,10 @@ export function mountWorkbenchApp(
   const tools = doc.createElement("button");
   tools.type = "button";
   tools.className = "rsi-btn-ghost rsi-tools-trigger";
-  const inspectorOpener = iconButton("sidebar", t("nav.workspaceInspector"), () => toggleInspector());
+  const inspectorOpener = iconButton("sidebar", t("dock.expand"), () => toggleInspector());
   inspectorOpener.className = "rsi-btn-ghost";
   inspectorOpener.dataset.action = "open-inspector";
   inspectorOpener.setAttribute("aria-controls", rightAside.id);
-  let inspectorFromMenu = false;
   function toggleInspector(tab?: RightDockTab) {
     const before = dock.store.getSnapshot();
     const opening = !(before.rightOpen && (!tab || rightDockTabEquals(before.rightTab, tab)));
@@ -1931,11 +1963,10 @@ export function mountWorkbenchApp(
     dock.toggleRight(tab);
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     if (rightOpen) {
-      inspectorFromMenu = tab !== undefined;
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
-      if (!reviewStarted) activateInspectorTab(rightTab, inspectorFromMenu);
+      if (!reviewStarted) activateInspectorTab(rightTab, tab !== undefined);
     } else {
-      (inspectorFromMenu || tab || !inspectorOpener.isConnected ? tools : inspectorOpener).focus();
+      (inspectorOpener.isConnected ? inspectorOpener : tools).focus();
     }
   }
 
@@ -1947,12 +1978,17 @@ export function mountWorkbenchApp(
   const unpinnedViews = new Set<string>();
   let views: ReturnType<typeof createConversationViews> | undefined;
 
-  const sessionOpenInApp = localLauncher.button({
-    getTargetPath: () => controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null,
-    onStatus: message => {
-      if (message) controller.store.setState(s => ({ ...s, lastError: message }));
-    },
-  });
+  function openLocalSessionWorkspace() {
+    const path = controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null;
+    if (!path) return;
+    const {apps, choice, busy} = localLauncher.state.getSnapshot();
+    if (busy) return;
+    const chosen = apps.find(app => app.id === choice) ?? apps[0];
+    if (!chosen) return;
+    void localLauncher.launch(path, chosen, false).then(notice => {
+      if (notice) controller.store.setState(s => ({ ...s, lastError: t(notice) }));
+    });
+  }
 
   const jobsButton = doc.createElement("button");
   jobsButton.type = "button";
@@ -1977,7 +2013,11 @@ export function mountWorkbenchApp(
   function bindPermission() {
     const state = controller.store.getSnapshot();
     const canPrepare = state.activeWorkspaceId && state.connected && controller.hostOwner.getSnapshot();
-    permissionPresets.bind(observations, observations || canPrepare ? state.draft : undefined);
+    permissionPresets.bind(
+      observations,
+      observations || canPrepare ? state.draft : undefined,
+      controller.setup.store.getSnapshot().defaultPermission,
+    );
   }
   function updatePermission() {
     if (permissionPresets.button.parentNode) bindPermission();
@@ -2135,24 +2175,33 @@ export function mountWorkbenchApp(
   dockToggles.className = "rsi-inspector-choices";
   dockToggles.popover = "auto";
   tools.popoverTargetElement = dockToggles;
-  let inspectorGuide: SlotOutletController | undefined;
+  let openInSubmenu: ReturnType<typeof createContextMenu> | undefined;
   dockToggles.addEventListener("beforetoggle", event => {
     if (event.newState !== "open") {
+      openInSubmenu?.close();
       if (dockToggles.contains(doc.activeElement)) tools.focus({preventScroll:true});
-      inspectorGuide?.show(false);
       return;
     }
     if (!dockToggles.firstChild) buildChoices();
-    else inspectorGuide?.show(true);
     dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
     dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
+  });
+  let lastLocalAppsCount = localLauncher.state.getSnapshot().apps.length;
+  const unsubLocalLauncher = localLauncher.state.subscribe(() => {
+    const count = localLauncher.state.getSnapshot().apps.length;
+    if (count === lastLocalAppsCount) return;
+    lastLocalAppsCount = count;
+    if (!dockToggles.firstChild) return;
+    const wasOpen = dockToggles.matches(":popover-open");
+    openInSubmenu?.close();
+    dockToggles.replaceChildren();
+    if (wasOpen) buildChoices();
   });
 
   function clearChoices() {
     if (!dockToggles.firstChild) return;
+    openInSubmenu?.close();
     if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
-    inspectorGuide?.dispose();
-    inspectorGuide = undefined;
     dockToggles.replaceChildren();
   }
 
@@ -2191,8 +2240,9 @@ export function mountWorkbenchApp(
   function syncHeaderEdges(state: DockLayoutState) {
     const native = identity.parentNode ? identity : topbar;
     const row = activeHeader === sessionHeader ? replacement : native;
-    if (headerLeading.parentNode !== row && tools.parentNode) {
-      row.insertBefore(headerLeading, row === replacement ? sessionHeader : identity.parentNode ? conversationHeading : tools);
+    if (headerLeading.parentNode !== row && (identity.parentNode || topbar.isConnected)) {
+      const anchor = row === replacement ? sessionHeader : identity.parentNode ? conversationHeading : inspectorOpener.parentNode === row ? inspectorOpener : null;
+      row.insertBefore(headerLeading, anchor);
     }
     if (leading) {
       const drawer = state.sidebarMode === "drawer";
@@ -2206,8 +2256,13 @@ export function mountWorkbenchApp(
       }
       leading.show(drawer);
     }
-    if (!identity.parentNode || state.rightOpen) inspectorOpener.remove();
-    else if (!inspectorOpener.parentNode) identity.insertBefore(inspectorOpener, headerCorner);
+    if (state.rightOpen) {
+      inspectorOpener.remove();
+    } else if (identity.parentNode) {
+      if (inspectorOpener.parentNode !== identity) identity.insertBefore(inspectorOpener, headerCorner);
+    } else if (inspectorOpener.parentNode !== topbar) {
+      topbar.append(inspectorOpener);
+    }
   }
 
   const renderTopbar = () => {
@@ -2219,13 +2274,14 @@ export function mountWorkbenchApp(
     clearChoices();
 
     identity.replaceChildren();
-    inspectorOpener.title = t("nav.workspaceInspector");
-    inspectorOpener.setAttribute("aria-label", inspectorOpener.title);
-    tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
-    tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
+    inspectorOpener.title = t("dock.expand");
+    inspectorOpener.setAttribute("aria-label", t("nav.workspaceInspector"));
+    tools.dataset.action = "conversation-actions";
+    tools.title = t("view.moreActions");
     tools.setAttribute("aria-label", tools.title);
-    tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
+    tools.replaceChildren(icon(doc, "more"));
     if (state.activeSessionId) {
+      if (controller.localSessionWorkspace) void localLauncher.load();
       renderConversationTitle();
       identity.append(conversationHeading, lineageHost, headerActions, island, headerUtilities, tools, headerCorner);
       topbar.append(identity);
@@ -2237,12 +2293,11 @@ export function mountWorkbenchApp(
         covered: () => !!reading,
         onVisibilityChange: syncNativeReading,
       });
-      sessionOpenInApp.refresh();
-      topbar.append(views.element, sessionOpenInApp.element);
+      topbar.append(views.element);
       transcript.setAttribute("role", "tabpanel");
       transcript.tabIndex = 0;
+      topbar.append(dockToggles);
     } else {
-      topbar.append(tools);
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
@@ -2250,82 +2305,89 @@ export function mountWorkbenchApp(
       syncNativeVisibility();
     }
 
-    topbar.append(dockToggles);
     syncHeaderEdges(dockState);
   };
 
   function buildChoices() {
     const { activeSessionId } = controller.store.getSnapshot();
-    const dockState = dock.store.getSnapshot();
-    if (activeSessionId) {
-      const feedback = doc.createElement("button");
-      feedback.type = "button";
-      feedback.className = "rsi-btn-ghost";
-      feedback.dataset.action = "session-feedback";
-      feedback.textContent = t("composer.command.feedback");
-      feedback.onclick = ()=>{
-        dockToggles.hidePopover();
-        openFeedback(root,controller,tools);
-      };
-      dockToggles.append(feedback);
-      for (const { button, label } of exportActions) {
-        button.textContent = `${t("view.export")} (${label})`;
-        dockToggles.appendChild(button);
+    if (!activeSessionId) return;
+
+    for (const { button, label } of exportActions) {
+      button.textContent = `${t("view.export")} (${label})`;
+      dockToggles.appendChild(button);
+    }
+
+    const localPath = controller.localSessionWorkspace ?? null;
+    if (localPath) {
+      void localLauncher.load();
+      const { apps, busy } = localLauncher.state.getSnapshot();
+      if (apps.length > 0) {
+        const sep = doc.createElement("hr");
+        sep.className = "rsi-menu-sep";
+        const openInTrigger = doc.createElement("button");
+        openInTrigger.type = "button";
+        openInTrigger.className = "rsi-btn-ghost rsi-menu-submenu-trigger";
+        openInTrigger.dataset.action = "session-open-in";
+        openInTrigger.disabled = busy;
+        openInTrigger.setAttribute("aria-haspopup", "menu");
+        openInTrigger.setAttribute("aria-expanded", "false");
+        const labelSpan = doc.createElement("span");
+        labelSpan.textContent = t("openIn.menu");
+        openInTrigger.append(icon(doc, "open-external"), labelSpan, icon(doc, "chevron-right"));
+        const openApps = () => {
+          const current = localLauncher.state.getSnapshot();
+          const actions = current.apps.map(app => ({
+            id: `open-in:${app.id}`,
+            label: app.label,
+            disabled: current.busy,
+            onSelect: () => {
+              if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
+              void localLauncher.launch(localPath, app, true).then(notice => {
+                if (notice) controller.store.setState(s => ({ ...s, lastError: t(notice) }));
+              });
+            },
+          }));
+          (openInSubmenu ??= createContextMenu(doc)).open(openInTrigger, actions);
+        };
+        openInTrigger.onclick = openApps;
+        openInTrigger.onkeydown = event => {
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            openApps();
+          }
+        };
+        dockToggles.append(sep, openInTrigger);
       }
     }
 
-    inspectorGuide = mountInspectorGuide(dockToggles, dockState, pluginTabs,
-      activeSessionId ? composition.handles : undefined, toggleInspector, () => tools.focus());
-    if (browserFeatureEnabled) {
-      const newBrowserBtn = doc.createElement("button");
-      newBrowserBtn.type = "button";
-      newBrowserBtn.dataset.action = "new-browser-tab";
-      newBrowserBtn.className = "rsi-btn-ghost";
-      newBrowserBtn.textContent = t("dock.newBrowser");
-      newBrowserBtn.addEventListener("click", () => {
-        if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
-        addBrowserTab();
-      });
-      dockToggles.appendChild(newBrowserBtn);
-    }
+    const sep2 = doc.createElement("hr");
+    sep2.className = "rsi-menu-sep";
+    const feedback = doc.createElement("button");
+    feedback.type = "button";
+    feedback.className = "rsi-btn-ghost";
+    feedback.dataset.action = "session-feedback";
+    feedback.textContent = t("composer.command.feedback");
+    feedback.onclick = () => {
+      dockToggles.hidePopover();
+      openFeedback(root, controller, tools);
+    };
 
-    if (!bridge.isDesktop) {
-      const toggleWebBrowser = doc.createElement("button");
-      toggleWebBrowser.type = "button";
-      toggleWebBrowser.dataset.action = "toggle-web-browser";
-      toggleWebBrowser.className = "rsi-btn-ghost";
-      toggleWebBrowser.textContent = t(
-        browserFeatureEnabled ? "dock.disableBrowser" : "dock.enableBrowser",
-      );
-      toggleWebBrowser.addEventListener("click", () => {
-        browserFeatureEnabled = !browserFeatureEnabled;
-        writeWebSidebarBrowserEnabled(browserFeatureEnabled);
-        if (!browserFeatureEnabled) {
-          releaseBrowsers();
+    const services = doc.createElement("button");
+    services.type = "button";
+    services.dataset.action = "service-extensions";
+    services.className = "rsi-btn-ghost";
+    services.textContent = t("extensions.title");
+    services.setAttribute("aria-haspopup", "dialog");
+    services.onclick = () => {
+      dockToggles.hidePopover();
+      extensions = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
+        extensions = undefined;
+        if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
+          tools.focus();
         }
-        dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
       });
-      dockToggles.appendChild(toggleWebBrowser);
-    }
-
-    if (activeSessionId) {
-      const services = doc.createElement("button");
-      services.type = "button";
-      services.dataset.action = "service-extensions";
-      services.className = "rsi-btn-ghost";
-      services.textContent = t("extensions.title");
-      services.setAttribute("aria-haspopup", "dialog");
-      services.onclick = () => {
-        dockToggles.hidePopover();
-        extensions = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
-          extensions = undefined;
-          if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
-            tools.focus();
-          }
-        });
-      };
-      dockToggles.append(services);
-    }
+    };
+    dockToggles.append(sep2, feedback, services);
   }
 
   const renderSubmission = () => {
@@ -2390,7 +2452,6 @@ export function mountWorkbenchApp(
     const setupSnap = controller.setup.store.getSnapshot();
     const configuredModels = setupSnap.configuredModels;
     const effectiveSelection =
-      state.turnModelOverride ??
       state.sessionModelSelection ??
       (setupSnap.defaultModel
         ? {
@@ -2398,13 +2459,14 @@ export function mountWorkbenchApp(
             reasoning_effort: setupSnap.defaultReasoningEffort,
           }
         : null);
-    const unavailable = state.turnModelOverride ? null : state.sessionModelUnavailableReason;
+    const unavailable = state.sessionModelUnavailableReason;
     const activeRouteKey = unavailable === null && effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
     const empty = configuredModels.length === 0;
     if (empty && unavailable === null && setupSnap.allowed) {
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
       modelButton.popoverTargetElement = null;
       modelButton.dataset.action = "configure-models";
+      currentRoutableModel = undefined;
       showModelLabel(modelButton.title = t("composer.model.configure"));
       modelEffort.textContent = "";
       modelButton.removeAttribute("aria-label");
@@ -2412,66 +2474,44 @@ export function mountWorkbenchApp(
       modelButton.popoverTargetElement = modelMenu;
       modelButton.dataset.action = "model-options";
       const selected = unavailable === null ? effectiveSelection?.model : null;
+      const effortModel = selected ? configuredModels.find(route =>
+        route.deployment === selected.deployment && route.model === selected.model) : undefined;
+      currentRoutableModel = effortModel;
       const desc = selected ? controller.setup.cachedDescription(activeRouteKey) : undefined;
       const effort = selected && (effectiveSelection?.reasoning_effort ?? desc?.profile?.reasoning_efforts?.default);
-      const caption = selected?.model ?? t("composer.model.choose");
+      const caption = selected ? modelDisplayName(setupSnap.modelDisplayNames, selected) : t("composer.model.choose");
       const detail = effort ? " · " + effort : "";
       showModelLabel(caption, selected);
       modelEffort.textContent = detail;
       modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + caption + detail);
       modelButton.title = (activeRouteKey || caption) + detail;
-      if (!open) return;
-      modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");
-      modelStatus.hidden = !modelStatus.textContent;
-      const effortModel = selected ? configuredModels.find(route =>
-        route.deployment === selected.deployment && route.model === selected.model) : undefined;
-      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.latestDescription);
-      configureModelBtn.hidden = !empty || !setupSnap.allowed;
-      configureModelBtn.textContent = t("composer.model.configure");
-      scopeName.textContent = t("composer.scope.label");
       if (effortModel && !desc) void controller.setup.describeModel(effortModel);
-      modelActions.updateEffort(effortModel, desc?.profile?.reasoning_efforts, effectiveSelection?.reasoning_effort ?? null);
-
-      if (!setupSnap.allowed && modelScope === "default") {
-        modelScope = "session";
-      }
-      if (state.turnModelOverride && modelScope !== "turn") {
-        modelScope = "turn";
-      }
-      scopeSelect.replaceChildren();
-      scopeSelect.hidden = empty || !state.activeSessionId;
-      const scopeChoices: Array<["session" | "turn" | "default", string]> = [
-        ["session", "composer.scope.session"],
-        ["turn", "composer.scope.turn"],
-      ];
-      if (setupSnap.allowed) {
-        scopeChoices.push(["default", "composer.scope.default"]);
-      }
-      for (const [val, key] of scopeChoices) {
-        const opt = doc.createElement("option");
-        opt.value = val;
-        opt.textContent = t(key);
-        opt.selected = modelScope === val;
-        scopeSelect.appendChild(opt);
-      }
+      if (!open) return;
+      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.latestDescription, setupSnap.modelDisplayNames);
+      modelActions.update({
+        route: effortModel,
+        routeLabel: caption,
+        effortProfile: desc?.profile?.reasoning_efforts,
+        effortValue: effectiveSelection?.reasoning_effort ?? null,
+        statusText: unavailable ?? (empty ? t("composer.model.empty") : ""),
+        canConfigure: empty && setupSnap.allowed,
+      });
     }
   };
 
   modelMenu.addEventListener("beforetoggle", event => {
     if (event.newState === "open") {
       renderModelOptions(true);
-      modelActions.show(true);
+      modelActions.open();
     } else {
       if (modelMenu.contains(doc.activeElement)) modelButton.focus();
-      modelActions.show(false);
-      teamMode.element.open = false;
+      modelActions.hide();
       searchableModelPicker.close();
-      scopeSelect.replaceChildren();
     }
   });
 
   modelMenu.addEventListener("toggle", event => {
-    if (event.newState === "open") searchableModelPicker.reveal();
+    if (event.newState === "open" && modelMenu.dataset.pane === "model") searchableModelPicker.reveal();
   });
 
   function mountPicker(name: "conversation.input.model" | "conversation.input.permission") {
@@ -2801,10 +2841,20 @@ export function mountWorkbenchApp(
       row.actions = actions;
       article.append(actions);
     } else if (entry.role === "tool") {
+      const openSubagent = !row.inherited
+        ? (sessionId: string, label: string) => {
+            const parentId = controller.store.getSnapshot().activeSessionId;
+            if (!parentId) return;
+            const siblings = panelDetails?.subagents?.byParent.get(parentId);
+            const matched = siblings?.find(item => item.sessionId === sessionId);
+            childChat.open(parentId, matched ?? sessionId, matched?.taskName || label, siblings);
+          }
+        : undefined;
       row.tool = createToolDisclosure(doc, entry,
         composition.handles["tool.call.toolview"], row.inherited ? undefined : controller.recordedToolFor(entry),
         composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
-          ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined);
+          ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
+        openSubagent);
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
@@ -3079,9 +3129,15 @@ export function mountWorkbenchApp(
           foldRevision += 1;
           renderTranscript(false, false, true);
         });
+        const labelEl = doc.createElement("span");
+        labelEl.className = "rsi-turn-fold-label";
+        const chevronEl = icon(doc, "chevron-down");
+        chevronEl.classList.add("rsi-turn-fold-chevron");
+        btn.append(labelEl, chevronEl);
         el.append(btn);
       }
       const btn = el.firstElementChild as HTMLButtonElement;
+      const labelEl = btn.firstElementChild as HTMLElement;
       if (limit) {
         btn.dataset.action = "more-subcalls";
         btn.dataset.limit = String(limit);
@@ -3094,7 +3150,7 @@ export function mountWorkbenchApp(
       btn.classList.toggle("is-error", Boolean(turn?.hasError && result?.end?.status !== "completed"));
       btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
       const label = outcome ?? summary;
-      if (btn.textContent !== label) btn.textContent = label;
+      if (labelEl.textContent !== label) labelEl.textContent = label;
       if (turn && btn.getAttribute("aria-label") !== summary) {
         btn.setAttribute("aria-label", summary);
         btn.setAttribute("title", summary);
@@ -3130,7 +3186,7 @@ export function mountWorkbenchApp(
           ? 84
           : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
-      getGap: mode => (mode === "trajectory" ? 0 : coarsePointer.matches ? 8 : 16),
+      getGap: mode => (mode === "trajectory" ? 0 : 4),
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
@@ -3781,20 +3837,58 @@ export function mountWorkbenchApp(
   }
 
   function inspectorClose() {
-    const button = iconButton("sidebar", t("settings.close"), () => toggleInspector());
+    const button = iconButton("sidebar", t("dock.collapse"), () => toggleInspector());
     button.dataset.action = "close-inspector";
     return button;
   }
 
-  function selectInspectorTab(tab:RightDockTab, keyboard = true) {
+  function selectInspectorTab(tab: RightDockTab, keyboard = true, options?: { replaceGuide?: boolean }) {
     const reviewStarted = prepareReviewOpen(tab, true);
-    dock.selectRightTab(tab);
+    dock.selectRightTab(tab, options);
     if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
     if (!reviewStarted) activateInspectorTab(tab, true);
   }
 
-  function addBrowserTab() {
-    mountedBrowsers.get(dock.openBrowserTab())?.handle.focusAddress();
+  function addBrowserTab(options?: { replaceGuide?: boolean }) {
+    mountedBrowsers.get(dock.openBrowserTab(options))?.handle.focusAddress();
+  }
+
+  function cleanupRemovedBrowsers() {
+    const liveIds = new Set(dock.store.getSnapshot().browserTabs.map(tab => tab.id));
+    let removed = false;
+    for (const [id, entry] of mountedBrowsers) {
+      if (liveIds.has(id)) continue;
+      entry.handle.dispose();
+      mountedBrowsers.delete(id);
+      removed = true;
+    }
+    if (removed) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
+  }
+
+  function closeInspectorTab(tab: RightDockTab) {
+    if (tab.kind === "browser") {
+      closeAndForgetBrowserTab(tab.id);
+      return;
+    }
+    dock.closeTab(tab);
+  }
+
+  function closeOtherInspectorTabs(tab: RightDockTab) {
+    dock.closeOtherTabs(tab);
+    cleanupRemovedBrowsers();
+  }
+
+  function closeRightInspectorTabs(tab: RightDockTab) {
+    dock.closeTabsToRight(tab);
+    cleanupRemovedBrowsers();
+  }
+
+  function toggleWebBrowserFeature() {
+    browserFeatureEnabled = !browserFeatureEnabled;
+    writeWebSidebarBrowserEnabled(browserFeatureEnabled);
+    if (!browserFeatureEnabled) releaseBrowsers();
+    dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
+    if (readPane?.tab === "guide") renderRightDock();
   }
 
   transcript.addEventListener("click", event => {
@@ -3814,26 +3908,57 @@ export function mountWorkbenchApp(
     const grip = doc.createElement("span");
     grip.className = "rsi-dock-grip";
     const tabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
-      hide:() => toggleInspector(),
-      select:selectInspectorTab,
-      icon:iconButton,
-      close:tab => tab.kind === "browser" ? closeAndForgetBrowserTab(tab.id) : dock.closeDocument(tab.id),
-      add:addBrowserTab,
+      select: (tab, keyboard) => selectInspectorTab(tab, keyboard),
+      close: closeInspectorTab,
+      closeOthers: closeOtherInspectorTabs,
+      closeRight: closeRightInspectorTabs,
     });
-    tabs.update(dockState, browserFeatureEnabled);
-    header.append(grip, tabs.strip);
+    const addTabBtn = iconButton("plus", t("dock.addTab"), () => {
+      selectInspectorTab({ kind: "builtin", tab: "guide" }, false);
+    });
+    addTabBtn.className = "rsi-dock-add";
+    addTabBtn.dataset.dockAction = "add-tab";
 
-    const toggle = (action: "split" | "float" | "fullscreen", pressed: boolean, invoke: () => void) => {
-      const button = iconButton(action, t(`dock.${action}`), invoke);
-      button.dataset.dockAction = action;
-      button.setAttribute("aria-pressed", String(pressed));
-      header.append(button);
-    };
-    toggle("split", dockState.secondaryTab !== null, dock.toggleSplit);
-    toggle("float", dockState.floatMode, () => dock.toggleFloat(window.innerWidth, window.innerHeight));
-    toggle("fullscreen", dockState.fullscreen, dock.toggleFullscreen);
+    const fill = doc.createElement("div");
+    fill.className = "rsi-dock-fill";
+
+    const splitBtn = iconButton("split", t("dock.split"), dock.toggleSplit);
+    splitBtn.className = "rsi-dock-icon-btn";
+    splitBtn.dataset.dockAction = "split";
+
+    const floatBtn = iconButton("float", t("dock.float"), () => dock.toggleFloat(window.innerWidth, window.innerHeight));
+    floatBtn.className = "rsi-dock-icon-btn";
+    floatBtn.dataset.dockAction = "float";
+
+    const fullscreenBtn = iconButton("fullscreen", t("dock.fullscreen"), dock.toggleFullscreen);
+    fullscreenBtn.className = "rsi-dock-icon-btn";
+    fullscreenBtn.dataset.dockAction = "fullscreen";
+
     const closeBtn = inspectorClose();
-    header.append(closeBtn);
+    closeBtn.className = "rsi-dock-icon-btn";
+
+    const chrome = doc.createElement("div");
+    chrome.className = "rsi-dock-chrome";
+    chrome.append(floatBtn, fullscreenBtn, closeBtn);
+
+    header.append(grip, tabs.strip, addTabBtn, fill, splitBtn, chrome);
+
+    let lastFullscreen: boolean | undefined;
+    function syncControls(state: DockLayoutState) {
+      tabs.update(state);
+      addTabBtn.hidden = state.openTabs.some(isGuideTab);
+      splitBtn.setAttribute("aria-pressed", String(state.secondaryTab !== null));
+      floatBtn.setAttribute("aria-pressed", String(state.floatMode));
+      if (lastFullscreen !== state.fullscreen) {
+        lastFullscreen = state.fullscreen;
+        fullscreenBtn.setAttribute("aria-pressed", String(state.fullscreen));
+        const fsLabel = t(state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen");
+        fullscreenBtn.title = fsLabel;
+        fullscreenBtn.setAttribute("aria-label", fsLabel);
+        fullscreenBtn.replaceChildren(icon(doc, state.fullscreen ? "exit-fullscreen" : "fullscreen"));
+      }
+    }
+    syncControls(dockState);
 
     inspectorDrag.bind(grip, event => {
       const state = dock.store.getSnapshot();
@@ -3843,7 +3968,7 @@ export function mountWorkbenchApp(
       }, window.innerWidth, window.innerHeight);
     });
 
-    return {header, closeBtn, update:tabs.update, dispose:tabs.dispose};
+    return { header, closeBtn, update: syncControls, dispose: tabs.dispose };
   }
 
   let secondaryDispose: (() => void) | undefined;
@@ -4277,8 +4402,18 @@ export function mountWorkbenchApp(
     }
     const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";
     if (activeBuiltinTab === "guide") {
-      readPane = {tab:"guide", dispose:mountInspectorStart(content,pluginTabs,selectInspectorTab,
-        () => browserFeatureEnabled,addBrowserTab)};
+      readPane = {
+        tab: "guide",
+        dispose: mountInspectorStart({
+          host: content,
+          plugins: pluginTabs,
+          handles: state.activeSessionId ? composition.handles : undefined,
+          select: tab => selectInspectorTab(tab, true, { replaceGuide: true }),
+          browserEnabled: () => browserFeatureEnabled,
+          addBrowser: () => addBrowserTab({ replaceGuide: true }),
+          toggleWebBrowser: bridge.isDesktop ? undefined : toggleWebBrowserFeature,
+        }),
+      };
     } else if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
@@ -4540,9 +4675,6 @@ export function mountWorkbenchApp(
       recalledSeq = undefined;
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
-      if (modelScope === "turn") {
-        modelScope = "session";
-      }
       childChat.close();
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
@@ -4591,7 +4723,7 @@ export function mountWorkbenchApp(
           next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind) syncObservations(next);
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
       if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
-        sessionOpenInApp.refresh();
+        if (controller.localSessionWorkspace) void localLauncher.load();
       }
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
@@ -4603,9 +4735,7 @@ export function mountWorkbenchApp(
       if (!historyOpened) sessionPanel.refreshTools();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
-        next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
-        next.turnModelOverride !== prevModel.turnModelOverride) {
-      if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") modelScope = "session";
+        next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason) {
       renderModelOptions();
     }
     if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired) {
@@ -4741,11 +4871,15 @@ export function mountWorkbenchApp(
     if (
       nextSetup.allowed !== prevSetup.allowed ||
       nextSetup.configuredModels !== prevSetup.configuredModels ||
+      nextSetup.modelDisplayNames !== prevSetup.modelDisplayNames ||
       nextSetup.latestDescription !== prevSetup.latestDescription ||
       nextSetup.defaultModel !== prevSetup.defaultModel ||
       nextSetup.defaultReasoningEffort !== prevSetup.defaultReasoningEffort
     ) {
       renderModelOptions();
+    }
+    if (nextSetup.defaultPermission !== prevSetup.defaultPermission) {
+      updatePermission();
     }
     settingsDialog.rerender("models");
     prevSetup = nextSetup;
@@ -4762,7 +4896,7 @@ export function mountWorkbenchApp(
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
     const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
     const documentsChanged = next.documents !== prevDock.documents;
-    const tabsChanged = next.browserTabs !== prevDock.browserTabs || documentsChanged;
+    const tabsChanged = next.openTabs !== prevDock.openTabs || next.browserTabs !== prevDock.browserTabs || documentsChanged;
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
     if (slots.activeSessionId !== observedModel.activeSessionId) {
@@ -4774,7 +4908,9 @@ export function mountWorkbenchApp(
       renderRightDock();
     } else {
       if (secondaryChanged) clearSecondary();
-      if (primaryChanged || tabsChanged) dockTabs?.update(next, browserFeatureEnabled);
+      if (primaryChanged || tabsChanged || secondaryChanged || next.floatMode !== prevDock.floatMode || next.fullscreen !== prevDock.fullscreen) {
+        dockTabs?.update(next);
+      }
       const file = readPane?.tab === "files" && (primaryChanged || documentsChanged)
         ? selectedDocument(next) : undefined;
       if (file?.type === "file" && (primaryChanged || selectedDocument(prevDock) !== file)) {
@@ -4871,7 +5007,7 @@ export function mountWorkbenchApp(
     const previous = dock.store.getSnapshot();
     dock.reconcilePluginTabs(pluginTabs);
     if (previous === dock.store.getSnapshot()) {
-      dockTabs?.update(previous, browserFeatureEnabled);
+      dockTabs?.update(previous);
       if (previous.rightTab.kind === "plugin" && mountedRightPlugin &&
           mountedRightPlugin.item !== pluginTabs.get(previous.rightTab.key)) {
         mountPluginPane(previous.rightTab.key, mountedRightPlugin.content);
@@ -5033,7 +5169,7 @@ export function mountWorkbenchApp(
       defaults: desktopAndWebWinMac("Mod+Alt+KeyO", "Mod+Shift+KeyO"),
       allowInInput: true,
       available: () => panelArea.hidden === true,
-      handler: sessionOpenInApp.openSelected,
+      handler: openLocalSessionWorkspace,
     });
     shortcuts.register({
       id: "toggle-right",
@@ -5302,6 +5438,7 @@ export function mountWorkbenchApp(
       turnOutline.dispose();
       clearCommandView();
       quotePreview.dispose();
+      modelActions.dispose();
       searchableModelPicker.dispose();
       permissionPresets.dispose();
       imageLightbox.dispose();
@@ -5362,6 +5499,7 @@ export function mountWorkbenchApp(
       unsubTheme();
       unsubLocale();
       unsubDock();
+      unsubLocalLauncher();
       unsubSetup();
       unsubModel();
       stopOwner();

@@ -17,7 +17,7 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   more.popoverTargetElement = menu;
   more.setAttribute("aria-expanded", "false");
   const moreLabel = doc.createTextNode("");
-  more.append(icon(doc, "settings"), moreLabel);
+  more.append(icon(doc, "more"), moreLabel);
   menu.addEventListener("beforetoggle", event => {
     more.setAttribute("aria-expanded", String(event.newState === "open"));
   });

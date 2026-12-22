@@ -5,6 +5,7 @@ import { t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { createSignal, type Signal } from "../kernel/store.ts";
 import type { ConversationEntry } from "../models/session-store.ts";
+import { icon } from "../primitives/icon.ts";
 import { streamMarkdown } from "./markdown.ts";
 
 export function reasoningBlock(
@@ -14,8 +15,33 @@ export function reasoningBlock(
   const details = doc.createElement("details");
   details.className = "rsi-reasoning";
   const summary = doc.createElement("summary");
+
+  const leading = doc.createElement("span");
+  leading.className = "rsi-process-leading";
+  leading.setAttribute("aria-hidden", "true");
+  const idleIcon = doc.createElement("span");
+  idleIcon.className = "rsi-process-icon-idle";
+  idleIcon.append(icon(doc, "think-outline"));
+  const hoverIcon = doc.createElement("span");
+  hoverIcon.className = "rsi-process-icon-hover";
+  hoverIcon.append(icon(doc, "chevron-down"));
+  const openIcon = doc.createElement("span");
+  openIcon.className = "rsi-process-icon-open";
+  openIcon.append(icon(doc, "chevron-up"));
+  leading.append(idleIcon, hoverIcon, openIcon);
+
+  const title = doc.createElement("span");
+  title.className = "rsi-process-title";
+  title.textContent = t("message.reasoning");
+
+  const sep = doc.createElement("span");
+  sep.className = "rsi-process-sep";
+  sep.setAttribute("aria-hidden", "true");
+  sep.hidden = true;
+
   const preview = doc.createElement("span");
-  summary.append(t("message.reasoning"), preview);
+  preview.className = "rsi-reasoning-preview";
+  summary.append(leading, title, sep, preview);
   details.append(summary);
   let chat = false;
   let body: ReturnType<typeof expand> | undefined;
@@ -71,11 +97,13 @@ export function reasoningBlock(
   function update() {
     const {reasoning, streaming} = row.entry;
     if (details.open) {
+      sep.hidden = true;
       (body ??= expand()).update();
     } else {
       release();
       const line = reasoningPreview(reasoning!, streaming);
       if (line !== preview.textContent) preview.textContent = line;
+      sep.hidden = !line;
     }
     details.classList.toggle("is-streaming", Boolean(streaming));
   }

@@ -4,12 +4,16 @@ import {
   blankModelRow,
   buildValidatedProviderDefinition,
   deepseekFixedMapping,
+  discoveredModelRow,
   editProviderDraft,
-  mountModelOptionsDisclosure,
+  mountModelRow,
   mountRetryPolicyEditor,
   newProviderDraft,
   switchCustomRouteProtocol,
 } from "../src/plugins/provider-options.ts";
+import { modelDisplayName, modelRouteKey, SetupController } from "../src/models/setup-store.ts";
+import { modelOption } from "../src/plugins/model-option.ts";
+import { filterModelCandidates } from "../src/features/composer/model-selection.ts";
 
 const wire = value => JSON.parse(JSON.stringify(value));
 
@@ -248,22 +252,48 @@ test("retry policy distinguishes inherit, disabled, valid custom, and rejects ou
   });
 });
 
-test("model options and retry disclosures mount inner controls lazily only when opened", () => {
+test("model rows and retry editor mount inner controls lazily and report validation targets", () => {
   class FakeEl {
     constructor(tag) {
       this.tagName = tag.toUpperCase();
       this.children = [];
       this.dataset = {};
+      this.attrs = new Map();
       this.listeners = new Map();
       this.open = false;
+      this.hidden = false;
+      this.disabled = false;
       this.className = "";
       this.textContent = "";
+      this.value = "";
+      this.type = "";
+      this.id = "";
       this.isConnected = true;
     }
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = [...nodes]; }
-    setAttribute() {}
-    querySelector() { return null; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    focus() {}
+    querySelector(sel) {
+      const match = el => {
+        if (sel.startsWith("#")) return el.id === sel.slice(1);
+        const dataAction = /^\[data-action="([^"]+)"\]$/.exec(sel);
+        if (dataAction) return el.dataset.action === dataAction[1];
+        if (sel.startsWith(".")) return el.className.split(/\s+/).includes(sel.slice(1));
+        return false;
+      };
+      const walk = node => {
+        for (const child of node.children ?? []) {
+          if (typeof child !== "object" || !child) continue;
+          if (match(child)) return child;
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(this);
+    }
     addEventListener(type, fn) {
       const list = this.listeners.get(type) ?? [];
       list.push(fn);
@@ -273,25 +303,226 @@ test("model options and retry disclosures mount inner controls lazily only when 
       for (const fn of this.listeners.get(type) ?? []) fn({ target: this });
     }
   }
-  const fakeDoc = { createElement: tag => new FakeEl(tag) };
+  const fakeDoc = {
+    createElement: tag => new FakeEl(tag),
+    createElementNS: (_ns, tag) => new FakeEl(tag),
+    createTextNode: text => ({ textContent: text }),
+  };
   const draft = newProviderDraft("openai", "1", [], false);
   const abort = new AbortController();
 
-  const modelDetails = mountModelOptionsDisclosure(fakeDoc, draft, draft.rows[0], 0, false, abort.signal, () => {});
-  const modelBody = modelDetails.children[1];
-  assert.equal(modelBody.children.length, 0, "collapsed model options must mount zero controls");
-  modelDetails.open = true;
-  modelDetails.dispatch("toggle");
-  assert(modelBody.children.length > 0, "opening model options mounts controls on demand");
-  modelDetails.open = false;
-  modelDetails.dispatch("toggle");
-  assert.equal(modelBody.children.length, 0, "closing model options releases mounted controls");
+  // ModelRow starts folded for preset catalog models and mounts zero advanced controls.
+  const entry = mountModelRow(fakeDoc, draft, draft.rows[0], 0, {
+    disabled: false,
+    removable: true,
+    signal: abort.signal,
+    registerProtocolSync: () => {},
+    onRemove: () => {},
+    onToggle: () => {},
+  });
+  assert.equal(entry.querySelector(".rsi-models-advanced"), null, "folded model row must mount zero advanced controls");
+  assert.equal(entry.querySelector("#rsi-model-img-0"), null);
 
-  const retryDetails = mountRetryPolicyEditor(fakeDoc, draft, false, abort.signal);
-  const retryBody = retryDetails.children[1];
-  assert.equal(retryBody.children.length, 0, "collapsed retry editor must mount zero controls");
-  retryDetails.open = true;
-  retryDetails.dispatch("toggle");
-  assert(retryBody.children.length > 0, "opening retry editor mounts controls on demand");
+  // Expanding mounts capacity, input-types, and reasoning switch lazily.
+  entry.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");
+  assert.ok(entry.querySelector(".rsi-models-advanced"), "expanding model row mounts advanced controls on demand");
+  assert.ok(entry.querySelector("#rsi-model-img-0"));
+
+  // Collapsing releases mounted advanced controls.
+  entry.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");
+  assert.equal(entry.querySelector(".rsi-models-advanced"), null, "collapsing model row releases mounted controls");
+
+  // RetryPolicyEditor mounts empty hidden body until switched to custom.
+  const retryWrap = mountRetryPolicyEditor(fakeDoc, draft, false, abort.signal);
+  const retrySelect = retryWrap.querySelector("#rsi-retry-mode");
+  const retryBody = retryWrap.querySelector(".rsi-models-retry-body");
+  assert.equal(retryBody.hidden, true);
+  assert.equal(retryBody.children.length, 0, "default retry mode must mount zero custom controls");
+  retrySelect.value = "custom";
+  retrySelect.dispatch("change");
+  assert.equal(retryBody.hidden, false);
+  assert(retryBody.children.length > 0, "custom retry mode mounts controls on demand");
+  assert.ok(retryWrap.querySelector("#rsi-retry-max"));
+  assert.ok(retryWrap.querySelector("#rsi-retry-initial-delay"));
+
+  // Structured validation targets guide auto-unfolding of closed sections/rows.
+  draft.endpoint = "ftp://invalid";
+  const epFail = buildValidatedProviderDefinition(draft);
+  assert("error" in epFail && epFail.section === "advanced");
+  draft.endpoint = "https://api.openai.com";
+  draft.rows[0].contextText = "1";
+  const rowFail = buildValidatedProviderDefinition(draft);
+  assert("error" in rowFail && rowFail.section === "models" && rowFail.rowIndex === 0);
+  draft.rows[0].contextText = "400K";
+  draft.retry.mode = "custom";
+  draft.retry.jitterText = "9999";
+  const backoffFail = buildValidatedProviderDefinition(draft);
+  assert("error" in backoffFail && backoffFail.section === "retry" && backoffFail.backoff === true);
+
   abort.abort();
+});
+
+test("model display names round-trip, validate, render on folded/expanded rows, and resolve in catalog and search", async () => {
+  // Discovery adopts distinct display names and leaves identical names empty.
+  const namedDiscovered = discoveredModelRow({
+    id: "deepseek-flash",
+    name: "DeepSeek Flash",
+    context_window_tokens: 1_000_000,
+    max_output_tokens: 384_000,
+  });
+  assert.equal(namedDiscovered.name, "DeepSeek Flash");
+  const sameNameDiscovered = discoveredModelRow({
+    id: "deepseek-chat",
+    name: "deepseek-chat",
+    context_window_tokens: 128_000,
+    max_output_tokens: 8_192,
+  });
+  assert.equal(sameNameDiscovered.name, "");
+
+  // Provider draft reads and writes model_names, omitting empty entries and rejecting invalid names.
+  const seeded = {
+    provider: "deepseek",
+    config: {
+      deployment: "deepseek",
+      endpoint: "https://api.deepseek.com",
+      protocol: "responses",
+      credential: { owner: "rsi.ai.provider.deepseek", slot: "default" },
+      language_models: {
+        "deepseek-flash": { context_window_tokens: 1_000_000, default_output_reserve_tokens: 4096, max_output_reserve_tokens: 384_000 },
+        "deepseek-v4-pro": { context_window_tokens: 1_000_000, default_output_reserve_tokens: 4096, max_output_reserve_tokens: 384_000 },
+      },
+      model_names: {
+        "deepseek-flash": "DeepSeek 极速版",
+      },
+    },
+  };
+  const draft = editProviderDraft(seeded, "1");
+  assert.equal(draft.rows[0].name, "DeepSeek 极速版");
+  assert.equal(draft.rows[1].name, "");
+
+  const unchanged = buildValidatedProviderDefinition(draft);
+  assert(!("error" in unchanged), "error" in unchanged ? unchanged.error : "");
+  assert.deepEqual(wire(unchanged.definition.config.model_names), { "deepseek-flash": "DeepSeek 极速版" });
+
+  // Clearing display names removes model_names completely.
+  draft.rows[0].name = "   ";
+  const cleared = buildValidatedProviderDefinition(draft);
+  assert(!("error" in cleared), "error" in cleared ? cleared.error : "");
+  assert.equal("model_names" in cleared.definition.config, false);
+
+  // Control characters or >256 UTF-8 bytes are rejected with rowIndex.
+  for (const invalidName of ["bad\nname", "a".repeat(257)]) {
+    draft.rows[0].name = invalidName;
+    const failed = buildValidatedProviderDefinition(draft);
+    assert("error" in failed && failed.section === "models" && failed.rowIndex === 0);
+  }
+
+  // SetupController reads display_names from models/list/1 and display_name from models/describe/1.
+  const setup = new SetupController({
+    connected: true,
+    onStatusChange: () => () => {},
+    close() {},
+    subscribe: () => () => {},
+    async call(path) {
+      if (path.includes("/models/list/1/read")) {
+        return {
+          models: [
+            { deployment: "deepseek", model: "deepseek-flash" },
+            { deployment: "deepseek", model: "deepseek-v4-pro" },
+          ],
+          has_more: false,
+          display_names: {
+            deepseek: { "deepseek-flash": "DeepSeek 极速版" },
+          },
+        };
+      }
+      if (path.includes("/models/describe/1/read")) {
+        return {
+          model: { deployment: "deepseek", model: "deepseek-v4-pro" },
+          profile: {
+            context_window_tokens: 1_000_000,
+            default_output_reserve_tokens: 4096,
+            max_output_reserve_tokens: 384_000,
+            tool_dialect: "responses",
+            supports_freeform_tools: true,
+            image_tool_result: { support: "no" },
+            accepted_provider_extensions: [],
+            reasoning_efforts: { supported: ["off", "low", "high", "max"], default: "high" },
+          },
+          config_generation: 1,
+          endpoint_fingerprint: "fp",
+          protocol: "openai-responses",
+          transport: "https",
+          provider_family: "deepseek",
+          display_name: "DeepSeek V4 Pro",
+        };
+      }
+      throw new Error(`unexpected call: ${path}`);
+    },
+  });
+  await setup.refreshConfiguredModels();
+  const flash = { deployment: "deepseek", model: "deepseek-flash" };
+  const pro = { deployment: "deepseek", model: "deepseek-v4-pro" };
+  assert.equal(modelDisplayName(setup.store.getSnapshot().modelDisplayNames, flash), "DeepSeek 极速版");
+  assert.equal(modelDisplayName(setup.store.getSnapshot().modelDisplayNames, pro), "deepseek-v4-pro");
+
+  await setup.describeModel(pro);
+  assert.equal(modelDisplayName(setup.store.getSnapshot().modelDisplayNames, pro), "DeepSeek V4 Pro");
+
+  // Search matches display name as well as model ID and deployment.
+  const names = setup.store.getSnapshot().modelDisplayNames;
+  const byDisplayName = filterModelCandidates([flash, pro], "极速版", ref => modelDisplayName(names, ref));
+  assert.deepEqual(byDisplayName, [flash]);
+  const byModelId = filterModelCandidates([flash, pro], "deepseek-v4-pro", ref => modelDisplayName(names, ref));
+  assert.deepEqual(byModelId, [pro]);
+
+  // modelOption displays deployment / displayName while preserving exact modelRouteKey value.
+  const fakeDoc = { createElement: () => ({ value: "", textContent: "" }) };
+  const opt = modelOption(fakeDoc, flash, names[modelRouteKey(flash)]);
+  assert.equal(opt.value, "deepseek / deepseek-flash");
+  assert.equal(opt.textContent, "deepseek / DeepSeek 极速版");
+
+  // Folded and expanded model rows render the configured display name and placeholder.
+  class MiniEl {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = new Map(); this.className = ""; this.textContent = ""; this.value = ""; this.placeholder = ""; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    append(...nodes) { for (const n of nodes) { if (n && typeof n === "object") this.children.push(n); else if (n != null) this.textContent += String(n); } }
+    replaceChildren(...nodes) { this.children = []; this.textContent = ""; this.append(...nodes); }
+    addEventListener(type, fn) { (this.listeners.get(type) ?? this.listeners.set(type, []).get(type)).push(fn); }
+    dispatch(type) { for (const fn of this.listeners.get(type) ?? []) fn({ target: this }); }
+    focus() {}
+    querySelector(sel) {
+      const match = el => {
+        if (sel.startsWith("#")) return el.id === sel.slice(1);
+        if (sel.startsWith(".")) return (el.className || "").split(/\s+/).includes(sel.slice(1));
+        const dm = sel.match(/^\[data-action="([^"]+)"\]$/);
+        if (dm) return el.dataset?.action === dm[1];
+        return false;
+      };
+      const walk = node => { for (const c of node.children ?? []) { if (match(c)) return c; const f = walk(c); if (f) return f; } return null; };
+      return walk(this);
+    }
+  }
+  const rowDoc = {
+    createElement: tag => new MiniEl(tag),
+    createElementNS: (_ns, tag) => new MiniEl(tag),
+    createTextNode: text => ({ textContent: text }),
+  };
+  const namedDraft = editProviderDraft(seeded, "1");
+  const rowAbort = new AbortController();
+  const rowEl = mountModelRow(rowDoc, namedDraft, namedDraft.rows[0], 0, {
+    disabled: false,
+    removable: true,
+    signal: rowAbort.signal,
+    registerProtocolSync: () => {},
+    onRemove: () => {},
+    onToggle: () => {},
+  });
+  assert.equal(rowEl.querySelector(".rsi-models-summary-name")?.textContent, "DeepSeek 极速版");
+  rowEl.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");
+  const nameInput = rowEl.querySelector("#rsi-model-name-0");
+  assert.equal(nameInput?.value, "DeepSeek 极速版");
+  assert.ok(nameInput?.placeholder && nameInput.placeholder.length > 0);
+  rowAbort.abort();
 });

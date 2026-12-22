@@ -1,18 +1,17 @@
 import { tabList } from "../primitives/tab-list.ts";
-import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
-import { mountPluginEnhancements } from "./plugin-enhancements.ts";
+import { KNOWN_ITEMS as KNOWN_ENHANCEMENT_ITEMS, mountPluginEnhancements } from "./plugin-enhancements.ts";
 import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugin-detail.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
-import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
+import { mountPluginSettings, pageArtwork, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { slotList } from "./slot-list.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
+import { HOST_PLUGIN_PAGE_SIZE, type EnhancementItemWire, type HostPluginPage } from "../models/setup-store.ts";
 
 export function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
   return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
@@ -108,9 +107,14 @@ function moduleOf(row: HostInstance) {
 const tabs = ["installed", "enhancements", "discover", "workspace", "connectors", "profile"] as const;
 const tabIcons = { installed: "plugins", enhancements: "presets", discover: "search", workspace: "folder", connectors: "remote", profile: "sliders" } as const;
 type PluginTab = typeof tabs[number] | RegisteredSlotContribution;
-const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
-  subagent: "fork", search: "search", loop: "restore", shell: "terminal", mcp: "plugins", diagnostics: "sliders",
-};
+function enhancementIcon(id: string): WorkbenchIcon {
+  if (id === "browser" || id === "web") return "globe";
+  if (id === "ssh" || id === "ssh-helper") return "remote";
+  if (id === "program" || id === "deploy-check") return "terminal";
+  if (id === "lsp" || id === "extension-agent") return "presets";
+  if (id === "node-runtime") return "cube";
+  return "plugins";
+}
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
     navigation: HTMLElement | null, close: () => void, slots: SlotRegistry,
@@ -119,15 +123,33 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const lifetime = new AbortController();
   const {signal} = lifetime;
   const header = doc.createElement("header");
-  const back = doc.createElement("button");
-  back.type = "button";
-  back.className = "rsi-btn-ghost";
-  back.dataset.action = "close-plugins";
-  back.append(icon(doc, "back"));
-  back.addEventListener("click", close, {signal});
+  const headTop = doc.createElement("div");
+  headTop.className = "rsi-plugins-head-top";
+  const headingGroup = doc.createElement("div");
+  headingGroup.className = "rsi-plugins-heading";
   const title = doc.createElement("h1");
   title.tabIndex = -1;
   title.id = "rsi-plugins-title";
+  const subtitle = doc.createElement("p");
+  subtitle.className = "rsi-plugins-subtitle";
+  headingGroup.append(title, subtitle);
+  const headActions = doc.createElement("div");
+  headActions.className = "rsi-plugins-toolbar";
+  const topRefresh = doc.createElement("button");
+  topRefresh.type = "button";
+  topRefresh.className = "rsi-btn rsi-plugins-refresh";
+  topRefresh.dataset.action = "refresh-plugins";
+  const topRefreshLabel = doc.createElement("span");
+  topRefresh.append(icon(doc, "refresh-sm"), topRefreshLabel);
+  const back = doc.createElement("button");
+  back.type = "button";
+  back.className = "rsi-btn-ghost rsi-plugins-close";
+  back.dataset.action = "close-plugins";
+  back.append(icon(doc, "back"));
+  back.addEventListener("click", close, {signal});
+  headActions.append(topRefresh, back);
+  if (navigation) headTop.append(navigation);
+  headTop.append(headingGroup, headActions);
   const bar = tabList(doc, "manual");
   bar.className = "rsi-plugins-tabs";
   bar.setAttribute("aria-labelledby", title.id);
@@ -137,8 +159,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   notice.hidden = true;
   const content = doc.createElement("div");
   content.className = "rsi-plugins-content";
-  if (navigation) header.append(navigation);
-  header.append(title, bar, back);
+  header.append(headTop, bar);
   container.replaceChildren(header, notice, content);
 
   let stopProfile: (() => void) | undefined;
@@ -149,21 +170,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const {element, button} = pluginControls(doc);
   const directory = element("div", "", "rsi-plugin-directory");
   directory.id = "rsi-plugin-directory";
-  const drag = createPanelDrag(doc);
-  const listSize = createWidthDivider(directory, drag.bind, {
-    className: "rsi-plugin-divider", edge: "right", minimum: 228,
-    resize: width => content.style.setProperty("--rsi-plugin-list-width", width + "px"),
-  });
-  listSize.sync(320);
+  const groupHead = element("div", "", "rsi-plugin-group-head");
   const field = element("label", "", "rsi-list-search");
   const filter = element("input");
   filter.type = "search";
-  field.append(icon(doc, "search"), filter);
+  field.append(icon(doc, "search-sm"), filter);
   const heading = element("h2");
+  groupHead.append(heading, field);
   const shortcuts = element("div", "", "rsi-plugin-shortcuts");
   const empty = element("p", "", "rsi-muted-note");
   empty.setAttribute("role", "status");
-  const extensions = element("h2");
+  const extensions = element("h2", "", "rsi-plugin-group-title");
   const contributed = element("div", "", "rsi-plugin-shortcuts");
   heading.id = "rsi-plugin-settings-heading";
   extensions.id = "rsi-plugin-extensions-heading";
@@ -171,11 +188,75 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   shortcuts.setAttribute("aria-labelledby", heading.id);
   contributed.setAttribute("role", "group");
   contributed.setAttribute("aria-labelledby", extensions.id);
-  directory.append(field, heading, shortcuts, extensions, contributed, empty);
+  directory.append(groupHead, shortcuts, extensions, contributed, empty);
+
+  // Inline Official Enhancements preview section under Built-in settings (mirrors DSH single-column Installed page).
+  const enhancementsPreview = element("section", "", "rsi-plugin-enhancements-preview");
+  enhancementsPreview.hidden = true;
+  const enhancementsHead = element("div", "", "rsi-plugin-group-head");
+  const enhancementsTitle = element("h2");
+  const enhancementsMore = element("button", "", "rsi-btn-ghost rsi-plugin-group-more");
+  enhancementsMore.type = "button";
+  const enhancementsMoreLabel = element("span");
+  enhancementsMore.append(enhancementsMoreLabel, icon(doc, "chevron-right"));
+  enhancementsMore.addEventListener("click", () => select("enhancements"), {signal});
+  enhancementsHead.append(enhancementsTitle, enhancementsMore);
+  const enhancementsList = element("div", "", "rsi-plugin-enhancements-cards");
+  enhancementsPreview.append(enhancementsHead, enhancementsList);
+  let previewItems: readonly EnhancementItemWire[] = [];
+  function renderEnhancementsPreview() {
+    enhancementsList.replaceChildren();
+    const query = filter.value.trim().toLowerCase();
+    const visible = previewItems.filter(item => {
+      if (!query) return true;
+      const titleText = KNOWN_ENHANCEMENT_ITEMS.has(item.id) ? t(`enhancements.item.${item.id}.title`) : item.id;
+      const descText = KNOWN_ENHANCEMENT_ITEMS.has(item.id) ? t(`enhancements.item.${item.id}.summary`) : "";
+      return (item.id + " " + titleText + " " + descText).toLowerCase().includes(query);
+    });
+    enhancementsPreview.hidden = !visible.length;
+    for (const item of visible.slice(0, 6)) {
+      const row = element("button", "", "rsi-plugin-card rsi-plugin-enhancement-row");
+      row.type = "button";
+      row.dataset.previewEnhancement = item.id;
+      const tile = element("span", "", "rsi-plugin-card-icon is-accent");
+      tile.append(icon(doc, enhancementIcon(item.id)));
+      const main = element("span", "", "rsi-plugin-card-main");
+      const titleRow = element("span", "", "rsi-plugin-card-title-row");
+      const nameText = KNOWN_ENHANCEMENT_ITEMS.has(item.id) ? t(`enhancements.item.${item.id}.title`) : item.id;
+      titleRow.append(element("span", nameText, "rsi-plugin-card-title"));
+      titleRow.append(element("span", t("plugins.enhancementsTag"), "rsi-plugin-badge"));
+      const descText = KNOWN_ENHANCEMENT_ITEMS.has(item.id) ? t(`enhancements.item.${item.id}.summary`) : "";
+      main.append(titleRow);
+      if (descText) main.append(element("small", descText, "rsi-plugin-card-desc"));
+      const enabled = item.runtime.observed_state === "active" || item.runtime.desired_enabled === true;
+      const stateDot = element("span", "", "rsi-plugin-switch-pill" + (enabled ? " is-on" : ""));
+      stateDot.setAttribute("aria-hidden", "true");
+      row.append(tile, main, stateDot);
+      row.addEventListener("click", () => select("enhancements"), {signal});
+      enhancementsList.append(row);
+    }
+  }
+  async function loadEnhancementsPreview() {
+    const readCatalog = controller.setup?.readEnhancementsCatalog;
+    if (typeof readCatalog !== "function") return;
+    try {
+      const catalog = await readCatalog.call(controller.setup, signal);
+      if (signal.aborted) return;
+      previewItems = catalog.items ?? [];
+      renderEnhancementsPreview();
+    } catch {
+      if (signal.aborted) return;
+      previewItems = [];
+      enhancementsPreview.hidden = true;
+    }
+  }
+
   const overview = element("div", "", "rsi-plugin-overview");
   const intro = element("p", "", "rsi-muted-note");
   const status = element("details", "", "rsi-plugin-status");
   const summary = element("summary");
+  const summaryLabel = element("span");
+  summary.append(summaryLabel, icon(doc, "chevron-down"));
   const toolbar = element("div", "", "rsi-inline-row");
   const refresh = button("", () => void loadInventory(installedPage?.offset ?? 0));
   const feedback = element("span", "", "rsi-muted-note");
@@ -191,7 +272,20 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
   detail.hidden = true;
-  overview.append(icon(doc, "plugins"), status, intro);
+  overview.append(status, intro);
+
+  topRefresh.addEventListener("click", () => {
+    if (selected === "installed") {
+      void loadEnhancementsPreview();
+      if (status.open) void loadInventory(installedPage?.offset ?? 0);
+    } else if (selected === "enhancements") {
+      enhancements?.refresh();
+    } else if (selected === "workspace") {
+      void controller.refreshWorkspacePlugins();
+    } else if (selected === "discover") {
+      panels.get("discover")?.panel.querySelector<HTMLButtonElement>(".rsi-market-header button")?.click();
+    }
+  }, {signal});
 
   function closeDetail() {
     const previous = settings;
@@ -205,6 +299,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     closeDetail();
     detail.replaceChildren();
     detail.hidden = true;
+    directory.hidden = false;
+    enhancementsPreview.hidden = !previewItems.length;
     overview.hidden = false;
   }
 
@@ -220,6 +316,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     closeDetail();
     entry.setAttribute("aria-current", "page");
+    directory.hidden = true;
+    enhancementsPreview.hidden = true;
     overview.hidden = true;
     detail.hidden = false;
     detail.scrollTop = 0;
@@ -233,7 +331,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       return;
     }
 
-    const back = button(t("pluginSettings.back"), backToList, "rsi-btn-ghost");
+    const back = button(t("pluginSettings.back"), backToList, "rsi-btn-ghost rsi-plugin-back");
     if ("instance" in page) {
       const row = {rowId:page.instance, moduleName:moduleOf(page)!, enabled:page.enabled};
       const dispose = mountPluginConfig(detail, slots, handles, {kind:"row", row}, back,
@@ -274,14 +372,23 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const entries = pluginPages.map(page => {
     const button = doc.createElement("button");
     button.type = "button";
+    button.className = "rsi-plugin-card";
     button.dataset.settingsPage = page;
+    const tile = doc.createElement("span");
+    tile.className = "rsi-plugin-card-icon" + (page === "diagnostics" ? " is-mono" : "");
+    tile.append(icon(doc, pageArtwork[page]));
+    const main = doc.createElement("span");
+    main.className = "rsi-plugin-card-main";
     const label = doc.createElement("span");
+    label.className = "rsi-plugin-card-title";
     const hint = doc.createElement("small");
+    hint.className = "rsi-plugin-card-desc";
     label.id = "rsi-plugin-" + page + "-label";
     hint.id = "rsi-plugin-" + page + "-hint";
     button.setAttribute("aria-labelledby", label.id);
     button.setAttribute("aria-describedby", hint.id);
-    button.append(icon(doc, settingsIcons[page]), label, " ", hint);
+    main.append(label, hint);
+    button.append(tile, main);
     button.addEventListener("click", () => openSettings(page, button), {signal});
     shortcuts.append(button);
     return {page, button, label, hint};
@@ -292,15 +399,19 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       .toLowerCase().includes(query);
   }
   const showItems = slotList<true>(contributed, slots, "plugins.item", (item, host) => {
-    const row = element("button");
+    const row = element("button", "", "rsi-plugin-card");
     row.type = "button";
     const title = item.title || item.id;
     row.setAttribute("aria-label", title);
     row.dataset.pluginSection = item.pluginId;
     row.dataset.pluginEntry = item.id;
     row.onclick = () => openSettings(item, row);
-    const hint = element("small");
-    row.append(icon(doc, "plugins"), element("span", title), " ", hint);
+    const tile = element("span", "", "rsi-plugin-card-icon");
+    tile.append(icon(doc, "plugin-artwork-default"));
+    const main = element("span", "", "rsi-plugin-card-main");
+    const hint = element("small", "", "rsi-plugin-card-desc");
+    main.append(element("span", title, "rsi-plugin-card-title"), hint);
+    row.append(tile, main);
     host.append(row);
     const release = slots.mountContribution(item, hint, "summary:" + item.pluginId + ":" + item.id,
       {view: "summary"}, "root");
@@ -321,6 +432,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     for (const row of directory.querySelectorAll<HTMLButtonElement>("[data-settings-page], [data-plugin-entry]")) {
       applyFilter(query, row);
     }
+    if (previewItems.length) renderEnhancementsPreview();
   }
 
   filter.addEventListener("input", filterSettings, {signal});
@@ -367,7 +479,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function showInventory(page: HostPluginPage) {
-    summary.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
+    summaryLabel.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
     inventory.replaceChildren();
     inventory.dataset.section = "host-plugins";
     inventory.dataset.offset = String(page.offset);
@@ -474,7 +586,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       previous.control.setAttribute("aria-selected", "false");
       previous.panel.hidden = true;
       if (selected === "installed") {
-        drag.cancel();
         settings?.dismiss?.();
       }
       if (selected === "connectors") connectors?.dismiss?.();
@@ -492,7 +603,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       return;
     }
     if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
-    if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
+    if (tab === "installed") {
+      panel.append(directory, enhancementsPreview, overview, detail);
+      void loadEnhancementsPreview();
+    }
     if (tab === "enhancements") {
       enhancements = mountPluginEnhancements(panel, controller.setup, {
         openProfile: () => select("profile"),
@@ -586,16 +700,20 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function labels() {
     title.textContent = t("nav.plugins");
+    subtitle.textContent = t("plugins.subtitle");
+    topRefreshLabel.textContent = t("tasks.refresh");
+    topRefresh.setAttribute("aria-label", t("tasks.refresh"));
     intro.textContent = t("plugins.intro");
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");
     extensions.textContent = t("pluginSettings.extensions");
-    listSize.divider.setAttribute("aria-label", t("pluginSettings.resize"));
+    enhancementsTitle.textContent = t("plugins.enhancements");
+    enhancementsMoreLabel.textContent = t("plugins.moreEnhancements");
     filter.placeholder = t("pluginSettings.filter");
     filter.setAttribute("aria-label", filter.placeholder);
     empty.textContent = t("pluginSettings.noMatch");
-    summary.textContent = t("settings.plugins.hostInventory");
+    summaryLabel.textContent = t("settings.plugins.hostInventory");
     refresh.textContent = t("tasks.refresh");
     for (const {page, button, label, hint} of entries) {
       label.textContent = t("pluginSettings." + page);
@@ -640,7 +758,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showProfile: () => select("profile"),
     dispose() {
       lifetime.abort();
-      drag.cancel();
       workspaceActions?.abort();
       stopModel();
       stopConfigs?.();

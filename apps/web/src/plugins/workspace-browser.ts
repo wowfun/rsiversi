@@ -14,11 +14,22 @@ import {
   type WorkbenchController,
   type WorkspaceItem,
 } from "../models/session-store.ts";
+import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListAnchor, type VirtualListController } from "../primitives/virtual-list.ts";
 
+export interface WorkspaceRowMenuCallbacks {
+  renameWorkspace?(workspace: WorkspaceItem): void;
+  deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
+  archiveWorkspace?(workspaceId: string, name: string): void;
+  revealWorkspace?(workspace: WorkspaceItem): Promise<void> | void;
+  canRevealWorkspace?(workspace: WorkspaceItem): boolean | Promise<boolean>;
+}
+
 interface Group {
   workspace?: WorkspaceLabel;
+  record?: WorkspaceItem;
+  activeBlank?: SessionSummaryItem;
   rows: SessionSummaryItem[];
   required: number[];
   hasPin: boolean;
@@ -65,7 +76,11 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
   archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void,
-  archiveWorkspace?: (workspaceId: string, name: string) => void) {
+  workspaceActionsCallback?: WorkspaceRowMenuCallbacks | ((workspaceId: string, name: string) => void)) {
+  const workspaceMenuCallbacks: WorkspaceRowMenuCallbacks = typeof workspaceActionsCallback === "function"
+    ? { archiveWorkspace: workspaceActionsCallback }
+    : (workspaceActionsCallback ?? {});
+  let wsContextMenu: ReturnType<typeof createContextMenu> | undefined;
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -330,6 +345,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     rowBindings.set(wrapper, binding);
     row.onclick = () => { navigate(); void controller.selectSession(binding.item); };
+    label.ondblclick = event => {
+      if (binding.item.draftKind) return;
+      event.stopPropagation();
+      rename(binding.item.sessionId);
+    };
     return binding;
   }
 
@@ -418,8 +438,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (titleChanged) title.data = text;
     syncStatus(binding);
 
-    const showPin = item.pinned !== undefined && !item.archived;
-    const showArchive = canArchive && item.draftKind !== "local";
+    const showPin = item.pinned !== undefined && !item.archived && !item.draftKind;
+    const showArchive = canArchive && !item.draftKind;
     if (menu.active && (renamed || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
         || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
@@ -472,20 +492,100 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     section.className = "rsi-workspace-group";
     const heading = doc.createElement("div");
     heading.className = "rsi-workspace-row";
+    heading.dataset.rowKey = `workspace:${key || "ungrouped"}`;
     section.append(heading);
     const toggle = button("toggle-workspace", "");
     toggle.dataset.workspaceId = key;
     toggle.className = "rsi-disclosure";
+    const folderSlot = doc.createElement("span");
+    folderSlot.className = "rsi-ws-folder";
+    folderSlot.setAttribute("aria-hidden", "true");
+    const chevronSlot = doc.createElement("span");
+    chevronSlot.className = "rsi-ws-chevron";
+    chevronSlot.setAttribute("aria-hidden", "true");
+    chevronSlot.append(icon(doc, "triangle-right"));
+    toggle.append(folderSlot, chevronSlot);
     const select = key ? button("select-workspace", "") : doc.createElement("span");
     select.className = "rsi-workspace-name";
     heading.append(toggle, select);
     let group: Group;
     let folderGlyph: SVGSVGElement | undefined;
     let draftRow: HTMLLIElement | undefined;
+    let draftBtn: HTMLButtonElement | undefined;
     let children: HTMLUListElement | undefined;
     let more: HTMLLIElement | undefined;
     let firstHidden = 0;
     const visible = new Map<string, HTMLElement>();
+
+    function toggleExpanded() {
+      rowsShown.set(key, toggle.getAttribute("aria-expanded") === "true" ? 0 : pageSize);
+      draw();
+    }
+
+    function openWorkspaceMenu(trigger: HTMLElement, point?: MouseEvent) {
+      if (!key || !group.workspace || !group.record) return;
+      const ws = group.record;
+      const name = group.workspace.name;
+      const show = (canReveal: boolean) => {
+        if (!trigger.isConnected) return;
+        const canBulkArchive = Boolean(
+          workspaceMenuCallbacks.archiveWorkspace &&
+          controller.store.getSnapshot().canArchive &&
+          group.rows.some(row => !row.draftKind && !row.archived),
+        );
+        const actions: ContextAction[] = [
+          {
+            id: "rename",
+            label: t("workspace.rename"),
+            icon: "edit-outline",
+            disabled: !workspaceMenuCallbacks.renameWorkspace,
+            onSelect: () => workspaceMenuCallbacks.renameWorkspace?.(ws),
+          },
+        ];
+        if (ws.location.kind === "local" && workspaceMenuCallbacks.revealWorkspace) {
+          actions.push({
+            id: "reveal",
+            label: t("workspace.reveal"),
+            icon: "folder",
+            disabled: !canReveal,
+            onSelect: () => workspaceMenuCallbacks.revealWorkspace?.(ws),
+          });
+        }
+        actions.push(
+          {
+            id: "archive-all",
+            label: t("workspace.archiveAll"),
+            icon: "archive",
+            disabled: !canBulkArchive,
+            onSelect: () => workspaceMenuCallbacks.archiveWorkspace?.(key, name),
+          },
+          {
+            id: "delete",
+            label: t("workspace.delete"),
+            icon: "trash",
+            danger: true,
+            separatorBefore: true,
+            disabled: !workspaceMenuCallbacks.deleteWorkspace,
+            onSelect: () => workspaceMenuCallbacks.deleteWorkspace?.(ws, name),
+          },
+        );
+        wsContextMenu ??= createContextMenu(doc);
+        wsContextMenu.open(trigger, actions, point, () => {
+          heading.classList.add("is-menu-open");
+          return () => heading.classList.remove("is-menu-open");
+        });
+      };
+      if (ws.location.kind === "local" && workspaceMenuCallbacks.revealWorkspace) {
+        const check = workspaceMenuCallbacks.canRevealWorkspace
+          ? workspaceMenuCallbacks.canRevealWorkspace(ws)
+          : true;
+        if (typeof check === "boolean") show(check);
+        else void check.then(show, () => show(false));
+      } else {
+        show(false);
+      }
+    }
+
     const updateHeader = key ? workspaceActions() : undefined;
 
     function workspaceActions() {
@@ -493,35 +593,41 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       label.className = "rsi-session-title";
       select.append(label);
       select.dataset.workspaceId = key;
-      select.onclick = () => open("recent");
+      select.onclick = () => toggleExpanded();
       const actions = doc.createElement("span");
       actions.className = "rsi-ws-row-actions";
-      const draft = button("workspace-draft", "");
-      draft.dataset.workspaceId = key;
-      draft.onclick = () => open("blank");
+      const moreBtn = button("workspace-actions", "");
+      moreBtn.className = "rsi-btn-ghost";
+      moreBtn.dataset.workspaceId = key;
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.setAttribute("aria-expanded", "false");
+      moreBtn.append(icon(doc, "more"));
+      moreBtn.onclick = event => {
+        event.stopPropagation();
+        openWorkspaceMenu(moreBtn);
+      };
       const add = button("new-workspace-session", "");
       add.className = "rsi-btn-ghost";
       add.dataset.workspaceId = key;
-      add.append(icon(doc, "add"));
-      add.onclick = () => {
+      add.append(icon(doc, "new-chat"));
+      add.onclick = event => {
+        event.stopPropagation();
+        rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
         navigate();
         void controller.startNewSession(key);
       };
-      const archiveWs = archiveWorkspace ? button("archive-workspace", "") : undefined;
-      if (archiveWs) {
-        archiveWs.className = "rsi-btn-ghost";
-        archiveWs.dataset.workspaceId = key;
-        archiveWs.append(icon(doc, "archive"));
-        archiveWs.hidden = true;
-        archiveWs.onclick = () => {
-          const name = group.workspace?.name ?? key;
-          archiveWorkspace!(key, name);
-        };
-        actions.append(add, archiveWs);
-      } else {
-        actions.append(add);
-      }
+      actions.append(moreBtn, add);
       heading.append(actions);
+      heading.addEventListener("contextmenu", event => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        openWorkspaceMenu(moreBtn, event);
+      });
+      heading.addEventListener("keydown", event => {
+        if (event.defaultPrevented || !isMenuKey(event)) return;
+        event.preventDefault();
+        openWorkspaceMenu(moreBtn);
+      });
 
       function nameAction(control: HTMLButtonElement, action: string, name: string) {
         const title = `${action} · ${name}`;
@@ -530,49 +636,42 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         control.setAttribute("aria-label", title);
       }
 
-      function open(conversation: "blank" | "recent") {
-        rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
-        navigate();
-        controller.selectWorkspace(key, conversation);
-      }
-
       return (ws: WorkspaceLabel, active: boolean, currentDraft: boolean) => {
         if (label.textContent !== ws.name) label.textContent = ws.name;
         if (select.title !== ws.path) {
           select.title = ws.path;
           select.setAttribute("aria-description", ws.path);
         }
+        heading.classList.toggle("is-active-workspace", active);
         if (active) select.setAttribute("aria-current", "true");
         else select.removeAttribute("aria-current");
-        nameAction(add, t("nav.newSession"), ws.name);
-        if (archiveWs) {
-          const canBulkArchive = controller.store.getSnapshot().canArchive &&
-            group.rows.some(row => !row.draftKind && !row.archived);
-          archiveWs.hidden = !canBulkArchive;
-          if (canBulkArchive) nameAction(archiveWs, t("archive.workspace"), ws.name);
+        const menuLabel = t("workspace.actions", { name: ws.name });
+        if (moreBtn.title !== menuLabel) {
+          moreBtn.title = menuLabel;
+          moreBtn.setAttribute("aria-label", menuLabel);
         }
+        nameAction(add, t("nav.newSession"), ws.name);
         if (currentDraft || controller.hasRetainedWorkspaceDraft(key)) {
           if (!draftRow) {
             draftRow = doc.createElement("li");
-            draftRow.append(draft);
-            draft.className = "rsi-workspace-draft";
-            draft.removeAttribute("title");
-            draft.removeAttribute("aria-label");
+            draftBtn = button("workspace-draft", "");
+            draftBtn.dataset.workspaceId = key;
+            draftBtn.className = "rsi-workspace-draft";
+            draftBtn.onclick = () => {
+              rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+              navigate();
+              controller.selectWorkspace(key, "blank");
+            };
+            draftRow.append(draftBtn);
           }
-          const title = t("nav.windowDraft");
-          if (draft.textContent !== title) draft.textContent = title;
-          if (currentDraft) markCurrent(draft);
-          else draft.removeAttribute("aria-current");
-        } else {
-          if (draft.parentNode !== actions) {
-            draftRow?.remove();
-            draftRow = undefined;
-            draft.className = "rsi-btn-ghost";
-            draft.removeAttribute("aria-current");
-            draft.replaceChildren(icon(doc, "edit-sm"));
-            actions.insertBefore(draft, add);
-          }
-          nameAction(draft, t("nav.windowDraft"), ws.name);
+          const title = t("nav.newSession");
+          if (draftBtn!.textContent !== title) draftBtn!.textContent = title;
+          if (currentDraft) markCurrent(draftBtn!);
+          else draftBtn!.removeAttribute("aria-current");
+        } else if (draftRow) {
+          draftRow.remove();
+          draftRow = undefined;
+          draftBtn = undefined;
         }
       };
     }
@@ -581,13 +680,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const {activeWorkspaceId} = controller.store.getSnapshot();
       const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || group.hasPin ? pageSize : 0);
       toggle.setAttribute("aria-expanded", String(limit > 0));
-      if (key) {
-        const desired = limit > 0 ? "folder-open" : "folder";
-        if (folderGlyph?.getAttribute("data-icon") !== desired) {
-          folderGlyph?.remove();
-          folderGlyph = icon(doc, desired);
-          select.insertBefore(folderGlyph, select.firstChild);
-        }
+      const desired = limit > 0 ? "folder-open" : "folder";
+      if (folderGlyph?.getAttribute("data-icon") !== desired) {
+        folderGlyph?.remove();
+        folderGlyph = icon(doc, desired);
+        folderSlot.append(folderGlyph);
       }
       if (!limit) {
         if (hasEffects()) releaseRows();
@@ -602,8 +699,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         section.append(children);
       }
       const list = children;
+      const leading = (draftRow ? 1 : 0) + (group.activeBlank ? 1 : 0);
       let cursor: ChildNode | null = shown
-        ? list.children.item(shown + (draftRow ? 1 : 0)) : list.firstChild;
+        ? list.children.item(shown + leading) : list.firstChild;
       if (!shown && draftRow) cursor = place(list, draftRow, cursor);
       function show(item: SessionSummaryItem) {
         const previous = visible.get(item.sessionId);
@@ -611,6 +709,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (!previous) visible.set(item.sessionId, row);
         cursor = place(list, row, cursor);
       }
+      if (!shown && group.activeBlank) show(group.activeBlank);
       const count = Math.min(group.rows.length, limit);
       for (let i = shown; i < count; i++) show(group.rows[i]!);
       firstHidden = count;
@@ -659,10 +758,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
     }
 
-    toggle.onclick = () => {
-      rowsShown.set(key, toggle.getAttribute("aria-expanded") === "true" ? 0 : pageSize);
-      draw();
-    };
+    toggle.onclick = () => toggleExpanded();
 
     function releaseRows() {
       for (const wrapper of visible.values()) releaseRow(wrapper);
@@ -676,8 +772,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       section.setAttribute("aria-label", name);
       toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
       if (group.workspace) {
-        const draft = active && !activeSessionId &&
-          (group.rows.length !== 0 || controller.store.getSnapshot().draft.retained);
+        const draft = active && !activeSessionId && Boolean(controller.store.getSnapshot().draft?.retained);
         updateHeader!(group.workspace, active, draft);
       }
       else select.textContent = name;
@@ -737,7 +832,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       flatVirtual.update(sorted, "flat", anchor ? {anchor} : undefined);
       anchor = null;
       revealPage = offset => {
-        const item = offset === 0 ? sorted[0] : sessions[offset];
+        const item = offset === 0 ? sorted[0]
+          : sessions.slice(offset).find(row => !row.archived && (!row.draftKind || row.sessionId === activeSessionId));
         return item && flatVirtual?.scrollToKey(item.sessionId)?.querySelector<HTMLElement>(".rsi-session-item");
       };
       renderPaging(!!recentNext, recentError);
@@ -748,12 +844,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
     clearFlatVirtual();
     const groups = new Map<string, Group>();
+    const byId = new Map(workspaces.map(ws => [ws.id, ws]));
     for (const [id, workspace] of labels(workspaces)) {
-      groups.set(id, {workspace, rows:[], required:[], hasPin:false});
+      groups.set(id, {workspace, record: byId.get(id), rows:[], required:[], hasPin:false});
     }
     let paths: Map<string, WorkspaceItem[]> | undefined;
     let currentListed = false;
     function append(item: SessionSummaryItem) {
+      if (item.draftKind && item.sessionId !== activeSessionId) return;
       let id = item.workspaceId;
       if (!id && item.workspaceCoordinates) {
         if (!paths) {
@@ -771,6 +869,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (!group) {
         group = {rows:[], required:[], hasPin:false};
         groups.set(key, group);
+      }
+      if (item.draftKind) {
+        group.activeBlank = item;
+        currentListed = true;
+        if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+        return;
       }
       const index = group.rows.length;
       group.rows.push(item);
@@ -807,7 +911,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     revealPage = offset => {
       if (!offset) return root.querySelector<HTMLElement>(".rsi-session-item");
-      const session = sessions[offset]?.sessionId;
+      const session = sessions.slice(offset).find(row =>
+        !row.archived && (!row.draftKind || row.sessionId === activeSessionId),
+      )?.sessionId;
       if (!session) return;
       revealedSession = session;
       const selector = `[data-session-id="${CSS.escape(session)}"]`;
@@ -843,6 +949,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     },
     dispose() {
       hide();
+      wsContextMenu?.dispose();
       clearSections();
     },
   };

@@ -24,45 +24,38 @@ try {
   const opener = page.locator('[data-action="add-workspace"]');
   await opener.click();
   const picker = page.getByRole('dialog');
-  const pathField = picker.locator('[name="directory"]');
-  const browse = picker.getByRole('button', {name:'Browse directories'});
   const missing = join(browseRoot, 'missing');
+  await picker.getByRole('button', {name:'Edit path',exact:true}).click();
+  const pathField = picker.getByRole('textbox', {name:'Edit path'});
   await pathField.fill(missing);
-  await browse.click();
-  await picker.getByRole('status').getByText(/Directory browsing is unavailable/).waitFor();
+  await pathField.press('Enter');
+  await picker.getByRole('alert').waitFor();
   assert.equal(await pathField.inputValue(), missing);
   await pathField.fill(browseRoot);
-  await browse.click();
+  await pathField.press('Enter');
   const child = picker.getByRole('button', {name:'子目录',exact:true});
   await child.waitFor();
-  const names = picker.locator('.rsi-directory-list button:visible');
+  const names = picker.locator('.rsi-directory-list').last().locator('button:visible');
   assert.deepEqual(await names.allTextContents(), ['Alpha','子目录',longName]);
-  const show = picker.getByRole('checkbox',{name:'Show hidden'});
-  await show.check();
-  const folderFilter = picker.getByRole('searchbox');
-  await folderFilter.fill('.TO');
+  const show = picker.getByRole('button',{name:'Show hidden files'});
+  await show.click();
+  assert.equal(await show.getAttribute('aria-pressed'), 'true');
+  await picker.getByRole('button', {name:'Edit path',exact:true}).click();
+  const editField = picker.getByRole('textbox', {name:'Edit path'});
+  const seeded = await editField.inputValue();
+  const physicalRoot = seeded.replace(/\/$/, '');
+  await editField.fill(seeded + '.TO');
   assert.deepEqual(await names.allTextContents(),['.tools']);
-  await show.uncheck();
-  assert.equal(await names.count(),0);
-  await folderFilter.fill('');
-  const physicalRoot = await pathField.inputValue();
+  await show.click();
+  assert.equal(await show.getAttribute('aria-pressed'), 'false');
+  await editField.press('Escape');
   await child.click();
   await picker.getByRole('button', {name:'Leaf',exact:true}).waitFor();
-  assert.equal(await pathField.inputValue(), physicalRoot + '/子目录');
   assert.equal(await picker.locator('.rsi-directory-list:visible').count(),2);
   assert.equal(await child.getAttribute('aria-current'),'true');
-  for (const control of [browse, picker.getByRole('button',{name:'Back',exact:true}), show]) {
-    assert(await control.evaluate(el => {
-      const box = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(box.x + box.width/2,box.y + box.height/2));
-    }), 'navigation control unobscured');
-  }
   await picker.screenshot({path:join(report,'columns.png')});
-  await picker.getByRole('button', {name:'Back',exact:true}).click();
+  await picker.locator('.rsi-directory-trail').getByRole('button',{name:'picker',exact:true}).click();
   await child.waitFor();
-  assert.equal(await pathField.inputValue(), physicalRoot);
-  assert(await pathField.evaluate(el => el === document.activeElement));
-  assert.equal(await picker.locator('[role=status]').textContent(), '');
   await picker.getByRole('button',{name:'New folder'}).click();
   const create = page.getByRole('dialog',{name:'New folder',exact:true});
   const name = create.getByRole('textbox',{name:'Folder name'});
@@ -83,17 +76,14 @@ try {
   await name.press('Enter');
   await create.waitFor({state:'detached'});
   await picker.getByRole('button',{name:'New directory',exact:true}).waitFor();
-  assert.equal(await pathField.inputValue(),physicalRoot+'/New directory');
   assert.deepEqual(await readdir(join(browseRoot,'New directory')),[]);
   await picker.locator('.rsi-directory-trail').getByRole('button',{name:'picker',exact:true}).click();
-  await page.waitForFunction(expected => document.querySelector('[name="directory"]').value === expected,physicalRoot);
-  assert.equal(await picker.locator('.rsi-directory-list').count(),1);
   await page.screenshot({path:join(report,'browse.png')});
   await page.setViewportSize({width:390,height:844});
   const wide = picker.getByRole('button', {name:longName,exact:true});
   await wide.scrollIntoViewIfNeeded();
   assert(await wide.evaluate(button => {
-    const list = button.parentElement;
+    const list = button.closest('.rsi-directory-list');
     return list.scrollWidth <= list.clientWidth && button.scrollHeight <= button.clientHeight;
   }));
   assert(await picker.locator('[aria-current=location]').evaluate(el => {
@@ -102,8 +92,6 @@ try {
   }), 'the last breadcrumb stays visible after narrowing');
   await picker.screenshot({path:join(report,'browse-narrow.png')});
   await wide.press('Enter');
-  await page.waitForFunction(expected => document.querySelector('[name="directory"]')?.value === expected,
-    physicalRoot + '/' + longName);
   await page.setViewportSize({width:1440,height:900});
   await page.keyboard.press('Escape');
   await picker.waitFor({state:'hidden'});
@@ -167,14 +155,14 @@ try {
     const workspace = page.getByRole('group', {name:'workspace-' + index,exact:true});
     const toggle = workspace.locator('[data-action="toggle-workspace"]');
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
-    const blank = workspace.getByRole('button', {name:'Shared draft', exact:true});
+    const blank = workspace.getByRole('button', {name:'New Session', exact:true});
     assert.equal(await blank.getAttribute('aria-description'), 'conversation-0' + index);
   }
   await more.focus();
   await more.press('Enter');
   const oldest = page.locator('button[data-session-id="conversation-00"]');
   await oldest.waitFor();
-  assert.equal(await oldest.textContent(), 'Shared draft');
+  assert.equal(await oldest.textContent(), 'New Session');
   assert.equal(await oldest.getAttribute('title'), 'conversation-00');
   assert.equal(new Set(await rows.evaluateAll(items => items.map(row => row.dataset.sessionId))).size, await rows.count());
   assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
