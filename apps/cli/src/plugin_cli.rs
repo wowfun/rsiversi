@@ -2,8 +2,19 @@ use super::{OsString, RsiError};
 use rsi::local_package_source as local_source;
 use rsi::package_repository as download;
 use rsi_packages::PackageStore;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 mod importer;
+
+fn local_dir_source(path: &Path, cwd: &Path) -> rsi::Result<rsi_packages::InstallSource> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let resolved: PathBuf =
+        rsi_installation::filesystem::canonicalize_plain(&joined).map_err(error)?;
+    local_source(&resolved, cwd)
+}
 
 use super::cli::PLUGIN_HELP as HELP;
 
@@ -39,7 +50,7 @@ pub(super) async fn run(arguments: &[OsString]) -> u8 {
             let cwd = std::env::current_dir().map_err(error)?;
             let sources = arguments[2..]
                 .iter()
-                .map(|arg| local_source(Path::new(arg), &cwd))
+                .map(|arg| local_dir_source(Path::new(arg), &cwd))
                 .collect::<rsi::Result<Vec<_>>>()?;
             store
                 .install(
@@ -109,7 +120,7 @@ pub(super) async fn install_core(
     let store = PackageStore::open(&paths.data().join("packages")).map_err(error)?;
     let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let accepted_digest = if let Some(local) = local {
-        let source = local_source(local, &std::env::current_dir().map_err(error)?)?;
+        let source = local_dir_source(local, &std::env::current_dir().map_err(error)?)?;
         let manifest = rsi_packages::Manifest::parse(&source.manifest).map_err(error)?;
         if manifest.name != "core" {
             return Err(error("core upgrade requires a core package"));

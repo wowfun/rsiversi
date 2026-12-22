@@ -342,13 +342,12 @@ pub async fn uninstall(options: Options) -> Result<()> {
             (Role::Uninstaller, &record.uninstaller),
             (Role::Launcher, &record.launcher),
         ] {
-            let stage =
-                layout
-                    .directory(role)
-                    .join(format!(".rsi-install-{}-{}", record.id, role.name()));
+            let stage_name = format!(".rsi-install-{}-{}", record.id, role.name());
+            let stage = layout.directory(role).join(&stage_name);
             match std::fs::symlink_metadata(&stage) {
                 Ok(_) => {
-                    if fs::digest_file(fs::source(&stage)?)? != *expected {
+                    let dir = native::open_absolute_directory_no_follow(layout.directory(role))?;
+                    if fs::digest(&dir, &stage_name)? != Some(expected.clone()) {
                         return Err(error(format!(
                             "unverified installation stage retained: {}",
                             stage.display()

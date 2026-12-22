@@ -116,6 +116,7 @@ recognizes retained markers through the same validated reset receipt contract.
 
 Windows prefixes normalize drive and existing component spelling before admission;
 normalization never follows a link or junction. Roots cannot redirect through links. Descendant links are never traversed.
+Read-only installation and upgrade source files resolve caller-supplied source and ancestor links before non-blocking regular-file verification, while managed prefixes, homes, installed executable origin checks, and retained stages never follow links.
 Neither an entire prefix nor an entire home is a recursive deletion target.
 Pending maintenance must be recovered first. Actual execution repeats preflight
 under leases, stops the selected eligible Host gracefully, and holds all three home

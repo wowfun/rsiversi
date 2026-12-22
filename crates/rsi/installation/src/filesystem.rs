@@ -60,11 +60,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     if let Some(parent) = existing {
         #[cfg(windows)]
         let normalized = {
-            use std::os::windows::ffi::{OsStrExt, OsStringExt};
-            let canonical = std::fs::canonicalize(parent)?;
-            let wide: Vec<_> = canonical.as_os_str().encode_wide().collect();
-            let plain = wide.strip_prefix(&[92, 92, 63, 92]).unwrap_or(&wide);
-            let canonical = PathBuf::from(std::ffi::OsString::from_wide(plain));
+            let canonical = canonicalize_plain(parent)?;
             // Canonicalization may correct case, but must not introduce a redirected path.
             if !canonical
                 .to_string_lossy()
@@ -91,6 +87,19 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
         return Ok(normalized);
     }
     Ok(clean)
+}
+
+pub fn canonicalize_plain(path: &Path) -> Result<PathBuf> {
+    let canonical = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<_> = canonical.as_os_str().encode_wide().collect();
+        let plain = wide.strip_prefix(&[92, 92, 63, 92]).unwrap_or(&wide);
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(plain)))
+    }
+    #[cfg(not(windows))]
+    Ok(canonical)
 }
 
 pub fn id() -> Result<String> {
@@ -159,20 +168,29 @@ pub fn digest(dir: &Directory, name: &str) -> Result<Option<String>> {
     }
 }
 pub fn source(path: &Path) -> Result<File> {
-    let path = std::path::absolute(path)?;
+    let with_path =
+        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let resolved = canonicalize_plain(path).map_err(with_path)?;
     let parent = native::open_absolute_directory_no_follow(
-        path.parent()
+        resolved
+            .parent()
             .ok_or_else(|| error("missing source parent"))?,
-    )?;
+    )
+    .map_err(with_path)?;
     let file = native::open_relative_file_no_follow(
         &parent,
         Path::new(
-            path.file_name()
+            resolved
+                .file_name()
                 .ok_or_else(|| error("missing source name"))?,
         ),
-    )?;
+    )
+    .map_err(with_path)?;
     if !file.metadata()?.is_file() {
-        return Err(error("source is not an ordinary file"));
+        return Err(error(format!(
+            "source is not an ordinary file: {}",
+            path.display()
+        )));
     }
     Ok(file)
 }

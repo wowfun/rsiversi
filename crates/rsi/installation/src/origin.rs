@@ -28,7 +28,8 @@ pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
     let Some(record) = layout.record()? else {
         return Ok(None);
     };
-    if fs::digest_file(fs::source(executable)?)? != record.core {
+    let bin_dir = rsi_files_native_fs::open_absolute_directory_no_follow(&layout.bin)?;
+    if fs::digest(&bin_dir, crate::record::CORE)? != Some(record.core) {
         return Err(error("installation origin does not match this executable"));
     }
     let origin = InstallationOrigin {

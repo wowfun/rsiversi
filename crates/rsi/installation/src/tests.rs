@@ -636,3 +636,31 @@ fn windows_prefix_admits_drive_and_existing_component_case_variants() {
     native::open_absolute_directory_no_follow(&fs::absolute(f.homes.config()).unwrap()).unwrap();
     assert!(admitted.record().unwrap().is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn source_resolves_symlinked_build_directory_while_origin_keeps_no_follow() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    let root = f.temporary.path();
+    let real_target = root.join("real-target/release");
+    std::fs::create_dir_all(&real_target).unwrap();
+    let payload = real_target.join("rsi");
+    std::fs::write(&payload, b"built-core-bytes").unwrap();
+    let linked_target = root.join("target");
+    symlink(root.join("real-target"), &linked_target).unwrap();
+
+    let via_link = linked_target.join("release/rsi");
+    assert_eq!(
+        fs::digest_file(fs::source(&via_link).unwrap()).unwrap(),
+        fs::digest_file(fs::source(&payload).unwrap()).unwrap()
+    );
+
+    // Managed installation origin verification must still reject a symlinked installed core.
+    let installed = f.layout.target(Role::Core);
+    let moved = root.join("moved-core");
+    std::fs::rename(&installed, &moved).unwrap();
+    symlink(&moved, &installed).unwrap();
+    assert!(crate::origin::for_executable(&installed).is_err());
+}
