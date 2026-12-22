@@ -5,6 +5,13 @@ export type WorkbenchIcon =
   | "split"
   | "float"
   | "fullscreen"
+  | "exit-fullscreen"
+  | "cube"
+  | "globe"
+  | "guide-files"
+  | "guide-terminal"
+  | "guide-browser"
+  | "guide-more"
   | "more"
   | "apps-add"
   | "plus"
@@ -58,6 +65,26 @@ export type WorkbenchIcon =
   | "presets"
   | "remote"
   | "chevron-down"
+  | "chevron-up"
+  | "chevron-right"
+  | "think-outline"
+  | "context-injection-outline"
+  | "browse-outline"
+  | "agents-outline"
+  | "switcher-chevrons"
+  | "activity-done"
+  | "activity-waiting"
+  | "plugin-artwork-subagent"
+  | "plugin-artwork-search"
+  | "plugin-artwork-loop"
+  | "plugin-artwork-terminal"
+  | "plugin-artwork-default"
+  | "trash"
+  | "drag-dots"
+  | "edit-outline"
+  | "plus-sm"
+  | "new-chat"
+  | "triangle-right"
   | "sliders"
   | "terminal"
   | "sign-out";
@@ -66,9 +93,18 @@ export type IconWeight = "regular" | "medium";
 
 type SvgNodeSpec =
   | readonly ["path", string, Record<string, string>?]
-  | readonly ["circle", number, number, number]
-  | readonly ["rect", number, number, number, number, number?]
+  | readonly ["circle", number, number, number, Record<string, string>?]
+  | readonly ["rect", number, number, number, number, number?, Record<string, string>?]
   | readonly ["ellipse", number, number, number, number];
+
+interface GradientSpec {
+  readonly suffix: string;
+  readonly x1: string;
+  readonly y1: string;
+  readonly x2: string;
+  readonly y2: string;
+  readonly stops: readonly (readonly [string, string?])[];
+}
 
 interface IconDef {
   readonly viewBox: string;
@@ -76,29 +112,112 @@ interface IconDef {
   readonly strokeWidthRegular?: number;
   readonly strokeWidthMedium?: number;
   readonly nonScaling?: boolean;
+  readonly gradients?: readonly GradientSpec[];
   readonly nodes: readonly SvgNodeSpec[];
 }
 
 const NS = "http://www.w3.org/2000/svg";
 
+const TERMINAL_ARTWORK: IconDef = {
+  viewBox: "0 0 36 36",
+  strokeWidthRegular: 3.5,
+  strokeWidthMedium: 3.5,
+  nodes: [
+    ["path", "M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948", {stroke:"#679EFE"}],
+    ["path", "M20.1211 24.4946H26.8685", {stroke:"#679EFE"}],
+  ],
+};
+let gradientUid = 0;
+
 const shieldOutline: SvgNodeSpec = ["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"];
 
 const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   compass: {
-    viewBox:"0 0 24 24",
-    nodes:[["circle",12,12,9],["path","M 16 8 13.5 13.5 8 16 10.5 10.5 Z",{fill:"currentColor",stroke:"none"}]],
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nodes: [
+      ["path", "M8 14C11.3137 14 14 11.3137 14 8C14 4.68629 11.3137 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14Z"],
+      ["path", "M10.6101 5.39014L8.99014 8.99014L5.39014 10.6101L7.01014 7.01014L10.6101 5.39014Z", {fill:"currentColor", stroke:"none"}],
+    ],
   },
   split: {
-    viewBox: "0 0 24 24",
-    nodes: [["rect", 2.5, 4, 19, 16, 2], ["path", "M12 4v16"]],
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nodes: [
+      ["path", "M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z"],
+      ["path", "M8 1.5V14.5"],
+    ],
   },
   float: {
     viewBox: "0 0 24 24",
     nodes: [["path", "M5 8H3v13h15v-2"], ["rect", 7, 3, 14, 13, 2]],
   },
   fullscreen: {
-    viewBox: "0 0 24 24",
-    nodes: [["path", "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"]],
+    viewBox: "0 0 16 16",
+    fillOnly: true,
+    nodes: [
+      ["path", "M2.33203 10.4054V13.1681C2.33229 13.444 2.55605 13.6681 2.83203 13.6681H5.49512V14.6681H2.83203C2.00376 14.6681 1.33229 13.9963 1.33203 13.1681V10.4054H2.33203ZM14.6689 13.1681C14.6687 13.996 13.9968 14.6676 13.1689 14.6681H10.4951V13.6681H13.1689C13.4445 13.6676 13.6687 13.4437 13.6689 13.1681V10.4054H14.6689V13.1681ZM13.1689 1.33118C13.9969 1.33163 14.6688 2.00315 14.6689 2.83118V5.4054H13.6689V2.83118C13.6688 2.55544 13.4446 2.33162 13.1689 2.33118H10.4951V1.33118H13.1689ZM5.49512 2.33118H2.83203C2.55598 2.33118 2.33218 2.55516 2.33203 2.83118V5.4054H1.33203V2.83118C1.33218 2.00288 2.00369 1.33118 2.83203 1.33118H5.49512V2.33118Z"],
+    ],
+  },
+  "exit-fullscreen": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nodes: [
+      ["path", "M9 2.5V6C9 6.26522 9.10536 6.51957 9.29289 6.70711C9.48043 6.89464 9.73478 7 10 7H13.5"],
+      ["path", "M7 13.5V10C7 9.73478 6.89464 9.48043 6.70711 9.29289C6.51957 9.10536 6.26522 9 6 9H2.5"],
+    ],
+  },
+  cube: {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nodes: [
+      ["path", "M7.99998 2.5L12.9 5.2V10.8L7.99998 13.5L3.09998 10.8V5.2L7.99998 2.5Z"],
+      ["path", "M3.09998 5.19995L7.99998 7.89995M7.99998 7.89995L12.9 5.19995M7.99998 7.89995V13.5"],
+    ],
+  },
+  globe: {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.15,
+    strokeWidthMedium: 1.35,
+    nodes: [
+      ["circle", 8, 8, 5.5],
+      ["path", "M2.7 8h10.6M8 2.5c1.5 1.5 2.2 3.4 2.2 5.5S9.5 12 8 13.5M8 2.5C6.5 4 5.8 5.9 5.8 8S6.5 12 8 13.5"],
+    ],
+  },
+  "guide-files": {
+    viewBox: "0 0 36 36",
+    fillOnly: true,
+    nodes: [
+      ["path", "M10.7603 27.922H24.6817C26.3441 27.922 27.1753 27.922 27.8102 27.5984C28.3687 27.3139 28.8228 26.8598 29.1074 26.3012C29.4309 25.6663 29.4309 24.8351 29.4309 23.1727V15.4936", {fill:"none", stroke:"#FFCD78", "stroke-width":"1.97886"}],
+      ["path", "M13.1597 8.07812C13.4182 8.07818 13.6727 8.14336 13.8989 8.26855L16.7554 9.84961C16.9817 9.97485 17.2369 10.041 17.4956 10.041H26.106C26.9492 10.0412 27.6323 10.7251 27.6323 11.5684V24.5371C27.6323 25.3805 26.9483 26.0645 26.105 26.0645H8.09619C7.25281 26.0645 6.56884 25.3805 6.56885 24.5371V9.60449C6.56909 8.76133 7.25297 8.07812 8.09619 8.07812H13.1597ZM9.81592 14.5508V16.5293H24.3999V14.5508H9.81592Z", {fill:"#FFBC4D"}],
+    ],
+  },
+  "guide-terminal": TERMINAL_ARTWORK,
+  "guide-browser": {
+    viewBox: "0 0 36 36",
+    strokeWidthRegular: 2,
+    strokeWidthMedium: 2,
+    nodes: [
+      ["path", "M17.9995 28.1465C23.6034 28.1465 28.1461 23.6038 28.1461 18C28.1461 12.3963 23.6034 7.85352 17.9995 7.85352C12.3958 7.85352 7.85303 12.3963 7.85303 18C7.85303 23.6038 12.3958 28.1465 17.9995 28.1465Z", {stroke:"#539CFA"}],
+      ["path", "M8.57764 18H27.4211", {stroke:"#539CFA", "stroke-linecap":"square"}],
+      ["path", "M17.999 28.1467C20.0576 28.1467 21.6228 23.6039 21.6228 18C21.6228 12.3963 20.0576 7.85352 17.999 7.85352", {stroke:"#539CFA"}],
+      ["path", "M17.9992 28.1467C15.9407 28.1467 14.3755 23.6039 14.3755 18C14.3755 12.3963 15.9407 7.85352 17.9992 7.85352", {stroke:"#539CFA"}],
+    ],
+  },
+  "guide-more": {
+    viewBox: "0 0 22 22",
+    strokeWidthRegular: 1.38181,
+    strokeWidthMedium: 1.38181,
+    nodes: [
+      ["path", "M5.45873 5.04102H7.90157C8.57615 5.04102 9.123 5.58787 9.123 6.26244V8.70528C9.123 9.37986 8.57615 9.92671 7.90157 9.92671H5.45873C4.78415 9.92671 4.2373 9.37986 4.2373 8.70528V6.26244C4.2373 5.58787 4.78415 5.04102 5.45873 5.04102Z", {stroke:"#A6B2C7"}],
+      ["path", "M5.45873 12.9805H7.90157C8.57615 12.9805 9.123 13.5273 9.123 14.2019V16.6447C9.123 17.3193 8.57615 17.8662 7.90157 17.8662H5.45873C4.78415 17.8662 4.2373 17.3193 4.2373 16.6447V14.2019C4.2373 13.5273 4.78415 12.9805 5.45873 12.9805Z", {stroke:"#A6B2C7"}],
+      ["path", "M13.3992 12.9805H15.842C16.5166 12.9805 17.0634 13.5273 17.0634 14.2019V16.6447C17.0634 17.3193 16.5166 17.8662 15.842 17.8662H13.3992C12.7246 17.8662 12.1777 17.3193 12.1777 16.6447V14.2019C12.1777 13.5273 12.7246 12.9805 13.3992 12.9805Z", {stroke:"#A6B2C7"}],
+      ["path", "M15.0692 3.86523V6.91879M15.0692 6.91879V9.97235M15.0692 6.91879H12.0156M15.0692 6.91879H18.1227", {stroke:"#A6B2C7"}],
+    ],
   },
   "reminders-empty": {
     viewBox: "0 0 170 170",
@@ -161,10 +280,63 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     nodes: [["path", "M14 4h6v6m0-6L10 14M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"]],
   },
   "chevron-down": {
+    viewBox: "1 1 14 14",
+    strokeWidthRegular: 1.25,
+    strokeWidthMedium: 1.5,
+    nonScaling: true,
+    nodes: [["path", "M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6"]],
+  },
+  "chevron-right": {
+    viewBox: "1 1 14 14",
+    strokeWidthRegular: 1.25,
+    strokeWidthMedium: 1.5,
+    nonScaling: true,
+    nodes: [["path", "M6 12L9.29289 8.70711C9.68342 8.31658 9.68342 7.68342 9.29289 7.29289L6 4"]],
+  },
+  trash: {
     viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.3,
-    strokeWidthMedium: 1.6,
-    nodes: [["path", "M4.5 6.25 8 9.75l3.5-3.5"]],
+    strokeWidthRegular: 1.15,
+    strokeWidthMedium: 1.45,
+    nonScaling: true,
+    nodes: [
+      ["path", "M1.28149 3.88831H14.7187"],
+      ["path", "M5.41602 3.88833V2.47962C5.41602 2.29282 5.52492 2.11366 5.71876 1.98157C5.9126 1.84948 6.17551 1.77527 6.44964 1.77527H9.55053C9.82466 1.77527 10.0876 1.84948 10.2814 1.98157C10.4753 2.11366 10.5842 2.29282 10.5842 2.47962V3.88833"],
+      ["path", "M2.57349 3.88831L3.19366 13.2943C3.21937 13.5502 3.33952 13.7872 3.53065 13.9593C3.72178 14.1313 3.97016 14.2259 4.22729 14.2246H11.7728C12.0299 14.2259 12.2783 14.1313 12.4694 13.9593C12.6605 13.7872 12.7807 13.5502 12.8064 13.2943L13.4266 3.88831"],
+      ["path", "M6.44946 6.98926V11.1238"],
+      ["path", "M9.55054 6.98926V11.1238"],
+    ],
+  },
+  "drag-dots": {
+    viewBox: "0 0 8 14",
+    fillOnly: true,
+    nodes: [
+      ["circle", 2, 3, 1],
+      ["circle", 6, 3, 1],
+      ["circle", 2, 7, 1],
+      ["circle", 6, 7, 1],
+      ["circle", 2, 11, 1],
+      ["circle", 6, 11, 1],
+    ],
+  },
+  "edit-outline": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.15,
+    strokeWidthMedium: 1.45,
+    nonScaling: true,
+    nodes: [
+      ["path", "M8.85596 2.19971H4.19971C3.09514 2.19971 2.19971 3.09514 2.19971 4.19971V11.8003C2.19971 12.9049 3.09514 13.8003 4.19971 13.8003H11.8003C12.9049 13.8003 13.8003 12.9049 13.8003 11.8003V7.89893"],
+      ["path", "M7.7849 8.23878L13.888 2.13574"],
+    ],
+  },
+  "plus-sm": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.2,
+    strokeWidthMedium: 1.5,
+    nonScaling: true,
+    nodes: [
+      ["path", "M8 2V14"],
+      ["path", "M2 8H14"],
+    ],
   },
   remote: {
     viewBox: "0 0 24 24",
@@ -246,9 +418,33 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["path", "M2.25 6a2 2 0 0 1 2-2h5l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4.25a2 2 0 0 1-2-2zM9 13.5h6m-3-3v6"],
     ],
   },
+  "new-chat": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.25,
+    strokeWidthMedium: 1.5,
+    nonScaling: true,
+    nodes: [
+      ["path", "M2.37091 11.2501C1.58745 9.89288 1.32067 8.29835 1.61969 6.76006C1.91872 5.22177 2.76342 3.8433 3.99826 2.87846C5.2331 1.91362 6.77494 1.42737 8.33988 1.50925C9.90482 1.59113 11.3875 2.23562 12.5149 3.32406C13.6425 4.41269 14.3387 5.87206 14.4754 7.4334C14.612 8.99474 14.18 10.5529 13.2587 11.8209C12.3375 13.0888 10.9891 13.9813 9.46194 14.3337C8.18691 14.628 6.85895 14.5294 5.64989 14.0605C5.1712 13.8748 4.76962 13.4932 4.26534 13.3967C3.67413 13.2835 2.95257 13.5598 2.03794 14.3337"],
+      ["path", "M8 5V11"],
+      ["path", "M5 8H11"],
+    ],
+  },
+  "triangle-right": {
+    viewBox: "0 0 16 16",
+    fillOnly: true,
+    nodes: [
+      ["path", "M5.5 4.5C5.5 4.40714 5.52586 4.31612 5.57467 4.23713C5.62349 4.15815 5.69334 4.09431 5.77639 4.05279C5.85945 4.01126 5.95242 3.99368 6.0449 4.00202C6.13738 4.01036 6.22572 4.04429 6.3 4.1L10.967 7.6C11.0291 7.64657 11.0795 7.70697 11.1142 7.77639C11.1489 7.84582 11.167 7.92238 11.167 8C11.167 8.07762 11.1489 8.15418 11.1142 8.22361C11.0795 8.29303 11.0291 8.35343 10.967 8.4L6.3 11.9C6.22572 11.9557 6.13738 11.9896 6.0449 11.998C5.95242 12.0063 5.85945 11.9887 5.77639 11.9472C5.69334 11.9057 5.62349 11.8419 5.57467 11.7629C5.52586 11.6839 5.5 11.5929 5.5 11.5V4.5Z"],
+    ],
+  },
   folder: {
-    viewBox: "0 0 24 24",
-    nodes: [["path", "M3 18V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4a1 1 0 0 1-1-1Z"]],
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.2,
+    strokeWidthMedium: 1.45,
+    nonScaling: true,
+    nodes: [
+      ["path", "M1.50439 3.11059C1.50439 2.55831 1.95211 2.1106 2.50439 2.1106H5.43389C5.67773 2.1106 5.91318 2.19969 6.09593 2.36113L7.71649 3.79265C7.89924 3.95409 8.1347 4.04319 8.3785 4.04319H13.4958C14.0481 4.04319 14.4958 4.4909 14.4958 5.04319V12.8894C14.4958 13.4417 14.0481 13.8894 13.4958 13.8894H2.50439C1.95211 13.8894 1.50439 13.4417 1.50439 12.8894V4.04319V3.11059Z"],
+      ["path", "M3.63501 7.66614H12.3647"],
+    ],
   },
   search: {
     viewBox: "0 0 24 24",
@@ -454,6 +650,136 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["path", "M13.5 8H6.5"],
     ],
   },
+  "chevron-up": {
+    viewBox: "1 1 14 14",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nonScaling: true,
+    nodes: [["path", "M12 10L8.70711 6.70711C8.31658 6.31658 7.68342 6.31658 7.29289 6.70711L4 10"]],
+  },
+  "think-outline": {
+    viewBox: ".75 .75 14.5 14.5",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nonScaling: true,
+    nodes: [
+      ["path", "M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z"],
+      ["path", "M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z"],
+      ["path", "M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z", {fill:"currentColor", stroke:"none"}],
+    ],
+  },
+  "browse-outline": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nonScaling: true,
+    nodes: [
+      ["path", "M4.9375 5.90295H11.0625"],
+      ["path", "M4.9375 9.02991H8.27841"],
+      ["path", "M12.5 1.32617C13.3039 1.32617 14 1.95171 14 2.77637V13.2246C13.9996 14.0489 13.3036 14.6738 12.5 14.6738H3.5C2.69637 14.6738 2.00042 14.0489 2 13.2246V2.77637C2 1.95171 2.69613 1.32617 3.5 1.32617H12.5ZM3.5 2.32617C3.1993 2.32617 3 2.55186 3 2.77637V13.2246C3.00044 13.4489 3.19963 13.6738 3.5 13.6738H12.5C12.8004 13.6738 12.9996 13.4489 13 13.2246V2.77637C13 2.55186 12.8007 2.32617 12.5 2.32617H3.5Z", {fill:"currentColor", stroke:"none"}],
+    ],
+  },
+  "context-injection-outline": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nonScaling: true,
+    nodes: [
+      ["path", "M5 2.5H3.5C3.23478 2.5 2.98043 2.60536 2.79289 2.79289C2.60536 2.98043 2.5 3.23478 2.5 3.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V3.5C13.5 3.23478 13.3946 2.98043 13.2071 2.79289C13.0196 2.60536 12.7652 2.5 12.5 2.5H11"],
+      ["path", "M8 0.5V7.5"],
+      ["path", "M5.5 5L8 7.5L10.5 5"],
+      ["path", "M5.5 11H10.5"],
+    ],
+  },
+  "agents-outline": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1,
+    strokeWidthMedium: 1.25,
+    nonScaling: true,
+    nodes: [
+      ["rect", 2.6, 3.35, 7.6, 5.4, 1.8],
+      ["path", "M6.4 3.35V1.85"],
+      ["circle", 5.05, 6.05, 0.65, { fill: "currentColor", stroke: "none" }],
+      ["circle", 7.75, 6.05, 0.65, { fill: "currentColor", stroke: "none" }],
+      ["path", "M2.15 13.85C2.15 11.45 4 10.45 6.4 10.45C8.8 10.45 10.65 11.45 10.65 13.85"],
+      ["path", "M11.95 4.45H12.15C12.9 4.45 13.4 4.95 13.4 5.7V7.5C13.4 8.25 12.9 8.75 12.15 8.75H11.95"],
+      ["path", "M11.9 10.95C13.05 11.3 13.8 12.2 13.85 13.85"],
+    ],
+  },
+  "switcher-chevrons": {
+    viewBox: "0 0 20 20",
+    strokeWidthRegular: 1.5,
+    strokeWidthMedium: 1.65,
+    nodes: [
+      ["path", "M5.99951 12.7L8.95546 14.9478C9.40011 15.2859 9.62244 15.455 9.87526 15.488C9.95774 15.4988 10.0413 15.4988 10.1238 15.488C10.3766 15.455 10.5989 15.2859 11.0436 14.9478L13.9995 12.7"],
+      ["path", "M13.9995 7.7417L11.0436 5.49387C10.5989 5.15574 10.3766 4.98668 10.1238 4.95362C10.0413 4.94283 9.95775 4.94283 9.87527 4.95362C9.62245 4.98668 9.40012 5.15574 8.95547 5.49387L5.99952 7.7417"],
+    ],
+  },
+  "activity-done": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.333,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["circle", 8, 8, 6.333],
+      ["path", "M5.25 8.15L7.1 10L10.95 6.15"],
+    ],
+  },
+  "activity-waiting": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.333,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["circle", 8, 8, 6.333],
+      ["path", "M8 4.75V8.15L10.35 9.55"],
+    ],
+  },
+  "plugin-artwork-subagent": {
+    viewBox: "0 0 36 36",
+    fillOnly: true,
+    gradients: [
+      { suffix: "a", x1: "21.1075", y1: "15.1877", x2: "21.1075", y2: "27.4243", stops: [["#45E7A4"], ["#05909D", "1"]] },
+      { suffix: "b", x1: "14.9894", y1: "9.0697", x2: "14.9894", y2: "21.3063", stops: [["#69B9FF"], ["#324DE2", "1"]] },
+    ],
+    nodes: [
+      ["rect", 14.9893, 15.1877, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}a)", "fill-opacity": "0.85" }],
+      ["rect", 8.87109, 9.0697, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}b)", "fill-opacity": "0.85" }],
+    ],
+  },
+  "plugin-artwork-search": {
+    viewBox: "0 0 36 36",
+    fillOnly: true,
+    gradients: [
+      { suffix: "a", x1: "8", y1: "8", x2: "24", y2: "24", stops: [["#41E1AC"], ["#658EFF", "0.55"], ["#41E1AC", "1"]] },
+    ],
+    nodes: [
+      ["path", "M26.5362 26.9865L22.3813 22.8317", { fill: "none", stroke: "#658EFF", "stroke-width": "3", "stroke-linecap": "round" }],
+      ["circle", 15.7661, 16.2159, 6.2, { fill: "none", stroke: "url(#{{uid}}a)", "stroke-width": "3.6" }],
+    ],
+  },
+  "plugin-artwork-loop": {
+    viewBox: "0 0 36 36",
+    fillOnly: true,
+    gradients: [
+      { suffix: "a", x1: "16.7911", y1: "16.1655", x2: "8.98192", y2: "8.74289", stops: [["#A23AE7"], ["#E2E2E2", "1"]] },
+    ],
+    nodes: [
+      ["path", "M18.0486 28.4901C12.0858 28.4901 7.25195 23.6562 7.25195 17.6934C13.2148 17.6934 18.0486 22.5272 18.0486 28.4901Z", { fill: "#A797FC" }],
+      ["path", "M18.0486 6.89667C12.0858 6.89667 7.25195 11.7305 7.25195 17.6934C13.2148 17.6934 18.0486 12.8595 18.0486 6.89667Z", { fill: "url(#{{uid}}a)" }],
+      ["path", "M18.0485 28.4901C24.0114 28.4901 28.8452 23.6562 28.8452 17.6934C22.8824 17.6934 18.0485 22.5272 18.0485 28.4901Z", { fill: "#4561EE" }],
+      ["path", "M18.0485 6.89667C24.0114 6.89667 28.8452 11.7305 28.8452 17.6934C22.8824 17.6934 18.0485 12.8595 18.0485 6.89667Z", { fill: "#658EFF" }],
+    ],
+  },
+  "plugin-artwork-terminal": TERMINAL_ARTWORK,
+  "plugin-artwork-default": {
+    viewBox: "0 0 36 36",
+    fillOnly: true,
+    gradients: [
+      { suffix: "a", x1: "15.1481", y1: "9.94188", x2: "15.1481", y2: "13.6375", stops: [["#54ECE7"], ["#658EFF", "1"]] },
+    ],
+    nodes: [
+      ["path", "M24.6294 8.63696C26.2862 8.63705 27.6294 9.98016 27.6294 11.637V12.7825C27.6292 14.4391 26.2861 15.7824 24.6294 15.7825H23.4839C22.6519 15.7825 21.5454 16.3459 21.5454 17.1778V18.1573C21.5454 18.7757 22.216 19.1966 22.8345 19.1965H24.6294C26.2861 19.1965 27.6292 20.5398 27.6294 22.1965V23.9924C27.6292 25.6491 26.2861 26.9924 24.6294 26.9924H22.8345C21.1778 26.9924 19.8347 25.649 19.8345 23.9924V22.1965C19.8345 21.7148 19.4957 21.2327 19.014 21.2327H16.4792C15.7975 21.2327 15.3374 22.0061 15.3374 22.6877V23.8333C15.3373 25.49 13.9942 26.8333 12.3374 26.8333H11.1919C9.53509 26.8333 8.19198 25.49 8.19189 23.8333V22.6877C8.19189 21.0309 9.53504 19.6877 11.1919 19.6877H12.3374C13.1964 19.6877 14.3999 19.0959 14.3999 18.2369V16.0185C14.3999 14.9518 15.2646 14.0872 16.3312 14.0872H19.435C20.0596 14.0872 20.484 13.4071 20.4839 12.7825V11.637C20.4839 9.98011 21.827 8.63696 23.4839 8.63696H24.6294ZM13.4116 11.2468C13.4116 12.6882 12.2431 13.8567 10.8018 13.8567C9.36037 13.8567 8.19189 12.6882 8.19189 11.2468C8.19189 9.80544 9.36037 8.63696 10.8018 8.63696C12.2431 8.63696 13.4116 9.80544 13.4116 11.2468Z", { fill: "url(#{{uid}}a)" }],
+    ],
+  },
 };
 
 export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "regular"): SVGSVGElement {
@@ -478,19 +804,25 @@ export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "r
     svg.setAttribute("stroke-linejoin", "round");
   }
 
+  const uid = def.gradients ? `rsi_art_${++gradientUid}_` : "";
+  const applyAttrs = (el: SVGElement, attrs?: Record<string, string>) => {
+    if (!attrs) return;
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, uid ? v.replace("{{uid}}", uid) : v);
+    }
+  };
   for (const spec of def.nodes) {
     let el: SVGElement;
     if (spec[0] === "path") {
       el = doc.createElementNS(NS, "path");
       el.setAttribute("d", spec[1]);
-      if (spec[2]) {
-        for (const [k, v] of Object.entries(spec[2])) el.setAttribute(k, v);
-      }
+      applyAttrs(el, spec[2]);
     } else if (spec[0] === "circle") {
       el = doc.createElementNS(NS, "circle");
       el.setAttribute("cx", String(spec[1]));
       el.setAttribute("cy", String(spec[2]));
       el.setAttribute("r", String(spec[3]));
+      applyAttrs(el, spec[4]);
     } else if (spec[0] === "rect") {
       el = doc.createElementNS(NS, "rect");
       el.setAttribute("x", String(spec[1]));
@@ -498,6 +830,7 @@ export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "r
       el.setAttribute("width", String(spec[3]));
       el.setAttribute("height", String(spec[4]));
       if (spec[5] !== undefined) el.setAttribute("rx", String(spec[5]));
+      applyAttrs(el, spec[6]);
     } else {
       el = doc.createElementNS(NS, "ellipse");
       el.setAttribute("cx", String(spec[1]));
@@ -507,6 +840,26 @@ export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "r
     }
     if (def.nonScaling) el.setAttribute("vector-effect", "non-scaling-stroke");
     svg.append(el);
+  }
+  if (def.gradients) {
+    const defs = doc.createElementNS(NS, "defs");
+    for (const g of def.gradients) {
+      const lg = doc.createElementNS(NS, "linearGradient");
+      lg.setAttribute("id", uid + g.suffix);
+      lg.setAttribute("x1", g.x1);
+      lg.setAttribute("y1", g.y1);
+      lg.setAttribute("x2", g.x2);
+      lg.setAttribute("y2", g.y2);
+      lg.setAttribute("gradientUnits", "userSpaceOnUse");
+      for (const [color, offset] of g.stops) {
+        const stop = doc.createElementNS(NS, "stop");
+        stop.setAttribute("stop-color", color);
+        if (offset) stop.setAttribute("offset", offset);
+        lg.append(stop);
+      }
+      defs.append(lg);
+    }
+    svg.append(defs);
   }
   return svg;
 }

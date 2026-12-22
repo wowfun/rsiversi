@@ -1,12 +1,14 @@
 import { t } from "../kernel/i18n.ts";
-import { icon } from "./icon.ts";
+import { icon, type WorkbenchIcon } from "./icon.ts";
 import { moveMenuFocus } from "./menu-navigation.ts";
 
 interface MenuItem {
   readonly id: string;
   readonly label: string;
+  readonly icon?: WorkbenchIcon;
   readonly disabled?: boolean;
   readonly danger?: boolean;
+  readonly separatorBefore?: boolean;
 }
 
 type Command = MenuItem & {readonly onSelect: () => void | Promise<void>};
@@ -129,7 +131,14 @@ export function createContextMenu(doc: Document) {
     button.className = action.danger ? "rsi-context-menu-item is-danger" : "rsi-context-menu-item";
     button.setAttribute("role", "menuitem");
     button.dataset.menuAction = action.id;
-    button.textContent = action.label;
+    if (action.icon) {
+      const glyph = doc.createElement("span");
+      glyph.setAttribute("aria-hidden", "true");
+      glyph.append(icon(doc, action.icon));
+      button.append(glyph, doc.createTextNode(action.label));
+    } else {
+      button.textContent = action.label;
+    }
     if (action.disabled) button.disabled = true;
     if ("children" in action) {
       button.setAttribute("aria-haspopup", "menu");
@@ -181,7 +190,15 @@ export function createContextMenu(doc: Document) {
     opener = trigger;
     if (trigger.hasAttribute("aria-haspopup")) trigger.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", trigger.getAttribute("aria-label") || trigger.title);
-    menu.append(...actions.map(choice));
+    for (const action of actions) {
+      if (action.separatorBefore && menu.childElementCount > 0) {
+        const sep = doc.createElement("hr");
+        sep.className = "rsi-context-menu-sep";
+        sep.setAttribute("role", "separator");
+        menu.append(sep);
+      }
+      menu.append(choice(action));
+    }
     function select(event: MouseEvent, hover: boolean) {
       const item = (event.target as Element).closest<HTMLButtonElement>("[data-menu-action]");
       if (item?.parentElement !== menu || item.disabled) return;

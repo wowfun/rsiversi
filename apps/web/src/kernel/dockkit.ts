@@ -133,6 +133,7 @@ export interface DockLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   rightTab: RightDockTab;
+  openTabs: readonly RightDockTab[];
   rightAutoOpenedByPlugin: boolean;
   browserTabs: readonly BrowserDockTab[];
   documents: readonly InspectorDocument[];
@@ -145,6 +146,37 @@ export interface DockLayoutState {
   sidebarMode: "wide" | "narrow" | "drawer";
 }
 
+export function isGuideTab(tab: RightDockTab): boolean {
+  return tab.kind === "builtin" && tab.tab === "guide";
+}
+
+export function isTabClosable(state: Pick<DockLayoutState, "openTabs">, tab: RightDockTab): boolean {
+  return !(isGuideTab(tab) && state.openTabs.length === 1 && isGuideTab(state.openTabs[0]!));
+}
+
+function sameTabList(a: readonly RightDockTab[], b: readonly RightDockTab[]): boolean {
+  return a.length === b.length && a.every((tab, i) => rightDockTabEquals(tab, b[i]!));
+}
+
+function placeOpenTab(
+  state: DockLayoutState,
+  tab: RightDockTab,
+  replaceGuide = false,
+): readonly RightDockTab[] {
+  const existing = state.openTabs.findIndex(item => rightDockTabEquals(item, tab));
+  const shouldReplaceGuide = replaceGuide ||
+    (!isGuideTab(tab) && (isGuideTab(state.rightTab) || (!state.rightOpen && state.openTabs.length === 1 && isGuideTab(state.openTabs[0]!))));
+  if (shouldReplaceGuide && !isGuideTab(tab)) {
+    const guideIndex = state.openTabs.findIndex(isGuideTab);
+    if (existing >= 0) {
+      return guideIndex >= 0 ? state.openTabs.toSpliced(guideIndex, 1) : state.openTabs;
+    }
+    if (guideIndex >= 0) return state.openTabs.with(guideIndex, tab);
+    return [...state.openTabs, tab];
+  }
+  return existing >= 0 ? state.openTabs : [...state.openTabs, tab];
+}
+
 export function selectedDocument({rightTab, documents}: DockLayoutState) {
   if (rightTab.kind === "document") return documents.find(doc => doc.id === rightTab.id);
 }
@@ -153,17 +185,67 @@ function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab)
   return primary.kind === "builtin" && primary.tab === secondaryTab ? null : secondaryTab;
 }
 
-function showInspector(state: DockLayoutState, tab: RightDockTab, autoOpened = false): DockLayoutState {
+function showInspector(
+  state: DockLayoutState,
+  tab: RightDockTab,
+  autoOpened = false,
+  openTabs: readonly RightDockTab[] = placeOpenTab(state, tab),
+): DockLayoutState {
   const leftOpen = state.leftOpen && state.sidebarMode === "wide";
   if (state.rightOpen && state.leftOpen === leftOpen && state.rightAutoOpenedByPlugin === autoOpened
-      && rightDockTabEquals(state.rightTab, tab)) return state;
+      && rightDockTabEquals(state.rightTab, tab) && sameTabList(state.openTabs, openTabs)) return state;
   return {
     ...state,
     rightTab: tab,
+    openTabs,
     secondaryTab: secondaryBeside(state, tab),
     rightOpen: true,
     rightAutoOpenedByPlugin: autoOpened,
     leftOpen,
+  };
+}
+
+function removeTabs(state: DockLayoutState, shouldRemove: (tab: RightDockTab) => boolean): DockLayoutState {
+  const activeIndex = state.openTabs.findIndex(item => rightDockTabEquals(item, state.rightTab));
+  const remaining = state.openTabs.filter(tab => !shouldRemove(tab));
+  if (remaining.length === state.openTabs.length) return state;
+  const removedBrowserIds = new Set(
+    state.openTabs.filter(tab => tab.kind === "browser" && shouldRemove(tab)).map(tab => (tab as { kind: "browser"; id: string }).id),
+  );
+  const removedDocumentIds = new Set(
+    state.openTabs.filter(tab => tab.kind === "document" && shouldRemove(tab)).map(tab => (tab as { kind: "document"; id: string }).id),
+  );
+  const browserTabs = removedBrowserIds.size
+    ? state.browserTabs.filter(item => !removedBrowserIds.has(item.id))
+    : state.browserTabs;
+  const documents = removedDocumentIds.size
+    ? state.documents.filter(item => !removedDocumentIds.has(item.id))
+    : state.documents;
+  if (remaining.length === 0) {
+    return {
+      ...state,
+      browserTabs,
+      documents,
+      openTabs: [DEFAULT_RIGHT_DOCK_TAB],
+      rightTab: DEFAULT_RIGHT_DOCK_TAB,
+      rightOpen: false,
+      fullscreen: false,
+      floatMode: false,
+      secondaryTab: null,
+      rightAutoOpenedByPlugin: false,
+    };
+  }
+  const activeRemoved = shouldRemove(state.rightTab);
+  const rightTab = activeRemoved
+    ? (remaining[Math.min(Math.max(activeIndex, 0), remaining.length - 1)] ?? remaining[0]!)
+    : state.rightTab;
+  return {
+    ...state,
+    browserTabs,
+    documents,
+    openTabs: remaining,
+    rightTab,
+    secondaryTab: secondaryBeside(state, rightTab),
   };
 }
 
@@ -179,7 +261,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   let wideLeftPref = true;
   let nextBrowserSeq = 1;
   let sessionId: string | null = null;
-  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "documents" | "secondaryTab">>();
+  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "openTabs" | "documents" | "secondaryTab">>();
   const browserId = () => 'browser-' + nextBrowserSeq++;
   const defaultFloat = clampFloatRect(
     { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
@@ -190,6 +272,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     leftOpen: initialMode === "wide",
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
+    openTabs: [DEFAULT_RIGHT_DOCK_TAB],
     rightAutoOpenedByPlugin: false,
     browserTabs: [],
     documents: [],
@@ -215,29 +298,58 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       store.setState(s => s.rightOpen && (!tab || rightDockTabEquals(s.rightTab, tab))
         ? { ...s, rightOpen: false, rightAutoOpenedByPlugin: false, fullscreen: false }
         : showInspector(s, tab ?? s.rightTab)),
-    selectRightTab: (tab: RightDockTab) => store.setState(s => showInspector(s, tab)),
+    selectRightTab: (tab: RightDockTab, options?: { replaceGuide?: boolean }) =>
+      store.setState(s => showInspector(s, tab, false, placeOpenTab(s, tab, options?.replaceGuide))),
+    closeTab: (tab: RightDockTab) =>
+      store.setState(s => isTabClosable(s, tab)
+        ? removeTabs(s, item => rightDockTabEquals(item, tab))
+        : s),
+    closeOtherTabs: (keep: RightDockTab) =>
+      store.setState(s => removeTabs(s, item => !rightDockTabEquals(item, keep))),
+    closeTabsToRight: (anchor: RightDockTab) =>
+      store.setState(s => {
+        const index = s.openTabs.findIndex(item => rightDockTabEquals(item, anchor));
+        if (index < 0 || index >= s.openTabs.length - 1) return s;
+        const targets = s.openTabs.slice(index + 1);
+        return removeTabs(s, item => targets.some(t => rightDockTabEquals(t, item)));
+      }),
     selectSession(next: string | null) {
       if (next === sessionId) return;
       const s = store.getSnapshot();
-      if (sessionId && (s.documents.length || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
+      const nonDefaultTabs = s.openTabs.length !== 1 || !isGuideTab(s.openTabs[0]!);
+      if (sessionId && (s.documents.length || nonDefaultTabs || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
+        const savedTabs = s.openTabs.filter(tab => tab.kind !== "plugin");
+        const openTabs = savedTabs.length ? savedTabs : [DEFAULT_RIGHT_DOCK_TAB];
+        const rightTab = s.rightTab.kind === "plugin"
+          ? (openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
+          : s.rightTab;
         sessions.set(sessionId, {
-          rightTab:s.rightTab.kind === "plugin" ? DEFAULT_RIGHT_DOCK_TAB : s.rightTab,
-          documents:s.documents, rightOpen:s.rightOpen && !s.rightAutoOpenedByPlugin,
-          secondaryTab:s.secondaryTab,
+          rightTab,
+          openTabs,
+          documents: s.documents,
+          rightOpen: s.rightOpen && !s.rightAutoOpenedByPlugin,
+          secondaryTab: s.secondaryTab,
         });
       }
       sessionId = next;
       const prior = next ? sessions.get(next) : undefined;
       if (next && prior) sessions.delete(next);
-      const rightTab = prior?.rightTab ?? DEFAULT_RIGHT_DOCK_TAB;
-      if (!prior && !s.rightOpen && !s.documents.length && rightDockTabEquals(s.rightTab, rightTab)) return;
+      const validPriorTabs = (prior?.openTabs ?? [DEFAULT_RIGHT_DOCK_TAB]).filter(
+        tab => tab.kind !== "browser" || s.browserTabs.some(item => item.id === tab.id),
+      );
+      const openTabs = validPriorTabs.length ? validPriorTabs : [DEFAULT_RIGHT_DOCK_TAB];
+      const priorTab = prior?.rightTab ?? openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
+      const rightTab = openTabs.some(tab => rightDockTabEquals(tab, priorTab))
+        ? priorTab
+        : openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
+      if (!prior && !s.rightOpen && !s.documents.length && sameTabList(s.openTabs, openTabs) && rightDockTabEquals(s.rightTab, rightTab)) return;
       store.setState({...s,
-        rightOpen:!!prior?.rightOpen && !s.isCompactViewport,
-        rightTab:rightTab.kind === "browser" && !s.browserTabs.some(item => item.id === rightTab.id)
-          ? DEFAULT_RIGHT_DOCK_TAB : rightTab,
-        documents:prior?.documents ?? [],
-        secondaryTab:s.isCompactViewport ? null : prior?.secondaryTab ?? null,
-        rightAutoOpenedByPlugin:false, fullscreen:false,
+        rightOpen: !!prior?.rightOpen && !s.isCompactViewport,
+        rightTab,
+        openTabs,
+        documents: prior?.documents ?? [],
+        secondaryTab: s.isCompactViewport ? null : prior?.secondaryTab ?? null,
+        rightAutoOpenedByPlugin: false, fullscreen: false,
       });
     },
     openDocument(document: InspectorDocument) {
@@ -255,26 +367,33 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     },
     closeDocument(id:string) {
       store.setState(s => {
-        const index = s.documents.findIndex(item => item.id === id);
-        if (index < 0) return s;
-        const documents = s.documents.toSpliced(index, 1);
-        if (s.rightTab.kind !== "document" || s.rightTab.id !== id) return {...s, documents};
-        const neighbor = documents[index] ?? documents[index - 1];
-        const tab: RightDockTab = neighbor ? {kind:"document", id:neighbor.id} : DEFAULT_RIGHT_DOCK_TAB;
-        return {...s, documents, rightTab:tab, secondaryTab:secondaryBeside(s, tab)};
+        if (!s.documents.some(item => item.id === id)) return s;
+        return removeTabs(s, tab => tab.kind === "document" && tab.id === id);
       });
     },
     resetBrowserTabs: (targets: readonly BrowserTarget[]) =>
-      store.setState(s => ({
-        ...s,
-        browserTabs: targets.map(target => ({ id: browserId(), target })),
-        rightTab: s.rightTab.kind === "browser" ? DEFAULT_RIGHT_DOCK_TAB : s.rightTab,
-        secondaryTab: s.rightTab.kind === "browser" ? secondaryBeside(s, DEFAULT_RIGHT_DOCK_TAB) : s.secondaryTab,
-      })),
-    openBrowserTab: () => {
+      store.setState(s => {
+        const browserTabs = targets.map(target => ({ id: browserId(), target }));
+        const kept = s.openTabs.filter(tab => tab.kind !== "browser");
+        const added = browserTabs.map(tab => ({ kind: "browser" as const, id: tab.id }));
+        const openTabs = [...kept, ...added];
+        const finalTabs = openTabs.length ? openTabs : [DEFAULT_RIGHT_DOCK_TAB];
+        const rightTab = s.rightTab.kind === "browser"
+          ? (finalTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
+          : s.rightTab;
+        return {
+          ...s,
+          browserTabs,
+          openTabs: finalTabs,
+          rightTab,
+          secondaryTab: s.rightTab.kind === "browser" ? secondaryBeside(s, rightTab) : s.secondaryTab,
+        };
+      }),
+    openBrowserTab: (options?: { replaceGuide?: boolean }) => {
       const id = browserId();
+      const tab: RightDockTab = { kind: "browser", id };
       store.setState(s => ({
-        ...showInspector(s, { kind: "browser", id }),
+        ...showInspector(s, tab, false, placeOpenTab(s, tab, options?.replaceGuide)),
         browserTabs: [...s.browserTabs, { id }],
       }));
       return id;
@@ -288,19 +407,8 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     },
     closeBrowserTab: (id: string) =>
       store.setState(s => {
-        const browserTabs = s.browserTabs.filter(item => item.id !== id);
-        if (browserTabs.length === s.browserTabs.length) return s;
-        const nextPrimary = s.rightTab.kind === "browser" && s.rightTab.id === id
-          ? (browserTabs.length > 0
-            ? { kind: "browser" as const, id: browserTabs[browserTabs.length - 1]!.id }
-            : DEFAULT_RIGHT_DOCK_TAB)
-          : s.rightTab;
-        return {
-          ...s,
-          browserTabs,
-          rightTab: nextPrimary,
-          secondaryTab: secondaryBeside(s, nextPrimary),
-        };
+        if (!s.browserTabs.some(item => item.id === id)) return s;
+        return removeTabs(s, tab => tab.kind === "browser" && tab.id === id);
       }),
     toggleSplit: () =>
       store.setState(s => ({
@@ -344,20 +452,27 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       store.setState(s => showInspector(s, { kind: "plugin", key }, !s.rightOpen || s.rightAutoOpenedByPlugin)),
     reconcilePluginTabs: (availableKeys: Pick<ReadonlySet<string>, "has">) =>
       store.setState(s => {
-        if (s.rightTab.kind !== "plugin" || availableKeys.has(s.rightTab.key)) return s;
-        if (s.rightAutoOpenedByPlugin) {
+        const missing = (tab: RightDockTab) => tab.kind === "plugin" && !availableKeys.has(tab.key);
+        if (!s.openTabs.some(missing) && !missing(s.rightTab)) return s;
+        const remaining = s.openTabs.filter(tab => !missing(tab));
+        const activeMissing = missing(s.rightTab);
+        if (activeMissing && s.rightAutoOpenedByPlugin && remaining.length === 0) {
           return {
             ...s,
             rightOpen: false,
+            openTabs: [DEFAULT_RIGHT_DOCK_TAB],
             rightTab: DEFAULT_RIGHT_DOCK_TAB,
             secondaryTab: null,
             rightAutoOpenedByPlugin: false,
           };
         }
+        const openTabs = remaining.length ? remaining : [DEFAULT_RIGHT_DOCK_TAB];
+        const rightTab = activeMissing ? openTabs[0]! : s.rightTab;
         return {
           ...s,
-          rightTab: DEFAULT_RIGHT_DOCK_TAB,
-          secondaryTab: secondaryBeside(s, DEFAULT_RIGHT_DOCK_TAB),
+          openTabs,
+          rightTab,
+          secondaryTab: secondaryBeside(s, rightTab),
           rightAutoOpenedByPlugin: false,
         };
       }),

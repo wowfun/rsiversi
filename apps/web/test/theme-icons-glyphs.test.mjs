@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   CODE_FILE_TYPES,
   classifyFileType,
@@ -151,6 +151,30 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   const remote = icon(doc, "remote");
   assert.equal(presets.getAttribute("data-icon"), "presets");
   assert.equal(remote.getAttribute("data-icon"), "remote");
+
+  for (const name of [
+    "chevron-down", "chevron-right", "trash", "drag-dots", "edit-outline", "plus-sm",
+    "new-chat", "triangle-right", "folder", "guide-terminal", "guide-files",
+    "guide-browser", "guide-more", "plugin-artwork-subagent", "plugin-artwork-search",
+    "plugin-artwork-loop", "plugin-artwork-terminal", "plugin-artwork-default",
+  ]) {
+    const svg = icon(doc, name);
+    assert.equal(svg.getAttribute("data-icon"), name);
+    assert.ok(svg.children.length > 0, `icon ${name} must render inline artwork`);
+    assert.equal(svg.children.some(c => c.tagName === "use"), false);
+  }
+
+  // Per-render gradient ID substitution keeps two copies of a gradient artwork unique.
+  const firstArt = icon(doc, "plugin-artwork-subagent");
+  const secondArt = icon(doc, "plugin-artwork-subagent");
+  const collectIds = node => [
+    ...(node.getAttribute?.("id") ? [node.getAttribute("id")] : []),
+    ...node.children.flatMap(collectIds),
+  ];
+  const ids1 = collectIds(firstArt);
+  const ids2 = collectIds(secondArt);
+  assert.ok(ids1.length > 0, "gradient artwork must emit defs gradient ids");
+  for (const id of ids1) assert.equal(ids2.includes(id), false, `duplicate gradient id across renders: ${id}`);
 });
 
 test("bindInputModality toggles data-input-modality between pointer and keyboard", () => {
@@ -168,7 +192,7 @@ test("bindInputModality toggles data-input-modality between pointer and keyboard
   assert.equal(doc.documentElement.dataset.inputModality, "keyboard");
 });
 
-test("i18n dictionaries keep identical en and zh-CN key sets with zero untranslated Chinese strings", () => {
+test("i18n dictionaries keep identical en and zh-CN key sets and resolve every literal t() call site", () => {
   const src = readFileSync(resolve(import.meta.dirname, "../src/kernel/i18n.ts"), "utf8");
   const enStart = src.indexOf("  en: {");
   const zhStart = src.indexOf('  "zh-CN": {');
@@ -178,4 +202,32 @@ test("i18n dictionaries keep identical en and zh-CN key sets with zero untransla
   const zhKeys = extractKeys(src.slice(zhStart + '  "zh-CN": {'.length, end));
   for (const k of enKeys) assert.ok(zhKeys.has(k), `missing zh-CN key: ${k}`);
   for (const k of zhKeys) assert.ok(enKeys.has(k), `missing en key: ${k}`);
+
+  // Walk every source file under apps/web/src and assert every literal t("...") key exists.
+  const srcRoot = resolve(import.meta.dirname, "../src");
+  const walk = dir => readdirSync(dir).flatMap(entry => {
+    const full = join(dir, entry);
+    return statSync(full).isDirectory() ? walk(full) : full.endsWith(".ts") ? [full] : [];
+  });
+  for (const file of walk(srcRoot)) {
+    const content = readFileSync(file, "utf8");
+    for (const match of content.matchAll(/\bt\(\s*"([a-zA-Z0-9_.-]+)"\s*[,)]/g)) {
+      const key = match[1];
+      assert.ok(enKeys.has(key), `missing en i18n key "${key}" referenced in ${file}`);
+      assert.ok(zhKeys.has(key), `missing zh-CN i18n key "${key}" referenced in ${file}`);
+    }
+  }
+});
+
+test("focus modality suppresses pointer input outlines while preserving keyboard focus rings and defined CSS tokens", () => {
+  const css = readFileSync(resolve(import.meta.dirname, "../src/workbench.css"), "utf8");
+  assert.match(css, /html\[data-input-modality="pointer"\]\s*:is\(\s*textarea,/);
+  assert.match(css, /html\[data-input-modality="keyboard"\]\s*:is\(\s*textarea:not\(\.rsi-composer-input\),/);
+  assert.match(css, /\.rsi-composer-input:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
+  assert.match(css, /\.rsi-child-composer textarea:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
+  // Undefined custom properties that caused broken styles must never reappear.
+  assert.equal(/var\(--rsi-elevation-subtle\b/.test(css), false);
+  assert.equal(/var\(--rsi-text-secondary\b/.test(css), false);
+  assert.equal(/var\(--rsi-elevation-menu\b/.test(css), false);
+  assert.match(css, /--rsi-active-bg:\s*light-dark\(/);
 });

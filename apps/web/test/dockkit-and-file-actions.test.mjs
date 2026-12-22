@@ -137,7 +137,7 @@ test("selecting the secondary inspector tab never shows the same tab twice", () 
   }
 });
 
-test("Start preserves the secondary file pane when a browser or plugin disappears", () => {
+test("closing or removing an active browser or plugin tab preserves the secondary file pane", () => {
   for (const leave of ["reset", "close", "uninstall"]) {
     const dock = createDockStore(1440);
     dock.selectRightTab({kind:"builtin", tab:"review"});
@@ -152,11 +152,34 @@ test("Start preserves the secondary file pane when a browser or plugin disappear
       else dock.resetBrowserTabs([]);
     }
     const state = dock.store.getSnapshot();
-    assert.deepEqual(state.rightTab, {kind:"builtin", tab:"guide"});
+    assert.deepEqual(state.rightTab, {kind:"builtin", tab:"review"});
     assert.equal(state.secondaryTab, "files");
     dock.selectRightTab({kind:"builtin",tab:"files"});
     assert.equal(dock.store.getSnapshot().secondaryTab, null);
   }
+});
+
+test("dynamic right dock starts on Start, replaces Start on selection, and collapses on sole non-Start tab close", () => {
+  const dock = createDockStore(1440);
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [{kind:"builtin", tab:"guide"}]);
+  dock.selectRightTab({kind:"builtin", tab:"files"});
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [{kind:"builtin", tab:"files"}]);
+  dock.selectRightTab({kind:"builtin", tab:"guide"});
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [
+    {kind:"builtin", tab:"files"},
+    {kind:"builtin", tab:"guide"},
+  ]);
+  dock.selectRightTab({kind:"builtin", tab:"terminal"});
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [
+    {kind:"builtin", tab:"files"},
+    {kind:"builtin", tab:"terminal"},
+  ]);
+  dock.closeOtherTabs({kind:"builtin", tab:"terminal"});
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [{kind:"builtin", tab:"terminal"}]);
+  dock.closeTab({kind:"builtin", tab:"terminal"});
+  assert.equal(dock.store.getSnapshot().rightOpen, false);
+  assert.deepEqual(dock.store.getSnapshot().openTabs, [{kind:"builtin", tab:"guide"}]);
+  assert.deepEqual(dock.store.getSnapshot().rightTab, {kind:"builtin", tab:"guide"});
 });
 
 test("the viewport takes priority over the floating inspector minimum size", () => {

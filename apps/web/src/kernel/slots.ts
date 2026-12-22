@@ -1,3 +1,4 @@
+import type { WorkbenchIcon } from "../primitives/icon.ts";
 import { t } from "./i18n.ts";
 import {
   ALL_SLOT_CATALOG,
@@ -75,6 +76,7 @@ export interface RegisteredSlotContribution {
   pluginGenerationId?: string;
   order: number;
   title?: string;
+  icon?: WorkbenchIcon;
   /** Dispatch key for `keyed` slots or exact-key `hoc` layers (omitted = wildcard for `hoc`). */
   key?: string;
   /** Election predicate for `chain` slots (default: accepts). */
