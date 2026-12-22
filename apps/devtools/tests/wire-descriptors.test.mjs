@@ -17,6 +17,18 @@ test('wire declarations enforce closed fields and the byte boundary', () => {
     assert.throws(() => wireDescriptor(file), /capacity/);
     writeFileSync(file, JSON.stringify({name:'fixture.wire',version:1,extra:true}));
     assert.throws(() => wireDescriptor(file), /Invalid/);
+    // Must reject the exact same JSON tricks rejected by crates/rsi-api/contract-build:
+    // escapes, duplicate keys, exponent/float versions, and leading zeros.
+    writeFileSync(file, '{"name":"fixture\\u002ewire","version":1}');
+    assert.throws(() => wireDescriptor(file), /Invalid/);
+    writeFileSync(file, '{"name":"fixture.wire","name":"fixture.wire","version":1}');
+    assert.throws(() => wireDescriptor(file), /duplicate/);
+    writeFileSync(file, '{"name":"fixture.wire","version":1e0}');
+    assert.throws(() => wireDescriptor(file), /version/);
+    writeFileSync(file, '{"name":"fixture.wire","version":1.0}');
+    assert.throws(() => wireDescriptor(file), /version/);
+    writeFileSync(file, '{"name":"fixture.wire","version":0}');
+    assert.throws(() => wireDescriptor(file), /version|Invalid/);
     writeFileSync(file, Buffer.alloc(8 * 1024 * 1024));
     assert.throws(() => wireDescriptor(file), /capacity/);
   } finally { rmSync(root, {recursive:true,force:true}); }

@@ -227,14 +227,15 @@ export interface ProfileCatalogPage {
 
 export type EnhancementProvenanceWire =
   | { kind: "local" }
-  | { kind: "signed"; repository: string; sequence: number };
+  | { kind: "signed"; repository: string; sequence: string };
 
 export interface EnhancementPackageStateWire {
   name: string;
   selected_digest: string | null;
   provenance: EnhancementProvenanceWire | null;
-  running_digests: string[];
-  pending_restart: boolean;
+  leased_digests: string[];
+  leased_digests_truncated: boolean;
+  stale_lease_present: boolean;
 }
 
 export interface EnhancementAvailabilityWire {
@@ -264,7 +265,15 @@ export interface EnhancementConfigurationWire {
 
 export interface EnhancementRuntimeWire {
   desired_enabled: boolean | null;
-  observed_state: "active" | "pending" | "loading" | "failed" | "disabled" | "absent";
+  observed_state:
+    | "active"
+    | "partial"
+    | "pending"
+    | "loading"
+    | "failed"
+    | "disabled"
+    | "absent"
+    | "unknown";
   restart_required: boolean;
   session_pinned_note: boolean;
 }
@@ -284,7 +293,8 @@ export interface EnhancementCatalogWire {
   compiled_capabilities: string[];
   selected_profile: string | null;
   profile_writable: boolean;
-  package_authority: "owner" | "owner_only";
+  package_authority: "owner" | "owner_only" | "unavailable";
+  package_unavailable_reason: string | null;
   restart_required: boolean;
   items: EnhancementItemWire[];
 }
@@ -606,18 +616,39 @@ export class SetupController {
     );
   }
 
-  previewProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
-    return this.mux.call<LeafPreview>(
-      `/api/v2/${CONFIG_API}/profile-leaves/preview/4/read`, {target, change: {kind: "enabled", enabled}}, signal,
+  async previewProfileLeaf(
+    target: ProfileTarget,
+    enabled: boolean,
+    signal: AbortSignal,
+    expectedHostEpoch?: string,
+  ): Promise<LeafPreview> {
+    const raw = await this.mux.call<unknown>(
+      `/api/v2/${CONFIG_API}/profile-leaves/preview/4/read`,
+      { target, change: { kind: "enabled", enabled } },
+      signal,
     );
+    return validateLeafPreview(raw, target, enabled, expectedHostEpoch);
   }
 
-  async commitProfileLeaf({target, host_epoch, digest, enabled}: LeafPreview, signal?: AbortSignal) {
-    const {outcome} = await this.mux.call<{outcome: LeafOutcome}>(
-      `/api/v2/${CONFIG_API}/profile-leaves/commit/4/mutation`,
-      {target, change: {kind: "enabled", enabled}, host_epoch, digest}, signal,
-    );
-    return outcome;
+  async commitProfileLeaf(submitted: LeafPreview, signal?: AbortSignal): Promise<LeafOutcome> {
+    const { target, host_epoch, digest, enabled } = submitted;
+    let raw: unknown;
+    try {
+      raw = await this.mux.call<unknown>(
+        `/api/v2/${CONFIG_API}/profile-leaves/commit/4/mutation`,
+        { target, change: { kind: "enabled", enabled }, host_epoch, digest },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof MuxCallError && error.kind === "domain") {
+        const failureKind = extractLeafDomainFailure(error);
+        if (failureKind) {
+          return { state: "failed", failure: { kind: failureKind } };
+        }
+      }
+      throw error;
+    }
+    return validateLeafCommitReply(raw, submitted);
   }
 
   async setProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
@@ -967,4 +998,116 @@ export class SetupController {
       this.store.setState(s => ({...s, busyOperation:null}));
     }
   }
+}
+
+const LEAF_FAILURE_KINDS = new Set([
+  "unauthorized",
+  "not_leaf",
+  "disabled_ancestor",
+  "preparation",
+  "conflict",
+  "busy",
+  "source",
+  "invalid",
+]);
+
+function sameProfileTarget(candidate: unknown, expected: ProfileTarget): boolean {
+  if (!candidate || typeof candidate !== "object") return false;
+  const value = candidate as Partial<ProfileTarget>;
+  return (
+    value.root === expected.root &&
+    value.profile === expected.profile &&
+    value.leaf === expected.leaf
+  );
+}
+
+function validHexDigest(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+function validHostEpoch(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
+}
+
+function validateLeafPreview(
+  raw: unknown,
+  target: ProfileTarget,
+  enabled: boolean,
+  expectedHostEpoch?: string,
+): LeafPreview {
+  if (!raw || typeof raw !== "object") {
+    throw new MuxCallError("api", t("enhancements.previewInvalid"));
+  }
+  const preview = raw as Partial<LeafPreview>;
+  const epochMatches =
+    validHostEpoch(preview.host_epoch) &&
+    (expectedHostEpoch === undefined || preview.host_epoch === expectedHostEpoch);
+  if (
+    !epochMatches ||
+    !sameProfileTarget(preview.target, target) ||
+    preview.enabled !== enabled ||
+    !validHexDigest(preview.digest) ||
+    typeof preview.plugin !== "string" ||
+    preview.plugin.length === 0 ||
+    typeof preview.previous_enabled !== "boolean" ||
+    typeof preview.effective_enabled !== "boolean"
+  ) {
+    throw new MuxCallError("api", t("enhancements.previewInvalid"));
+  }
+  return preview as LeafPreview;
+}
+
+function extractLeafDomainFailure(error: MuxCallError): string | null {
+  const detail = error.detail as { kind?: unknown; code?: unknown } | null;
+  if (typeof detail?.kind === "string" && LEAF_FAILURE_KINDS.has(detail.kind)) {
+    return detail.kind;
+  }
+  if (typeof detail?.code === "string" && LEAF_FAILURE_KINDS.has(detail.code)) {
+    return detail.code;
+  }
+  return null;
+}
+
+function validateLeafCommitReply(raw: unknown, submitted: LeafPreview): LeafOutcome {
+  if (!raw || typeof raw !== "object") return { state: "unknown" };
+  const reply = raw as { preview?: unknown; outcome?: unknown };
+  const echoed = reply.preview as Partial<LeafPreview> | undefined;
+  const previewMatches =
+    Boolean(echoed && typeof echoed === "object") &&
+    sameProfileTarget(echoed?.target, submitted.target) &&
+    echoed?.enabled === submitted.enabled &&
+    echoed?.host_epoch === submitted.host_epoch &&
+    echoed?.digest === submitted.digest;
+  if (!previewMatches) {
+    return { state: "unknown" };
+  }
+  const outcome = reply.outcome as Partial<LeafOutcome> | undefined;
+  if (!outcome || typeof outcome !== "object" || typeof outcome.state !== "string") {
+    return { state: "unknown" };
+  }
+  if (outcome.state === "saved") {
+    const saved = outcome as { version?: unknown; directory_synced?: unknown; application?: unknown };
+    if (
+      typeof saved.directory_synced !== "boolean" ||
+      typeof saved.application !== "string" ||
+      (saved.version !== null && saved.version !== undefined && typeof saved.version !== "string")
+    ) {
+      return { state: "unknown" };
+    }
+    return {
+      state: "saved",
+      version: (saved.version as string | null) ?? null,
+      directory_synced: saved.directory_synced,
+      application: saved.application,
+    };
+  }
+  if (outcome.state === "failed") {
+    const failed = outcome as { failure?: { kind?: unknown } };
+    if (typeof failed.failure?.kind !== "string") return { state: "unknown" };
+    return { state: "failed", failure: { kind: failed.failure.kind } };
+  }
+  if (outcome.state === "pending" || outcome.state === "unknown") {
+    return { state: outcome.state };
+  }
+  return { state: "unknown" };
 }

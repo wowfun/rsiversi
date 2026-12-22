@@ -488,6 +488,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (panel.hasChildNodes()) {
       if (tab === "workspace" && !workspaceActions) updateWorkspace();
       if (tab === "discover") market?.syncActions();
+      if (tab === "enhancements") enhancements?.refresh();
       return;
     }
     if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
