@@ -25,8 +25,8 @@ fn source(root: &std::path::Path, name: &str, bytes: &[u8]) -> InstallSource {
         name: name.into(),
         version: "1".into(),
         target: "portable".into(),
-            edition: None,
-            capabilities: None,
+        edition: None,
+        capabilities: None,
         dependencies: vec![],
         requires: vec![],
         files: vec![FileRecord {

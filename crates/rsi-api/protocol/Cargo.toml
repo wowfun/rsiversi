@@ -36,4 +36,3 @@ rsi-credentials-protocol = { path = "../../rsi-credentials/protocol", features =
 
 [lints]
 workspace = true
-

@@ -389,7 +389,10 @@ impl DeferredStatus {
 /// Persistable cursor for a provider-managed background language response.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-#[cfg_attr(any(test, feature = "schema"), schemars(with = "DeferredCheckpointWire<'static>"))]
+#[cfg_attr(
+    any(test, feature = "schema"),
+    schemars(with = "DeferredCheckpointWire<'static>")
+)]
 pub struct DeferredLanguageCheckpoint {
     identity: Arc<DeferredLanguageIdentity>,
     status: DeferredStatus,

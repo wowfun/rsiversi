@@ -23,7 +23,13 @@ pub const MAXIMUM_SPILL_READ_BYTES: usize = 64 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct SpillScope(#[cfg_attr(any(test, feature = "schema"), schemars(length(equal = 64), regex(pattern = "^[0-9a-f]{64}$")))] String);
+pub struct SpillScope(
+    #[cfg_attr(
+        any(test, feature = "schema"),
+        schemars(length(equal = 64), regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    String,
+);
 
 impl SpillScope {
     /// Hashes a trusted owner's namespace and identity without embedding paths.
@@ -59,7 +65,11 @@ impl<'de> Deserialize<'de> for SpillScope {
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct SpillLocator(
-    #[cfg_attr(any(test, feature = "schema"), schemars(length(equal = 97), regex(pattern = "^[0-9a-f]{64}-[0-9a-f]{32}$")))] String,
+    #[cfg_attr(
+        any(test, feature = "schema"),
+        schemars(length(equal = 97), regex(pattern = "^[0-9a-f]{64}-[0-9a-f]{32}$"))
+    )]
+    String,
 );
 impl SpillLocator {
     /// Constructs a locator from a validated scope and backend-generated entropy.

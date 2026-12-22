@@ -52,14 +52,14 @@ mod addon_acceptance;
 mod agent_presets;
 #[path = "session_service/attention.rs"]
 mod attention;
-#[cfg(feature = "full")]
-#[path = "session_service/deploy_check.rs"]
-mod deploy_check;
 #[cfg(all(target_os = "linux", feature = "full"))]
 #[path = "session_service/browser.rs"]
 mod browser;
 #[path = "session_service/context_input.rs"]
 mod context_input;
+#[cfg(feature = "full")]
+#[path = "session_service/deploy_check.rs"]
+mod deploy_check;
 #[path = "session_service/external.rs"]
 mod external;
 #[path = "session_service/goal.rs"]

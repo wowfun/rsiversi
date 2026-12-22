@@ -80,16 +80,17 @@ impl PluginFactory for RetrievalApiFactory {
                             grant
                                 .retained(&context.origin, async move {
                                     let (search, fetch) = retrieval.providers();
-                                    let map = |list: Vec<rsi_retrieval::RetrievalProviderDescriptor>| {
-                                        list.into_iter()
-                                            .map(|item| RetrievalProviderInfo {
-                                                id: item.id.into(),
-                                                title: item.title.into(),
-                                                description: item.description.into(),
-                                                requires_credential: item.requires_credential,
-                                            })
-                                            .collect()
-                                    };
+                                    let map =
+                                        |list: Vec<rsi_retrieval::RetrievalProviderDescriptor>| {
+                                            list.into_iter()
+                                                .map(|item| RetrievalProviderInfo {
+                                                    id: item.id.into(),
+                                                    title: item.title.into(),
+                                                    description: item.description.into(),
+                                                    requires_credential: item.requires_credential,
+                                                })
+                                                .collect()
+                                        };
                                     Ok(Ok::<_, Never>(RetrievalProviders {
                                         search: map(search),
                                         fetch: map(fetch),

@@ -256,7 +256,10 @@ pub struct Warning {
 /// Bounded provider-private JSON that never contains binary data or secrets.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-#[cfg_attr(any(test, feature = "schema"), schemars(with = "ProviderExtensionInner"))]
+#[cfg_attr(
+    any(test, feature = "schema"),
+    schemars(with = "ProviderExtensionInner")
+)]
 pub struct ProviderExtension {
     inner: Arc<ProviderExtensionInner>,
 }

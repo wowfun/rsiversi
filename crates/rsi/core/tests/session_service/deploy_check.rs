@@ -1,9 +1,9 @@
 use super::*;
-use rsi_deploy_check::{
-    DeployCheckContract, DeployCheckFactory, DeployCheckGrant, DeployCheckRule, Deployment, Policy,
-};
 use rsi_browser::{
     Assertion, AssertionResult, CheckOutcome, CheckResult, CheckSpec, PreviewBrowser,
+};
+use rsi_deploy_check::{
+    DeployCheckContract, DeployCheckFactory, DeployCheckGrant, DeployCheckRule, Deployment, Policy,
 };
 use rsi_meta::UpdateMode;
 use rsi_session_protocol::SessionIngressContract;

@@ -18,11 +18,11 @@ pub use drain::{
 };
 pub use http_ingress::{
     HostReverseRouter, INLINE_PLUGIN_HTTP_BODY_BYTES, MAXIMUM_PLUGIN_HTTP_BODY_BYTES,
-    MAXIMUM_PLUGIN_HTTP_CONCURRENCY, MAXIMUM_PLUGIN_OBSERVE_STREAMS,
-    MAXIMUM_PLUGIN_WS_CONCURRENCY, MAXIMUM_WEBHOOK_BODY_BYTES, MAXIMUM_WS_OUTBOUND_QUEUE,
-    PLUGIN_STREAM_CHANNEL_CAPACITY, PluginBodyStore, PluginHttpIngress, PluginRouteAccess,
-    PluginStreamEvent, PluginStreamHub, PluginWsHub, ResolvedPluginDispatch, StagedPluginBody,
-    WEBHOOK_REQUESTS_PER_MINUTE, WsServerCommand,
+    MAXIMUM_PLUGIN_HTTP_CONCURRENCY, MAXIMUM_PLUGIN_OBSERVE_STREAMS, MAXIMUM_PLUGIN_WS_CONCURRENCY,
+    MAXIMUM_WEBHOOK_BODY_BYTES, MAXIMUM_WS_OUTBOUND_QUEUE, PLUGIN_STREAM_CHANNEL_CAPACITY,
+    PluginBodyStore, PluginHttpIngress, PluginRouteAccess, PluginStreamEvent, PluginStreamHub,
+    PluginWsHub, ResolvedPluginDispatch, StagedPluginBody, WEBHOOK_REQUESTS_PER_MINUTE,
+    WsServerCommand,
 };
 pub use principals::{
     AdmittedPublicRoute, BackgroundOwnerHandle, IngressCapabilityHandle, RequestHandleTable,
@@ -30,10 +30,10 @@ pub use principals::{
 };
 pub use rsi_agent_composition_protocol::RequestToolSourceContract;
 pub use rsi_agent_kernel::PluginToolReceiptReaderContract;
+pub use rsi_ai_deepseek::DeepSeekFieldSourceContract;
 pub use rsi_node_runtime::{
     NodeRuntime, NodeRuntimeConfiguration, NodeRuntimeContract, NodeRuntimeFactory,
 };
-pub use rsi_ai_deepseek::DeepSeekFieldSourceContract;
 pub use rsi_plugin_receipts::{ColdReceiptReader, ColdReceiptStore, MAXIMUM_COLD_RECEIPT_BYTES};
 pub use rsi_tools_protocol::ToolCatalogProviderContract;
 pub use runtime::PluginHostRequestToolSource;
@@ -215,7 +215,9 @@ fn validate_relative_web_asset_path(field: &str, path: &str) -> Result<(), Strin
         || path.starts_with('/')
         || path.starts_with('\\')
         || path.contains('\0')
-        || path.split(['/', '\\']).any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || path
+            .split(['/', '\\'])
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(format!("invalid runtime {field} `{path}`"));
     }
@@ -254,7 +256,10 @@ impl PluginHostConfig {
             rsi_tools_protocol::validate_identifier("admitted public route slug", &route.slug)
                 .map_err(|e| e.to_string())?;
             if !seen_public.insert(&route.slug) {
-                return Err(format!("duplicate admitted public route slug `{}`", route.slug));
+                return Err(format!(
+                    "duplicate admitted public route slug `{}`",
+                    route.slug
+                ));
             }
             let grant = &route.grant;
             rsi_tools_protocol::validate_identifier("ingress id", &grant.ingress_id)
@@ -510,7 +515,10 @@ impl PluginFactory for PluginHostFactory {
                 session_turn_ingress,
             ));
             reverse_router.attach_ingress(&ingress);
-            supplies.push(plan.context().provide_local::<PluginHttpIngressContract>(ingress)?);
+            supplies.push(
+                plan.context()
+                    .provide_local::<PluginHttpIngressContract>(ingress)?,
+            );
 
             provide_optional_local::<PluginHostRuntimeContract>(
                 &plan,
@@ -523,14 +531,13 @@ impl PluginFactory for PluginHostFactory {
                 &mut supplies,
             )?;
 
-            let tool_source: Arc<dyn RequestToolSource> = Arc::new(
-                PluginHostRequestToolSource::new(
+            let tool_source: Arc<dyn RequestToolSource> =
+                Arc::new(PluginHostRequestToolSource::new(
                     config,
                     Arc::clone(&generation),
                     activated.cold_store,
                     catalogs,
-                ),
-            );
+                ));
             provide_optional_local::<RequestToolSourceContract>(&plan, tool_source, &mut supplies)?;
 
             field_source.set_generation(Some(Arc::clone(&generation)));

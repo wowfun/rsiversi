@@ -4,10 +4,10 @@ use super::*;
 #[path = "tui/capture.rs"]
 mod capture;
 use capture::RawCapture;
-#[path = "tui/deploy_check.rs"]
-mod deploy_check;
 #[path = "tui/browser.rs"]
 mod browser;
+#[path = "tui/deploy_check.rs"]
+mod deploy_check;
 #[path = "tui/dialogs.rs"]
 mod dialogs;
 #[path = "tui/export.rs"]

@@ -453,7 +453,9 @@ impl Handler for HostReverseRouter {
                     }
                     _ => return Err(ExtensionError::Protocol),
                 };
-                self.ws_hub.send_frame(&req.ws_id, cmd, cancellation).await?;
+                self.ws_hub
+                    .send_frame(&req.ws_id, cmd, cancellation)
+                    .await?;
                 Ok(json!({ "ok": true }))
             }
             "plugin.ws.close" => {
@@ -494,7 +496,9 @@ impl Handler for HostReverseRouter {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .as_ref()
                     .and_then(Weak::upgrade)
-                    .ok_or_else(|| ExtensionError::Remote("plugin HTTP ingress unavailable".into()))?;
+                    .ok_or_else(|| {
+                        ExtensionError::Remote("plugin HTTP ingress unavailable".into())
+                    })?;
                 let route_gen = ingress
                     .update_routes(req.routes, req.prefixes)
                     .map_err(|e| ExtensionError::Remote(e.to_string()))?;
@@ -517,9 +521,9 @@ impl Handler for HostReverseRouter {
                 }
                 let req: IngressSubmitReq =
                     serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self
-                    .ingress_handle(&req.ingress_id)
-                    .ok_or_else(|| ExtensionError::Remote("unauthorized ingress capability".into()))?;
+                let handle = self.ingress_handle(&req.ingress_id).ok_or_else(|| {
+                    ExtensionError::Remote("unauthorized ingress capability".into())
+                })?;
                 if !handle.matches_binding(
                     &req.host_generation,
                     req.route_generation,
@@ -530,10 +534,9 @@ impl Handler for HostReverseRouter {
                         "ingress capability binding revoked or mismatched".into(),
                     ));
                 }
-                let content = ValidatedSessionInput::try_from(vec![SessionInput::Text {
-                    text: req.text,
-                }])
-                .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+                let content =
+                    ValidatedSessionInput::try_from(vec![SessionInput::Text { text: req.text }])
+                        .map_err(|e| ExtensionError::Remote(e.to_string()))?;
                 let submission = IngressTurnSubmission {
                     workspace: req.workspace,
                     session_id: req.session_id,
@@ -558,7 +561,11 @@ impl Handler for HostReverseRouter {
                 let req: StreamEmitReq =
                     serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
                 self.stream_hub
-                    .emit(&req.stream_id, PluginStreamEvent::Item(req.event), cancellation)
+                    .emit(
+                        &req.stream_id,
+                        PluginStreamEvent::Item(req.event),
+                        cancellation,
+                    )
                     .await?;
                 Ok(json!({ "ok": true }))
             }
@@ -587,12 +594,9 @@ impl Handler for HostReverseRouter {
                 }
                 let req: CredReadReq =
                     serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self
-                    .request_handles
-                    .get(&req.request_id)
-                    .ok_or_else(|| {
-                        ExtensionError::Remote("unknown or revoked request handle".into())
-                    })?;
+                let handle = self.request_handles.get(&req.request_id).ok_or_else(|| {
+                    ExtensionError::Remote("unknown or revoked request handle".into())
+                })?;
                 if !handle.is_owner() {
                     return Err(ExtensionError::Remote(
                         "non-owner request cannot read host credentials".into(),
@@ -606,10 +610,9 @@ impl Handler for HostReverseRouter {
                         reference.account()
                     )));
                 }
-                let store = self
-                    .credentials
-                    .as_ref()
-                    .ok_or_else(|| ExtensionError::Remote("host credentials store unavailable".into()))?;
+                let store = self.credentials.as_ref().ok_or_else(|| {
+                    ExtensionError::Remote("host credentials store unavailable".into())
+                })?;
                 let resolved = store
                     .resolve(&reference)
                     .await
@@ -630,15 +633,15 @@ impl Handler for HostReverseRouter {
                 }
                 let req: ReverseCallReq =
                     serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self
-                    .request_handles
-                    .get(&req.request_id)
-                    .ok_or_else(|| ExtensionError::Remote("unknown or revoked request handle".into()))?;
+                let handle = self.request_handles.get(&req.request_id).ok_or_else(|| {
+                    ExtensionError::Remote("unknown or revoked request handle".into())
+                })?;
                 let call = OperationCall {
                     key: req.operation,
                     shape: req.shape,
                 };
-                let bytes = serde_json::to_vec(&req.payload).map_err(|_| ExtensionError::Protocol)?;
+                let bytes =
+                    serde_json::to_vec(&req.payload).map_err(|_| ExtensionError::Protocol)?;
                 let output = handle
                     .invoke(&call, &bytes, Some(&cancellation))
                     .await
@@ -946,9 +949,10 @@ impl PluginHttpIngress {
                 && existing.grant == grant
             {
                 preserved_ids.insert(existing.bound_route_id);
-                if let (Some(id), Some(handle)) =
-                    (existing.ingress_id.as_ref(), existing.ingress_handle.as_ref())
-                {
+                if let (Some(id), Some(handle)) = (
+                    existing.ingress_id.as_ref(),
+                    existing.ingress_handle.as_ref(),
+                ) {
                     ingress_handles.insert(id.clone(), handle.clone());
                 }
                 slug_routes.insert(slug, existing.clone());
@@ -956,25 +960,24 @@ impl PluginHttpIngress {
             }
             let bound_route_id = self.route_id_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let revoked = CancellationToken::new();
-            let ingress_handle =
-                if let (Some(grant_val), Some(session_ingress)) =
-                    (grant.as_ref(), self.session_turn_ingress.as_ref())
-                {
-                    let handle = IngressCapabilityHandle::new(
-                        Arc::clone(session_ingress),
-                        self.host_id.clone(),
-                        self.generation.id().to_owned(),
-                        next_gen,
-                        bound_route_id,
-                        grant_val.clone(),
-                        revoked.clone(),
-                        self.generation.retired_token(),
-                    );
-                    ingress_handles.insert(grant_val.ingress_id.clone(), handle.clone());
-                    Some(handle)
-                } else {
-                    None
-                };
+            let ingress_handle = if let (Some(grant_val), Some(session_ingress)) =
+                (grant.as_ref(), self.session_turn_ingress.as_ref())
+            {
+                let handle = IngressCapabilityHandle::new(
+                    Arc::clone(session_ingress),
+                    self.host_id.clone(),
+                    self.generation.id().to_owned(),
+                    next_gen,
+                    bound_route_id,
+                    grant_val.clone(),
+                    revoked.clone(),
+                    self.generation.retired_token(),
+                );
+                ingress_handles.insert(grant_val.ingress_id.clone(), handle.clone());
+                Some(handle)
+            } else {
+                None
+            };
             slug_routes.insert(
                 slug,
                 BoundRouteEntry {
@@ -1310,7 +1313,8 @@ impl ApplicationHandler for PluginHttpIngress {
 
     fn bind_public_route(&self, _method: &Method, path: &str) -> Option<BoundApplicationRoute> {
         let dispatch = self.resolve_dispatch(path).ok()?;
-        if dispatch.access == PluginRouteAccess::PublicWebhook && self.generation.is_desired_active()
+        if dispatch.access == PluginRouteAccess::PublicWebhook
+            && self.generation.is_desired_active()
         {
             Some(Arc::new(dispatch))
         } else {
@@ -1444,7 +1448,11 @@ impl ApplicationHandler for PluginHttpIngress {
         let headers: Vec<(String, String)> = parts
             .headers
             .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_owned(), s.to_owned())))
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|s| (k.as_str().to_owned(), s.to_owned()))
+            })
             .collect();
 
         // Notify child of open socket (best-effort for minimal peers that only handle `plugin_host.ws_frame`).

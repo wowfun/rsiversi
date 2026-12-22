@@ -34,9 +34,9 @@ use rsi_packages::{
     Export, ExportKind, FileRecord, InstallSource, Interface, Manifest, PackageStore, Provenance,
 };
 use rsi_plugin_host::{
-    BackgroundOwnerHandle, ColdReceiptReader, ColdReceiptStore, DrainError, HostGeneration, HostPeer,
-    PluginHostFieldSource, PluginHttpIngress, PluginRouteAccess,
-    RequestScopedHandle, ScopedReaderHandle, expect_reply_message,
+    BackgroundOwnerHandle, ColdReceiptReader, ColdReceiptStore, DrainError, HostGeneration,
+    HostPeer, PluginHostFieldSource, PluginHttpIngress, PluginRouteAccess, RequestScopedHandle,
+    ScopedReaderHandle, expect_reply_message,
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
@@ -920,8 +920,8 @@ fn install_dummy_package_and_lease(
         name: "ext.sample".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
-            edition: None,
-            capabilities: None,
+        edition: None,
+        capabilities: None,
         dependencies: vec![],
         files: vec![FileRecord {
             path: "web/index.js".into(),
@@ -1983,7 +1983,8 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
                 return Err(SessionError::Api(ApiError::Unauthorized));
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_origin.lock().unwrap() = Some(format!("ingress:{}:{}", ing.host_id, ing.ingress_id));
+            *self.last_origin.lock().unwrap() =
+                Some(format!("ingress:{}:{}", ing.host_id, ing.ingress_id));
             Ok(MessageReceipt {
                 session_id: submission.session_id,
                 message_id: submission.message_id,
@@ -2028,7 +2029,10 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
 
     // 1. Valid turn submission into allowed workspace succeeds and attributes `CallOrigin::Ingress`.
     let receipt = handle
-        .submit_turn(make_submission("ws-allowed", "msg-1", Some("standard")), None)
+        .submit_turn(
+            make_submission("ws-allowed", "msg-1", Some("standard")),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(receipt.session_id.as_str(), "sess-ingress-1");
@@ -2041,7 +2045,10 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
     // 2. Out-of-workspace submission and mismatched preset are denied.
     assert!(matches!(
         handle
-            .submit_turn(make_submission("ws-forbidden", "msg-2", Some("standard")), None)
+            .submit_turn(
+                make_submission("ws-forbidden", "msg-2", Some("standard")),
+                None
+            )
             .await,
         Err(ApiError::Unauthorized)
     ));
@@ -2054,12 +2061,18 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
 
     // 3. Hourly rate cap (`max_turns_per_hour = 2`) permits the 2nd valid turn and blocks the 3rd.
     handle
-        .submit_turn(make_submission("ws-allowed", "msg-3b", Some("standard")), None)
+        .submit_turn(
+            make_submission("ws-allowed", "msg-3b", Some("standard")),
+            None,
+        )
         .await
         .unwrap();
     assert!(matches!(
         handle
-            .submit_turn(make_submission("ws-allowed", "msg-4", Some("standard")), None)
+            .submit_turn(
+                make_submission("ws-allowed", "msg-4", Some("standard")),
+                None
+            )
             .await,
         Err(ApiError::Capacity)
     ));
@@ -2069,7 +2082,10 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
     assert!(!handle.matches_binding("gen-ing-1", 1, 42, "github-pr-review"));
     assert!(matches!(
         handle
-            .submit_turn(make_submission("ws-allowed", "msg-5", Some("standard")), None)
+            .submit_turn(
+                make_submission("ws-allowed", "msg-5", Some("standard")),
+                None
+            )
             .await,
         Err(ApiError::Unauthorized)
     ));
@@ -2499,11 +2515,7 @@ async fn host_generation_drops_cleanly_without_arc_cycle_after_attach_ingress() 
     router.attach_ingress(&ingress);
     let weak_ingress = Arc::downgrade(&ingress);
 
-    assert!(
-        generation
-            .drain_and_retire(Duration::from_secs(1))
-            .await
-    );
+    assert!(generation.drain_and_retire(Duration::from_secs(1)).await);
     drop(ingress);
     drop(router);
     drop(generation);

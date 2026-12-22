@@ -8,7 +8,10 @@ macro_rules! identity {
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
         #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
         #[serde(transparent)]
-        pub struct $name(#[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))] ArrayString<{ $bytes * 2 }>);
+        pub struct $name(
+            #[cfg_attr(any(test, feature = "schema"), schemars(with = "String"))]
+            ArrayString<{ $bytes * 2 }>,
+        );
 
         impl $name {
             /// Validates the canonical fixed-width lowercase hexadecimal representation.

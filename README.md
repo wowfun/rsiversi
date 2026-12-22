@@ -84,6 +84,12 @@ git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
 
+The installers below build the slim **`core` edition** by default (`serve`, TUI,
+ACP, MCP, Web support, scheduling, goals, and plugin host). Optional built-in
+enhancements—LSP, Workflow Program, Extension Agent, and Linux Browser, Deploy
+Check, and SSH targets—require the **`full` edition** (`--edition full`; see
+[choosing an edition and upgrading](docs/user/source-install.md#upgrade-and-transfer-existing-data)).
+
 On Windows 11 24H2 or newer, x64, keep the checkout on fixed local NTFS.
 Use PowerShell:
 

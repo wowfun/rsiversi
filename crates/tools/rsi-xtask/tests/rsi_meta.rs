@@ -2335,7 +2335,9 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
             .as_object()
             .expect("apps/web/package-lock.json root devDependencies");
         for (name, spec) in dev_deps {
-            let spec = spec.as_str().expect("devDependency version must be a string");
+            let spec = spec
+                .as_str()
+                .expect("devDependency version must be a string");
             assert!(
                 !spec.starts_with('^')
                     && !spec.starts_with('~')
@@ -2346,7 +2348,9 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
                 "apps/web devDependency {name} must use an exact pin, found {spec}"
             );
             let is_exact_semver = spec.split('.').count() == 3
-                && spec.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+                && spec
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
             let is_exact_tarball = spec.starts_with("https://") && spec.ends_with(".tgz");
             assert!(
                 is_exact_semver || is_exact_tarball,

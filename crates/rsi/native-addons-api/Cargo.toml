@@ -21,4 +21,3 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 
 [lints]
 workspace = true
-

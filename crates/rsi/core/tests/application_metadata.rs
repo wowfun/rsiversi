@@ -153,15 +153,10 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
                 "standard/agent.profile.toml".into()
             )]
         );
-        assert!(
-            !first
-                .leaves()
-                .iter()
-                .any(|leaf| matches!(
-                    leaf.plugin().as_str(),
-                    "rsi.agent.program.tools" | "rsi.browser.tools"
-                ))
-        );
+        assert!(!first.leaves().iter().any(|leaf| matches!(
+            leaf.plugin().as_str(),
+            "rsi.agent.program.tools" | "rsi.browser.tools"
+        )));
         let workflow = rsi_agent_presets::AgentPresetId::new("workflow").unwrap();
         assert!(catalog.compile_shared(&workflow).is_err());
     }
@@ -226,7 +221,10 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         "preview never materializes presets"
     );
     let copy = rsi_agent_presets::AgentPresetId::new("my-workflow").unwrap();
-    catalog.copy(&target_preset, copy.clone(), None).await.unwrap();
+    catalog
+        .copy(&target_preset, copy.clone(), None)
+        .await
+        .unwrap();
     assert_eq!(
         catalog.document(&copy).unwrap().content,
         view.content.unwrap()

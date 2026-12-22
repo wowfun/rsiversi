@@ -25,4 +25,3 @@ tokio-util.workspace = true
 
 [lints]
 workspace = true
-

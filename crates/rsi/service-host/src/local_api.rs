@@ -1,6 +1,3 @@
-#[cfg(unix)]
-use rsi_service_lifecycle::PublishedSocket;
-use rsi_service_lifecycle::{SERVICE_HOST_DRAIN_TIMEOUT, validate_launch_key};
 use crate::{HostOwnerLease, ServiceHostDiagnostics, ServiceHostError, ServiceOwnerContract};
 use async_trait::async_trait;
 use rsi_api_http::LocalHttpService;
@@ -10,6 +7,9 @@ use rsi_api_protocol::{ApiDispatchContract, ConnectionDescriptionContract, Local
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
+#[cfg(unix)]
+use rsi_service_lifecycle::PublishedSocket;
+use rsi_service_lifecycle::{SERVICE_HOST_DRAIN_TIMEOUT, validate_launch_key};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::{

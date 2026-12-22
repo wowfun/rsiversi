@@ -80,11 +80,7 @@ const fn parse_positive_u32(bytes: &[u8], mut index: usize) -> Result<(u32, usiz
         value = next;
         index += 1;
     }
-    if index < bytes.len()
-        && matches!(
-            bytes[index],
-            b'.' | b'e' | b'E' | b'+' | b'-' | b'0'..=b'9'
-        )
+    if index < bytes.len() && matches!(bytes[index], b'.' | b'e' | b'E' | b'+' | b'-' | b'0'..=b'9')
     {
         return Err("invalid wire contract version");
     }

@@ -43,10 +43,7 @@ impl fmt::Debug for Drafts {
 pub(super) enum DraftCreator {
     Local,
     Device(rsi_api_protocol::DeviceId),
-    Ingress {
-        host_id: String,
-        ingress_id: String,
-    },
+    Ingress { host_id: String, ingress_id: String },
 }
 
 struct Entry {
@@ -348,7 +345,10 @@ impl Drafts {
                 let creator_full = !matches!(creator, DraftCreator::Local)
                     && rsi_counters::observe!(
                         Counting,
-                        entries.values().filter(|entry| entry.owner == creator).count()
+                        entries
+                            .values()
+                            .filter(|entry| entry.owner == creator)
+                            .count()
                     ) >= DEVICE_CAPACITY;
                 if creator_full || rsi_counters::observe!(Budgets, entries.len() >= CAPACITY) {
                     let (_, unused) = entries

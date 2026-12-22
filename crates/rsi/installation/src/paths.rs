@@ -145,9 +145,14 @@ pub fn legacy_credentials() -> Vec<PathBuf> {
 }
 
 pub fn default_prefix() -> Result<PathBuf> {
-    Ok(dirs::home_dir()
-        .ok_or_else(|| error("user home unavailable"))?
-        .join(".local"))
+    default_prefix_from_home(dirs::home_dir())
+}
+
+fn default_prefix_from_home(home: Option<PathBuf>) -> Result<PathBuf> {
+    let home = home
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| error("user home unavailable"))?;
+    Ok(home.join(".local"))
 }
 
 #[cfg(test)]
@@ -155,9 +160,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_prefix_uses_home_dot_local() {
-        let expected = dirs::home_dir().unwrap().join(".local");
-        assert_eq!(default_prefix().unwrap(), expected);
+    fn default_prefix_resolves_home_dot_local_and_rejects_missing_or_relative_home() {
+        let root = tempfile::tempdir().unwrap();
+        let resolved = default_prefix_from_home(Some(root.path().to_path_buf())).unwrap();
+        assert_eq!(resolved, root.path().join(".local"));
+        assert!(default_prefix_from_home(None).is_err());
+        assert!(default_prefix_from_home(Some(PathBuf::from("relative/home"))).is_err());
+        let actual = default_prefix().unwrap();
+        assert!(actual.is_absolute());
+        assert_eq!(actual.file_name().and_then(|s| s.to_str()), Some(".local"));
     }
 
     #[test]

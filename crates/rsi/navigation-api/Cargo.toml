@@ -30,4 +30,3 @@ rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["s
 
 [lints]
 workspace = true
-

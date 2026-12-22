@@ -161,14 +161,31 @@ Windows 和 Linux 上的 TUI 与 Web 共享常驻 Host。关闭 UI 只断开附�
 
 ## 升级与导入已有数据
 
-安装器只负责首次安装，重复运行不会升级核心。从本地源码升级时，先使用现有
-构建工具准备 core 包（此构建工具需要 Node.js 22.18 或更新版本，安装器本身不需要）：
+安装器只负责首次安装，重复运行不会升级核心。安装器与 `build.mjs core` 默认构建
+精简的 **`core` 版本**（不含 LSP、工作流脚本运行时、扩展 Agent 以及 Linux 会话浏览器、
+部署巡检与 SSH 目标）。可在 Web 的 **插件 → 官方增强目录** 中查看当前运行版本与已编入能力。
+
+从本地源码升级 **`core` 版本**时，先使用现有构建工具准备 core 包（此构建工具需要
+Node.js 22.18 或更新版本，安装器本身不需要）：
 
 <!-- rsi-example id=upgrade-core-source platform=all -->
 ```bash
 node apps/devtools/build.mjs core "$PWD/.local/packages/core" --replace
 rsi core upgrade --local "$PWD/.local/packages/core"
 ```
+
+如需构建、切换或保留 **`full` 完整版本**（包含当前操作系统支持的全部可选内置能力），
+请显式传入 `--edition full`：
+
+<!-- rsi-example id=upgrade-core-full-source platform=all -->
+```bash
+node apps/devtools/build.mjs core "$PWD/.local/packages/core" --edition full --replace
+rsi core upgrade --local "$PWD/.local/packages/core"
+```
+
+将已安装的 `full` 版本升级为 `core` 包时默认会被拒绝，以防意外丢失可选能力；常规升级
+请使用 `--edition full` 重新构建以保留能力，`--allow-capability-drop` 仅用于明确有意
+从 `full` 降级到 `core` 的场景，不可作为常规升级手段。
 
 使用自定义安装目录时，应调用安装器提示中的完整可执行文件路径，而不是 PATH
 上的 `rsi`，并保留该安装使用的全局 home 选项。`--local` 接受包含 `package.json`

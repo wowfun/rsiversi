@@ -25,4 +25,3 @@ rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["s
 serde_json.workspace = true
 [lints]
 workspace = true
-

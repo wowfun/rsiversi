@@ -240,13 +240,21 @@ test('Git Bash installs native executables with relative, MSYS and Windows paths
       await assert.rejects(stat(join(prefix, 'config')), {code:'ENOENT'});
       await assert.rejects(stat(join(prefix, 'state')), {code:'ENOENT'});
     }
-    // Verify Windows Known Folder (FOLDERID_Profile) authority without writing to the real user profile.
+    // Exercise the actual PowerShell default-prefix resolver function from scripts/install.ps1
+    // (ignoring divergent USERPROFILE env overrides) without writing to the real user profile,
+    // and verify installed-launcher parent precedence in scripts/uninstall.ps1.
     const defaultCheck = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$env:USERPROFILE = '${join(directory, 'divergent-profile').replaceAll("'", "''")}'; ` +
+      `$tokens = $null; $parseErrors = $null; ` +
+      `$ast = [Management.Automation.Language.Parser]::ParseFile('${join(root, 'scripts/install.ps1').replaceAll("'", "''")}', [ref]$tokens, [ref]$parseErrors); ` +
+      `if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }; ` +
+      `$fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-DefaultInstallPrefix' }, $true); ` +
+      `if (-not $fn) { throw 'Get-DefaultInstallPrefix function not found' }; ` +
+      `. ([scriptblock]::Create($fn.Extent.Text)); ` +
+      `$resolved = Get-DefaultInstallPrefix; ` +
       `$expected = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.local'; ` +
-      `$src = Get-Content -Raw -LiteralPath '${join(root, 'scripts/install.ps1').replaceAll("'", "''")}'; ` +
-      `if ($src -notmatch 'GetFolderPath\\(\\[Environment\\+SpecialFolder\\]::UserProfile\\)') { throw 'missing Known Folder lookup' }; ` +
-      `Write-Output $expected`], {encoding:'utf8'});
+      `if ($resolved -ne $expected) { throw "resolver returned '$resolved', expected '$expected'" }; ` +
+      `Write-Output $resolved`], {encoding:'utf8'});
     assert.equal(defaultCheck.status, 0, defaultCheck.stderr);
     assert.notEqual(defaultCheck.stdout.trim(), join(directory, 'divergent-profile', '.local'));
   } finally { await rm(directory, {recursive:true, force:true}); }

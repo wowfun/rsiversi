@@ -41,8 +41,8 @@ fn source(root: &std::path::Path, tag: &str, bytes: &[u8]) -> InstallSource {
         name: "plugin".into(),
         version: tag.into(),
         target: "portable".into(),
-            edition: None,
-            capabilities: None,
+        edition: None,
+        capabilities: None,
         dependencies: vec![],
         requires: vec![],
         files: vec![FileRecord {

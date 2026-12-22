@@ -5,13 +5,11 @@ use crate::{
     drain::{CapturedStepView, CounterGuard, HostGeneration},
     http_ingress::{HostReverseRouter, PluginBodyStore, PluginRouteAccess, PluginWsHub},
 };
-use rsi_plugin_receipts::ColdReceiptStore;
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     AgentCompositionError, NamedPromptSection, RequestCallbacks, RequestInputContext,
     RequestToolCatalog, RequestToolSource,
 };
-use rsi_node_runtime::NodeRuntime;
 use rsi_agent_session_protocol::{
     AgentPresetId, ContributionId, InputClaimRef, ModelSelection, PreparedInput, SessionHeader,
     StepInputDecision,
@@ -21,7 +19,9 @@ use rsi_extension::{
     Connection, EXTENSION_PROTOCOL_VERSION, RequestFailure, verify_handshake_reply,
 };
 use rsi_meta::MetaError;
+use rsi_node_runtime::NodeRuntime;
 use rsi_packages::{ExportKind, PackageLease, PackageStore};
+use rsi_plugin_receipts::ColdReceiptStore;
 use rsi_process::{DuplexProcess, DuplexProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode};
 use rsi_tools_protocol::{
@@ -453,8 +453,9 @@ impl RequestToolSource for PluginHostRequestToolSource {
         let mut leases = Vec::with_capacity(reply.tools.len());
         let mut registrations = BTreeMap::new();
         let mut parallel_safe_regs = BTreeSet::new();
-        let recorded_receipts: Arc<std::sync::Mutex<BTreeMap<ToolResultIdentity, (String, String)>>> =
-            Arc::default();
+        let recorded_receipts: Arc<
+            std::sync::Mutex<BTreeMap<ToolResultIdentity, (String, String)>>,
+        > = Arc::default();
         for tool in reply.tools {
             if reserved.contains(&tool.name) {
                 continue;

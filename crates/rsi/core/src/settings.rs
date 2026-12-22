@@ -454,8 +454,18 @@ mod tests {
         assert!(child.replace(0, json!({"max_live":-1})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":9})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":0})).await.is_ok());
-        assert!(child.replace(1, json!({"default_model":null})).await.is_err());
-        assert!(child.replace(1, json!({"allowed_models":null})).await.is_err());
+        assert!(
+            child
+                .replace(1, json!({"default_model":null}))
+                .await
+                .is_err()
+        );
+        assert!(
+            child
+                .replace(1, json!({"allowed_models":null}))
+                .await
+                .is_err()
+        );
         assert!(
             child
                 .replace(
@@ -482,7 +492,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(child_with_models.value["default_model"]["model"], "fast");
-        assert_eq!(child_with_models.value["allowed_models"][0]["model"], "fast");
+        assert_eq!(
+            child_with_models.value["allowed_models"][0]["model"],
+            "fast"
+        );
         assert!(
             child
                 .replace(2, json!({"allowed_models": []}))

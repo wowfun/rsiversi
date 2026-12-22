@@ -184,14 +184,34 @@ stops the shared service. Continue with [your first conversation](first-conversa
 ## Upgrade and transfer existing data
 
 The installer is for first installation only; running it again does not upgrade
-the core. For a local source upgrade, prepare a core package with the existing
-producer (Node.js 22.18 or newer is required for this producer, not the installer):
+the core. By default the installers and `build.mjs core` produce the slim
+**`core` edition** (omitting LSP, Workflow Program, Extension Agent, and Linux
+Browser, Deploy Check, and SSH targets). Check your active edition and compiled
+capabilities via **Plugins → Enhancements** in Web or in your installed package
+manifest (`package.json`).
+
+For a local source upgrade of a **`core`** installation (Node.js 22.18 or newer
+is required for this producer, not the installer):
 
 <!-- rsi-example id=upgrade-core-source platform=all -->
 ```bash
 node apps/devtools/build.mjs core "$PWD/.local/packages/core" --replace
 rsi core upgrade --local "$PWD/.local/packages/core"
 ```
+
+To build or preserve a **`full` edition** installation (with all optional
+built-in capabilities for this OS), pass `--edition full`:
+
+<!-- rsi-example id=upgrade-core-full-source platform=all -->
+```bash
+node apps/devtools/build.mjs core "$PWD/.local/packages/core" --edition full --replace
+rsi core upgrade --local "$PWD/.local/packages/core"
+```
+
+Upgrading an existing `full` installation with a `core` package is rejected by
+default so optional capabilities are not dropped accidentally. Rebuild with
+`--edition full` to preserve them; `--allow-capability-drop` is reserved strictly
+for an intentional downgrade from `full` to `core`, never for routine upgrades.
 
 For a custom prefix, invoke the installed executable at the full path printed by
 the installer instead of `rsi` on PATH. Preserve any global home options used by

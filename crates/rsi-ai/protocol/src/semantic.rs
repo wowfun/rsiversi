@@ -1341,7 +1341,10 @@ struct LanguageRequestWire<'a> {
 /// One validated language request; cloned requests share immutable backing storage.
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-#[cfg_attr(any(test, feature = "schema"), schemars(with = "LanguageRequestWire<'static>"))]
+#[cfg_attr(
+    any(test, feature = "schema"),
+    schemars(with = "LanguageRequestWire<'static>")
+)]
 pub struct LanguageRequest {
     data: std::sync::Arc<LanguageRequestData>,
     retention: Option<std::sync::Arc<Vec<std::sync::Arc<dyn Send + Sync>>>>,
