@@ -8,27 +8,22 @@ use rsi_service_host::{
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
-mod environment;
 mod source_build;
-use environment::EnvironmentFingerprint;
 
 #[derive(Debug)]
 pub(crate) struct Factory {
     policy: SourceWatchPolicy,
-    environment: EnvironmentFingerprint,
     packages: std::path::PathBuf,
     interfaces: Vec<rsi_packages::Interface>,
 }
 impl Factory {
     pub(crate) fn new(
         policy: SourceWatchPolicy,
-        credentials: &std::collections::BTreeMap<String, rsi_credentials_protocol::SecretValue>,
         paths: &rsi_host::HostPaths,
         interfaces: Vec<rsi_packages::Interface>,
     ) -> Self {
         Self {
             policy,
-            environment: EnvironmentFingerprint::capture(credentials),
             packages: paths.data().join("packages"),
             interfaces,
         }
@@ -57,7 +52,6 @@ impl PluginFactory for Factory {
             .clone();
         let control = plan.local::<ProfileControlContract>()?;
         let policy = self.policy.clone();
-        let environment = self.environment.for_epoch(&epoch);
         let builds = source_build::Manager::new(
             plan.local::<rsi_process::ProcessContract>()?,
             plan.local::<rsi_sandbox::SandboxContract>()?,
@@ -87,7 +81,6 @@ impl PluginFactory for Factory {
                 let epoch = epoch.clone();
                 let control = control.clone();
                 let policy = policy.clone();
-                let environment = environment.clone();
                 let builds = builds.clone();
                 let leases = leases.clone();
                 let stop = stop.child_token();
@@ -136,10 +129,6 @@ impl PluginFactory for Factory {
                             }
                             return;
                         },
-                        Command::Environment { fingerprint } => {
-                            if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) { return; }
-                            Reply::Environment { matches: rsi_counters::observe!(Verification, fingerprint == environment) }
-                        }
                         Command::Reload {} => match control.reload().await {
                             Ok(outcome) => {
                                 let status = outcome.status();
@@ -331,15 +320,4 @@ pub async fn parity_counters_snapshot(
     )
     .await?;
     Ok(reply)
-}
-
-/// Compares caller inputs without exposing secrets or modifying the active Host.
-pub async fn service_environment_matches(owner: &HostOwnerMetadata) -> crate::Result<bool> {
-    let fingerprint = EnvironmentFingerprint::capture(&crate::capture_standard_environment()?)
-        .for_epoch(&owner.host_epoch);
-    let (_, reply) = request(owner, Command::Environment { fingerprint }).await?;
-    match reply {
-        Reply::Environment { matches } => Ok(matches),
-        _ => Err(error("unexpected Host environment reply")),
-    }
 }

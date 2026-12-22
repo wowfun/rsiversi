@@ -359,7 +359,6 @@ async fn start_host_daemon_inner(
     paths: &rsi_host::HostPaths,
     attach: bool,
 ) -> rsi::Result<HostOwnerMetadata> {
-    super::core_cli::ensure_no_pending(false)?;
     let host_paths = &ServiceHostPaths::from_host_paths(paths).map_err(boot)?;
     let deadline = tokio::time::Instant::now() + DAEMON_READINESS_TIMEOUT;
     let _startup = loop {
@@ -380,17 +379,9 @@ async fn start_host_daemon_inner(
         && owner_process_is_current(&metadata).map_err(boot)?
     {
         if attach && metadata.mode == HostOwnerMode::Daemon {
-            let environment_matches = tokio::time::timeout_at(deadline, async {
-                probe_service_host(&metadata).await?;
-                rsi::service_environment_matches(&metadata).await
-            })
-            .await
-            .map_err(|_| daemon_readiness_timeout_error())??;
-            if !environment_matches {
-                eprintln!(
-                    "warning: this Service Host retains different tool environment or credential fallbacks; restart the Host explicitly to adopt this caller's environment"
-                );
-            }
+            tokio::time::timeout_at(deadline, probe_service_host(&metadata))
+                .await
+                .map_err(|_| daemon_readiness_timeout_error())??;
             return Ok(metadata);
         }
         return Err(RsiError::Boot(format!(

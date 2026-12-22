@@ -74,9 +74,8 @@ for commands. Excess connections or leases receive bounded errors.
 The same management interface performs
 explicit `host reload` on Windows and Linux, returning the accepted convergence
 outcome. The fixed Lifecycle stop/status interface remains independent.
-Attachments compare the caller's tool environment and credential fallbacks
-against that Host's frozen inputs. A mismatch produces a categorical warning
-without variable names, values or fingerprints; restart explicitly to adopt new
+Attachments reuse an active compatible daemon directly without comparing caller
+process environments; restart explicitly to adopt different process-level
 environment inputs. Durable Credentials keep their usual precedence.
 
 Package references resolve named Profile exports from `<data-home>/packages`.

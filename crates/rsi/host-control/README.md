@@ -25,12 +25,6 @@ are refused. The last disconnect cancels and joins the managed process tree.
 The initial and subsequent replies report building, publication or categorical
 failure. Output and environment values never enter these diagnostics.
 
-Environment comparison uses a Host-epoch-salted fingerprint of the frozen
-scrubbed tool environment and allowlisted credential fallbacks. The endpoint
-returns only equality; it does not publish values or persist fingerprints.
-Clients warn on a difference and retain the active Host's environment. Changing
-durable Credentials remains independent of process environment.
-
 Only a `parity-counters` build admits `parity_counters_snapshot` on the
 authenticated management stream. It requires the matching Host epoch and
 the `rsi.host.parity-counters` version 1 descriptor. The request carries one

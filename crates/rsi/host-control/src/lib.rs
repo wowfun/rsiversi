@@ -38,11 +38,6 @@ pub enum Command {
         /// Frozen command, filesystem authority and caller environment.
         recipe: BuildRecipe,
     },
-    /// Compare frozen process inputs without transmitting their values.
-    Environment {
-        /// Lowercase SHA-256, salted with this request's active Host epoch.
-        fingerprint: String,
-    },
 }
 /// Closed public result without exposing configs or unbounded source diagnostics.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -79,11 +74,6 @@ pub enum Reply {
     Build {
         /// Coalesced build state; no command output or environment is exposed.
         update: BuildUpdate,
-    },
-    /// Whether the caller supplied the same frozen environment inputs.
-    Environment {
-        /// False calls for a categorical client diagnostic, not an implicit restart.
-        matches: bool,
     },
     /// Actual reload outcome and accepted source identity.
     Reloaded {

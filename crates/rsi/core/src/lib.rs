@@ -101,7 +101,7 @@ pub use local_control::parity_counters_snapshot;
 #[cfg(any(target_os = "linux", windows))]
 pub use local_control::{
     ConfigurationWatch, SourceBuildError, SourceBuildLease, acquire_configuration_watch,
-    acquire_source_build, reload_service_host, service_environment_matches,
+    acquire_source_build, reload_service_host,
 };
 pub use maintenance::{ResetReceipt, ResetSelection, maintain_product_homes};
 #[cfg(feature = "parity-counters")]

@@ -1665,7 +1665,6 @@ impl StandardComposition {
                     UpdateMode::RestartRequired,
                     crate::local_control::Factory::new(
                         self.source_watch.clone(),
-                        &self.captured_environment,
                         &paths,
                         crate::ProfileCatalog::new(paths.clone(), self.applications.clone())
                             .protocols(),
