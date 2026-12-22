@@ -92,7 +92,8 @@ pub use semantic::{
     ResponseFormat, SemanticError, ToolChoice, ToolDialect,
 };
 pub use validation::{
-    JsonStructureError, identifier as validate_identifier, validate_json_structure,
+    JsonStructureError, identifier as validate_identifier,
+    model_display_name as validate_model_display_name, validate_json_structure,
 };
 
 /// Maximum UTF-8 bytes retained while assembling one language response.
@@ -106,6 +107,8 @@ pub const MAX_SOURCES: usize = 256;
 pub const MAX_WARNINGS: usize = 256;
 /// Maximum bytes in a provider-neutral identifier.
 pub const MAX_ID_BYTES: usize = 255;
+/// Maximum UTF-8 bytes in an optional operator-configured model display name.
+pub const MAX_MODEL_DISPLAY_NAME_BYTES: usize = 256;
 /// Maximum bytes in a provider extension or replay envelope.
 pub const MAX_EXTENSION_BYTES: usize = 256 * 1024;
 /// Maximum UTF-8 bytes retained in one safe error summary.

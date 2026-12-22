@@ -2297,6 +2297,7 @@ mod tests {
         {
             Ok(rsi_ai_protocol::LanguageModelPage {
                 models: vec![],
+                display_names: Default::default(),
                 has_more: false,
             })
         }

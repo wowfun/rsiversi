@@ -24,13 +24,32 @@ fn linked(name: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFactory {
     ResolvedFactory::linked(name, "test", UpdateMode::Replayable, factory)
 }
 #[derive(Debug)]
-struct Adapter(LanguageModelProfiles);
+struct Adapter {
+    models: LanguageModelProfiles,
+    names: std::collections::BTreeMap<String, String>,
+    describe_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
 impl LanguageAdapter for Adapter {
     fn models(&self) -> &LanguageModelProfiles {
-        &self.0
+        &self.models
     }
-    fn describe(&self, _: &str) -> Result<LanguageProfile, rsi_ai_protocol::AiError> {
-        panic!("Models must not describe a provider")
+    fn display_name(&self, model: &str) -> Option<&str> {
+        self.names.get(model).map(String::as_str)
+    }
+    fn describe(&self, model: &str) -> Result<LanguageProfile, rsi_ai_protocol::AiError> {
+        self.describe_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let limits = self.models.get(model).expect("registered model limits");
+        Ok(LanguageProfile::new(
+            limits.context_window_tokens(),
+            limits.default_output_reserve_tokens(),
+            limits.max_output_reserve_tokens(),
+            rsi_ai_protocol::ToolDialect::Responses,
+            false,
+            rsi_ai_protocol::ImageToolResultCapability::No,
+            Vec::new(),
+        )
+        .unwrap())
     }
     fn validate_request(
         &self,
@@ -145,7 +164,7 @@ async fn real_router_registration_gates_and_pages_cross_the_domain_api_without_i
         .root()
         .lookup_local::<LanguageRegistrarContract>()
         .unwrap();
-    let (leases, gates) = providers(registrar.as_ref());
+    let (leases, gates, describe_calls) = providers(registrar.as_ref());
     let dispatch = server.root().lookup_local::<ApiDispatchContract>().unwrap();
     let connection = Arc::new(Connection::new(dispatch.clone(), None));
     let client = Runtime::default();
@@ -187,6 +206,29 @@ async fn real_router_registration_gates_and_pages_cross_the_domain_api_without_i
     assert!(first.has_more);
     assert_eq!(first.models.len(), 256);
     assert!(first.models.iter().all(|model| model.deployment() == "a"));
+    assert_eq!(
+        first.display_name(&ModelRef::new("a", "model-000").unwrap()),
+        Some("Model a-000")
+    );
+    assert_eq!(
+        first.display_name(&ModelRef::new("a", "model-001").unwrap()),
+        None
+    );
+    assert_eq!(
+        describe_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "list_models must not describe any provider"
+    );
+    let described = models
+        .describe_model(&ModelRef::new("a", "model-000").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(described.display_name(), Some("Model a-000"));
+    let unnamed = models
+        .describe_model(&ModelRef::new("a", "model-001").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(unnamed.display_name(), None);
     let second = models.list_models(first.models.last(), 256).await.unwrap();
     assert!(!second.has_more);
     assert_eq!(second.models.len(), 256);
@@ -243,14 +285,33 @@ async fn peer_pages_reject_duplicates_count_and_cursor_regression() {
         LanguageModelPage {
             models: vec![model.clone(), model.clone()],
             has_more: false,
+            display_names: Default::default(),
         },
         LanguageModelPage {
             models: vec![],
             has_more: true,
+            display_names: Default::default(),
         },
         LanguageModelPage {
             models: vec![model.clone()],
             has_more: false,
+            display_names: Default::default(),
+        },
+        LanguageModelPage {
+            models: vec![ModelRef::new("b", "model").unwrap()],
+            has_more: false,
+            display_names: std::collections::BTreeMap::from([(
+                "b".into(),
+                std::collections::BTreeMap::from([("other".into(), "Orphan".into())]),
+            )]),
+        },
+        LanguageModelPage {
+            models: vec![ModelRef::new("b", "model").unwrap()],
+            has_more: false,
+            display_names: std::collections::BTreeMap::from([(
+                "b".into(),
+                std::collections::BTreeMap::from([("model".into(), "   ".into())]),
+            )]),
         },
     ] {
         let connection = Arc::new(Connection::new(
@@ -265,9 +326,14 @@ async fn peer_pages_reject_duplicates_count_and_cursor_regression() {
 
 fn providers(
     registrar: &dyn rsi_ai_provider::LanguageRegistrar,
-) -> (Vec<rsi_ai_provider::ProviderLease>, Vec<RegistrationGate>) {
+) -> (
+    Vec<rsi_ai_provider::ProviderLease>,
+    Vec<RegistrationGate>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     let mut leases = Vec::new();
     let mut gates = Vec::new();
+    let describe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for deployment in ["z", "a"] {
         let mut models = LanguageModelProfiles::default();
         for index in 0..256 {
@@ -278,11 +344,19 @@ fn providers(
                 )
                 .unwrap();
         }
+        let names = std::collections::BTreeMap::from([(
+            "model-000".to_owned(),
+            format!("Model {deployment}-000"),
+        )]);
         let provider = Arc::new(
             ProviderRegistration::builder(deployment, "test")
                 .unwrap()
                 .with_config_generation(1)
-                .with_language(Adapter(models))
+                .with_language(Adapter {
+                    models,
+                    names,
+                    describe_calls: Arc::clone(&describe_calls),
+                })
                 .build()
                 .unwrap(),
         );
@@ -290,5 +364,5 @@ fn providers(
         leases.push(registrar.register_language(provider, gate.clone()).unwrap());
         gates.push(gate);
     }
-    (leases, gates)
+    (leases, gates, describe_calls)
 }

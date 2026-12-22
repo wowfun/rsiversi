@@ -14,6 +14,8 @@ pub struct LanguageModelDescription {
     protocol: String,
     transport: String,
     provider_family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,8 @@ struct Wire {
     protocol: String,
     transport: String,
     provider_family: String,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 impl TryFrom<Wire> for LanguageModelDescription {
     type Error = AiContractError;
@@ -37,7 +41,8 @@ impl TryFrom<Wire> for LanguageModelDescription {
             wire.protocol,
             wire.transport,
             wire.provider_family,
-        )
+        )?
+        .with_display_name(wire.display_name)
     }
 }
 impl LanguageModelDescription {
@@ -59,9 +64,27 @@ impl LanguageModelDescription {
             protocol: protocol.into(),
             transport: transport.into(),
             provider_family: provider_family.into(),
+            display_name: None,
         };
         description.validate()?;
         Ok(description)
+    }
+    /// Attaches an optional validated UI display name without affecting execution identity.
+    pub fn with_display_name(
+        mut self,
+        display_name: Option<String>,
+    ) -> Result<Self, AiContractError> {
+        if let Some(ref name) = display_name {
+            crate::validate_model_display_name("display_name", name)
+                .map_err(AiContractError::invalid)?;
+        }
+        self.display_name = display_name;
+        Ok(self)
+    }
+    /// Optional operator-configured UI display name for this model.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
     }
     /// Exact route supplied to description or Prepare.
     pub fn model(&self) -> &ModelRef {
@@ -97,6 +120,10 @@ impl LanguageModelDescription {
             ("provider_family", &self.provider_family),
         ] {
             crate::validate_identifier(name, text).map_err(AiContractError::invalid)?;
+        }
+        if let Some(ref name) = self.display_name {
+            crate::validate_model_display_name("display_name", name)
+                .map_err(AiContractError::invalid)?;
         }
         Ok(())
     }

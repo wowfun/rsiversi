@@ -753,6 +753,7 @@ mod tests {
                 models: (start..end)
                     .map(|i| ModelRef::new("test", format!("{i:05}")).unwrap())
                     .collect(),
+                display_names: Default::default(),
                 has_more: end < self.total,
             })
         }

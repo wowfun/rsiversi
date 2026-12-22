@@ -241,6 +241,7 @@ impl rsi_ai_protocol::LanguageModels for Router {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut models = Vec::with_capacity(limit);
+        let mut display_names: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let start = after.map_or(Unbounded, |cursor| Included(cursor.deployment()));
         for (deployment, route) in inner.routes.range::<str, _>((start, Unbounded)) {
             if !route.gate.is_committed() {
@@ -257,7 +258,14 @@ impl rsi_ai_protocol::LanguageModels for Router {
                     return Ok(rsi_ai_protocol::LanguageModelPage {
                         models,
                         has_more: true,
+                        display_names,
                     });
+                }
+                if let Some(name) = adapter.display_name(model) {
+                    display_names
+                        .entry(deployment.clone())
+                        .or_default()
+                        .insert(model.to_owned(), name.to_owned());
                 }
                 models.push(
                     ModelRef::new(deployment.clone(), model)
@@ -268,6 +276,7 @@ impl rsi_ai_protocol::LanguageModels for Router {
         Ok(rsi_ai_protocol::LanguageModelPage {
             models,
             has_more: false,
+            display_names,
         })
     }
 }
@@ -279,11 +288,12 @@ impl LanguageCall for Router {
         model: &ModelRef,
     ) -> Result<rsi_ai_protocol::LanguageModelDescription, AiError> {
         let route = self.route(model)?;
-        let profile = route
+        let language = route
             .registration
             .language()
-            .expect("route checked its Language facet")
-            .describe(model.model())?;
+            .expect("route checked its Language facet");
+        let profile = language.describe(model.model())?;
+        let display_name = language.display_name(model.model()).map(str::to_owned);
         let registration = &route.registration;
         rsi_ai_protocol::LanguageModelDescription::new(
             model.clone(),
@@ -294,6 +304,7 @@ impl LanguageCall for Router {
             registration.transport(),
             registration.provider_family(),
         )
+        .and_then(|description| description.with_display_name(display_name))
         .map_err(|error| invalid(error.to_string()))
     }
 

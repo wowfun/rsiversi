@@ -58,7 +58,10 @@ The Responses and compatible Chat adapters share one validated
 `ModelCatalog`. A DeepSeek deployment transfers that catalog to the
 selected protocol. Only provider JSON translation uses the API values.
 The Responses and compatible Chat deployments accept optional per-model
-maps alongside `language_models`. Text input is always supported.
+maps alongside `language_models`. `model_names` maps an exact configured model
+ID to a UI display name (1–256 UTF-8 bytes, trimmed non-empty, no control
+characters) exposed through catalog reads without affecting request routing or
+provider wire payloads. Text input is always supported.
 `image_input` controls both user images and image Tool results. Responses
 enables both by default. A disabled model rejects either at Prepare.
 `reasoning_efforts` declares the ordered semantic choices and optional

@@ -13,6 +13,7 @@ pub type EffortValues = BTreeMap<String, BTreeMap<ReasoningEffortId, Option<Stri
 #[derive(Clone, Debug, Default)]
 pub struct ModelCatalog {
     profiles: LanguageModelProfiles,
+    names: BTreeMap<String, String>,
     efforts: BTreeMap<String, ReasoningEffortProfile>,
     images: BTreeMap<String, bool>,
     values: EffortValues,
@@ -22,20 +23,29 @@ impl ModelCatalog {
     /// Adopts the configured maps after checking cross-references once.
     pub fn new(
         profiles: BTreeMap<String, LanguageModelLimits>,
+        names: BTreeMap<String, String>,
         efforts: BTreeMap<String, ReasoningEffortProfile>,
         images: BTreeMap<String, bool>,
         values: EffortValues,
     ) -> Result<Self, AiError> {
         let profiles = LanguageModelProfiles::try_from(profiles)
             .map_err(|error| invalid_language_profile(error.reason()))?;
-        if efforts
+        if names
             .keys()
+            .chain(efforts.keys())
             .chain(images.keys())
             .any(|id| profiles.get(id).is_none())
         {
             return Err(invalid_language_profile(
                 "model settings name an unconfigured model",
             ));
+        }
+        let mut normalized_names = BTreeMap::new();
+        for (model, name) in names {
+            let trimmed = name.trim().to_owned();
+            rsi_ai_protocol::validate_model_display_name("model display name", &trimmed)
+                .map_err(invalid_language_profile)?;
+            normalized_names.insert(model, trimmed);
         }
         for (model, entries) in &values {
             let Some(declaration) = efforts.get(model) else {
@@ -61,6 +71,7 @@ impl ModelCatalog {
         }
         Ok(Self {
             profiles,
+            names: normalized_names,
             efforts,
             images,
             values,
@@ -81,6 +92,9 @@ impl ModelCatalog {
             + 16 * size_of::<ErrorKind>();
         for (model, _) in self.profiles.iter() {
             bytes += size_of::<(String, LanguageModelLimits)>() + model.len();
+        }
+        for (model, name) in &self.names {
+            bytes += size_of::<(String, String)>() + model.len() + name.len();
         }
         for model in self.images.keys() {
             bytes += size_of::<(String, bool)>() + model.len();
@@ -115,6 +129,29 @@ impl ModelCatalog {
         self.profiles
             .insert(model, limits)
             .map_err(|error| invalid_language_profile(error.reason()))
+    }
+
+    /// Adds a display name to an existing model without replacing one.
+    pub fn declare_display_name(&mut self, model: String, name: String) -> Result<(), AiError> {
+        self.limits(&model)?;
+        let trimmed = name.trim().to_owned();
+        rsi_ai_protocol::validate_model_display_name("model display name", &trimmed)
+            .map_err(invalid_language_profile)?;
+        match self.names.entry(model) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(trimmed);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => Err(invalid_language_profile(
+                "duplicate model display name declaration",
+            )),
+        }
+    }
+
+    /// Returns the optional operator-configured UI display name for a model.
+    #[must_use]
+    pub fn display_name(&self, model: &str) -> Option<&str> {
+        self.names.get(model).map(String::as_str)
     }
 
     /// Adds an effort declaration to an existing model without replacing one.
@@ -240,6 +277,7 @@ mod tests {
         assert!(
             ModelCatalog::new(
                 limits(),
+                BTreeMap::new(),
                 BTreeMap::from([("other".into(), profile())]),
                 BTreeMap::new(),
                 BTreeMap::new()
@@ -250,15 +288,49 @@ mod tests {
             ModelCatalog::new(
                 limits(),
                 BTreeMap::new(),
+                BTreeMap::new(),
                 BTreeMap::from([("other".into(), true)]),
                 BTreeMap::new()
             )
             .is_err()
         );
+        assert!(
+            ModelCatalog::new(
+                limits(),
+                BTreeMap::from([("other".into(), "Other".into())]),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new()
+            )
+            .is_err()
+        );
+        for invalid in ["", "   ", "bad\nname", &"a".repeat(257)] {
+            assert!(
+                ModelCatalog::new(
+                    limits(),
+                    BTreeMap::from([(model.into(), invalid.into())]),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new()
+                )
+                .is_err()
+            );
+        }
+        let named = ModelCatalog::new(
+            limits(),
+            BTreeMap::from([(model.into(), "DeepSeek 极速版".into())]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(named.display_name(model), Some("DeepSeek 极速版"));
+        assert_eq!(named.display_name("other"), None);
 
         let with_value = |level, value: Option<&str>| {
             ModelCatalog::new(
                 limits(),
+                BTreeMap::new(),
                 BTreeMap::from([(model.into(), profile())]),
                 BTreeMap::new(),
                 BTreeMap::from([(

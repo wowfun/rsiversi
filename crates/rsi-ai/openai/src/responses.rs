@@ -12,6 +12,10 @@ impl LanguageAdapter for OpenAiResponsesAdapter {
         self.config.catalog.profiles()
     }
 
+    fn display_name(&self, model: &str) -> Option<&str> {
+        self.config.catalog.display_name(model)
+    }
+
     fn describe(&self, model: &str) -> Result<rsi_ai_protocol::LanguageProfile, AiError> {
         let limits = self.config.catalog.limits(model)?;
         Ok(rsi_ai_protocol::LanguageProfile::new(

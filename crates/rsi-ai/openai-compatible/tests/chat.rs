@@ -810,6 +810,7 @@ async fn custom_chat_values_override_only_the_declared_model_and_allow_protocol_
                 ("fixture-model".into(), model_limits()),
                 ("text".into(), model_limits()),
             ]),
+            BTreeMap::new(),
             serde_json::from_value(
                 serde_json::json!({"fixture-model":{"supported":["off","high"],"default":"high"}}),
             )

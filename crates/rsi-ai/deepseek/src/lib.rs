@@ -189,6 +189,17 @@ impl DeepSeekConfig {
         self.catalog.insert(model, limits)?;
         Ok(self)
     }
+    /// Declares an optional UI display name for a configured model.
+    pub fn with_display_name(
+        mut self,
+        model: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<Self, AiError> {
+        self.catalog
+            .declare_display_name(model.into(), name.into())?;
+        Ok(self)
+    }
+
     /// Declares exact `DeepSeek` effort choices for a configured model.
     #[allow(clippy::missing_panics_doc)] // The only expect constructs a fixed, valid error.
     pub fn with_reasoning_efforts(
@@ -254,6 +265,10 @@ impl DeepSeekAdapter {
 impl LanguageAdapter for DeepSeekAdapter {
     fn models(&self) -> &rsi_ai_protocol::LanguageModelProfiles {
         self.inner.models()
+    }
+
+    fn display_name(&self, model: &str) -> Option<&str> {
+        self.inner.display_name(model)
     }
 
     fn describe(&self, model: &str) -> Result<rsi_ai_protocol::LanguageProfile, AiError> {
@@ -420,6 +435,8 @@ struct DeepSeekPluginConfig {
     retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
+    model_names: BTreeMap<String, String>,
+    #[serde(default)]
     image_input: BTreeMap<String, bool>,
     #[serde(default)]
     http_timeouts: DeepSeekTimeouts,
@@ -439,6 +456,7 @@ impl DeepSeekPluginConfig {
             .default_output_tokens
             .keys()
             .chain(self.image_input.keys())
+            .chain(self.model_names.keys())
             .any(|model| !self.language_models.contains_key(model))
         {
             return Err(rsi_ai_transport::invalid_request_error(
@@ -468,6 +486,9 @@ impl DeepSeekPluginConfig {
                 );
             }
             adapter = adapter.with_model_profile(model, limits)?;
+        }
+        for (model, name) in self.model_names {
+            adapter = adapter.with_display_name(model, name)?;
         }
         for (model, efforts) in self.reasoning_efforts {
             adapter = adapter.with_reasoning_efforts(model, efforts)?;
@@ -661,11 +682,21 @@ mod profile_tests {
             "deployment":"test","endpoint":"https://api.deepseek.com",
             "credential":{"owner":"test","slot":"default"},
             "language_models":{"local":{"context_window_tokens":8192,"default_output_reserve_tokens":1024,"max_output_reserve_tokens":2048}},
+            "model_names":{"local":"DeepSeek Local"},
             "image_input":{"local":true},
             "reasoning_efforts":{"local":{"supported":["off","high"],"default":"high"}},
             "retry_policy":{"max_retries":0,"initial_delay_ms":500,"max_delay_ms":10000,"jitter_per_mille":100,"retryable_kinds":["timeout"]}
         });
         assert!(factory.prepare(&config).is_ok());
+        config["model_names"]["local"] = "   ".into();
+        assert!(factory.prepare(&config).is_err());
+        config["model_names"]["local"] = "DeepSeek Local".into();
+        config["model_names"]["missing"] = "Orphan".into();
+        assert!(factory.prepare(&config).is_err());
+        config["model_names"]
+            .as_object_mut()
+            .unwrap()
+            .remove("missing");
         config["retry_policy"]["max_retries"] = 17.into();
         assert!(factory.prepare(&config).is_err());
         config["retry_policy"]["max_retries"] = 2.into();

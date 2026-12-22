@@ -37,7 +37,8 @@ to `xhigh`.
 Configured `deepseek-flash` and `deepseek-v4-pro` profiles declare `off`, `low`,
 `high` and `max`, defaulting to `high`. Explicit `reasoning_efforts` replaces
 that declaration, including an empty profile. Other model IDs require an explicit
-effort declaration; capabilities are not inferred from a name prefix.
+effort declaration; capabilities are not inferred from a name prefix. Optional
+`model_names` follow the shared [model catalog settings](../openai/README.md#model-settings).
 
 Responses reuses the bounded shared serializer and event parser with stateless
 history: no previous-response identity, background operation or stored-response

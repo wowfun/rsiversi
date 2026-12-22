@@ -56,7 +56,11 @@ async fn directory(
             let value = model_value(model)?;
             choices.push(schema::SessionConfigSelectOption::new(
                 value,
-                format!("{} / {}", model.deployment(), model.model()),
+                format!(
+                    "{} / {}",
+                    model.deployment(),
+                    page.display_name(model).unwrap_or(model.model())
+                ),
             ));
             after = Some(model.clone());
             rsi_counters::observe!(Budgets);
@@ -296,6 +300,7 @@ mod tests {
                     .map(|n| ModelRef::new("fixture", format!("{n:05}")).unwrap())
                     .collect(),
                 has_more: end < self.count,
+                display_names: Default::default(),
             })
         }
     }
@@ -334,10 +339,12 @@ mod tests {
             LanguageModelPage {
                 models,
                 has_more: true,
+                display_names: Default::default(),
             },
             LanguageModelPage {
                 models: vec![cursor],
                 has_more: true,
+                display_names: Default::default(),
             },
         ])));
         assert!(matches!(directory(&pages).await, Err(Failure::Backend)));
@@ -347,6 +354,7 @@ mod tests {
         let pages = Pages(Mutex::new(VecDeque::from([LanguageModelPage {
             models: vec![a.clone(), b.clone()],
             has_more: false,
+            display_names: Default::default(),
         }])));
         let choices = directory(&pages).await.unwrap();
         assert_eq!(choices.len(), 2);

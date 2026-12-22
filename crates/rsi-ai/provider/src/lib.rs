@@ -621,6 +621,10 @@ pub trait LanguageAdapter: fmt::Debug + Send + Sync {
     fn models(&self) -> &rsi_ai_protocol::LanguageModelProfiles;
     /// Describes one model without credentials, network, filesystem, or other provider I/O.
     fn describe(&self, model: &str) -> Result<LanguageProfile, AiError>;
+    /// Optional operator-configured UI display name for one configured model.
+    fn display_name(&self, _model: &str) -> Option<&str> {
+        None
+    }
 
     /// Checks model/request compatibility without resolving effect dependencies.
     fn validate_request(&self, model: &str, request: &LanguageRequest) -> Result<(), AiError>;

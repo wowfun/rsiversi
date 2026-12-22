@@ -1,4 +1,4 @@
-use std::{fmt, pin::Pin, sync::Arc};
+use std::{collections::BTreeMap, fmt, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -706,12 +706,24 @@ pub struct LanguageModelPage {
     pub models: Vec<ModelRef>,
     /// Whether another model existed at enumeration time.
     pub has_more: bool,
+    /// Optional operator-configured UI display names keyed by deployment and model ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub display_names: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Maximum model references returned by one Language enumeration call.
 pub const MAX_LANGUAGE_MODEL_PAGE: usize = 256;
 
 impl LanguageModelPage {
+    /// Returns the optional configured UI display name for a model in this page.
+    #[must_use]
+    pub fn display_name(&self, model: &ModelRef) -> Option<&str> {
+        self.display_names
+            .get(model.deployment())?
+            .get(model.model())
+            .map(String::as_str)
+    }
+
     /// Revalidates a page at a transport boundary against its original request.
     pub fn validate(&self, after: Option<&ModelRef>, limit: usize) -> Result<(), AiContractError> {
         if !(1..=MAX_LANGUAGE_MODEL_PAGE).contains(&limit)
@@ -724,6 +736,25 @@ impl LanguageModelPage {
         }
         for model in &self.models {
             model.validate()?;
+        }
+        for (deployment, entries) in &self.display_names {
+            if entries.is_empty() {
+                return Err(AiContractError::invalid("invalid Language model page"));
+            }
+            for (model, name) in entries {
+                crate::validate_model_display_name("display_name", name)
+                    .map_err(AiContractError::invalid)?;
+                if self
+                    .models
+                    .binary_search_by(|entry| {
+                        (entry.deployment(), entry.model())
+                            .cmp(&(deployment.as_str(), model.as_str()))
+                    })
+                    .is_err()
+                {
+                    return Err(AiContractError::invalid("invalid Language model page"));
+                }
+            }
         }
         Ok(())
     }

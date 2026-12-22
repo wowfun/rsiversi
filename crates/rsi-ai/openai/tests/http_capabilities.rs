@@ -1167,6 +1167,7 @@ async fn responses_use_declared_api_values_without_changing_semantic_efforts() {
             "gpt-5".into(),
             LanguageModelLimits::new(200_000, 4096, 32768).unwrap(),
         )]),
+        BTreeMap::new(),
         serde_json::from_value(
             serde_json::json!({"gpt-5":{"supported":["off","max"],"default":"off"}}),
         )

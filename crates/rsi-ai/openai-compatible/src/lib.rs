@@ -143,6 +143,17 @@ impl ChatCompletionsConfig {
         Ok(self)
     }
 
+    /// Declares an optional UI display name for an already configured model.
+    pub fn with_display_name(
+        mut self,
+        model: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<Self, AiError> {
+        self.catalog
+            .declare_display_name(model.into(), name.into())?;
+        Ok(self)
+    }
+
     /// Declares exact reasoning choices for an already configured model.
     pub fn with_reasoning_efforts(
         mut self,
@@ -225,6 +236,10 @@ impl fmt::Debug for ChatCompletionsAdapter {
 impl LanguageAdapter for ChatCompletionsAdapter {
     fn models(&self) -> &rsi_ai_protocol::LanguageModelProfiles {
         self.config.catalog.profiles()
+    }
+
+    fn display_name(&self, model: &str) -> Option<&str> {
+        self.config.catalog.display_name(model)
     }
 
     fn describe(&self, model: &str) -> Result<LanguageProfile, AiError> {
@@ -368,6 +383,8 @@ struct CompatiblePluginConfig {
     usage_accounting: UsageAccounting,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
+    model_names: BTreeMap<String, String>,
+    #[serde(default)]
     reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
     #[serde(default)]
     image_input: BTreeMap<String, bool>,
@@ -432,6 +449,7 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
             .with_usage_accounting(config.usage_accounting);
         adapter.catalog = ModelCatalog::new(
             config.language_models,
+            config.model_names,
             config.reasoning_efforts,
             config.image_input,
             config.reasoning_values,

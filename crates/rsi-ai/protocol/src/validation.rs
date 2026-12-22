@@ -16,6 +16,20 @@ pub fn identifier(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates an optional operator-configured UI display name for a language model.
+pub fn model_display_name(field: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty()
+        || value.len() > crate::MAX_MODEL_DISPLAY_NAME_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{field} must contain 1..={} non-blank UTF-8 bytes without control characters",
+            crate::MAX_MODEL_DISPLAY_NAME_BYTES
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn tool_name(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > MAX_ID_BYTES

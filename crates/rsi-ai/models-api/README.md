@@ -6,7 +6,8 @@ The ordinary endpoint plugin owns `models/list/1` over the generic API registrar
 It consumes only `LanguageModelsContract`; enumeration does not invoke a provider,
 read media, resolve credentials or create a Session. The operation has a closed
 4 KiB request and a 1 MiB response bound, enough for all 256 bounded ModelRefs
-including JSON escaping. It uses read ownership in the Data lane.
+and their optional validated `display_names` including JSON escaping. It uses
+read ownership in the Data lane.
 
 The ordinary client plugin publishes a proxy for the same read-only Models contract;
 each call uses the current registration. It checks count, ordering and exclusive cursor

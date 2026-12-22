@@ -176,6 +176,17 @@ impl OpenAiConfig {
         Ok(self)
     }
 
+    /// Declares an optional UI display name for an already configured model.
+    pub fn with_display_name(
+        mut self,
+        model: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<Self, AiError> {
+        self.catalog
+            .declare_display_name(model.into(), name.into())?;
+        Ok(self)
+    }
+
     /// Declares exact reasoning choices for an already configured model.
     pub fn with_reasoning_efforts(
         mut self,
@@ -279,6 +290,8 @@ struct OpenAiPluginConfig {
     path: Option<String>,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
+    model_names: BTreeMap<String, String>,
+    #[serde(default)]
     reasoning_efforts: BTreeMap<String, rsi_ai_protocol::ReasoningEffortProfile>,
     #[serde(default)]
     image_input: BTreeMap<String, bool>,
@@ -353,6 +366,7 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
         }
         adapter.catalog = ModelCatalog::new(
             config.language_models,
+            config.model_names,
             config.reasoning_efforts,
             config.image_input,
             config.reasoning_values,

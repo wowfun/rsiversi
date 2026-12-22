@@ -114,6 +114,7 @@ export interface LanguageModelDescriptionWire {
   protocol: string;
   transport: string;
   provider_family: string;
+  display_name?: string | null;
 }
 
 export interface DiscoveredModelWire {
@@ -306,6 +307,7 @@ export interface SetupModelState {
   providersSnapshot: ProvidersSnapshotWire | null;
   credentialByKey: Record<string, CredentialStatusWire>;
   configuredModels: ModelRefWire[];
+  modelDisplayNames: Record<string, string>;
   latestDescription: LanguageModelDescriptionWire | null;
   agentSettingsVersion: SettingsVersionWire | null;
   defaultPermission: PermissionMode | null;
@@ -320,6 +322,14 @@ const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
 
 export function modelRouteKey(ref: ModelRefWire): string {
   return `${ref.deployment} / ${ref.model}`;
+}
+
+export function modelDisplayName(
+  displayNames: Readonly<Record<string, string>>,
+  ref: ModelRefWire,
+): string {
+  const custom = displayNames[modelRouteKey(ref)];
+  return typeof custom === "string" && custom.trim() ? custom : ref.model;
 }
 
 export function parseCapacity(text: string): number | null {
@@ -396,6 +406,7 @@ export class SetupController {
     providersSnapshot: null,
     credentialByKey: {},
     configuredModels: [],
+    modelDisplayNames: {},
     latestDescription: null,
     agentSettingsVersion: null,
     defaultPermission: null,
@@ -433,10 +444,15 @@ export class SetupController {
 
   async refreshConfiguredModels(signal = this.#beginModelRead()): Promise<void> {
     const routes: ModelRefWire[] = [];
+    const displayNames: Record<string, string> = {};
     let after: ModelRefWire | null = null;
     try {
       for (;;) {
-        const page = await this.mux.call<{ models: ModelRefWire[]; has_more: boolean }>(
+        const page = await this.mux.call<{
+          models: ModelRefWire[];
+          has_more: boolean;
+          display_names?: Record<string, Record<string, string>>;
+        }>(
           `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 }, signal,
         );
         if (signal.aborted) return;
@@ -449,6 +465,16 @@ export class SetupController {
             throw Error("Invalid model catalog route.");
           }
           routes.push(route);
+        }
+        if (page.display_names && typeof page.display_names === "object") {
+          for (const [dep, entries] of Object.entries(page.display_names)) {
+            if (!entries || typeof entries !== "object") continue;
+            for (const [modelId, name] of Object.entries(entries)) {
+              if (typeof name === "string" && name.trim()) {
+                displayNames[modelRouteKey({ deployment: dep, model: modelId })] = name;
+              }
+            }
+          }
         }
         if (!page.has_more) break;
         const next: ModelRefWire = page.models[page.models.length - 1]!;
@@ -467,6 +493,7 @@ export class SetupController {
     this.store.setState(s => ({
       ...s,
       configuredModels: routes,
+      modelDisplayNames: displayNames,
       latestDescription: null,
     }));
   }
@@ -476,9 +503,26 @@ export class SetupController {
   }
 
   rememberDescription(description: LanguageModelDescriptionWire): void {
-    this.#descriptions.set(modelRouteKey(description.model), description);
+    const key = modelRouteKey(description.model);
+    const prev = this.#descriptions.get(key);
+    this.#descriptions.set(key, description);
     if (this.#descriptions.size > 128) this.#descriptions.delete(this.#descriptions.keys().next().value!);
-    this.store.setState(s => ({ ...s, latestDescription: description }));
+    const name = typeof description.display_name === "string" && description.display_name.trim()
+      ? description.display_name
+      : undefined;
+    const current = this.store.getSnapshot();
+    const sameDescription = prev !== undefined && JSON.stringify(prev) === JSON.stringify(description);
+    const sameName = !name || current.modelDisplayNames[key] === name;
+    const sameLatest = current.latestDescription !== null &&
+      modelRouteKey(current.latestDescription.model) === key &&
+      sameDescription;
+    if (sameLatest && sameName) return;
+    this.store.setState(s => {
+      const modelDisplayNames = name && s.modelDisplayNames[key] !== name
+        ? { ...s.modelDisplayNames, [key]: name }
+        : s.modelDisplayNames;
+      return { ...s, latestDescription: description, modelDisplayNames };
+    });
   }
 
   async describeModel(model: ModelRefWire): Promise<LanguageModelDescriptionWire | null> {

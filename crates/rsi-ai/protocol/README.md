@@ -71,7 +71,13 @@ provider limit, not an execution reserve: configured `LanguageModelLimits` still
 require a maximum reserve strictly below the context window to leave input room.
 Remote model catalogs retain connection failures through `ModelsError::Api`.
 Their bounded pages validate count, strict order and exclusive continuation at
-the client boundary without acquiring provider invocation authority.
+the client boundary without acquiring provider invocation authority. Both
+`LanguageModelPage` (via an optional sparse `display_names` map keyed by exact
+deployment and model within that page) and `LanguageModelDescription` (via an
+optional `display_name`) may carry an operator-configured UI display name of
+1–256 UTF-8 bytes (non-empty after trimming, no Unicode control characters).
+Display names are presentation metadata omitted on the wire when absent and
+never enter `LanguageProfile` or persisted session replay identity.
 
 `rsi-tools-protocol` owns freeform grammar and `rsi-media-protocol` owns
 locator-free image/audio metadata validation. This package imports those
