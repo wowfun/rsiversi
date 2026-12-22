@@ -28,7 +28,10 @@ argv[0] and Windows application execution aliases. The environment is scrubbed
 and its noninteractive defaults frozen once. RSI names, loader and shell hooks,
 secret-shaped names and credential-bearing proxy URLs are removed. Non-UTF-8
 names and proxy values are dropped; ordinary values remain byte-exact. Windows
-drive-directory entries such as `=D:` are excluded.
+drive-directory entries such as `=D:` are excluded, and Windows case-insensitive
+aliases inherited from POSIX-style shells (such as `PATH` and `Path` under
+MSYS2/Git Bash) are coalesced first-wins using the Windows process API's ordinal
+name identity before sorting.
 
 Bash receives `--noprofile --norc -c <command>`. PowerShell receives
 `-NoLogo -NoProfile -NonInteractive -Command <command>` with an explicit UTF-8 output

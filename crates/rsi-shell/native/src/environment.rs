@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 
 pub(crate) fn prepare(
@@ -29,11 +31,16 @@ pub(crate) fn prepare(
 ///
 /// Non-UTF-8 names, secret-shaped names, `RSI_*`, and credential-bearing or
 /// non-UTF-8 proxy values are dropped. Ordinary raw values remain byte-exact.
+/// On Windows, case-insensitive aliases inherited from POSIX-style shells
+/// (such as `PATH` and `Path` under MSYS2/Git Bash) are coalesced first-wins
+/// using the Windows process API's ordinal name identity before sorting.
 pub fn scrub_child_environment<I>(variables: I) -> Vec<(OsString, OsString)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
     let mut retained = Vec::new();
+    #[cfg(windows)]
+    let mut seen = WindowsNameSet::default();
     for (name, value) in variables {
         let Some(name_text) = name.to_str() else {
             continue;
@@ -74,10 +81,47 @@ where
                 continue;
             }
         }
+        #[cfg(windows)]
+        if !seen.insert(&name) {
+            continue;
+        }
         retained.push((name, value));
     }
     retained.sort_by(|left, right| left.0.cmp(&right.0));
     retained
+}
+
+/// Tracks seen environment names using `std::process::Command`'s native name
+/// identity (ordinal UTF-16 case-insensitive on Windows), matching
+/// `rsi_process::validate_environment_pairs` without unsafe Win32 calls.
+#[cfg(any(windows, test))]
+struct WindowsNameSet {
+    command: std::process::Command,
+    count: usize,
+}
+
+#[cfg(any(windows, test))]
+impl Default for WindowsNameSet {
+    fn default() -> Self {
+        Self {
+            command: std::process::Command::new(""),
+            count: 0,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl WindowsNameSet {
+    fn insert(&mut self, name: &OsStr) -> bool {
+        self.command.env(name, "");
+        let next = self.command.get_envs().len();
+        if next > self.count {
+            self.count = next;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fn proxy_has_userinfo(proxy: &str) -> bool {
@@ -86,4 +130,22 @@ fn proxy_has_userinfo(proxy: &str) -> bool {
         .map_or(proxy, |(_, authority)| authority);
     let authority = authority.split(['/', '?', '#']).next().unwrap_or(authority);
     authority.contains('@')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_name_set_tracks_first_insertion_without_panicking() {
+        let mut set = WindowsNameSet::default();
+        assert!(set.insert(OsStr::new("PATH")));
+        assert!(!set.insert(OsStr::new("PATH")));
+        assert!(set.insert(OsStr::new("TEMP")));
+        #[cfg(windows)]
+        {
+            assert!(!set.insert(OsStr::new("Path")));
+            assert!(!set.insert(OsStr::new("temp")));
+        }
+    }
 }

@@ -61,3 +61,57 @@ fn child_environment_scrub_is_case_insensitive_and_preserves_ordinary_raw_values
         Some(&OsString::from_vec(vec![0xff, b'x']))
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_child_environment_coalesces_case_aliases_first_wins_and_admits_shell_factory() {
+    use rsi_shell_native::{ShellKind, ShellToolFactory};
+    use std::path::PathBuf;
+
+    let scrubbed = scrub_child_environment(vec![
+        (OsString::from("Path"), OsString::from(r"C:\first")),
+        (OsString::from("PATH"), OsString::from(r"C:\second")),
+        (
+            OsString::from("HTTP_PROXY"),
+            OsString::from("http://user:pass@blocked.invalid:8080"),
+        ),
+        (
+            OsString::from("http_proxy"),
+            OsString::from("http://clean.invalid:8080"),
+        ),
+        (OsString::from("Ä_VAR"), OsString::from("first-unicode")),
+        (OsString::from("ä_var"), OsString::from("second-unicode")),
+    ]);
+    assert_eq!(
+        scrubbed,
+        vec![
+            (OsString::from("Path"), OsString::from(r"C:\first")),
+            (
+                OsString::from("http_proxy"),
+                OsString::from("http://clean.invalid:8080"),
+            ),
+            (OsString::from("Ä_VAR"), OsString::from("first-unicode")),
+        ]
+    );
+    // Idempotence required by frozen recipe admission (e.g. FrontendRuntime::prepare).
+    assert_eq!(scrub_child_environment(scrubbed.clone()), scrubbed);
+    // Admitted cleanly by ShellToolFactory::new -> rsi_process::validate_environment.
+    let factory = ShellToolFactory::new(
+        ShellKind::PowerShell,
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            (OsString::from("PATH"), OsString::from(r"C:\msys\bin")),
+            (OsString::from("Path"), OsString::from(r"C:\Windows")),
+            (OsString::from("TEMP"), OsString::from(r"C:\Temp1")),
+            (OsString::from("Temp"), OsString::from(r"C:\Temp2")),
+        ],
+    )
+    .expect("Windows case aliases from MSYS2/Git Bash must coalesce cleanly");
+    assert!(
+        factory
+            .environment()
+            .iter()
+            .any(|(name, value)| name == "PATH" && value == r"C:\msys\bin")
+    );
+    assert!(!factory.environment().iter().any(|(name, _)| name == "Path"));
+}
