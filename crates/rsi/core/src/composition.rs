@@ -2240,12 +2240,13 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_agent_context::ContextBudgetContract>()?;
     builder.register_local_contract::<rsi_agent_references::ReferencesContract>()?;
     builder.register_local_contract::<rsi_history::HistoryContract>()?;
-    #[cfg(feature = "full")]
+    #[cfg(all(feature = "full", target_os = "linux"))]
     {
         builder.register_local_contract::<rsi_browser::RuntimePoolContract>()?;
         builder.register_local_contract::<rsi_browser::SessionBrowserContract>()?;
-        builder.register_local_contract::<rsi_lsp::LanguageContract>()?;
     }
+    #[cfg(feature = "full")]
+    builder.register_local_contract::<rsi_lsp::LanguageContract>()?;
     builder.register_local_contract::<rsi_workspace_review::WorkspaceReviewContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::ExecutionObserverContract>()?;
     builder.register_local_contract::<TurnServiceContract>()?;

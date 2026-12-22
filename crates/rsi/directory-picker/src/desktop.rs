@@ -647,10 +647,10 @@ pub(super) async fn open_app(
     }
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const MAX_ICON_RAW_BYTES: usize = 128 * 1024;
 
-#[cfg(any(unix, windows))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -675,7 +675,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn decode_icon_file(path: &Path) -> Option<AppIcon> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_RAW_BYTES as u64 {

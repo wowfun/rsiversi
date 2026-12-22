@@ -59,9 +59,9 @@ impl LocalApiServer {
         #[cfg(windows)]
         let listener = NativeListener::bind(
             rsi_api_local_transport::PipeName::new(owner.paths().socket())
-                .map_err(crate::owner::io_error)?,
+                .map_err(|error| ServiceHostError::Io(error.to_string()))?,
         )
-        .map_err(crate::owner::io_error)?;
+        .map_err(|error| ServiceHostError::Io(error.to_string()))?;
         Ok(Self {
             listener,
             #[cfg(unix)]
