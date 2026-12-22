@@ -12,6 +12,10 @@ types. Their URL authority and retained-byte limits are unchanged.
 Origin for a caller-owned local proxy. The supplying application must establish
 and retain that proxy's socket ownership before constructing the listener.
 `LocalBrowserHttpFactory` retains only the requested port during preparation.
+When configured with occupied-port increment (used by local browser `rsi web`
+listeners, never by pinned Desktop WebView listeners), binding a non-zero
+loopback port increments sequentially through `65535` on `AddrInUse`; port `0`
+remains OS-assigned ephemeral.
 Only `LoopbackFrontend::Proxy` supplies a separate Origin. Other listeners
 derive it from the selected loopback socket, omitting the default HTTP port.
 The listener captures its actual address once and exposes it through

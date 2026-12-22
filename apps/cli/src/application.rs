@@ -364,24 +364,12 @@ pub(super) fn web_environment() -> rsi::Result<rsi_serve::WebLaunchEnvironment> 
         "XAUTHORITY",
         "WSL_INTEROP",
         "WSL_DISTRO_NAME",
+        "WSLENV",
     ]
     .into_iter()
     .filter_map(|key| std::env::var_os(key).map(|value| (std::ffi::OsString::from(key), value)))
     .collect();
-    let (command, arguments) = if cfg!(windows) {
-        let system = std::env::var_os("SystemRoot")
-            .ok_or_else(|| RsiError::Boot("SystemRoot is missing".into()))?;
-        (
-            std::path::PathBuf::from(system)
-                .join("System32/rundll32.exe")
-                .into_os_string(),
-            vec!["url.dll,FileProtocolHandler".into()],
-        )
-    } else if std::env::var_os("WSL_INTEROP").is_some() {
-        ("wslview".into(), Vec::new())
-    } else {
-        ("xdg-open".into(), Vec::new())
-    };
+    let (command, arguments, working_directory) = resolve_browser_opener()?;
     Ok(rsi_serve::WebLaunchEnvironment {
         frontend: None,
         assets,

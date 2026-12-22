@@ -42,7 +42,7 @@ impl Default for Assets {
 pub enum Command {
     /// Get a fresh browser launch ticket, starting the persistent listener if needed.
     Launch {
-        /// Omitted means reuse its actual port, or 8787 for the first launch.
+        /// Omitted means reuse its actual port, or 58100 for the first launch.
         port: Option<u16>,
         /// Omitted means reuse its selected source, or the default Web package.
         assets: Option<Assets>,

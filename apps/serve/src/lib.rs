@@ -46,15 +46,17 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 /// Pure launcher help; displaying it never initializes an application.
 pub const HELP: &str = "Serve: rsi serve --bind ADDRESS --origin ORIGIN\n\
   --tls-certificate FILE --tls-key FILE   Production TLS\n\
-  --assets ABSOLUTE_DIRECTORY            Optional authenticated Web bundle\n\
+  --assets PATH                          Optional authenticated Web bundle\n\
   --dev-http                            Explicit loopback HTTP development\n";
 
 fn local_http(
     tickets: Arc<tickets::Tickets>,
     upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
     session: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
+    increment_on_conflict: bool,
 ) -> rsi_api_http::LocalBrowserHttpFactory {
-    let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets);
+    let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets)
+        .with_port_increment(increment_on_conflict);
     if let Some(routes) = upstream {
         factory = factory.with_application_upstream(routes);
     }
@@ -375,7 +377,7 @@ impl PluginFactory for ServeFactory {
             if open {
                 opener = web.environment.opener.clone();
             }
-            let factory = Arc::new(local_http(tickets, upstream, session_bootstrap));
+            let factory = Arc::new(local_http(tickets, upstream, session_bootstrap, true));
             local_listener = Some(factory.clone());
             factory
         } else {

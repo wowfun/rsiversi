@@ -2032,6 +2032,82 @@ async fn local_browser_preparation_only_retains_the_port() {
 }
 
 #[tokio::test]
+async fn local_browser_factory_increments_occupied_port_when_enabled() {
+    use rsi_api_http::{HttpListenerContract, LocalBrowserHttpFactory};
+    use rsi_meta::{FiberState, ResolvedFactory, Runtime, RuntimeLimits, UpdateMode};
+
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_port = occupied.local_addr().unwrap().port();
+    let runtime = Runtime::new(RuntimeLimits::default()).unwrap();
+    let linked =
+        |name, factory| ResolvedFactory::linked(name, "test", UpdateMode::Replayable, factory);
+    let factories: [(&str, Arc<dyn rsi_meta::PluginFactory>); 4] = [
+        ("api", Arc::new(rsi_api::ApiFactory)),
+        ("identity", Arc::new(EndpointDependencies)),
+        ("connection", Arc::new(rsi_api::ConnectionApiFactory)),
+        ("assets", Arc::new(EmptyWebAssets)),
+    ];
+    let mut deps = Vec::new();
+    for (name, factory) in factories {
+        deps.push(
+            runtime
+                .root()
+                .apply(linked(name, factory), serde_json::Value::Null)
+                .await
+                .unwrap(),
+        );
+    }
+
+    // Default (increment disabled): fails cleanly when port is occupied.
+    let strict = Arc::new(LocalBrowserHttpFactory::new(Arc::new(Bootstrap(
+        std::sync::atomic::AtomicBool::new(false),
+    ))));
+    let failed = runtime
+        .root()
+        .apply(
+            linked("http-strict", strict.clone()),
+            serde_json::json!(occupied_port),
+        )
+        .await
+        .unwrap();
+    assert_ne!(failed.snapshot().state, FiberState::Active);
+    assert!(
+        strict
+            .take_diagnostic()
+            .unwrap_or_default()
+            .contains("Cannot listen on")
+    );
+    failed.dispose().await;
+
+    // Increment enabled: skips occupied port and binds the next free port.
+    let auto = Arc::new(
+        LocalBrowserHttpFactory::new(Arc::new(Bootstrap(std::sync::atomic::AtomicBool::new(
+            false,
+        ))))
+        .with_port_increment(true),
+    );
+    let active = runtime
+        .root()
+        .apply(linked("http-auto", auto), serde_json::json!(occupied_port))
+        .await
+        .unwrap();
+    assert_eq!(active.snapshot().state, FiberState::Active);
+    let listener = runtime
+        .root()
+        .lookup_local::<HttpListenerContract>()
+        .unwrap();
+    assert!(
+        listener.address().port() > occupied_port,
+        "expected bound port > {occupied_port}, got {}",
+        listener.address().port()
+    );
+    active.dispose().await;
+    drop(deps);
+    drop(occupied);
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
 async fn local_browser_factory_admits_only_the_owned_frontend_origin_and_never_rewrites_csrf() {
     use rsi_api_http::{HttpListenerContract, LocalBrowserHttpFactory, LoopbackBrowserOrigin};
     use rsi_meta::{ResolvedFactory, Runtime, RuntimeLimits, UpdateMode};

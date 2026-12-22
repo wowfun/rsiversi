@@ -30,6 +30,43 @@ pub(super) fn http_bytes(config: &HttpConfig) -> usize {
         })
 }
 
+pub(crate) fn resolve_assets_path(path: PathBuf) -> Result<PathBuf, RsiError> {
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().map_err(invalid)?.join(path)
+    };
+    let resolved = std::fs::canonicalize(&joined).unwrap_or_else(|_| normalize_lexical(&joined));
+    #[cfg(windows)]
+    let resolved = strip_windows_verbatim(resolved);
+    Ok(resolved)
+}
+
+fn normalize_lexical(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+#[cfg(windows)]
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .unwrap_or(path)
+}
+
 pub(crate) fn parse(arguments: &[OsString]) -> Result<HttpConfig, RsiError> {
     parse_inner(arguments, false).map(|(config, _)| config)
 }
@@ -62,14 +99,10 @@ fn parse_inner(
         match utf8(arg)?.as_str() {
             "--assets" if allow_assets => {
                 let path = path_value(&mut args, "--assets")?;
-                if !path.is_absolute()
-                    || rsi_counters::observe!(Budgets, path.as_os_str().len() > 16 * 1024)
-                {
-                    return Err(invalid("--assets requires an absolute bounded directory"));
-                }
+                let resolved = resolve_assets_path(path)?;
                 set_option(
                     &mut assets,
-                    rsi_web_control::Assets::Directory { path },
+                    rsi_web_control::Assets::Directory { path: resolved },
                     "--assets",
                 )?;
             }
@@ -168,6 +201,13 @@ mod tests {
         assert!(parse_product(&arguments).is_err());
         arguments.truncate(base.len());
         arguments.extend([OsString::from("--assets"), OsString::from("relative")]);
-        assert!(parse_product(&arguments).is_err());
+        assert!(matches!(
+            parse_product(&arguments).unwrap().1,
+            Some(rsi_web_control::Assets::Directory { path }) if path == resolve_assets_path(PathBuf::from("relative")).unwrap()
+        ));
+        assert_eq!(
+            resolve_assets_path(PathBuf::from("./relative")).unwrap(),
+            resolve_assets_path(PathBuf::from("relative")).unwrap(),
+        );
     }
 }

@@ -99,7 +99,7 @@ before the caller retries. Omitting
 `--port` reuses the actual bound port; changing an explicit port or source requires
 `rsi web stop` first. Stop retires only that browser listener. Serve and Desktop
 instead retain a control connection; disconnect retires their own listener.
-Serve is API-only by default. `rsi serve --assets ABSOLUTE_DIRECTORY` additionally
+Serve is API-only by default. `rsi serve --assets PATH` additionally
 serves an internally verified Web launcher and workbench bundle from that same
 authenticated listener using device-receipt and cookie authentication
 (`POST /api/v2/login`), without enabling loopback launch tickets. Its explicit
@@ -148,7 +148,8 @@ Only the selected theme is needed separately for first paint. The provider
 does not build or retain another JSON tree.
 
 The default Web source is the installed `web` package's `web` export. An explicit
-absolute `--assets` directory is local operator authority. Both sources verify
+`--assets` directory (relative paths are resolved and canonicalized from the current
+working directory) is local operator authority. Both sources verify
 the internal bootstrap receipt; installed packages additionally retain their
 immutable package closure and check required interfaces. Core executable identity
 is not a Web bundle family. The embedded local Web adapter applies the same
@@ -209,12 +210,17 @@ live dispatch with an independent Application registration owner for asset lease
 
 ## Local Web launch
 
-The ordinary local Web factories own `--port` (default 8787, range `0..=65535`),
-`--no-open`, `--assets ABSOLUTE_DIRECTORY`, and Web-only help. Assets activate
+The ordinary local Web factories own `--port` (default 58100, range `0..=65535`;
+non-zero occupied ports increment sequentially on `AddrInUse`, while `0` selects
+an OS-assigned free port), `--no-open`, `--assets PATH` (relative paths resolve
+from the current working directory), and Web-only help. Assets activate
 before the Service. Missing bundles identify the selected path and build command.
 Explicit startup rotates a product-managed browser device credential while
 retaining its `DeviceId`, then grants configuration access through the product's
 existing Local authority. The application retains one random 256-bit launch
 ticket for ten minutes, redeemable once at that listener via URL fragment
 (`#rsi-launch=`), never in a query string. `--no-open` skips automatic OS browser
-launch and leaves the printed-link channel.
+launch and leaves the printed-link channel. Under WSL, automatic browser launch
+invokes Windows interop (`rundll32.exe` from `PATH` or `/mnt/c/Windows/System32/rundll32.exe`,
+run from its Windows directory), falling back to `wslview` and then `xdg-open`,
+so the Windows default browser opens directly.

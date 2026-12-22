@@ -13,7 +13,7 @@ Production instead supplies an HTTPS origin, `--tls-certificate FILE` and
 `--tls-key FILE`. API calls require device authentication. Closing Serve retires
 its listener; `host status`, `reload` and `stop` address the shared owner normally.
 `host serve` remains the foreground local-daemon management entry. Pass
-`--assets ABSOLUTE_DIRECTORY` to Serve to admit an independent
+`--assets PATH` to Serve to admit an independent
 [Web bundle](../../web-assets/README.md) on the same authenticated listener.
 The [Web build and launch reference](../../../../apps/web/README.md) provides
 the static workbench bundle command; the native HTTP listener serves the leased

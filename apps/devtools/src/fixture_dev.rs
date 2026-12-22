@@ -33,7 +33,7 @@ impl Options {
             prepare: false,
             smoke: false,
             watch: true,
-            port: 8787,
+            port: 58100,
         };
         let mut args = args[1..].iter();
         let mut seen = std::collections::BTreeSet::new();

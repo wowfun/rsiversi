@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Mutex};
 
 const RECEIPT: &str = "rsi-build.json";
 const MAXIMUM_RECEIPT_BYTES: u64 = 32 * 1024;
-const REBUILD: &str = "Install Web with `rsi plugin install web`, then run `rsi web`; explicitly built local bundles can be selected with `rsi web --assets ABSOLUTE_DIRECTORY`";
+const REBUILD: &str = "Install Web with `rsi plugin install web`, then run `rsi web`; explicitly built local bundles can be selected with `rsi web --assets PATH`";
 
 #[derive(Clone)]
 pub(super) enum Identity {

@@ -107,10 +107,7 @@ fn active_enabled_web_modules(context: &Context) -> (Vec<EnabledWebModuleSpec>, 
 
 /// Applies the active plugin-host browser inline-style policy to a staged `WebAssetControl`
 /// by reconfiguring its immutable `/index.html` bundle policy when it changed.
-pub(crate) fn sync_host_inline_styles(
-    context: &Context,
-    assets: &rsi_web_assets::WebAssetControl,
-) {
+pub(crate) fn sync_host_inline_styles(context: &Context, assets: &rsi_web_assets::WebAssetControl) {
     let trusted_inline_styles = context
         .lookup_local::<PluginWebModulesContract>()
         .is_some_and(|mods| mods.trusted_inline_styles);

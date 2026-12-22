@@ -63,8 +63,17 @@ async fn watch_clients_share_existing_host_and_last_exit_stops_observation() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("http://127.0.0.1:"),
+        "rsi web attach must print a local launch link: {stdout}"
+    );
+    assert_eq!(
+        owner()["pid"],
+        initial["pid"],
+        "rsi web must attach to the existing resident Host"
+    );
     let diagnostic = String::from_utf8(output.stderr).unwrap();
-    assert!(diagnostic.contains("retains different tool environment or credential fallbacks"));
     assert!(!diagnostic.contains("fixture-secret-never-print"));
     assert!(!diagnostic.contains("DEEPSEEK_API_KEY"));
     let profile = fixture

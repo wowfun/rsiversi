@@ -3,11 +3,14 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
+/// Default loopback port for `rsi web`; auto-increments on `AddrInUse`.
+pub const DEFAULT_PORT: u16 = 58100;
+
 /// Pure local Web help, available without application initialization.
-pub const HELP: &str = "Usage: rsi [GLOBAL OPTIONS] web [--port PORT] [--no-open] [--assets ABSOLUTE_DIRECTORY]\n\
+pub const HELP: &str = "Usage: rsi [GLOBAL OPTIONS] web [--port PORT] [--no-open] [--assets PATH]\n\
   rsi web stop    Stop the browser listener, leaving the Host running\n\
   rsi web status  Inspect the browser listener\n\
-  --port PORT     Loopback port (default 8787; 0 selects a free port)\n\
+  --port PORT     Loopback port (default 58100, increments if occupied; 0 selects a free port)\n\
   --no-open       Print the launch link without opening a browser\n\
   --assets PATH   Select an explicit local bundle instead of the installed web package\n\
   --help          Show this Web help without starting the application\n\
@@ -24,17 +27,20 @@ pub trait BrowserOpener: std::fmt::Debug + Send + Sync {
 /// OS opener with a launcher-supplied, scrubbed environment.
 #[derive(Debug)]
 pub struct SystemBrowserOpener {
-    /// Explicit executable, normally xdg-open or wslview on Linux/WSL.
+    /// Explicit executable, e.g. rundll32.exe on Windows/WSL or xdg-open on Linux.
     pub command: OsString,
     /// Fixed OS launcher arguments preceding the separately passed URL.
     pub arguments: Vec<OsString>,
+    /// Optional working directory (used on WSL so Windows executables run from a Windows drive).
+    pub working_directory: Option<PathBuf>,
     /// Only desktop/session discovery variables, never provider credentials.
     pub environment: BTreeMap<OsString, OsString>,
 }
 #[async_trait]
 impl BrowserOpener for SystemBrowserOpener {
     async fn open(&self, url: &str) -> Result<(), String> {
-        let mut child = tokio::process::Command::new(&self.command)
+        let mut command = tokio::process::Command::new(&self.command);
+        command
             .args(&self.arguments)
             .arg(url)
             .env_clear()
@@ -42,7 +48,11 @@ impl BrowserOpener for SystemBrowserOpener {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        if let Some(dir) = &self.working_directory {
+            command.current_dir(dir);
+        }
+        let mut child = command
             .spawn()
             .map_err(|_| "browser opener unavailable".to_owned())?;
         match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
@@ -106,7 +116,7 @@ impl WebLaunch {
                 crate::RsiError::Boot("embedded Web requires an explicit assets directory".into())
             })?;
         Ok(Options {
-            port: port.unwrap_or(8787),
+            port: port.unwrap_or(DEFAULT_PORT),
             assets,
             open,
         })
@@ -115,18 +125,6 @@ impl WebLaunch {
         &self,
     ) -> Result<(Option<u16>, Option<PathBuf>, bool), crate::RsiError> {
         use rsi_application::arguments::{path_value, set_flag, set_option, string_value, utf8};
-        if rsi_counters::observe!(Budgets, self.arguments.len() > 16)
-            || self
-                .arguments
-                .iter()
-                .map(|a| a.as_encoded_bytes().len())
-                .sum::<usize>()
-                > 32 * 1024
-        {
-            return Err(crate::RsiError::Boot(
-                "Web arguments exceed their bound".into(),
-            ));
-        }
         let mut port = None;
         let mut assets = None;
         let mut no_open = false;
@@ -149,7 +147,9 @@ impl WebLaunch {
                     set_option(&mut port, value, "--port")?;
                 }
                 "--assets" => {
-                    set_option(&mut assets, path_value(&mut args, "--assets")?, "--assets")?;
+                    let path = path_value(&mut args, "--assets")?;
+                    let resolved = crate::arguments::resolve_assets_path(path)?;
+                    set_option(&mut assets, resolved, "--assets")?;
                 }
                 "--no-open" => set_flag(&mut no_open, "--no-open")?,
                 _ => {
@@ -158,13 +158,6 @@ impl WebLaunch {
                     ));
                 }
             }
-        }
-        if assets.as_ref().is_some_and(|p| {
-            !p.is_absolute() || rsi_counters::observe!(Budgets, p.as_os_str().len() > 16 * 1024)
-        }) {
-            return Err(crate::RsiError::Boot(
-                "--assets requires an absolute bounded directory".into(),
-            ));
         }
         Ok((port, assets, !no_open && !self.environment.ssh))
     }
@@ -190,7 +183,7 @@ impl PluginFactory for LocalWebAssetsFactory {
         let context = plan.context().clone();
         rsi_web_assets::VerifiedWebAssetsFactory.activate(plan).await.map_err(|error| {
             let path = self.0.options().map(|o| o.assets.display().to_string()).unwrap_or_default();
-            self.0.failure(format!("Web bundle unavailable at {path}: {error}. Install it with `rsi plugin install web`, or select a complete local bundle with `rsi web --assets ABSOLUTE_DIRECTORY`"))
+            self.0.failure(format!("Web bundle unavailable at {path}: {error}. Install it with `rsi plugin install web`, or select a complete local bundle with `rsi web --assets PATH`"))
         })?;
         if let Some(assets) = context.lookup_local::<rsi_web_assets::WebAssetControlContract>() {
             crate::workbench::sync_host_inline_styles(&context, &assets);
@@ -233,7 +226,7 @@ mod tests {
     #[test]
     fn local_options_have_one_small_grammar_and_explicit_overrides() {
         let defaults = launch(&[], false).options().unwrap();
-        assert_eq!(defaults.port, 8787);
+        assert_eq!(defaults.port, DEFAULT_PORT);
         assert_eq!(defaults.assets, assets("bundle"));
         assert!(defaults.open);
         let custom = assets("custom");
@@ -253,13 +246,19 @@ mod tests {
         assert_eq!(overridden.assets, custom);
         assert!(!overridden.open);
         assert!(!launch(&[], true).options().unwrap().open);
+        assert_eq!(
+            launch(&["--assets", "relative"], false)
+                .options()
+                .unwrap()
+                .assets,
+            std::env::current_dir().unwrap().join("relative")
+        );
         for args in [
             vec!["--port"],
             vec!["--port", "65536"],
             vec!["--port", "-1"],
             vec!["--port", "+1"],
             vec!["--port", "1", "--port", "2"],
-            vec!["--assets", "relative"],
             vec!["--no-open", "--no-open"],
             vec!["--bind", "0.0.0.0:80"],
             vec!["--origin", "http://localhost"],
@@ -284,7 +283,7 @@ mod tests {
     #[cfg(unix)]
     impl rsi_api_http::HttpListener for HealthyService {
         fn address(&self) -> std::net::SocketAddr {
-            ([127, 0, 0, 1], 8787).into()
+            ([127, 0, 0, 1], DEFAULT_PORT).into()
         }
         fn diagnostics(&self) -> rsi_api_http::HttpDiagnostics {
             rsi_api_http::HttpDiagnostics::default()
@@ -300,7 +299,10 @@ mod tests {
     #[cfg(unix)]
     impl BrowserOpener for FailedOpener {
         async fn open(&self, url: &str) -> Result<(), String> {
-            assert_eq!(url, "http://127.0.0.1:8787#rsi-launch=fixture");
+            assert_eq!(
+                url,
+                format!("http://127.0.0.1:{DEFAULT_PORT}#rsi-launch=fixture")
+            );
             self.0.notify_one();
             Err("fixture failure".into())
         }
@@ -315,7 +317,7 @@ mod tests {
         let runner = Arc::new(crate::Runner {
             listener: Arc::new(HealthyService),
             service: Arc::new(HealthyService),
-            origin: "http://127.0.0.1:8787".into(),
+            origin: format!("http://127.0.0.1:{DEFAULT_PORT}"),
             launch_link: Mutex::new(Some(SecretValue::new("fixture").unwrap())),
             opener: Some(opener.clone()),
             started: Mutex::new(false),

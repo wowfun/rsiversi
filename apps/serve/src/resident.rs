@@ -373,7 +373,7 @@ impl Manager {
             let listener = self
                 .start(
                     Some(assets.unwrap_or_default()),
-                    Some(port.unwrap_or(8787)),
+                    Some(port.unwrap_or(crate::local_web::DEFAULT_PORT)),
                     None,
                     None,
                 )
@@ -445,7 +445,9 @@ impl Manager {
                 .collect::<Vec<_>>()
         };
         for active in listeners {
-            let _ = active.control.reconfigure_inline_styles(trusted_inline_styles);
+            let _ = active
+                .control
+                .reconfigure_inline_styles(trusted_inline_styles);
             let ctx = self.context.clone();
             let control = Arc::clone(&active.control);
             let workbench = active.workbench.clone();
@@ -667,7 +669,12 @@ impl Manager {
             ))
         });
         let http: Arc<dyn PluginFactory> = if let Some(tickets) = &tickets {
-            let mut factory = crate::local_http(tickets.clone(), upstream, session_bootstrap);
+            let mut factory = crate::local_http(
+                tickets.clone(),
+                upstream,
+                session_bootstrap,
+                frontend.is_none(),
+            );
             if let Some(frontend) = frontend {
                 factory = factory.with_frontend(frontend);
             }

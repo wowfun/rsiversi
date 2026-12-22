@@ -103,7 +103,14 @@ impl PluginFactory for HttpFactory {
         prepare_http(desired)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate(plan, None, None, None, self.upstream.clone(), None).await
+        activate(
+            plan,
+            ActivateOptions {
+                upstream: self.upstream.clone(),
+                ..ActivateOptions::default()
+            },
+        )
+        .await
     }
 }
 
@@ -139,23 +146,65 @@ impl PluginFactory for StaticHttpFactory {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
         activate(
             plan,
-            Some(assets),
-            None,
-            None,
-            self.upstream.clone(),
-            self.session_bootstrap.clone(),
+            ActivateOptions {
+                assets: Some(assets),
+                upstream: self.upstream.clone(),
+                session_bootstrap: self.session_bootstrap.clone(),
+                ..ActivateOptions::default()
+            },
         )
         .await
     }
 }
-async fn activate(
-    mut plan: ActivationPlan,
+async fn bind_loopback(
+    requested: u16,
+    increment_on_conflict: bool,
+) -> rsi_meta::Result<tokio::net::TcpListener> {
+    let mut port = requested;
+    loop {
+        let bind = SocketAddr::from(([127, 0, 0, 1], port));
+        match tokio::net::TcpListener::bind(bind).await {
+            Ok(listener) => return Ok(listener),
+            Err(error)
+                if increment_on_conflict
+                    && requested != 0
+                    && error.kind() == std::io::ErrorKind::AddrInUse =>
+            {
+                if let Some(next) = port.checked_add(1) {
+                    port = next;
+                    continue;
+                }
+                return Err(MetaError::Activation(format!(
+                    "Cannot listen on 127.0.0.1:{requested}..=65535; use --port to select another port: {error}",
+                )));
+            }
+            Err(error) => {
+                return Err(MetaError::Activation(format!(
+                    "Cannot listen on {bind}; use --port to select another port: {error}",
+                )));
+            }
+        }
+    }
+}
+#[derive(Default)]
+struct ActivateOptions<'a> {
     assets: Option<Arc<dyn crate::HttpAssets>>,
     bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
-    frontend: Option<&crate::LoopbackFrontend>,
+    frontend: Option<&'a crate::LoopbackFrontend>,
+    increment_on_conflict: bool,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
     session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
-) -> rsi_meta::Result<()> {
+}
+
+async fn activate(mut plan: ActivationPlan, options: ActivateOptions<'_>) -> rsi_meta::Result<()> {
+    let ActivateOptions {
+        assets,
+        bootstrap,
+        frontend,
+        increment_on_conflict,
+        upstream,
+        session_bootstrap,
+    } = options;
     let execution = plan.context().runtime().execution().clone();
     let description = plan.local::<ConnectionDescriptionContract>()?;
     let services = HttpServices {
@@ -165,12 +214,8 @@ async fn activate(
         epoch: description.host_epoch.clone(),
     };
     let mut server = if let Some(bootstrap) = bootstrap {
-        let bind = SocketAddr::from(([127, 0, 0, 1], plan.take_state::<u16>()?));
-        let listener = tokio::net::TcpListener::bind(bind).await.map_err(|error| {
-            MetaError::Activation(format!(
-                "Cannot listen on {bind}; use --port to select another port: {error}",
-            ))
-        })?;
+        let requested = plan.take_state::<u16>()?;
+        let listener = bind_loopback(requested, increment_on_conflict).await?;
         HttpServer::browser(execution.clone(), listener, frontend, services, bootstrap)
     } else {
         HttpServer::bind_admitted(
@@ -248,6 +293,7 @@ pub struct LocalBrowserHttpFactory {
     bootstrap: Arc<dyn crate::BrowserBootstrap>,
     diagnostic: std::sync::Mutex<Option<String>>,
     frontend: Option<crate::LoopbackFrontend>,
+    increment_on_conflict: bool,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
     session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 }
@@ -258,9 +304,16 @@ impl LocalBrowserHttpFactory {
             bootstrap,
             diagnostic: std::sync::Mutex::new(None),
             frontend: None,
+            increment_on_conflict: false,
             upstream: None,
             session_bootstrap: None,
         }
+    }
+    /// Increments non-zero ports sequentially on `AddrInUse` until a loopback port binds.
+    #[must_use]
+    pub fn with_port_increment(mut self, enabled: bool) -> Self {
+        self.increment_on_conflict = enabled;
+        self
     }
     /// Attaches the application process selected for this document.
     #[must_use]
@@ -310,11 +363,14 @@ impl PluginFactory for LocalBrowserHttpFactory {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
         activate(
             plan,
-            Some(assets),
-            Some(self.bootstrap.clone()),
-            self.frontend.as_ref(),
-            self.upstream.clone(),
-            self.session_bootstrap.clone(),
+            ActivateOptions {
+                assets: Some(assets),
+                bootstrap: Some(self.bootstrap.clone()),
+                frontend: self.frontend.as_ref(),
+                increment_on_conflict: self.increment_on_conflict,
+                upstream: self.upstream.clone(),
+                session_bootstrap: self.session_bootstrap.clone(),
+            },
         )
         .await
         .inspect_err(|error| {
