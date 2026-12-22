@@ -84,9 +84,10 @@ claim a different version or schema under the same name.
 The source retains the selected immutable dependency closure for its complete
 runtime lifetime. Installing a newer package changes subsequent resolutions;
 it does not replace files already used by a running Profile. `plugin list`
-reports installed selections; `plugin install --local DIR [DIR ...]` admits
-explicit manifests atomically, without activating their Profiles or running
-package code.
+reports installed selections; `plugin install --local DIR [DIR ...]` resolves
+caller-selected source directory links to their physical directory and admits
+explicit manifests atomically, without following links inside the package or
+activating their Profiles or running package code.
 
 `plugin install NAME [NAME ...]` downloads from the configured `[repository]`
 (`name`, `url`, Ed25519 `public_key` in lowercase hex), or the release's compiled
