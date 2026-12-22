@@ -53,7 +53,35 @@ pub struct ShippedPresetSpec {
     pub metadata: &'static [u8],
 }
 
+/// How an operator configures an official built-in enhancement in the Host Profile.
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnhancementEditMode {
+    /// One primary leaf toggled via `profile-leaves/preview/4` + `commit/4`.
+    SingleLeaf {
+        /// Standard Host Profile instance ID to prefer when present.
+        preferred_leaf: &'static str,
+        /// Owning plugin factory ID (fallback when renamed uniquely).
+        plugin_id: &'static str,
+    },
+    /// Multi-leaf or bespoke Host Profile edit guided outside single-leaf toggle.
+    MultiStep(MultiStepGuidance),
+    /// Configured inside an Agent Preset rather than a Host Profile leaf.
+    AgentPreset,
+}
+
+/// Closed taxonomy for multi-step guided built-in enhancements (prevents string switches).
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MultiStepGuidance {
+    /// Linux Session Browser (`session-browser` + `session-browser-ui`).
+    BrowserSessionLeaves,
+    /// Language Server (`rsi.lsp` + `rsi.lsp.ui`).
+    LspLeaves,
+}
+
 /// Static declaration for one official built-in enhancement capability.
+#[allow(dead_code)] // Consumed at runtime and in catalog projection, not in build.rs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EnhancementSpec {
     /// Stable enhancement capability identifier (sorted alphabetically in manifests).
@@ -62,41 +90,67 @@ pub struct EnhancementSpec {
     pub compiled: bool,
     /// Whether the current target operating system supports this capability.
     pub platform_supported: bool,
-    /// Whether activating this capability requires an operator-configured `rsi.node.runtime`.
+    /// Whether activating this capability requires a Node.js runtime (direct or shared).
     pub requires_node_runtime: bool,
-    /// Plugin factory IDs owned by this capability.
+    /// All plugin factory IDs owned by this capability (for absent-capability diagnostics).
     pub plugin_ids: &'static [&'static str],
+    /// Plugin factory IDs whose active instances establish the user-facing feature
+    /// (excluding always-on shared infrastructure prerequisites such as `rsi.browser.runtime-pool`).
+    pub feature_plugin_ids: &'static [&'static str],
+    /// How the enhancements catalog guides or edits this capability.
+    pub edit_mode: EnhancementEditMode,
     /// Standard Host Profile fragment owned by this capability, if any.
     pub fragment_id: Option<&'static str>,
     /// Standard Host Profile instance IDs owned by this capability.
     pub instance_ids: &'static [&'static str],
     /// Shipped Agent preset owned by this capability, if any.
     pub preset_id: Option<&'static str>,
+    /// Optional companion packaged helper required alongside this capability.
+    pub companion_package: Option<&'static str>,
     /// Product wire protocols advertised only when this capability is compiled.
     pub protocol_names: &'static [&'static str],
 }
 
-/// Sorted list of enhancement capability IDs compiled into this binary.
+/// Static declaration for one official independently packaged capability.
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
-#[cfg(not(feature = "full"))]
-pub const COMPILED_CAPABILITIES: &[&str] = &[];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackageCapabilitySpec {
+    /// Official package identity in `PackageStore`.
+    pub id: &'static str,
+    /// Whether Host-side support for this package is compiled into the active binary.
+    pub compiled: bool,
+    /// Whether the current target operating system supports this package.
+    pub platform_supported: bool,
+}
+
+/// Returns the sorted list of enhancement capability IDs compiled into this binary
+/// for the given target OS (`build.rs` passes `CARGO_CFG_TARGET_OS == "linux"`).
+pub const fn compiled_capabilities_for(target_linux: bool) -> &'static [&'static str] {
+    #[cfg(not(feature = "full"))]
+    {
+        let _ = target_linux;
+        &[]
+    }
+    #[cfg(feature = "full")]
+    {
+        if target_linux {
+            &[
+                "browser",
+                "deploy-check",
+                "extension-agent",
+                "lsp",
+                "program",
+                "ssh",
+            ]
+        } else {
+            &["extension-agent", "lsp", "program"]
+        }
+    }
+}
 
 /// Sorted list of enhancement capability IDs compiled into this binary.
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
-#[cfg(all(feature = "full", target_os = "linux"))]
-pub const COMPILED_CAPABILITIES: &[&str] = &[
-    "browser",
-    "deploy-check",
-    "extension-agent",
-    "lsp",
-    "program",
-    "ssh",
-];
-
-/// Sorted list of enhancement capability IDs compiled into this binary.
-#[allow(dead_code)] // Consumed at runtime, not in build.rs.
-#[cfg(all(feature = "full", not(target_os = "linux")))]
-pub const COMPILED_CAPABILITIES: &[&str] = &["extension-agent", "lsp", "program"];
+pub const COMPILED_CAPABILITIES: &[&str] = compiled_capabilities_for(cfg!(target_os = "linux"));
 
 /// Authoritative catalog of official built-in enhancement capabilities.
 #[allow(dead_code)] // Consumed at runtime and in catalog projection, not in build.rs.
@@ -112,6 +166,8 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
             "rsi.browser.ui",
             "rsi.browser.tools",
         ],
+        feature_plugin_ids: &["rsi.browser.session", "rsi.browser.ui"],
+        edit_mode: EnhancementEditMode::MultiStep(MultiStepGuidance::BrowserSessionLeaves),
         fragment_id: Some("rsi.standard.session-browser"),
         instance_ids: &[
             "rsi-browser-runtime-pool",
@@ -119,6 +175,7 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
             "session-browser-ui",
         ],
         preset_id: None,
+        companion_package: None,
         protocol_names: &[],
     },
     EnhancementSpec {
@@ -127,9 +184,15 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         platform_supported: cfg!(target_os = "linux"),
         requires_node_runtime: false,
         plugin_ids: &["rsi.deploy-check", "rsi.deploy-check.browser.tools"],
+        feature_plugin_ids: &["rsi.deploy-check"],
+        edit_mode: EnhancementEditMode::SingleLeaf {
+            preferred_leaf: "deploy-check",
+            plugin_id: "rsi.deploy-check",
+        },
         fragment_id: Some("rsi.standard.deploy-check"),
         instance_ids: &["deploy-check"],
         preset_id: Some("deploy-check"),
+        companion_package: None,
         protocol_names: &["rsi-deploy-check-api"],
     },
     EnhancementSpec {
@@ -138,9 +201,12 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         platform_supported: true,
         requires_node_runtime: false,
         plugin_ids: &["rsi.extension.agent"],
+        feature_plugin_ids: &["rsi.extension.agent"],
+        edit_mode: EnhancementEditMode::AgentPreset,
         fragment_id: None,
         instance_ids: &[],
         preset_id: None,
+        companion_package: None,
         protocol_names: &["rsi.extension.agent"],
     },
     EnhancementSpec {
@@ -149,9 +215,12 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         platform_supported: true,
         requires_node_runtime: false,
         plugin_ids: &["rsi.lsp", "rsi.lsp.ui", "rsi.lsp.tools"],
+        feature_plugin_ids: &["rsi.lsp", "rsi.lsp.ui"],
+        edit_mode: EnhancementEditMode::MultiStep(MultiStepGuidance::LspLeaves),
         fragment_id: None,
         instance_ids: &["language", "language-ui"],
         preset_id: None,
+        companion_package: None,
         protocol_names: &[],
     },
     EnhancementSpec {
@@ -160,9 +229,15 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         platform_supported: true,
         requires_node_runtime: true,
         plugin_ids: &["rsi.agent.program.runtime", "rsi.agent.program.tools"],
+        feature_plugin_ids: &["rsi.agent.program.runtime"],
+        edit_mode: EnhancementEditMode::SingleLeaf {
+            preferred_leaf: "program-runtime",
+            plugin_id: "rsi.agent.program.runtime",
+        },
         fragment_id: Some("rsi.standard.workflow"),
         instance_ids: &["program-runtime"],
         preset_id: Some("workflow"),
+        companion_package: None,
         protocol_names: &[],
     },
     EnhancementSpec {
@@ -171,10 +246,36 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
         platform_supported: cfg!(target_os = "linux"),
         requires_node_runtime: false,
         plugin_ids: &["rsi.ssh-targets"],
+        feature_plugin_ids: &["rsi.ssh-targets"],
+        edit_mode: EnhancementEditMode::SingleLeaf {
+            preferred_leaf: "rsi.ssh-targets",
+            plugin_id: "rsi.ssh-targets",
+        },
         fragment_id: Some("rsi.standard.ssh-targets"),
         instance_ids: &["rsi.ssh-targets"],
         preset_id: None,
+        companion_package: Some("ssh-helper"),
         protocol_names: &["rsi.ssh.helper"],
+    },
+];
+
+/// Authoritative catalog of official independently packaged capabilities.
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub const PACKAGED_CAPABILITIES: &[PackageCapabilitySpec] = &[
+    PackageCapabilitySpec {
+        id: "web",
+        compiled: true,
+        platform_supported: true,
+    },
+    PackageCapabilitySpec {
+        id: "desktop",
+        compiled: true,
+        platform_supported: true,
+    },
+    PackageCapabilitySpec {
+        id: "ssh-helper",
+        compiled: cfg!(all(feature = "full", target_os = "linux")),
+        platform_supported: cfg!(target_os = "linux"),
     },
 ];
 
@@ -199,11 +300,11 @@ pub const STARTUP_OWNERS: &[&str] = &[
 ];
 
 #[cfg(not(feature = "full"))]
-const STANDARD_PROFILE_BYTES: &[u8] =
+const STANDARD_CORE_PROFILE_BYTES: &[u8] =
     include_bytes!("../../presets/standard/agent.profile.toml");
 
 #[cfg(feature = "full")]
-const STANDARD_PROFILE_BYTES: &[u8] = concat!(
+const STANDARD_FULL_PORTABLE_PROFILE_BYTES: &[u8] = concat!(
     include_str!("../../presets/standard/agent.profile.toml"),
     "\n",
     include_str!("../../presets/standard/full-extensions.toml"),
@@ -211,10 +312,32 @@ const STANDARD_PROFILE_BYTES: &[u8] = concat!(
 .as_bytes();
 
 #[cfg(feature = "full")]
-const WORKFLOW_PROFILE_BYTES: &[u8] = concat!(
+const STANDARD_FULL_LINUX_PROFILE_BYTES: &[u8] = concat!(
     include_str!("../../presets/standard/agent.profile.toml"),
     "\n",
     include_str!("../../presets/standard/full-extensions.toml"),
+    "\n",
+    include_str!("../../presets/standard/full-linux-extensions.toml"),
+)
+.as_bytes();
+
+#[cfg(feature = "full")]
+const WORKFLOW_FULL_PORTABLE_PROFILE_BYTES: &[u8] = concat!(
+    include_str!("../../presets/standard/agent.profile.toml"),
+    "\n",
+    include_str!("../../presets/standard/full-extensions.toml"),
+    "\n",
+    include_str!("../../presets/workflow/enable-program.toml"),
+)
+.as_bytes();
+
+#[cfg(feature = "full")]
+const WORKFLOW_FULL_LINUX_PROFILE_BYTES: &[u8] = concat!(
+    include_str!("../../presets/standard/agent.profile.toml"),
+    "\n",
+    include_str!("../../presets/standard/full-extensions.toml"),
+    "\n",
+    include_str!("../../presets/standard/full-linux-extensions.toml"),
     "\n",
     include_str!("../../presets/workflow/enable-program.toml"),
 )
@@ -225,12 +348,21 @@ const WORKFLOW_PROFILE_BYTES: &[u8] = concat!(
 /// `build.rs` passes `CARGO_CFG_TARGET_OS == "linux"` so cross-compiled builds
 /// compute the exact same `RSI_SHIPPED_PRESET_REVISION` as runtime.
 pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
+    #[cfg(feature = "full")]
+    let standard_profile = if target_linux {
+        STANDARD_FULL_LINUX_PROFILE_BYTES
+    } else {
+        STANDARD_FULL_PORTABLE_PROFILE_BYTES
+    };
+    #[cfg(not(feature = "full"))]
+    let standard_profile = STANDARD_CORE_PROFILE_BYTES;
+
     #[allow(unused_mut)]
     let mut presets = vec![
         ShippedPresetSpec {
             id: "standard",
             visibility: PresetVisibility::Public,
-            profile: STANDARD_PROFILE_BYTES,
+            profile: standard_profile,
             metadata: include_bytes!("../../presets/standard/preset.toml"),
         },
         ShippedPresetSpec {
@@ -244,7 +376,11 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
     presets.push(ShippedPresetSpec {
         id: "workflow",
         visibility: PresetVisibility::Public,
-        profile: WORKFLOW_PROFILE_BYTES,
+        profile: if target_linux {
+            WORKFLOW_FULL_LINUX_PROFILE_BYTES
+        } else {
+            WORKFLOW_FULL_PORTABLE_PROFILE_BYTES
+        },
         metadata: include_bytes!("../../presets/workflow/preset.toml"),
     });
     presets.push(ShippedPresetSpec {
@@ -279,18 +415,56 @@ pub fn shipped_presets() -> Vec<ShippedPresetSpec> {
     shipped_presets_for(cfg!(target_os = "linux"))
 }
 
-/// Looks up an official enhancement that owns `identifier` (plugin ID, fragment ID,
-/// instance ID, preset ID, or protocol name) when that enhancement is not compiled
-/// into the active build.
+/// Looks up an official enhancement by its capability ID when it is not compiled.
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub fn absent_enhancement_by_id(id: &str) -> Option<&'static EnhancementSpec> {
+    ENHANCEMENTS
+        .iter()
+        .find(|spec| !spec.compiled && spec.id == id)
+}
+
+/// Looks up an uncompiled official enhancement owning `plugin_id` (Plugin namespace only).
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub fn absent_enhancement_for_plugin(plugin_id: &str) -> Option<&'static EnhancementSpec> {
+    ENHANCEMENTS
+        .iter()
+        .find(|spec| !spec.compiled && spec.plugin_ids.contains(&plugin_id))
+}
+
+/// Looks up an uncompiled official enhancement owning standard Host instance `instance_id`
+/// (Profile patch-target instance namespace only).
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub fn absent_enhancement_for_instance(instance_id: &str) -> Option<&'static EnhancementSpec> {
+    ENHANCEMENTS
+        .iter()
+        .find(|spec| !spec.compiled && spec.instance_ids.contains(&instance_id))
+}
+
+/// Looks up an uncompiled official enhancement owning `fragment_id` (Fragment namespace only).
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub fn absent_enhancement_for_fragment(fragment_id: &str) -> Option<&'static EnhancementSpec> {
+    ENHANCEMENTS
+        .iter()
+        .find(|spec| !spec.compiled && spec.fragment_id == Some(fragment_id))
+}
+
+/// Looks up an uncompiled official enhancement owning `preset_id` (Agent preset namespace only).
+#[allow(dead_code)] // Consumed at runtime, not in build.rs.
+pub fn absent_enhancement_for_preset(preset_id: &str) -> Option<&'static EnhancementSpec> {
+    ENHANCEMENTS
+        .iter()
+        .find(|spec| !spec.compiled && spec.preset_id == Some(preset_id))
+}
+
+/// Looks up an official enhancement that owns `identifier` across strongly-typed
+/// namespaced identities (`plugin_ids`, `fragment_id`, `protocol_names`)—avoiding
+/// generic instance-name collisions when no namespace context is available.
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
 pub fn absent_enhancement_for(identifier: &str) -> Option<&'static EnhancementSpec> {
     ENHANCEMENTS.iter().find(|spec| {
         !spec.compiled
-            && (spec.id == identifier
-                || spec.plugin_ids.contains(&identifier)
+            && (spec.plugin_ids.contains(&identifier)
                 || spec.fragment_id == Some(identifier)
-                || spec.instance_ids.contains(&identifier)
-                || spec.preset_id == Some(identifier)
                 || spec.protocol_names.contains(&identifier))
     })
 }
@@ -315,15 +489,15 @@ pub fn format_absent_capability_hint(detail: &str) -> Option<String> {
 /// Formats a recoverable edition/platform diagnostic for one specific enhancement.
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
 pub fn format_spec_absent_hint(spec: &EnhancementSpec) -> String {
-    if !spec.platform_supported {
+    if spec.platform_supported {
         format!(
-            "capability `{}` is unsupported on this platform (active edition: `{}`)",
+            "capability `{}` is not compiled into this `{}` edition; rebuild or upgrade to the `full` edition to enable it",
             spec.id,
             BuildEdition::CURRENT.as_str()
         )
     } else {
         format!(
-            "capability `{}` is not compiled into this `{}` edition; rebuild or upgrade to the `full` edition to enable it",
+            "capability `{}` is unsupported on this platform (active edition: `{}`)",
             spec.id,
             BuildEdition::CURRENT.as_str()
         )

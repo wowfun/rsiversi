@@ -1,6 +1,25 @@
 use super::{Action, Client, Menu, Update, error};
 use rsi_deploy_check_api::Request;
 use serde_json::Value;
+
+pub(super) const UNAVAILABLE_MESSAGE: &str = "Deploy Check is unavailable on this Host (requires a Linux Full Host with the `deploy-check` owner enabled).";
+
+pub(super) fn advertised_in_catalog(catalog: &rsi_api_protocol::OperationCatalog) -> bool {
+    let protocol_name = rsi_deploy_check_api::protocol_descriptor().name;
+    catalog
+        .operations()
+        .iter()
+        .any(|op| op.protocol.name == protocol_name)
+}
+
+pub(super) fn format_api_error(problem: rsi_api_protocol::ApiError) -> rsi_application::RsiError {
+    match problem {
+        rsi_api_protocol::ApiError::UnknownOperation | rsi_api_protocol::ApiError::Unavailable => {
+            error(UNAVAILABLE_MESSAGE)
+        }
+        other => error(other),
+    }
+}
 pub(super) fn list() -> Request {
     Request::List {
         after: "0".into(),
@@ -53,7 +72,7 @@ impl Pending {
         Self::install(
             slot,
             mutation,
-            Box::pin(async move { home_read(&client, request).await.map_err(error) }),
+            Box::pin(async move { home_read(&client, request).await.map_err(format_api_error) }),
         )
     }
     fn install(
@@ -103,8 +122,7 @@ impl Client {
             return;
         }
         let Some(client) = self.automation.clone() else {
-            self.state
-                .notice("Deploy Check is unavailable on this connection");
+            self.state.notice(UNAVAILABLE_MESSAGE);
             return;
         };
         if self.pending_requests() >= 10 {
@@ -116,8 +134,8 @@ impl Client {
         let stop = self.state.detail_stop.clone();
         let mutation = is_mutation(&request);
         self.automation_pending = self.spawn_as(super::WorkKind::Automation, async move {
-            let result = if mutation { home_read(&client, request).await.map_err(error) }
-            else { tokio::select! { biased; () = stop.cancelled() => Ok(Value::Null), value = home_read(&client, request) => value.map_err(error) } };
+            let result = if mutation { home_read(&client, request).await.map_err(format_api_error) }
+            else { tokio::select! { biased; () = stop.cancelled() => Ok(Value::Null), value = home_read(&client, request) => value.map_err(format_api_error) } };
             Ok(Update::Automation(stop, result))
         });
     }

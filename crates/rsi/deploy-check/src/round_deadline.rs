@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 const ROUND_LIMIT: Duration = Duration::from_mins(2);
-const EXPIRED: &str = "Automation round exceeded 120 seconds from acceptance; continuation revoked and controlled cancellation requested";
+const EXPIRED: &str = "Deploy Check round exceeded 120 seconds from acceptance; continuation revoked and controlled cancellation requested";
 
 #[derive(Default)]
 struct RoundDeadline(Option<(TurnId, Instant, u64)>);
@@ -98,7 +98,7 @@ where
                 replaying = true;
             },
             update = facts.next() => {
-                match update.ok_or("Automation round observation ended")?.map_err(|error| error.to_string())? {
+                match update.ok_or("Deploy Check round observation ended")?.map_err(|error| error.to_string())? {
                     SessionObservation::Fact { fact, .. } => {
                         let now_ms = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX);
                         round.observe(&fact, now_ms, Instant::now())?;
@@ -129,7 +129,7 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         };
         for (terminal_at, expected) in [
-            (Some(119_000), "Automation round observation ended"),
+            (Some(119_000), "Deploy Check round observation ended"),
             (Some(120_002), EXPIRED),
             (None, EXPIRED),
         ] {

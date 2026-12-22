@@ -187,6 +187,7 @@ impl NodeRuntime {
         mut configuration: NodeRuntimeConfiguration,
         timeout: Duration,
     ) -> Result<Self, String> {
+        configuration.validate()?;
         let canonical = tokio::fs::canonicalize(&configuration.node)
             .await
             .map_err(|error| format!("Node executable is unavailable: {error}"))?;
@@ -207,6 +208,9 @@ impl NodeRuntime {
             }
         }
         let mut command = tokio::process::Command::new(&canonical);
+        if let Some(parent) = canonical.parent() {
+            command.current_dir(parent);
+        }
         command
             .env_clear()
             .envs(
@@ -489,5 +493,41 @@ mod tests {
         for invalid in ["", "v", "22", "22.18", "22.18.0.0", "22.18.bad"] {
             assert!(parse_node_version(invalid).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_activate_enforces_validation_before_spawning_probe() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("ran");
+        let script = root.path().join("fake-node");
+        let arch = expected_node_arch();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho ran > '{}'\nprintf '{{\"version\":\"22.18.0\",\"arch\":\"{arch}\"}}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let bad_env = NodeRuntimeConfiguration {
+            node: script.clone(),
+            environment: vec![("TEST_VAR".into(), "test".into())],
+        };
+        assert!(NodeRuntime::activate(bad_env).await.is_err());
+        assert!(
+            !marker.exists(),
+            "invalid environment must fail before spawning"
+        );
+
+        let rel = NodeRuntimeConfiguration {
+            node: PathBuf::from("relative-node"),
+            environment: vec![],
+        };
+        assert!(NodeRuntime::activate(rel).await.is_err());
+        assert!(!marker.exists(), "relative path must fail before spawning");
     }
 }

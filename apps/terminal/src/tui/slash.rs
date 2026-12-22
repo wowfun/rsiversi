@@ -178,9 +178,18 @@ pub(super) struct Ui {
     detail_area: ratatui::layout::Rect,
     page: usize,
     selected: usize,
+    deploy_check_available: bool,
     pub diagnostic: String,
 }
 impl Ui {
+    pub fn set_deploy_check_available(&mut self, available: bool) {
+        if self.deploy_check_available != available {
+            self.deploy_check_available = available;
+            self.observed.clear();
+            self.revision += 1;
+            self.rebuild();
+        }
+    }
     pub fn presented(&mut self, view: &rsi_terminal_ui::render::View) {
         if self.help
             && self.detail.is_some()
@@ -469,6 +478,7 @@ impl Ui {
     fn all(&self) -> Vec<Entry> {
         BUILTINS
             .iter()
+            .filter(|(name, _)| self.deploy_check_available || *name != "deploy-check")
             .map(|(name, description)| Entry {
                 name: (*name).into(),
                 description: (*description).into(),
@@ -964,7 +974,7 @@ mod tests {
         ));
         ui.next().await;
         assert!(ui.diagnostic.contains("read denied"));
-        assert_eq!(ui.popup.as_ref().unwrap().items.len(), BUILTINS.len() - 1);
+        assert_eq!(ui.popup.as_ref().unwrap().items.len(), ui.all().len() - 1);
         assert!(
             !ui.popup
                 .as_ref()
@@ -1017,7 +1027,7 @@ mod tests {
             .unwrap()
             .render(42, 12)
             .unwrap();
-        assert_eq!(ui.selected, BUILTINS.len() - 1);
+        assert_eq!(ui.selected, ui.all().len() - 1);
         assert!(ui.diagnostic.contains("permission revoked"));
     }
     #[tokio::test]
@@ -1140,7 +1150,7 @@ mod tests {
         let mut ui = Ui::default();
         let mut editor = editor::Editor::with_text("/".into(), 1024);
         ui.update(&editor, None);
-        assert_eq!(ui.popup.as_ref().unwrap().items.len(), BUILTINS.len() - 1);
+        assert_eq!(ui.popup.as_ref().unwrap().items.len(), ui.all().len() - 1);
         editor.replace_text("/log deepseek").unwrap();
         for _ in 0..9 {
             editor.key(KeyCode::Left.into()).unwrap();
@@ -1159,5 +1169,39 @@ mod tests {
         assert!(literal("/model\nnotes"));
         assert!(literal("//model"));
         assert!(!literal("/plan\nnotes"));
+    }
+    #[test]
+    fn deploy_check_command_advertises_only_when_host_advertises_protocol() {
+        let mut ui = Ui::default();
+        let editor = editor::Editor::with_text("/deploy".into(), 1024);
+        ui.update(&editor, None);
+        assert!(
+            ui.popup.is_none(),
+            "Core Host connection must not advertise /deploy-check in completion"
+        );
+        ui.open_help();
+        assert!(
+            !ui.help_entries()
+                .iter()
+                .any(|e| e.name.as_ref() == "deploy-check"),
+            "Core Host connection must not advertise /deploy-check in /help"
+        );
+        // Direct typing of /deploy-check remains reserved so it never sends as chat text.
+        assert!(reserved("/deploy-check"));
+
+        ui.set_deploy_check_available(true);
+        assert!(
+            ui.help_entries()
+                .iter()
+                .any(|e| e.name.as_ref() == "deploy-check"),
+            "Full Host advertising rsi-deploy-check-api must show /deploy-check in /help"
+        );
+        ui.help = false;
+        ui.update(&editor, None);
+        assert_eq!(
+            ui.popup.as_ref().unwrap().items[0].0,
+            "/deploy-check",
+            "Full Host advertising rsi-deploy-check-api must complete /deploy-check"
+        );
     }
 }

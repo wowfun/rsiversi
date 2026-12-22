@@ -50,7 +50,14 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
         #[cfg(target_os = "linux")]
         assert_eq!(
             COMPILED_CAPABILITIES,
-            &["browser", "deploy-check", "extension-agent", "lsp", "program", "ssh"]
+            &[
+                "browser",
+                "deploy-check",
+                "extension-agent",
+                "lsp",
+                "program",
+                "ssh"
+            ]
         );
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
@@ -320,7 +327,9 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
     ];
 
     for (expected_capability, source) in cases {
-        let path = root.path().join(format!("{expected_capability}.profile.toml"));
+        let path = root
+            .path()
+            .join(format!("{expected_capability}.profile.toml"));
         std::fs::write(&path, source).unwrap();
         let doc = HostProfileDocument {
             package_lease: None,
@@ -346,10 +355,11 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
 
 #[cfg(all(target_os = "linux", not(feature = "full")))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_workflow_and_ssh_and_keeps_schedule() {
+async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_workflow_and_ssh_and_keeps_schedule()
+ {
     use rsi_agent_session_protocol::{
-        AgentPresetId, FrozenAgentSettings, SessionFact, SessionFactBody, SessionHeader,
-        SessionId, SessionProtectionScope, TurnId,
+        AgentPresetId, FrozenAgentSettings, SessionFact, SessionFactBody, SessionHeader, SessionId,
+        SessionProtectionScope, TurnId,
     };
     use rsi_agent_store_protocol::{AppendBatch, SessionStore as _};
     use rsi_agent_store_sqlite::SqliteStore as SqliteSessionStore;
@@ -371,7 +381,7 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_work
     let settings = FrozenAgentSettings::new(
         "default",
         "system",
-        ModelRef::new("deployment", "model").unwrap(),
+        ModelRef::new("fixture", "fixture-model").unwrap(),
         SandboxMode::WorkspaceWrite,
         false,
     )
@@ -393,6 +403,27 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_work
             .unwrap(),
         )
     };
+
+    // 0. Standard-preset persisted control Session (proves the fixture model deployment
+    // is genuinely registered and accepted on submit).
+    let control_id = SessionId::new("std-control-001").unwrap();
+    let control_header = SessionHeader::new_local(
+        control_id.clone(),
+        now.saturating_sub(1),
+        workspace.to_str().unwrap(),
+        AgentPresetId::new("standard").unwrap(),
+        settings.clone(),
+    )
+    .unwrap();
+    store
+        .append(AppendBatch {
+            session_id: control_id.clone(),
+            expected_seq: 0,
+            header: Some(control_header),
+            facts: vec![seed_fact(now.saturating_sub(1))],
+        })
+        .await
+        .unwrap();
 
     // 1. Protected deploy-check Session
     let protected_id = SessionId::new("dc-protected-001").unwrap();
@@ -463,7 +494,7 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_work
         .unwrap();
     drop(store);
 
-    // Seed minimal default model & fixture provider so standard Session creation succeeds.
+    // Seed minimal default model & active fixture provider so `standard` submit succeeds.
     std::fs::create_dir_all(paths.config()).unwrap();
     std::fs::write(
         paths.config().join("settings.json"),
@@ -475,7 +506,9 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_work
         .unwrap(),
     )
     .unwrap();
-    let profile_path = paths.config().join("host-profiles/core-test/host.profile.toml");
+    let profile_path = paths
+        .config()
+        .join("host-profiles/core-test/host.profile.toml");
     std::fs::create_dir_all(profile_path.parent().unwrap()).unwrap();
     let profile_text = r#"format = 1
 
@@ -491,12 +524,10 @@ path = "/v1/chat/completions"
 allow_image_input = false
 credential = { owner = "rsi.ai.provider.openai-compatible", slot = "default" }
 
-[[steps.config.models]]
-id = "fixture-model"
-context_window_tokens = 8192
-default_output_reserve_tokens = 256
-max_output_reserve_tokens = 1024
-tool_dialect = "openai_functions"
+[steps.config.language_models.fixture-model]
+context_window_tokens = 128000
+default_output_reserve_tokens = 4096
+max_output_reserve_tokens = 16384
 "#;
     std::fs::write(&profile_path, profile_text).unwrap();
     let fixture_profile = HostProfileDocument {
@@ -506,7 +537,16 @@ tool_dialect = "openai_functions"
         source: ProfileSource::User,
         path: Some(profile_path),
     };
-    let running = RunningRsi::boot_host_profile(minimal_composition(paths.clone()), &fixture_profile)
+    let composition = StandardComposition::new(
+        paths.clone(),
+        BTreeMap::from([(
+            "RSI_OPENAI_COMPATIBLE_API_KEY".into(),
+            rsi_credentials_protocol::SecretValue::new("fixture-secret").unwrap(),
+        )]),
+        None,
+        ApplicationCatalogMetadata::default(),
+    );
+    let running = RunningRsi::boot_host_profile(composition, &fixture_profile)
         .await
         .unwrap();
     // Verify rsi-schedule controller is active in slim `core` independently of deploy-check.
@@ -523,17 +563,54 @@ tool_dialect = "openai_functions"
     );
     let service = running.session_service().unwrap();
 
+    // Control case 1: persisted `standard` session with `fixture/fixture-model` passes model
+    // deployment validation (reaching missing generation rather than an unregistered deployment),
+    // proving the workflow session below fails specifically for `WorkflowUnavailable(Absent)`.
+    let control_handle = service.attach(&control_id).await.unwrap();
+    let control_err = control_handle
+        .submit(rsi_session_protocol::SubmitInput {
+            origin: rsi_session_protocol::SubmissionOrigin::User,
+            attribution: None,
+            reasoning_effort: None,
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            message_id: rsi_agent_session_protocol::MessageId::new("msg-ctrl-1").unwrap(),
+            content: vec![rsi_session_protocol::SessionInput::Text {
+                text: "control check".into(),
+            }]
+            .try_into()
+            .unwrap(),
+            model: None,
+            sandbox: None,
+        })
+        .await
+        .expect_err("seed-only standard session lacks a committed executable generation");
+    assert!(
+        !control_err.to_string().contains("not registered"),
+        "fixture deployment must be registered and pass model validation: {control_err}"
+    );
+    drop(control_handle);
+
     // Protected deploy-check Session MUST be denied fail-closed (no policy plugin in `core`).
     assert!(
-        service.attach(&protected_id).await.is_err(),
-        "protected deploy-check Session must remain denied under core edition"
+        matches!(
+            service.attach(&protected_id).await,
+            Err(rsi_session_protocol::SessionError::Api(
+                rsi_api_protocol::ApiError::Unauthorized | rsi_api_protocol::ApiError::Unavailable
+            ))
+        ),
+        "protected deploy-check Session must remain denied fail-closed under core edition"
     );
 
     // Workflow-preset Session: reading cold history stays readable without panic,
-    // while creating or resuming/submitting a workflow Session returns a typed recoverable error.
+    // while submitting fails specifically with `WorkflowUnavailable(Absent)`.
     let workflow_handle = service.attach(&workflow_id).await.unwrap();
     assert_eq!(
-        workflow_handle.header().await.unwrap().agent_preset_id().as_str(),
+        workflow_handle
+            .header()
+            .await
+            .unwrap()
+            .agent_preset_id()
+            .as_str(),
         "workflow"
     );
     let submit_err = workflow_handle
@@ -553,23 +630,30 @@ tool_dialect = "openai_functions"
         })
         .await
         .expect_err("submitting to a workflow-preset Session must fail cleanly under core edition");
-    assert!(!submit_err.to_string().is_empty());
+    assert_eq!(
+        submit_err,
+        rsi_session_protocol::SessionError::WorkflowUnavailable(
+            rsi_session_protocol::WorkflowRuntimeKind::Absent
+        ),
+        "expected WorkflowUnavailable(Absent), not unrelated model/deployment error"
+    );
     drop(workflow_handle);
 
-    // Remote SSH Session MUST NOT fall back to Local (both attach and submit fail closed).
-    assert!(
-        service.attach(&ssh_id).await.is_err(),
-        "remote SSH Session must not fall back to Local under core edition"
+    // Remote SSH Session MUST NOT fall back to Local (explicit ApiError::Unavailable).
+    assert_eq!(
+        service.attach(&ssh_id).await.unwrap_err(),
+        rsi_session_protocol::SessionError::Api(rsi_api_protocol::ApiError::Unavailable),
+        "remote SSH Session must refuse with ApiError::Unavailable (no Local fallback)"
     );
 
-    // Ordinary standard Session works cleanly and rsi-schedule controller is active independently.
+    // Ordinary standard Session works cleanly and creating a new workflow Session fails with WorkflowUnavailable(Absent).
     let ws = running
         .workspace_registry()
         .unwrap()
         .get_or_create(&workspace)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         service
             .create(CreateSession {
                 fork: None,
@@ -578,8 +662,11 @@ tool_dialect = "openai_functions"
                 agent_preset_id: Some(AgentPresetId::new("workflow").unwrap()),
             })
             .await
-            .is_err(),
-        "creating a workflow Session must fail cleanly under core edition"
+            .unwrap_err(),
+        rsi_session_protocol::SessionError::WorkflowUnavailable(
+            rsi_session_protocol::WorkflowRuntimeKind::Absent
+        ),
+        "creating a workflow Session must return WorkflowUnavailable(Absent) under core edition"
     );
     let created = service
         .create(CreateSession {
@@ -590,7 +677,28 @@ tool_dialect = "openai_functions"
         })
         .await
         .unwrap();
-    assert_eq!(created.header().await.unwrap().session_id().as_str(), "core-normal-001");
+    assert_eq!(
+        created.header().await.unwrap().session_id().as_str(),
+        "core-normal-001"
+    );
+    // Control case 2: newly created `standard` session accepts submission with `fixture/fixture-model`.
+    created
+        .submit(rsi_session_protocol::SubmitInput {
+            origin: rsi_session_protocol::SubmissionOrigin::User,
+            attribution: None,
+            reasoning_effort: None,
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            message_id: rsi_agent_session_protocol::MessageId::new("msg-std-ok-1").unwrap(),
+            content: vec![rsi_session_protocol::SessionInput::Text {
+                text: "ordinary standard session works".into(),
+            }]
+            .try_into()
+            .unwrap(),
+            model: None,
+            sandbox: None,
+        })
+        .await
+        .expect("standard session submit must succeed with registered fixture model");
     drop((created, service));
     assert!(running.shutdown().await.is_clean());
 }

@@ -1,0 +1,4 @@
+[[steps]]
+kind = "plugin"
+id = "session-browser"
+plugin = "rsi.browser.tools"

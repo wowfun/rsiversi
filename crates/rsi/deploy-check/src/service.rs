@@ -48,7 +48,8 @@ pub struct DeployCheckService {
     pub policy: Arc<PolicyOwner>,
     pub browser: Option<Arc<NativeRuntime>>,
     sources: BTreeMap<String, rsi_credentials_protocol::SecretValue>,
-    orphaned_legacy_credentials: Vec<String>,
+    configured_slots: Vec<String>,
+    credentials_status: Option<Arc<dyn rsi_credentials_protocol::CredentialsStatus>>,
     explorer: Option<Arc<dyn Explorer>>,
     pub(crate) tasks: TaskTracker,
     pub(crate) stop: CancellationToken,
@@ -84,27 +85,27 @@ impl DeployCheckService {
         sources: BTreeMap<String, rsi_credentials_protocol::SecretValue>,
         explorer: Option<Arc<dyn Explorer>>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Self::with_credential_diagnostics(
             ledger,
             policy,
             browser,
             sources,
-            orphaned_legacy_credentials: Vec::new(),
+            Vec::new(),
+            None,
             explorer,
-            tasks: TaskTracker::new(),
-            stop: CancellationToken::new(),
-            active: Mutex::new(BTreeMap::new()),
-        })
+        )
     }
 
-    /// Constructs a service recording non-secret legacy `rsi.automation/<slot>` accounts
-    /// detected in the credential store so local diagnostics can guide explicit cleanup.
-    pub fn with_orphaned_legacy_credentials(
+    /// Constructs a service that checks distinct configured slots on demand for
+    /// non-secret legacy `rsi.automation/<slot>` credentials via the local
+    /// `CredentialsStatus` authority without reading secret values.
+    pub fn with_credential_diagnostics(
         ledger: Arc<Ledger>,
         policy: Arc<PolicyOwner>,
         browser: Option<Arc<NativeRuntime>>,
         sources: BTreeMap<String, rsi_credentials_protocol::SecretValue>,
-        orphaned_legacy_credentials: Vec<String>,
+        configured_slots: Vec<String>,
+        credentials_status: Option<Arc<dyn rsi_credentials_protocol::CredentialsStatus>>,
         explorer: Option<Arc<dyn Explorer>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -112,7 +113,8 @@ impl DeployCheckService {
             policy,
             browser,
             sources,
-            orphaned_legacy_credentials,
+            configured_slots,
+            credentials_status,
             explorer,
             tasks: TaskTracker::new(),
             stop: CancellationToken::new(),
@@ -120,8 +122,45 @@ impl DeployCheckService {
         })
     }
 
-    pub fn orphaned_legacy_credentials(&self) -> &[String] {
-        &self.orphaned_legacy_credentials
+    /// Inspects distinct configured slots on demand for orphaned legacy
+    /// `rsi.automation/<slot>` entries.
+    ///
+    /// # Errors
+    /// Returns `Err(())` when credential status cannot be observed so callers
+    /// distinguish unavailable status from an empty list.
+    pub async fn inspect_orphaned_legacy_credentials(&self) -> Result<Vec<String>, ()> {
+        if self.configured_slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(status_reader) = &self.credentials_status else {
+            return Err(());
+        };
+        let mut orphaned = Vec::new();
+        for slot in &self.configured_slots {
+            let Ok(legacy_ref) =
+                rsi_credentials_protocol::CredentialRef::new("rsi.automation", slot)
+            else {
+                continue;
+            };
+            match status_reader.status(&legacy_ref).await {
+                Ok(rsi_credentials_protocol::CredentialStatus {
+                    availability:
+                        rsi_credentials_protocol::CredentialAvailability::Configured { .. },
+                    ..
+                }) => orphaned.push(legacy_ref.account()),
+                Ok(rsi_credentials_protocol::CredentialStatus {
+                    availability:
+                        rsi_credentials_protocol::CredentialAvailability::Unavailable { .. },
+                    ..
+                })
+                | Err(_) => return Err(()),
+                Ok(rsi_credentials_protocol::CredentialStatus {
+                    availability: rsi_credentials_protocol::CredentialAvailability::Missing,
+                    ..
+                }) => {}
+            }
+        }
+        Ok(orphaned)
     }
     pub fn readiness(&self) -> Readiness {
         if self.ledger.available() {
@@ -903,7 +942,8 @@ mod tests {
             let directory = crate::test_directory();
             let ledger = Ledger::open(&directory.path().join("ledger"), now()).unwrap();
             let policy = Arc::new(PolicyOwner::open(directory.path().join("policy")).unwrap());
-            let owner = DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
+            let owner =
+                DeployCheckService::new(ledger.clone(), policy, None, BTreeMap::new(), None);
             let token = owner.stop.child_token();
             owner.active.lock().unwrap().insert(1, token.clone());
             let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -14,10 +14,7 @@ use std::{
 const PENDING: &str = "reset.pending.json";
 const MAX_JOURNAL: usize = 64 * 1024;
 pub use rsi_installation::receipts::ResetSelection;
-use rsi_installation::receipts::{
-    HomeKind, RESET_CONFIG as CONFIG_ENTRIES, RESET_DATA as DATA_ENTRIES, ResetEntry as Entry,
-    ResetJournal as Journal, STATE as STATE_ENTRIES,
-};
+use rsi_installation::receipts::{HomeKind, ResetEntry as Entry, ResetJournal as Journal};
 
 /// Durable completed reset evidence; backup paths contain the original bytes.
 #[derive(Clone, Debug, Serialize)]
@@ -240,15 +237,15 @@ pub fn maintain_product_homes(
             selection,
             entries: Vec::new(),
         };
-        for (kind, names, home) in [
-            (HomeKind::Config, CONFIG_ENTRIES, &config),
-            (HomeKind::Data, DATA_ENTRIES, &data),
-            (HomeKind::State, STATE_ENTRIES, &state),
+        for (kind, home) in [
+            (HomeKind::Config, &config),
+            (HomeKind::Data, &data),
+            (HomeKind::State, &state),
         ] {
             if !kind.selected(selection) {
                 continue;
             }
-            for name in names {
+            for name in kind.reset_entries() {
                 match home.kind(name)? {
                     None => {}
                     Some(entry_kind @ (EntryKind::File | EntryKind::Directory)) => {
@@ -291,7 +288,10 @@ fn validate(journal: &Journal, paths: &HostPaths) -> Result<()> {
         || !(journal.selection.config || journal.selection.state)
         || rsi_counters::observe!(
             Budgets,
-            journal.entries.len() > CONFIG_ENTRIES.len() + DATA_ENTRIES.len() + STATE_ENTRIES.len()
+            journal.entries.len()
+                > HomeKind::Config.reset_entries().len()
+                    + HomeKind::Data.reset_entries().len()
+                    + HomeKind::State.reset_entries().len()
         )
     {
         return Err(error("pending reset does not describe these homes"));
@@ -709,5 +709,126 @@ mod tests {
             }];
             assert!(validate(&journal, &paths).is_err());
         }
+    }
+
+    #[test]
+    fn state_reset_archives_both_deploy_check_and_legacy_automation_and_resumes_interrupted_journal()
+     {
+        let root = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+            std::env::temp_dir().canonicalize().unwrap(),
+        ))
+        .unwrap();
+        let home_paths = paths(root.path());
+        for rel in [
+            "agent/session.sqlite",
+            "base/unit.json",
+            "base.sqlite3",
+            "deploy-check/deploy-check.sqlite3",
+            "automation/automation.sqlite3",
+            "plugin-receipts/r1.json",
+            "trust/keep",
+        ] {
+            let full = home_paths.state().join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, rel.as_bytes()).unwrap();
+        }
+        let receipts = maintain_product_homes(
+            &home_paths,
+            Some(ResetSelection {
+                config: false,
+                state: true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].backups.len(), 5);
+        assert!(!home_paths.state().join("deploy-check").exists());
+        assert!(!home_paths.state().join("automation").exists());
+        assert!(home_paths.state().join("trust/keep").exists());
+        assert!(
+            receipts[0]
+                .backups
+                .iter()
+                .any(|p| p.join("deploy-check.sqlite3").is_file()),
+            "state/deploy-check must be archived"
+        );
+        assert!(
+            receipts[0]
+                .backups
+                .iter()
+                .any(|p| p.join("automation.sqlite3").is_file()),
+            "retired state/automation must also be archived on state reset"
+        );
+
+        // Verify partial journal containing both ledger dirs resumes cleanly.
+        let root2 = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+            std::env::temp_dir().canonicalize().unwrap(),
+        ))
+        .unwrap();
+        let paths2 = paths(root2.path());
+        let config = Home::open(paths2.config()).unwrap();
+        let data = Home::open(paths2.data()).unwrap();
+        let state = Home::open(paths2.state()).unwrap();
+        let dc = Home::open(&state.path.join("deploy-check")).unwrap();
+        dc.create("ledger.db", b"dc").unwrap();
+        drop(dc);
+        let auto = Home::open(&state.path.join("automation")).unwrap();
+        auto.create("legacy.db", b"auto").unwrap();
+        drop(auto);
+        let authorities = [
+            Home::open(&paths2.config().join("session-host")).unwrap(),
+            Home::open(&paths2.state().join("session-host")).unwrap(),
+            Home::open(&paths2.data().join("session-host")).unwrap(),
+        ];
+        let journal = Journal {
+            format: 2,
+            id: "c".repeat(32),
+            config: paths2.config().into(),
+            data: paths2.data().into(),
+            state: paths2.state().into(),
+            selection: ResetSelection {
+                config: false,
+                state: true,
+            },
+            entries: vec![
+                Entry {
+                    home: HomeKind::State,
+                    name: "deploy-check".into(),
+                    directory: true,
+                },
+                Entry {
+                    home: HomeKind::State,
+                    name: "automation".into(),
+                    directory: true,
+                },
+            ],
+        };
+        let bytes = serde_json::to_vec(&journal).unwrap();
+        assert!(
+            complete(
+                &journal,
+                &bytes,
+                &config,
+                &data,
+                &state,
+                &authorities,
+                |step| if step == 1 {
+                    Err(error("interrupted after deploy-check"))
+                } else {
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        assert!(!state.path.join("deploy-check").exists());
+        assert!(state.path.join("automation").exists());
+        drop((authorities, config, data, state));
+        let resumed = maintain_product_homes(&paths2, None).unwrap();
+        assert_eq!(resumed.len(), 1);
+        assert!(!paths2.state().join("automation").exists());
+        assert_eq!(
+            std::fs::read(resumed[0].backups[1].join("legacy.db")).unwrap(),
+            b"auto"
+        );
     }
 }

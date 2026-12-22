@@ -293,7 +293,7 @@ fn standard_agent_addon(
         "rsi.history.tools",
         Arc::new(rsi_history::HistoryToolsFactory),
     )?;
-    #[cfg(feature = "full")]
+    #[cfg(all(feature = "full", target_os = "linux"))]
     register(
         "rsi.browser.tools",
         Arc::new(rsi_browser::SessionBrowserToolsFactory),
@@ -1210,9 +1210,7 @@ impl StandardComposition {
             Some(path) => host.preview_file(path),
             None => host.preview(rsi_host::Profile::default()),
         }
-        .map_err(|error| {
-            crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
-        })?;
+        .map_err(|error| crate::RsiError::Boot(format_host_error_with_edition(&error)))?;
         Ok(StandardHostPreview {
             launch_key,
             profile,
@@ -1281,16 +1279,12 @@ impl StandardComposition {
         self.preview_service(launch_key)
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?
             .profile_input(program)
-            .map_err(|error| {
-                crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
-            })?
+            .map_err(|error| crate::RsiError::Boot(format_host_error_with_edition(&error)))?
             .preflight_linked(&deferred, |instance, plugin| {
                 plugin.as_str() == SESSION_FACTORY
                     || crate::STARTUP_OWNERS.contains(&instance.as_str())
             })
-            .map_err(|error| {
-                crate::RsiError::Boot(manifest::enrich_absent_capability(error.to_string()))
-            })
+            .map_err(|error| crate::RsiError::Boot(format_profile_error_with_edition(&error)))
     }
 
     pub(crate) fn preview_service(&self, launch_key: Option<&str>) -> rsi_host::Result<Host> {
@@ -1969,15 +1963,14 @@ fn register_runtime_factories(
         UpdateMode::RestartRequired,
         rsi_history::HistoryFactory,
     )?;
-    #[cfg(feature = "full")]
-    register(
-        builder,
-        "rsi.browser.runtime-pool",
-        UpdateMode::RestartRequired,
-        rsi_browser::RuntimePoolFactory,
-    )?;
     #[cfg(all(target_os = "linux", feature = "full"))]
     {
+        register(
+            builder,
+            "rsi.browser.runtime-pool",
+            UpdateMode::RestartRequired,
+            rsi_browser::RuntimePoolFactory,
+        )?;
         register(
             builder,
             "rsi.browser.session",
@@ -2462,6 +2455,35 @@ fn base_fragment(
     ProfileFragment::new("rsi.standard.base", entries)
 }
 
+/// Formats a typed `rsi_host::ProfileError` with an edition/platform hint qualified
+/// by the exact failing identity namespace (never scraping arbitrary strings).
+pub(crate) fn format_profile_error_with_edition(error: &rsi_host::ProfileError) -> String {
+    let spec = match error {
+        rsi_host::ProfileError::UnknownPlugin { plugin } => {
+            manifest::absent_enhancement_for_plugin(plugin.as_str())
+        }
+        rsi_host::ProfileError::MissingPatchTarget { target } => {
+            manifest::absent_enhancement_for_instance(target)
+        }
+        _ => None,
+    };
+    let detail = error.to_string();
+    match spec {
+        Some(spec) => format!("{detail} ({})", manifest::format_spec_absent_hint(spec)),
+        None => detail,
+    }
+}
+
+/// Formats a typed `rsi_host::HostError` with a namespace-qualified edition/platform hint.
+pub(crate) fn format_host_error_with_edition(error: &rsi_host::HostError) -> String {
+    match error {
+        rsi_host::HostError::Profile(profile_error) => {
+            format_profile_error_with_edition(profile_error)
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Captures only the standard allowlisted credential environment variables.
 pub fn capture_standard_environment() -> crate::Result<BTreeMap<String, SecretValue>> {
     let mut captured = BTreeMap::new();
@@ -2874,7 +2896,10 @@ mod tests {
                 fs::read(source.join("agent.profile.toml")).unwrap(),
                 preset.profile
             );
-            assert_eq!(fs::read(source.join("preset.toml")).unwrap(), preset.metadata);
+            assert_eq!(
+                fs::read(source.join("preset.toml")).unwrap(),
+                preset.metadata
+            );
         }
         let preset = root.join("standard");
 
@@ -3030,7 +3055,7 @@ mod tests {
                 "rsi.session.surfaces.tools",
                 "rsi.profile-leaves.tools",
                 "rsi.spill.policy",
-                #[cfg(feature = "full")]
+                #[cfg(all(feature = "full", target_os = "linux"))]
                 "rsi.browser.tools",
             ]
         );
@@ -3068,7 +3093,7 @@ mod tests {
                 "rsi.history.tools",
                 "rsi.session.surfaces.tools",
                 "rsi.spill.policy",
-                #[cfg(feature = "full")]
+                #[cfg(all(feature = "full", target_os = "linux"))]
                 "rsi.browser.tools",
             ]
         );

@@ -1077,29 +1077,31 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
         {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
-        let record = if let Ok(id) = rsi_workspace_protocol::WorkspaceId::parse(&submission.workspace)
-        {
-            self.workspace
-                .get(&id)
-                .await
-                .map_err(|error| map_workspace_error(&error))?
-        } else {
-            let canonical = std::fs::canonicalize(Path::new(&submission.workspace))
-                .map(rsi_workspace_protocol::canonical_native_path)
-                .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
-            let key = rsi_workspace_protocol::WorkspaceKey::from_canonical_path(&canonical)
-                .map_err(|error| SessionError::Invalid(error.to_string()))?;
-            self.workspace
-                .find(&key)
-                .await
-                .map_err(|error| map_workspace_error(&error))?
-                .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
-        };
+        let record =
+            if let Ok(id) = rsi_workspace_protocol::WorkspaceId::parse(&submission.workspace) {
+                self.workspace
+                    .get(&id)
+                    .await
+                    .map_err(|error| map_workspace_error(&error))?
+            } else {
+                let canonical = std::fs::canonicalize(Path::new(&submission.workspace))
+                    .map(rsi_workspace_protocol::canonical_native_path)
+                    .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
+                let key = rsi_workspace_protocol::WorkspaceKey::from_canonical_path(&canonical)
+                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
+                self.workspace
+                    .find(&key)
+                    .await
+                    .map_err(|error| map_workspace_error(&error))?
+                    .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
+            };
         if *record.coordinates.location() != rsi_workspace_protocol::ExecutionLocation::Local {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
         let workspace_allowed = policy.allowed_workspaces.contains(record.id.as_str())
-            || policy.allowed_workspaces.contains(record.coordinates.path())
+            || policy
+                .allowed_workspaces
+                .contains(record.coordinates.path())
             || policy.allowed_workspaces.iter().any(|allowed| {
                 rsi_workspace_protocol::WorkspaceId::parse(allowed).is_err()
                     && std::fs::canonicalize(Path::new(allowed))
@@ -2472,6 +2474,12 @@ impl SessionHandle for LocalSessionHandle {
             ));
         }
         if delivery != rsi_agent_session_protocol::MessageDelivery::NextStep {
+            {
+                let state = self.state.lock().await;
+                if let HandleState::Attached(header) = &*state {
+                    workflow::require_preset(self.workflow.as_deref(), header.agent_preset_id())?;
+                }
+            }
             let selected = if let Some(model) = &request.model {
                 rsi_agent_session_protocol::ModelSelection {
                     model: model.clone(),

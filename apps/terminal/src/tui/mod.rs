@@ -2001,6 +2001,15 @@ async fn run_inner(
     let mut recovery = render::Recovery::default();
     let mut navigation_active = (external.active, profiles.active);
     let mut exports = FuturesUnordered::new();
+    let mut deploy_check_probe: Option<futures_util::future::BoxFuture<'static, bool>> =
+        feature_api(&context).map(|api| {
+            Box::pin(async move {
+                api.operations()
+                    .await
+                    .ok()
+                    .is_some_and(|catalog| deploy_check::advertised_in_catalog(&catalog))
+            }) as futures_util::future::BoxFuture<'static, bool>
+        });
     let result: Result<()> = async {
         loop {
             client.enforce_fold_budget();
@@ -2078,6 +2087,11 @@ async fn run_inner(
                 () = profiles.next() => {dirty=true;},
                 () = setup.next() => { if !setup.active {client.state.notice(setup.notice());} dirty = true; },
                 () = client.state.slash.next() => { if !client.state.slash.diagnostic.is_empty() {client.state.notice(client.state.slash.diagnostic.clone());} dirty = true; },
+                available = async { match &mut deploy_check_probe { Some(work) => work.await, None => std::future::pending().await } } => {
+                    deploy_check_probe = None;
+                    client.state.slash.set_deploy_check_available(available);
+                    dirty = true;
+                },
                 change = presentation_changes.changed() => {
                     change.map_err(error)?;
                     rendering_stop.cancel(); rendering.take();

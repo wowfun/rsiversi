@@ -11,13 +11,20 @@ Static `prepare` validates an absolute native `node` binary path (rejecting
 `NODE_*`, `LD_*`, `DYLD_*`, NUL bytes, and duplicates) without spawning or
 probing any process.
 
-`activate` canonicalizes the operator-configured regular executable file and
-runs an out-of-band startup probe checking `process.versions.node >= 22.18.0`
-and matching `process.arch` under `env_clear()` plus the allowlisted
-environment, null `stdin`/`stderr`, a 1 MiB stdout cap, and a five-second
-timeout. On timeout, overflow, or read error, `activate` explicitly kills and
-reaps (`kill` + `wait`) the probe child before returning an error so no zombie
-process survives. When disabled or absent from a Profile, zero probing or
+`activate` re-runs `configuration.validate()`, canonicalizes the
+operator-configured regular executable file, sets the probe working directory to
+the executable's parent directory, and runs an out-of-band startup probe
+checking `process.versions.node >= 22.18.0` and matching `process.arch` under
+`env_clear()` plus the allowlisted environment, null `stdin`/`stderr`, a 1 MiB
+stdout cap, and a five-second timeout. The probe verifies that the canonicalized
+regular executable responds with a compatible Node version and architecture; it
+does not cryptographically attest native binary identity or pin an immutable
+inode across later reopens. Executable configuration edits are operator-only:
+`host_profile` Agent callers cannot modify `rsi.node.runtime` or
+`rsi.agent.program.runtime` configurations (including while disabled or under
+custom leaf aliases). On timeout, overflow, or read error, `activate` explicitly
+kills and reaps (`kill` + `wait`) the probe child before returning an error so no
+zombie process survives. When disabled or absent from a Profile, zero probing or
 process creation occurs.
 
 Actual runtime workers (`rsi-plugin-host`, `rsi-agent-program`) consume the

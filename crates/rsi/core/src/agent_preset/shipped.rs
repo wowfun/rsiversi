@@ -13,7 +13,12 @@ static PRESETS: LazyLock<Vec<ShippedPresetSpec>> = LazyLock::new(shipped_presets
 static SOURCES: LazyLock<ProfileBundle> = LazyLock::new(|| {
     let documents = PRESETS
         .iter()
-        .map(|preset| (format!("{}/agent.profile.toml", preset.id), preset.profile.to_vec()))
+        .map(|preset| {
+            (
+                format!("{}/agent.profile.toml", preset.id),
+                preset.profile.to_vec(),
+            )
+        })
         .collect();
     ProfileBundle::new(
         "standard/agent.profile.toml",
@@ -24,18 +29,30 @@ static SOURCES: LazyLock<ProfileBundle> = LazyLock::new(|| {
 });
 
 pub(crate) fn standard_preset_config(paths: &HostPaths) -> AgentPresetCatalogConfig {
-    let public_ids: Vec<&str> = PRESETS
+    let presets = PRESETS
         .iter()
-        .filter(|preset| preset.visibility == PresetVisibility::Public)
-        .map(|preset| preset.id)
-        .collect();
-    shipped_preset_config(paths, DEFAULT_AGENT_PRESET_ID, &public_ids)
+        .filter(|preset| preset.visibility == PresetVisibility::Public);
+    build_preset_config(paths, DEFAULT_AGENT_PRESET_ID, presets)
 }
 
 pub(crate) fn shipped_preset_config(
     paths: &HostPaths,
     default: &str,
     ids: &[&str],
+) -> AgentPresetCatalogConfig {
+    let presets = ids.iter().map(|&id| {
+        PRESETS
+            .iter()
+            .find(|preset| preset.id == id)
+            .expect("shipped Agent preset")
+    });
+    build_preset_config(paths, default, presets)
+}
+
+fn build_preset_config<'a>(
+    paths: &HostPaths,
+    default: &str,
+    presets: impl IntoIterator<Item = &'a ShippedPresetSpec>,
 ) -> AgentPresetCatalogConfig {
     let root = standard_agent_preset_root_candidate(paths);
     let paths = paths.clone();
@@ -47,11 +64,8 @@ pub(crate) fn shipped_preset_config(
         });
     let mut config =
         AgentPresetCatalogConfig::new(AgentPresetId::new(default).expect("static preset ID"));
-    for &id in ids {
-        let preset = PRESETS
-            .iter()
-            .find(|preset| preset.id == id)
-            .expect("shipped Agent preset");
+    for preset in presets {
+        let id = preset.id;
         let bundle = SOURCES
             .with_root(format!("{id}/agent.profile.toml"))
             .expect("shipped Agent profile");

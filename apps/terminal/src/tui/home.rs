@@ -89,6 +89,25 @@ async fn startup(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn actions_menu_items(
+    deploy_check_available: bool,
+) -> Vec<(String, Option<rsi_agent_session_protocol::SessionId>)> {
+    let mut items = vec![
+        ("/login".into(), None),
+        ("/model".into(), None),
+        ("Recent sessions".into(), None),
+        ("/external".into(), None),
+        ("/profiles".into(), None),
+        ("/attention".into(), None),
+    ];
+    if deploy_check_available {
+        items.push(("/deploy-check".into(), None));
+    }
+    items.push(("Exit".into(), None));
+    items.push(("/help".into(), None));
+    items
+}
+
 pub(super) async fn run(
     context: &rsi_meta::Context,
     application: &Arc<dyn SessionService>,
@@ -124,6 +143,16 @@ pub(super) async fn run(
     let mut automation: Option<rsi_deploy_check_api::Client> = None;
     let mut automation_work: Option<super::deploy_check::Pending> = None;
     let mut automation_actions = std::collections::BTreeMap::new();
+    let mut deploy_check_available = false;
+    let mut deploy_check_probe: Option<futures_util::future::BoxFuture<'static, bool>> =
+        super::feature_api(context).map(|api| {
+            Box::pin(async move {
+                api.operations()
+                    .await
+                    .ok()
+                    .is_some_and(|catalog| super::deploy_check::advertised_in_catalog(&catalog))
+            }) as futures_util::future::BoxFuture<'static, bool>
+        });
     let mut history: Option<
         futures_util::future::BoxFuture<'static, Result<rsi_session_protocol::RecentSessionPage>>,
     > = None;
@@ -198,6 +227,12 @@ pub(super) async fn run(
             () = external.next() => {dirty=true;},
                 () = profiles.next() => {dirty=true;},
             () = setup.next() => { if !setup.active {status=setup.notice();} dirty = true; },
+            available = async { match &mut deploy_check_probe { Some(work) => work.await, None => std::future::pending().await } } => {
+                deploy_check_probe = None;
+                deploy_check_available = available;
+                slash.set_deploy_check_available(available);
+                dirty = true;
+            },
             ack = terminal.presented.changed() => { ack.map_err(error)?; if let Some(frame)=terminal.presented.borrow_and_update().as_ref() && frame.presentation==epoch {view=frame.view.clone(); slash.presented(&view); } },
             delivery = async { match &mut copying { Some(work) => work.await, None => std::future::pending().await } } => {
                 copying = None; status = delivery.status;
@@ -290,20 +325,20 @@ pub(super) async fn run(
                                     else if label == "/external" {external.open();}
                                     else if label == "/profiles" {profiles.open();}
                                     else if label == "/attention" {external.open_attention();}
-                                    else if label == "/deploy-check" {automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list());}else{status="Deploy Check is unavailable on this connection".into();}}
+                                    else if label == "/deploy-check" {automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list());}else{status=super::deploy_check::UNAVAILABLE_MESSAGE.into();}}
                                     else if label == "/model" { setup.open(setup::Command::Models, false); }
                                     else { let application = application.clone(); let cursor = if label == "More sessions…" { recent.clone() } else { None }; history = Some(Box::pin(async move { application.list_recent(cursor.as_ref(), 128).await.map_err(error) })); }
                                 },
                                 _ => {},
                             }
                         } else if control && key.code == KeyCode::Char('p') {
-                            selected = 0; status.clear(); menu = Some(Menu { title: "Actions", hint: "Enter select · Esc back", detail:None,detail_open:false,detail_offset:0,items: vec![("/login".into(), None), ("/model".into(), None), ("Recent sessions".into(), None), ("/external".into(),None), ("/profiles".into(),None), ("/attention".into(),None), ("/deploy-check".into(),None), ("Exit".into(), None), ("/help".into(), None)] });
+                            selected = 0; status.clear(); menu = Some(Menu { title: "Actions", hint: "Enter select · Esc back", detail:None,detail_open:false,detail_offset:0,items: actions_menu_items(deploy_check_available) });
                         } else if (key.code == KeyCode::Enter && !key.modifiers.contains(Modifiers::SHIFT)) || (control && key.code == KeyCode::Char('s')) {
                             if let Some(command) = setup::command(editor.text()) {
                                 if matches!(command,setup::Command::Invalid) {status="Invalid command. Draft retained; /help lists usage.".into();continue;}
                                 editor.take();
                                 match command {
-                                    setup::Command::Automation=>{automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){status=if super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list()){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}else{status="Deploy Check is unavailable on this connection".into();}},
+                                    setup::Command::Automation=>{automation=super::feature_api(context).map(rsi_deploy_check_api::Client::new);if let Some(client)=automation.clone(){status=if super::deploy_check::Pending::start(&mut automation_work,client,super::deploy_check::list()){"Reading deployment owner…"}else{"Deployment operation is still awaiting its result"}.into();}else{status=super::deploy_check::UNAVAILABLE_MESSAGE.into();}},
                                     setup::Command::Attention => external.open_attention(),
                                     setup::Command::ExternalOpen(id) => external.open_conversation(id),
                                     setup::Command::External => external.open(),

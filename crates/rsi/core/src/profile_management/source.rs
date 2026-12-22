@@ -216,6 +216,20 @@ fn failure(error: ProfileEditError) -> Failure {
     }
 }
 
+fn is_operator_only_executable_change(
+    principal: &Principal,
+    plugin: &str,
+    operation: wire::ChangeKind,
+) -> bool {
+    matches!(principal, Principal::Agent(_))
+        && operation == wire::ChangeKind::Configuration
+        && matches!(
+            plugin,
+            rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID
+                | rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID
+        )
+}
+
 impl Manager {
     pub(super) async fn catalog(
         &self,
@@ -267,7 +281,16 @@ impl Manager {
             .runtime()
             .execution()
             .prepare(move || {
-                source.with_edit(epoch, &runtime, request, |preview, _, _| Ok(preview))
+                source.with_edit(epoch, &runtime, request, |preview, _, _| {
+                    if is_operator_only_executable_change(
+                        &principal,
+                        &preview.plugin,
+                        preview.operation,
+                    ) {
+                        return Err(Failure::Unauthorized);
+                    }
+                    Ok(preview)
+                })
             })
             .await
             .map_err(|_| ApiError::Unavailable)
@@ -300,6 +323,13 @@ impl Manager {
                     change: request.change,
                 };
                 source.with_edit(epoch, &runtime, query, |preview, edit, composition| {
+                    if is_operator_only_executable_change(
+                        &principal,
+                        &preview.plugin,
+                        preview.operation,
+                    ) {
+                        return Err(Failure::Unauthorized);
+                    }
                     #[cfg(windows)]
                     let _ = composition;
                     rsi_counters::observe!(Verification);
@@ -369,5 +399,46 @@ impl Manager {
             }
             ProfileHealth::Converging | ProfileHealth::Converged => A::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_cannot_configure_executable_runtime_plugins_but_local_and_toggle_remain_allowed() {
+        let agent =
+            Principal::Agent(rsi_agent_session_protocol::SessionId::new("session-1").unwrap());
+        for plugin in [
+            rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
+            rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
+        ] {
+            assert!(is_operator_only_executable_change(
+                &agent,
+                plugin,
+                wire::ChangeKind::Configuration
+            ));
+            assert!(!is_operator_only_executable_change(
+                &agent,
+                plugin,
+                wire::ChangeKind::Enable
+            ));
+            assert!(!is_operator_only_executable_change(
+                &agent,
+                plugin,
+                wire::ChangeKind::Disable
+            ));
+            assert!(!is_operator_only_executable_change(
+                &Principal::Local,
+                plugin,
+                wire::ChangeKind::Configuration
+            ));
+        }
+        assert!(!is_operator_only_executable_change(
+            &agent,
+            "rsi.deploy-check",
+            wire::ChangeKind::Configuration
+        ));
     }
 }

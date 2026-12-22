@@ -65,7 +65,7 @@ impl PluginFactory for DeployCheckFactory {
             || c.listen.is_some_and(|a| !a.ip().is_loopback())
         {
             return Err(invalid(
-                "explicit private Automation directory and loopback listener required",
+                "explicit private Deploy Check directory and loopback listener required",
             ));
         }
         if let Some(runtime) = c.runtime {
@@ -76,7 +76,7 @@ impl PluginFactory for DeployCheckFactory {
             crate::protocol::identity(&source.id).map_err(invalid)?;
             if source.credential.owner().as_str() != "rsi.deploy-check" || !ids.insert(source.id) {
                 return Err(invalid(
-                    "Automation sources require unique identities and owner-local credentials",
+                    "Deploy Check sources require unique identities and owner-local credentials",
                 ));
             }
         }
@@ -86,6 +86,7 @@ impl PluginFactory for DeployCheckFactory {
             .requiring_local::<rsi_browser::RuntimePoolContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsResolveContract>()
+            .requiring_local::<rsi_credentials_protocol::CredentialsStatusContract>()
             .requiring_local::<rsi_session_protocol::FrozenSessionOwnerContract>()
             .requiring_local::<rsi_agent_composition_protocol::AgentCompositionContract>()
             .requiring_local::<rsi_workspace_protocol::WorkspaceRegistryContract>())
@@ -136,42 +137,47 @@ impl PluginFactory for DeployCheckFactory {
         rsi_files_native_fs::create_absolute_directory_no_follow(&explorer.workspace)
             .map_err(meta)?;
         let credentials = plan.local::<rsi_credentials_protocol::CredentialsResolveContract>()?;
-        let status_reader = plan
-            .local::<rsi_credentials_protocol::CredentialsStatusContract>()
-            .ok();
+        let status_reader = plan.local::<rsi_credentials_protocol::CredentialsStatusContract>()?;
         let mut sources = BTreeMap::new();
-        let mut orphaned_legacy_credentials = Vec::new();
+        let mut distinct_slots = std::collections::BTreeSet::new();
         for source in config.sources {
-            if let Some(status) = &status_reader
-                && let Ok(legacy_ref) = rsi_credentials_protocol::CredentialRef::new(
-                    "rsi.automation",
-                    source.credential.slot(),
-                )
-                && matches!(
-                    status.status(&legacy_ref).await,
-                    Ok(rsi_credentials_protocol::CredentialStatus {
-                        availability: rsi_credentials_protocol::CredentialAvailability::Configured { .. },
-                        ..
-                    })
-                )
-            {
-                orphaned_legacy_credentials.push(legacy_ref.account());
+            distinct_slots.insert(source.credential.slot().to_owned());
+            match credentials.resolve(&source.credential).await {
+                Ok(resolved) => {
+                    sources.insert(source.id, resolved.secret);
+                }
+                Err(error) => {
+                    if let Ok(legacy_ref) = rsi_credentials_protocol::CredentialRef::new(
+                        "rsi.automation",
+                        source.credential.slot(),
+                    ) && matches!(
+                        status_reader.status(&legacy_ref).await,
+                        Ok(rsi_credentials_protocol::CredentialStatus {
+                            availability:
+                                rsi_credentials_protocol::CredentialAvailability::Configured {
+                                    ..
+                                },
+                            ..
+                        })
+                    ) {
+                        return Err(meta(format!(
+                            "Deploy Check credential `{}` is missing; legacy credential `{}` is present and is never inherited automatically — configure `{}` and remove the legacy slot",
+                            source.credential.account(),
+                            legacy_ref.account(),
+                            source.credential.account()
+                        )));
+                    }
+                    return Err(meta(error));
+                }
             }
-            sources.insert(
-                source.id,
-                credentials
-                    .resolve(&source.credential)
-                    .await
-                    .map_err(meta)?
-                    .secret,
-            );
         }
-        let service = DeployCheckService::with_orphaned_legacy_credentials(
+        let service = DeployCheckService::with_credential_diagnostics(
             ledger,
             policy.clone(),
             browser,
             sources,
-            orphaned_legacy_credentials,
+            distinct_slots.into_iter().collect(),
+            Some(status_reader),
             Some(explorer.clone()),
         );
         let protection_supply = plan
@@ -185,13 +191,13 @@ impl PluginFactory for DeployCheckFactory {
         let cleanup_registrations = registrations.clone();
         let cleanup_service = service.clone();
         plan.defer(
-            "retire Automation listener and attempts",
+            "retire Deploy Check listener and attempts",
             Box::new(move || {
                 Box::pin(async move {
                     let registrations = std::mem::take(
                         &mut *cleanup_registrations
                             .lock()
-                            .map_err(|_| "Automation registration lock poisoned")?,
+                            .map_err(|_| "Deploy Check registration lock poisoned")?,
                     );
                     futures_util::future::join_all(
                         registrations.into_iter().map(ApiRegistration::close),
@@ -220,7 +226,7 @@ impl PluginFactory for DeployCheckFactory {
                             async move {
                                 if !matches {
                                     return Err(ApiError::Invalid(
-                                        "Automation operation mismatch".into(),
+                                        "Deploy Check operation mismatch".into(),
                                     ));
                                 }
                                 owner
@@ -296,9 +302,18 @@ impl DeployCheckService {
             }
             Request::Diagnostics => {
                 local(&origin)?;
-                Ok(
-                    json!({"browser":self.browser.as_ref().map(|b|b.diagnostic()),"storage_available":self.ledger.available(),"intake":self.policy.intake_diagnostics(),"orphaned_legacy_credentials":self.orphaned_legacy_credentials()}),
-                )
+                let (legacy_status, legacy_accounts) =
+                    match self.inspect_orphaned_legacy_credentials().await {
+                        Ok(accounts) => ("ok", Some(accounts)),
+                        Err(()) => ("unavailable", None),
+                    };
+                Ok(json!({
+                    "browser": self.browser.as_ref().map(|b| b.diagnostic()),
+                    "storage_available": self.ledger.available(),
+                    "intake": self.policy.intake_diagnostics(),
+                    "orphaned_legacy_credentials_status": legacy_status,
+                    "orphaned_legacy_credentials": legacy_accounts.unwrap_or_default(),
+                }))
             }
             Request::Policy => {
                 local(&origin)?;
@@ -562,5 +577,83 @@ mod preparation_tests {
             std::fs::read(root.path().join("sentinel")).unwrap(),
             b"retained"
         );
+    }
+
+    #[tokio::test]
+    async fn on_demand_legacy_credential_diagnostics_reflect_live_changes_and_unavailable_status() {
+        use rsi_credentials_protocol::{
+            CredentialAvailability, CredentialRef, CredentialSource, CredentialStatus,
+            CredentialStoreFailure, CredentialsError, CredentialsStatus,
+        };
+        use std::collections::BTreeSet;
+        use std::sync::Mutex;
+
+        #[derive(Debug)]
+        struct MockStatus {
+            present: Mutex<BTreeSet<String>>,
+            unavailable: std::sync::atomic::AtomicBool,
+        }
+        #[async_trait]
+        impl CredentialsStatus for MockStatus {
+            async fn status(
+                &self,
+                reference: &CredentialRef,
+            ) -> Result<CredentialStatus, CredentialsError> {
+                if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(CredentialStatus {
+                        availability: CredentialAvailability::Unavailable {
+                            reason: CredentialStoreFailure::Permissions,
+                        },
+                        editable: false,
+                        store_path: None,
+                    });
+                }
+                let ok = self.present.lock().unwrap().contains(&reference.account());
+                Ok(CredentialStatus {
+                    availability: if ok {
+                        CredentialAvailability::Configured {
+                            source: CredentialSource::File,
+                        }
+                    } else {
+                        CredentialAvailability::Missing
+                    },
+                    editable: true,
+                    store_path: None,
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger"), now()).unwrap();
+        let policy = Arc::new(PolicyOwner::open(dir.path().join("policy")).unwrap());
+        let status = Arc::new(MockStatus {
+            present: Mutex::new(BTreeSet::from(["rsi.automation/github".into()])),
+            unavailable: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = DeployCheckService::with_credential_diagnostics(
+            ledger,
+            policy,
+            None,
+            BTreeMap::new(),
+            vec!["github".into(), "other".into()],
+            Some(status.clone()),
+            None,
+        );
+
+        assert_eq!(
+            service.inspect_orphaned_legacy_credentials().await,
+            Ok(vec!["rsi.automation/github".to_owned()])
+        );
+        // Cleanup while running is reflected immediately on the next Diagnostics read.
+        status.present.lock().unwrap().clear();
+        assert_eq!(
+            service.inspect_orphaned_legacy_credentials().await,
+            Ok(vec![])
+        );
+        // Unavailable backend status is distinct from empty.
+        status
+            .unavailable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(service.inspect_orphaned_legacy_credentials().await, Err(()));
     }
 }

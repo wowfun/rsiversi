@@ -326,3 +326,33 @@ async fn feature_clients_do_not_wait_for_advisory_discovery() {
     );
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[test]
+fn deploy_check_discovery_and_error_formatting_match_advertised_host_protocol() {
+    let empty_catalog = rsi_api_protocol::OperationCatalog::new(vec![]).unwrap();
+    assert!(!super::super::deploy_check::advertised_in_catalog(
+        &empty_catalog
+    ));
+    let full_catalog =
+        rsi_api_protocol::OperationCatalog::new(rsi_deploy_check_api::operations()).unwrap();
+    assert!(super::super::deploy_check::advertised_in_catalog(
+        &full_catalog
+    ));
+
+    let msg =
+        super::super::deploy_check::format_api_error(rsi_api_protocol::ApiError::UnknownOperation)
+            .to_string();
+    assert!(
+        msg.contains("Linux Full Host") && msg.contains("deploy-check"),
+        "expected edition/platform/owner explanation, got: {msg}"
+    );
+    let unavail =
+        super::super::deploy_check::format_api_error(rsi_api_protocol::ApiError::Unavailable)
+            .to_string();
+    assert_eq!(unavail, msg);
+
+    let core_menu = super::super::home::actions_menu_items(false);
+    assert!(!core_menu.iter().any(|(label, _)| label == "/deploy-check"));
+    let full_menu = super::super::home::actions_menu_items(true);
+    assert!(full_menu.iter().any(|(label, _)| label == "/deploy-check"));
+}
