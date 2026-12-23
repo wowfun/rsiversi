@@ -68,7 +68,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   };
   newGroup.append(start, options, menu);
   if (navigation) header.append(navigation);
-  header.append(back, title, newGroup);
+  header.append(title, newGroup, back);
   const filters = doc.createElement("div");
   filters.className = "rsi-schedule-filters";
   filters.setAttribute("role", "group");
@@ -84,13 +84,17 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     filters.append(tab);
     return {tab, value};
   });
+  const searchTools = doc.createElement("div");
+  searchTools.className = "rsi-schedule-search-tools";
   const field = doc.createElement("label");
   field.className = "rsi-list-search";
   const search = doc.createElement("input");
   search.type = "search";
   search.oninput = () => { clearStatus.hidden = true; select(null); renderList(); };
   field.append(icon(doc, "search"), search);
+  searchTools.append(field);
   const notice = doc.createElement("p");
+  notice.className = "rsi-schedule-empty";
   notice.setAttribute("role", "status");
   const retry = button("retry-schedules", () => {
     confirming.hidden = true;
@@ -101,6 +105,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const list = doc.createElement("ul");
   list.className = "rsi-schedule-rows";
   const suggestions = doc.createElement("div");
+  const emptyBox = doc.createElement("div");
+  emptyBox.className = "rsi-schedule-empty-box";
   const emptyGlyph = icon(doc, "reminders-empty");
   emptyGlyph.classList.add("rsi-schedule-empty-glyph");
   const setup = button("create-reminder", () => showEditor());
@@ -108,18 +114,35 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const clearStatus = doc.createElement("p");
   clearStatus.setAttribute("role", "status");
   clearStatus.hidden = true;
-  column.append(header, filters, field, clear, clearStatus, emptyGlyph, notice, retry, list, setup, suggestions);
+  emptyBox.append(emptyGlyph, notice, setup);
+  column.append(header, filters, searchTools, clear, clearStatus, emptyBox, retry, list, suggestions);
   pane.append(column);
 
   const detail = doc.createElement("section");
   detail.className = "rsi-schedule-detail";
   detail.id = "rsi-reminder-detail";
+  const detailBar = doc.createElement("div");
+  detailBar.className = "rsi-schedule-detail-bar";
+  const detailTabs = doc.createElement("div");
+  detailTabs.className = "rsi-schedule-detail-tabs";
+  detailTabs.setAttribute("role", "tablist");
+  const rulesTab = doc.createElement("button");
+  rulesTab.type = "button";
+  rulesTab.setAttribute("role", "tab");
+  rulesTab.setAttribute("aria-selected", "true");
+  const recordsTab = doc.createElement("button");
+  recordsTab.type = "button";
+  recordsTab.setAttribute("role", "tab");
+  recordsTab.setAttribute("aria-selected", "false");
+  detailTabs.append(rulesTab, recordsTab);
+  const detailActions = doc.createElement("div");
+  detailActions.className = "rsi-schedule-detail-actions";
   const detailBack = button("close-reminder", () => {
     const opener = selected?.row;
     select(null);
     if (opener) opener.focus(); else search.focus();
   }, "rsi-btn-ghost");
-  detailBack.append(icon(doc, "back"));
+  detailBack.append(icon(doc, "close"));
   const name = doc.createElement("h2");
   name.id = "rsi-selected-reminder";
   name.tabIndex = -1;
@@ -136,6 +159,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     remove.hidden = true;
     cancel.focus();
   });
+  detailActions.append(toggle, run, edit, remove, detailBack);
+  detailBar.append(detailTabs, detailActions);
   const confirming = doc.createElement("div");
   const question = doc.createElement("p");
   const cancel = button("cancel-delete-reminder", () => {
@@ -161,7 +186,27 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const retryHistory = button("retry-history", () => void loadHistory());
   history.append(historyTitle, historyStatus, retryHistory, records);
   history.ontoggle = () => { if (history.open) void loadHistory(); };
-  detail.append(detailBack, name, info, session, edit, toggle, run, remove, confirming, feedback, history);
+  const detailBody = doc.createElement("div");
+  detailBody.className = "rsi-schedule-detail-body";
+  const rulesView = doc.createElement("div");
+  rulesView.append(name, info, session, confirming, feedback);
+  detailBody.append(rulesView, history);
+  function setDetailTab(which: "rules" | "records") {
+    const isRecords = which === "records";
+    rulesTab.setAttribute("aria-selected", String(!isRecords));
+    recordsTab.setAttribute("aria-selected", String(isRecords));
+    rulesView.hidden = isRecords;
+    if (isRecords) {
+      history.hidden = false;
+      history.open = true;
+      void loadHistory();
+    } else if (selected) {
+      history.hidden = !selected.entry.rule.last_delivery;
+    }
+  }
+  rulesTab.addEventListener("click", () => setDetailTab("rules"), {signal: lifetime.signal});
+  recordsTab.addEventListener("click", () => setDetailTab("records"), {signal: lifetime.signal});
+  detail.append(detailBar, detailBody);
   detail.hidden = confirming.hidden = true;
   root.replaceChildren(pane, detail);
 
@@ -229,6 +274,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (view === selected) return;
     selected?.row.removeAttribute("aria-current");
     selected = view;
+    rulesTab.setAttribute("aria-selected", "true");
+    recordsTab.setAttribute("aria-selected", "false");
+    rulesView.hidden = false;
     history.open = false;
     resetHistory();
     detail.hidden = !view;
@@ -255,13 +303,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   }
   function syncActions() {
     const before = selected && !ready ? session : list;
-    if (retry.parentNode !== before.parentNode) before.before(notice, retry);
+    if (retry.parentNode !== before.parentNode) before.before( retry);
+    if (!offerPresetsRef && notice.parentNode !== before.parentNode) before.before(notice);
+    else if (offerPresetsRef && notice.parentNode !== emptyBox) emptyBox.insertBefore(notice, setup);
     const author = owner.getSnapshot();
     options.hidden = !author;
     clear.hidden = !author || filter !== "ended" || !rows.size;
     clear.disabled = !ready || clearing || !canClear;
     manual.disabled = !ready;
     setup.hidden = !author || emptyGlyph.hasAttribute("hidden");
+    emptyBox.hidden = emptyGlyph.hasAttribute("hidden") && (notice.parentNode !== emptyBox || notice.hidden);
     editor?.setAvailable(author && ready);
     if (!selected) return;
     const {group, executing, rule} = selected.entry;
@@ -293,6 +344,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const view = {key, li, row, label, metadata, entry};
     return view;
   }
+  let offerPresetsRef = false;
   const rows = new Map<string, Row>();
   function renderList(relabel = false) {
     for (const {tab, value} of tabs) tab.setAttribute("aria-pressed", String(value === filter));
@@ -338,6 +390,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     notice.hidden = !notice.textContent;
     retry.hidden = !failure;
     const offerPresets = ready && !needle && !list.childElementCount && (filter === "active" || filter === "all");
+    offerPresetsRef = offerPresets;
     emptyGlyph.toggleAttribute("hidden", !offerPresets);
     syncActions();
     notice.classList.toggle("rsi-schedule-empty", offerPresets);
@@ -492,13 +545,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     suggestions.replaceChildren();
     title.textContent = t("tasks.schedules");
     back.setAttribute("aria-label", t("plugins.back"));
-    start.replaceChildren(icon(doc, "plus"), t("schedule.short"));
-    start.title = chat.textContent = t("schedule.chat");
+    start.replaceChildren(icon(doc, "plus-sm"), t("schedule.short"));
+    start.title = t("schedule.chat");
+    chat.replaceChildren(icon(doc, "new-chat"), t("schedule.chat"));
     start.setAttribute("aria-label", start.title);
     options.setAttribute("aria-label", t("schedule.options"));
-    manual.textContent = t("schedule.manual");
+    manual.replaceChildren(icon(doc, "sliders"), t("schedule.manual"));
     setup.textContent = t("schedule.new");
     edit.textContent = t("schedule.edit");
+    rulesTab.textContent = t("schedule.rulesTab");
+    recordsTab.textContent = t("schedule.recordsTab");
     filters.setAttribute("aria-label", t("schedule.filter"));
     for (const {tab, value} of tabs) tab.textContent = t("schedule." + value);
     search.placeholder = t("schedule.search");

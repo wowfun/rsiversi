@@ -288,6 +288,13 @@ have no divider. Navigation starts collapsed below
 a temporary expansion and preserves the wide-window preference.
 
 Web keeps a 56-pixel rail when collapsed and uses a drawer below 768 pixels.
+Collapsing or expanding the sidebar on a user toggle runs a two-phase 150ms +
+150ms transition (`data-animating`): expanded content freezes width and fades
+before switching to the 56px rail (or 0px when the Desktop window bar owns the
+toggle) and sliding rail controls into place (`prefers-reduced-motion: reduce`
+settles immediately). A 24px bottom scroll-fade gradient masks overflowing rows
+above the footer, and `.quiet-scrollbars` tracks pointer box geometry so hover
+scrollbars remain visible during layout shifts.
 On Linux and Windows Desktop the window menu owns the toggle, so a collapsed
 sidebar takes no space. From 520 pixels up the sidebar opens beside the
 conversation with at least 240 pixels left for the main pane. Smaller windows
@@ -299,14 +306,19 @@ drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
 
 In expanded navigation the panel shortcuts share a vertical scroll area with
-the session directory or history search. On coarse pointers panel shortcuts
+the session directory or inline session search. On coarse pointers panel shortcuts
 and their pin controls have a minimum target of 44 by 44 CSS pixels.
 The shortcuts can scroll out of view to make room for rows. Keep the brand, New Session and footer outside this
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the
 shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
 keep their native behavior.
-Session preview cards use a dark surface in both themes. Anchor the card to
+Session preview hovercards (`244px` wide, `R16`, `12px 16px` padding) use a dark
+surface (`rgb(44, 44, 46)`) in both themes without gating on plugin slot
+contributions: hovering a row for 800ms (with warm 0ms handoff across adjacent
+rows) shows the full title, `~`-abbreviated working path, relative and created
+timestamps, optional `sidebar.session.row.hover` slot items, live status rows
+with `StateDot` indicators, archived row notes, and click-to-copy feedback. Anchor the card to
 the entire row to leave its actions accessible, placing it beside the row
 or above or below it when space is tight.
 On short windows the sidebar itself can scroll so a focused session
@@ -1042,11 +1054,30 @@ error and offer Refresh from the first page. A successful refresh restores
 the older-sessions action when another page exists. A keyboard request
 moves focus to the first newly available row. Refresh focuses the first
 displayed conversation in the current grouping. Long errors wrap inside the sidebar.
-In flat view the heading reads Sessions. Scrolling near the end can request
+In flat view the heading reads Sessions. The 36px Workspace section header
+exposes an inline search button, a `View options` (`200px` menu) trigger
+grouping `Group by` (`workspace`, `workspace-tree` with `--rsi-workspace-indent`
+parent folder hierarchy, or `flat`), `Order by` (`manual` or `updated`), and
+`Filter sessions` (`default` hide archived, `show` archived inline in caption
+ink, or `only` archived with an action to view active sessions, persisted lazily
+in `rsi.workspace.view`), and `Add workspace`. Clicking search expands in place
+over 180ms into a 32px `R12` search field (`0.5px` border) while collapsing the
+heading and trailing actions, rendering 48px two-line result rows combining
+instant local fuzzy matches with 250ms debounced Host search and breathing
+skeleton rows while loading. Scrolling near the end can request
 another page. Automatic paging continues as new pages arrive. A skipped
 read never retries itself while another request is pending.
-Both groupings offer the same Session actions for non-blank conversations, and
-double-clicking a saved conversation title opens Rename. Pin and archive icons
+All groupings offer the same Session actions for non-blank conversations: 32px
+`R12` session rows reserve a leading 16px 5-tier status slot (pending approval /
+plan review / answer amber `StateDot` with compact trailing label, running turn
+or subagent dual-clip breathing spinner `StateDot`, unread completion green or
+failed red `StateDot`, or `sidebar.session.row.leading` mark), scroll overflowing
+titles at `30px/s` on pointer hover (`MarqueeText`) while snapping back on pointer
+leave, arm double-click inline `<input>` rename on primary press (with modal/menu
+rename fallback), swap the resting compact relative timestamp and pin mark to
+`...` menu and quick pin/archive buttons on hover or keyboard focus, and publish
+`application/x-rsi-session` drag payloads for composer `@session` drops, manual
+reordering, and right-sidebar subagent/session drops. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
 Pinning is independent of permission to archive. A registered workspace's
 context menu offers **Rename** (`workspace/rename/6`), **Reveal in folder**
@@ -1520,10 +1551,28 @@ from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
 **Automation tasks** (自动化任务) names the sidebar entry, pin controls and
-main workspace. Scheduled messages can trigger an assistant turn in the
+main workspace, laid out as a centered `max-width: 960px` catalog column paired
+with a side-by-side `47%` `TaskDetail` drawer (`0.5px` left border, full-width
+below 760px) when creating manually or inspecting a selected task. Scheduled
+messages can trigger an assistant turn in the
 linked conversation. Creation, search, status and editing use the same
-task vocabulary. Opening the workspace focuses its heading, including
-before the first Session is created. On compact screens the workspace header opens
+task vocabulary. Opening the workspace focuses its `20px` heading (paired with a
+`32px` `R12` primary `New` split button offering `Create in a session` and
+`Create manually`), including
+before the first Session is created. Below the heading sit `28px` `R8` status
+filter chips (`Enabled`, `Paused`, `Ended`, `All`) and a `36px` `R12` search bar
+(paired with a `36×36px` `...` menu button to clear ended tasks when ended tasks
+exist outside the `Enabled` filter). When the filtered list has no rows, the
+catalog renders a `110px` theme-adaptive `ScheduleEmptyIllustration` SVG, status
+heading, `New automation task` outline action, and—when unfiltered in `Enabled`
+or `All`—a 2-column × 4-row `ScheduleRecommendations` grid (`40×40px` `R12`
+tinted blue icon tile swapping to `+` on hover/focus, title, description, and
+`14px` clock schedule line). The side-by-side `TaskDetail` drawer provides a
+`44px` `Rules` | `Records` underline tab bar alongside pause/resume, `...` (`Run
+now`, `Delete`), and `×` close controls, a `112..160px` `R16` instruction
+textarea, `R16` `48px`-row rule cards (workspace/session target, repeat
+frequency, date/clock controls, interval stepper, time zone), delivery history
+records, and a sticky `Discard`/`Cancel` + `Save` footer. On compact screens the workspace header opens
 the navigation drawer in place. Closing the drawer restores its toggle and keeps
 the current filter and search. On coarse pointers, the header controls,
 filters and search field each have at least 44 CSS pixels of touch area in
@@ -2102,39 +2151,44 @@ Closing Settings releases its navigation actions. Leaving General releases its
 preference controls. Retained controls cannot open another panel or change a
 preference after release. A save already sent can still complete.
 The Plugins button follows the tab list in Settings. Tab reaches it and
-Enter or Space opens the Installed page. Arrow keys stay within the settings
-tabs. Plugins also opens a main-panel workspace from the sidebar or rail, laid out as
-a single centered column (`max-width: 960px`) with a title, concise subtitle,
-Refresh and Back actions, and segmented pill tabs (`Installed`,
-`Official enhancements`, `Discover`, `Workspace`, `Connectors`, `Host profile`,
-plus contributed tabs). On a compact screen Plugins can open the navigation
+Enter or Space opens the My plugins view. Arrow keys stay within the settings
+tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]`)
+from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
+carrying underline tabs (`My plugins` | `Discover`, or a `Plugins` heading when
+Discover is hidden) on the left and `Refresh` plus a primary `Add plugin` split
+menu (`320px` menu with two-line action items and `plugins.add.actions` slot) on
+the right. On a compact screen Plugins can open the navigation
 drawer in place. Closing the drawer returns focus to its toggle. Back still
 returns to the conversation. Neither scrolling a long list nor resizing the
-window hides Back. On phones built-in tabs use icons with accessible names and
-reveal the label on focus or selection. Built-in tabs and contributed tabs have
-distinct selected and focused states. Arrow keys move focus. Enter or Space
-opens a tab. Switching updates the previous and current controls. Additional
-rows scroll within the header to keep the selected panel reachable. Touch
+window hides Back. Arrow keys move focus across the top tab list and Enter or
+Space selects a tab. Touch
 controls in the header provide 44 CSS pixels in each dimension.
 
-Installed presents a single-column list of grouped plugin cards: Built-in plugin
-settings, contributed Extensions, an inline Official enhancements preview with a
-More shortcut to the full Enhancements tab, and a collapsible Host plugin status
-disclosure at the foot. Each entry displays a 48×48 rounded icon tile with
-fixed-palette plugin artwork, its title, and a visible one-line description.
-Filtering inside Built-in plugin settings matches names, short descriptions and
-the English setting key locally without searching drafts or fetching Host data.
-Escape clears a nonempty filter and Enter opens the first match outside text
-composition. Selecting an entry replaces the list with a centered detail view
-(`max-width: 720px`) carrying a Back to Installed crumb, 48×48 artwork hero,
-heading, description, and card-grouped settings controls with toggle switches
-for boolean options. Reselecting the current row focuses the page without
-discarding edits. Back restores the filtered list and focuses the originating
-row, or the filter if that row is no longer visible. Host plugin status is a
-clean disclosure without a native marker. Opening Plugins or a settings page
-does not query the Host inventory. Closing Plugins cancels the inventory read
-and releases its tabs, shortcuts, disclosure and Back action. A retained control
-cannot start work or close a later panel.
+My plugins (`#rsi-plugins-installed`) presents a two-column split workspace
+(`grid-template-columns: var(--mine-sidebar-width, 228px) minmax(0, 1fr)`,
+collapsing to a single column with a mobile back bar below 768px): a sticky left
+navigation rail resizable between 228px and 320px via an 8px `role="separator"`
+handle, containing a 32px `R12` search box and 34px `R12` entry rows (`22×22px`
+artwork icon, title, update dot, and hover `Switch` toggle) grouped into
+`data-mine-group="installed"`, `"builtin"` (`Shell`, `Agent loop`, `Subagent`,
+`Web search and fetch`), `"connectors"` (with a `+` `Add MCP server` header
+action and configured server entries), and `"experimental"` (official
+enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
+the left rail matches names, package IDs, and English setting keys locally without
+fetching Host data. Escape clears a nonempty filter and Enter opens the first
+match outside text composition. With no item selected, the right detail pane
+(`padding: 44px 40px 40px`, inner `max-width: 960px`) displays a centered
+theme-adaptive inline SVG empty-state illustration and prompt; selecting an entry
+mounts `UnifiedPluginDetail` in the right pane (`48×48px` `R12` icon tile, `22px`
+title with version/status tags, description, `36px` action controls, `Settings |
+Overview` underline tabs, card-grouped settings controls, and an optional `260px`
+metadata/facts rail on wide containers) while keeping the left rail visible on
+desktop (`Back` returns to the rail list on narrow viewports). Reselecting the
+current row focuses the detail heading without discarding edits. Host plugin status
+remains an on-demand disclosure without a native marker; opening Plugins or a
+settings page does not query the Host inventory, and closing Plugins cancels any
+in-flight inventory read and releases all tabs, shortcuts, disclosures, and
+retired callbacks.
 A configurable Host instance opens its own page with the observed status,
 module and instance name. Back returns to the originating control. Removing
 its renderer restores the inventory and focuses the disclosure if the

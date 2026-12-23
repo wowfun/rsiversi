@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { HISTORY_API } from "../kernel/wire-contracts.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, matchesTitle, readNavigationEntries, searchRow } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, readNavigationEntries, searchRow, workspaceLabels } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -58,18 +58,29 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   const archived = doc.createElement("input");
   archived.type = "checkbox";
   archiveFilter.append(archived, doc.createTextNode(t("archive.show")));
-  form.append(field, archiveFilter, submit);
+  const controlsBar = doc.createElement("div");
+  controlsBar.className = "rsi-history-controls";
+  controlsBar.append(archiveFilter, submit);
   const scroll = doc.createElement("div");
   scroll.className = "rsi-history-results";
   const recent = doc.createElement("div");
   recent.dataset.history = "recent";
+  const titleSkeleton = doc.createElement("div");
+  titleSkeleton.className = "rsi-history-title-skeleton";
+  titleSkeleton.setAttribute("aria-hidden", "true");
+  titleSkeleton.hidden = true;
+  const skelDot = doc.createElement("span");
+  const skelBars = doc.createElement("div");
+  skelBars.append(doc.createElement("span"), doc.createElement("span"));
+  titleSkeleton.append(skelDot, skelBars);
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
   const results = doc.createElement("div");
   results.dataset.history = "messages";
   const actions = doc.createElement("footer");
-  scroll.append(recent, status, results, actions);
-  element.append(form, scroll);
+  scroll.append(recent, titleSkeleton, status, results, actions);
+  form.append(field, scroll, controlsBar);
+  element.append(form);
   const {render:mask, conceal} = createUserText();
   function clearResults() {
     conceal();
@@ -98,6 +109,8 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
 
   function cancel() {
     window.clearTimeout(titleTimer);
+    titleTimer = undefined;
+    titleSkeleton.hidden = true;
     pending?.abort();
     pending = undefined;
   }
@@ -111,7 +124,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   function filterRecent(composing = false) {
     cancel();
     const query = input.value.trim().toLowerCase();
-    input.placeholder = t(archived.checked ? "archive.query" : "history.query");
+    input.placeholder = t(archived.checked ? "archive.query" : "nav.searchPlaceholder");
     input.setAttribute("aria-label", input.placeholder);
     const currentSessions = controller.store.getSnapshot().sessions;
     if (sessions !== currentSessions) {
@@ -137,14 +150,28 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     function page(focusRow?: string) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       recent.replaceChildren();
+      const snap = controller.store.getSnapshot();
+      const wsList = snap.workspaces ?? [];
+      const wsMap = workspaceLabels(wsList);
+      const wsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), wsMap.get(ws.id)?.name ?? ws.name]));
+      const activeId = snap.activeSessionId;
       const end = Math.min(start + 32, found.length);
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
         const title = conversationTitle(item.title, item.draftKind);
         const row = button(title, () => select(item));
+        row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
+        row.setAttribute("role", "treeitem");
         row.dataset.sessionId = id;
         row.title = item.cwd;
+        const wsId = (item as SessionSummaryItem).workspaceId;
+        const normCwd = item.cwd ? item.cwd.replace(/[\\/]+$/, "") : "";
+        const wsHint = (wsId ? wsMap.get(wsId)?.name : undefined)
+          || (normCwd ? wsPathMap.get(normCwd) : undefined)
+          || (normCwd.endsWith("/default-workspace") || normCwd.endsWith("\\default-workspace") ? t("workspace.default") : "")
+          || (normCwd ? normCwd.split(/[\\/]/).pop() || normCwd : "");
+        if (wsHint) row.dataset.workspaceHint = wsHint;
         if (archived.checked && canRestore) {
           const line = doc.createElement("div");
           line.className = "rsi-archive-result";
@@ -182,8 +209,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     }
     async function searchTitles(after: object | null) {
       const signal = begin();
+      if (!after && !archived.checked) titleSkeleton.hidden = false;
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
+        if (!signal.aborted) titleSkeleton.hidden = true;
         if (signal.aborted || (!after && !matches.entries.length && !matches.next)) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
@@ -210,6 +239,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         }
       } catch (error) {
         if (signal.aborted) return;
+        titleSkeleton.hidden = true;
         page();
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
@@ -219,8 +249,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     }
     page();
     if (!composing) {
-      if (query) titleTimer = window.setTimeout(() => void searchTitles(null), 250);
-      else if (archived.checked) void searchTitles(null);
+      if (query) {
+        if (!archived.checked) titleSkeleton.hidden = false;
+        titleTimer = window.setTimeout(() => void searchTitles(null), 250);
+      } else if (archived.checked) void searchTitles(null);
     }
     submit.hidden = archived.checked;
     submit.disabled = !query || archived.checked;

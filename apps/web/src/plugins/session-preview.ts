@@ -1,31 +1,63 @@
+import { t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
+import type { AttentionStore } from "../models/attention-store.ts";
 import type { SessionSummaryItem } from "../models/session-store.ts";
+import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
 const name = "sidebar.session.row.hover";
 
+export function formatCompactRelativeTime(timestampMs: number, nowMs = Date.now()): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 60) return t("nav.time.now");
+  if (diffSec < 3600) return t("nav.time.minutes", { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86_400) return t("nav.time.hours", { n: Math.floor(diffSec / 3600) });
+  if (diffSec < 2_592_000) return t("nav.time.days", { n: Math.floor(diffSec / 86_400) });
+  if (diffSec < 31_536_000) return t("nav.time.months", { n: Math.floor(diffSec / 2_592_000) });
+  return t("nav.time.years", { n: Math.floor(diffSec / 31_536_000) });
+}
+
+export function formatHoverRelativeTime(timestampMs: number, nowMs = Date.now()): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 60) return t("nav.time.now");
+  return t("nav.time.ago", { t: formatCompactRelativeTime(timestampMs, nowMs) });
+}
+
 export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
-    summary: (row: HTMLButtonElement) => SessionSummaryItem) {
+    summary: (row: HTMLButtonElement) => SessionSummaryItem, attention?: AttentionStore) {
   const doc = root.ownerDocument;
   let active: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let card: HTMLElement | undefined;
   let hide: (() => void) | undefined;
+  let hadSlotContributions = false;
+  let warmUntil = 0;
 
-  function close() {
+  function close(keepWarm = false) {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
     if (!active) return;
+    if (keepWarm && card) warmUntil = Date.now() + 250;
+    else warmUntil = 0;
     clearTimeout(timer);
+    timer = undefined;
     active.title = summary(active).title ?? active.dataset.sessionId!;
     active.removeAttribute("aria-describedby");
     active = undefined;
+    hadSlotContributions = false;
     card?.remove();
     card = undefined;
     doc.removeEventListener("keydown", escape);
     doc.removeEventListener("scroll", onScroll, true);
-    doc.defaultView!.removeEventListener("resize", close);
+    doc.defaultView!.removeEventListener("resize", onResize);
     const release = hide;
     hide = undefined;
     release?.();
+  }
+
+  function onResize() {
+    close();
   }
 
   function onScroll(event: Event) {
@@ -41,11 +73,21 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
   function leave(event: PointerEvent) {
     const to = event.relatedTarget;
     if (to instanceof Node && (active?.parentElement?.contains(to) || card?.contains(to))) return;
-    close();
+    if (to instanceof Element && to.closest(".rsi-session-item") && root.contains(to)) {
+      close(true);
+      return;
+    }
+    clearTimeout(leaveTimer);
+    if (!card) {
+      close();
+      return;
+    }
+    leaveTimer = setTimeout(() => close(), 60);
   }
 
   function show(row: HTMLButtonElement) {
-    const {sessionId, cwd} = summary(row);
+    const item = summary(row);
+    const {sessionId, cwd} = item;
     const tip = doc.createElement("div");
     tip.popover = "manual";
     tip.id = "rsi-session-preview";
@@ -53,37 +95,97 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     const title = doc.createElement("strong");
     title.textContent = row.querySelector(".rsi-session-title")!.textContent;
     title.setAttribute("aria-hidden", "true");
-    const details = doc.createElement("div");
     tip.append(title);
     if (cwd) {
       const path = doc.createElement("div");
-      path.textContent = cwd;
+      path.className = "rsi-hover-path";
+      const docIdx = cwd.indexOf("/Documents/");
+      const displayPath = docIdx > 0 ? "~" + cwd.slice(docIdx) : cwd;
+      path.textContent = displayPath;
+      path.onclick = event => {
+        event.stopPropagation();
+        void doc.defaultView?.navigator?.clipboard?.writeText?.(cwd).catch(() => {});
+        const original = path.textContent;
+        path.textContent = t("nav.hover.copied");
+        setTimeout(() => {
+          if (path.isConnected) path.textContent = original;
+        }, 1200);
+      };
       tip.append(path);
     }
+    if (item.lastActivityMs !== undefined) {
+      const meta = doc.createElement("div");
+      meta.className = "rsi-hover-meta";
+      meta.textContent = formatHoverRelativeTime(item.lastActivityMs);
+      tip.append(meta);
+    }
+    const details = doc.createElement("div");
     tip.append(details);
-    const display = slotList<true>(details, slots, name, (item, host) =>
-      slots.mountContribution(item, host, `preview:${sessionId}:${item.id}`, {sessionId}, "root"), {tag:"div"});
+    hadSlotContributions = slots.contributionsFor(name).length > 0;
+    const entry = attention?.get(sessionId);
+    if (entry && (!item.archived || entry.status === "running" || entry.status === "waiting")) {
+      const statusRow = doc.createElement("div");
+      statusRow.className = "rsi-hover-status";
+      const dot = doc.createElement("span");
+      dot.className = "rsi-state-dot";
+      const state = entry.status === "unread" && entry.reading.failed ? "failed" : entry.status;
+      dot.dataset.state = state === "running" ? "ongoing"
+        : state === "waiting" ? "warning"
+        : state === "failed" ? "error"
+        : state === "unknown" ? "unknown" : "done";
+      const label = doc.createElement("span");
+      label.textContent = t(state === "waiting" ? "nav.attention" : `nav.${state}`);
+      statusRow.append(dot, label);
+      tip.append(statusRow);
+    } else if (!item.archived && item.lastActivityMs !== undefined && !hadSlotContributions) {
+      const statusRow = doc.createElement("div");
+      statusRow.className = "rsi-hover-status";
+      const dot = doc.createElement("span");
+      dot.className = "rsi-state-dot";
+      dot.dataset.state = "idle";
+      const label = doc.createElement("span");
+      label.textContent = t("nav.idle");
+      statusRow.append(dot, label);
+      tip.append(statusRow);
+    }
+    if (item.archived) {
+      const archivedRow = doc.createElement("div");
+      archivedRow.className = "rsi-hover-status";
+      archivedRow.append(icon(doc, "archive"));
+      const label = doc.createElement("span");
+      label.textContent = t("archive.show");
+      archivedRow.append(label);
+      tip.append(archivedRow);
+    }
+    const display = slotList<true>(details, slots, name, (contrib, host) =>
+      slots.mountContribution(contrib, host, `preview:${sessionId}:${contrib.id}`, {sessionId}, "root"), {tag:"div"});
     card = tip;
     hide = () => display(undefined);
     display(true);
     if (card !== tip) return;
     doc.body.append(tip);
     row.setAttribute("aria-describedby", tip.id);
+    tip.onpointerenter = () => { clearTimeout(leaveTimer); leaveTimer = undefined; };
     tip.onpointerleave = leave;
     tip.showPopover();
     const {innerWidth, innerHeight} = doc.defaultView!;
     const rect = row.parentElement!.getBoundingClientRect();
     const {width, height} = tip.getBoundingClientRect();
-    const beside = rect.right + width <= innerWidth - 8;
-    const top = beside ? rect.top : rect.bottom + height <= innerHeight - 8 ? rect.bottom : rect.top - height;
-    tip.style.left = Math.min(beside ? rect.right : rect.left, innerWidth - width - 8) + "px";
+    const gap = 9;
+    const beside = rect.right + gap + width <= innerWidth - 8;
+    const top = beside ? rect.top : rect.bottom + 4 + height <= innerHeight - 8 ? rect.bottom + 4 : rect.top - height - 4;
+    tip.style.left = Math.max(8, Math.min(beside ? rect.right + gap : rect.left, innerWidth - width - 8)) + "px";
     tip.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + "px";
   }
 
   function enter(event: PointerEvent | FocusEvent) {
     const row = event.target instanceof Element && event.target.closest<HTMLButtonElement>(".rsi-session-item");
     const pointer = event instanceof PointerEvent;
-    if (!row || (pointer ? event.buttons || event.pointerType === "touch" : !row.matches(":focus-visible"))) return;
+    if (!row || (pointer ? event.buttons || event.pointerType === "touch" ||
+        (doc.defaultView?.matchMedia && !doc.defaultView.matchMedia("(any-hover: hover)").matches)
+      : !row.matches(":focus-visible"))) return;
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
     if (row === active) {
       if (!pointer && !card) {
         clearTimeout(timer);
@@ -92,37 +194,29 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
       return;
     }
     if (summary(row).draftKind) return;
+    const warm = pointer && Date.now() < warmUntil;
     close();
     active = row;
     row.removeAttribute("title");
     doc.addEventListener("keydown", escape);
     doc.addEventListener("scroll", onScroll, true);
-    doc.defaultView!.addEventListener("resize", close);
-    if (pointer) timer = setTimeout(() => show(row), 800);
+    doc.defaultView!.addEventListener("resize", onResize);
+    if (pointer && !warm) timer = setTimeout(() => show(row), 800);
     else show(row);
   }
 
   function watch() {
-    let listeners: AbortController | undefined;
-    function stop() {
-      listeners?.abort();
-      listeners = undefined;
-      close();
-    }
-    function refresh() {
-      if (!slots.contributionsFor(name).length) return stop();
-      if (listeners) return;
-      listeners = new AbortController();
-      const {signal} = listeners;
-      root.addEventListener("pointerover", enter, {signal});
-      root.addEventListener("pointerout", leave, {signal});
-      root.addEventListener("focusin", enter, {signal});
-      root.addEventListener("focusout", close, {signal});
-      root.addEventListener("click", close, {signal});
-    }
-    refresh();
-    const off = slots.subscribe(name, refresh);
-    return () => { off(); stop(); };
+    const listeners = new AbortController();
+    const {signal} = listeners;
+    root.addEventListener("pointerover", enter, {signal});
+    root.addEventListener("pointerout", leave, {signal});
+    root.addEventListener("focusin", enter, {signal});
+    root.addEventListener("focusout", () => close(), {signal});
+    root.addEventListener("click", () => close(), {signal});
+    const off = slots.subscribe(name, () => {
+      if (hadSlotContributions && !slots.contributionsFor(name).length) close();
+    });
+    return () => { off(); listeners.abort(); close(); };
   }
 
   return {watch, get active() { return !!active; }, retire(row: HTMLButtonElement) { if (row === active) close(); }};

@@ -831,7 +831,7 @@ test("flat paging recovers from an expired cursor with a first-page refresh and 
   browser.dispose();
 });
 
-test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-pages 256-session batches continuously", async () => {
+test("workspace-browser persists rsi.workspace.view lazily only when non-default and auto-pages 256-session batches continuously", async () => {
   const { doc, localStorage } = createFakeEnv();
   const makeBatch = (start, count) =>
     Array.from({ length: count }, (_, idx) => ({
@@ -882,12 +882,21 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   browser.render();
 
   assert.equal(browser.getGroupBy(), "workspace");
+  assert.deepEqual(browser.getViewOptions(), {
+    groupBy: "workspace",
+    orderBy: "updated",
+    archivedFilter: "default",
+  });
   assert.equal(localStorage._writes, 0, "default workspace mode must perform zero localStorage writes");
-  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), null);
+  assert.equal(localStorage.getItem("rsi.workspace.view"), null);
 
-  // Switch to flat mode -> persists "flat" and renders virtualized list.
+  // Switch to flat mode -> persists rsi.workspace.view JSON and renders virtualized list.
   browser.setGroupBy("flat");
-  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), "flat");
+  assert.deepEqual(JSON.parse(localStorage.getItem("rsi.workspace.view")), {
+    groupBy: "flat",
+    orderBy: "updated",
+    archivedFilter: "default",
+  });
   assert.equal(localStorage._writes, 1);
 
   // Scroll to bottom -> continuous auto-paging fetches remaining batches at limit=256.
@@ -907,14 +916,14 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   const mountedFlatRows = browser.root.querySelectorAll(".rsi-session-flat-row").length;
   assert.ok(mountedFlatRows > 0 && mountedFlatRows <= 48, `expected <= 48 mounted flat rows, got ${mountedFlatRows}`);
 
-  // Remounting reads persisted "flat" directly without extra writes.
+  // Remounting reads persisted rsi.workspace.view directly without extra writes.
   const browser2 = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   assert.equal(browser2.getGroupBy(), "flat");
   assert.equal(localStorage._writes, 1);
 
-  // Switching back to "workspace" removes the key.
+  // Switching back to default ("workspace", "updated", "default") removes the key.
   browser2.setGroupBy("workspace");
-  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), null);
+  assert.equal(localStorage.getItem("rsi.workspace.view"), null);
   assert.equal(localStorage._removes, 1);
 
   browser.dispose();

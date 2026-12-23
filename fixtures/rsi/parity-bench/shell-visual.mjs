@@ -18,7 +18,7 @@ const settings = surface === 'settings' || models || preset || pairing;
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
 const conversation = [
   'conversation', 'session-panel', 'terminal', 'file-preview', 'diff-review',
-  'sidebar-browser', 'approval-and-questions', 'history-search',
+  'sidebar-browser', 'approval-and-questions', 'history-search', 'session-hover-card',
   'agent-team', 'deliverables', 'todo-and-plan', 'trajectory', 'sidebar-guide', 'subagent-sidechat',
 ].includes(surface);
 const viewports = surface === 'narrow-rail-1024'
@@ -44,12 +44,18 @@ function workbenchUrl(page) {
 async function openPlugins(page) {
   if (native) {
     await page.locator('[data-action="open-plugins"]').click();
-    await page.locator('#rsi-plugins-installed [data-settings-page="shell"]').waitFor();
+    const panel = page.locator('[data-plugin-panel]');
+    await panel.locator('#rsi-plugins-installed [data-settings-page="shell"]').waitFor();
     if (surface === 'plugins') return;
-    await page.locator(`[data-plugin-tab="${surface}"]`).click();
-    const panel = page.locator('#rsi-plugins-' + surface);
-    if (surface === 'discover') await panel.getByRole('heading', {name:/^(No plugin sources yet|尚未添加插件源)$/}).waitFor();
-    else await panel.getByRole('button', {name:/^(Add HTTP server|添加 HTTP 服务器)$/}).waitFor();
+    if (surface === 'discover') {
+      await panel.locator('[data-plugin-tab="discover"]').click();
+      await panel.locator('#rsi-plugins-discover').getByRole('heading', {name:/^(No plugin indexes yet|还没有插件索引)$/}).waitFor();
+      return;
+    }
+    const toggle = panel.getByRole('switch', {name:/^(Connectors|连接器)$/});
+    if (await toggle.getAttribute('aria-checked') === 'false') await toggle.press('Space');
+    await panel.locator('[data-mine-group="connectors"]')
+      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/}).waitFor();
     return;
   }
   const launcher = page.getByRole('button', {name:/^(Plugins|插件)$/});
@@ -129,7 +135,7 @@ try {
           }
           let overlay;
           let sourceTrigger;
-          if (compact && (settings || plugins || ['sidebar-more', 'schedule'].includes(surface))) {
+          if (compact && (settings || plugins || ['sidebar-more', 'schedule', 'workspace-view-options'].includes(surface))) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
               : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
             await toggle.click();
@@ -185,6 +191,11 @@ try {
             await more.click();
             overlay = page.getByRole('menu');
             await overlay.getByRole('menuitem', {name:panel, exact:true}).waitFor();
+          } else if (surface === 'workspace-view-options') {
+            const viewOptions = page.getByRole('button', {name: locale === 'en' ? 'View options' : '视图选项', exact:true});
+            await viewOptions.click();
+            overlay = page.getByRole('menu');
+            await overlay.getByText(locale === 'en' ? 'In one list' : '单列表', {exact:true}).waitFor();
           }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });

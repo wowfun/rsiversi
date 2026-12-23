@@ -1795,7 +1795,7 @@ window.__E2E__ = {
       const pin = nav.locator('[data-action=pin-schedules]');
       await pin.tap();
       await nav.locator('[data-action=more-panels]').tap();
-      await touchTargets(nav.getByRole('menu').getByRole('menuitem'), 4, 34);
+      await touchTargets(touchPage.locator('.rsi-panel-choices').getByRole('menuitem'), 4, 34);
       await pin.tap();
       const workspaceRow = touchPage.locator('#rsi-navigation .rsi-workspace-row').first();
       const buttons = workspaceRow.locator('button');
@@ -5803,16 +5803,17 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     const groupLine = menu.getByRole('separator');
     assert.equal(await groupLine.count(), 1, 'hidden launchers form a distinct group');
     const menuFill = await menu.evaluate(el => {
-      const style = getComputedStyle(el);
+      const mat = el.querySelector(".rsi-menu-material") ?? el;
+      const style = getComputedStyle(mat);
       if (!style.backgroundColor.startsWith("rgba")) return style.backgroundColor;
       if (!style.backdropFilter.includes("blur(40px)")) throw Error("unfiltered sidebar text");
       const [r,g,b,a] = style.backgroundColor.match(/[\d.]+/g).map(Number);
-      const base = getComputedStyle(el.closest(".rsi-pane-left")).backgroundColor.match(/[\d.]+/g).map(Number);
+      const base = getComputedStyle(document.querySelector(".rsi-pane-left")).backgroundColor.match(/[\d.]+/g).map(Number);
       return "rgb(" + [r,g,b].map((value,i) => Math.round(value*a + base[i]*(1-a))).join(",") + ")";
     });
     assert.match(menuFill, /^rgb\(\d+,\s*\d+,\s*\d+\)$/);
     await page.emulateMedia({contrast:"more"});
-    assert.match(await menu.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/);
+    assert.match(await menu.evaluate(el => getComputedStyle(el.querySelector(".rsi-menu-material") ?? el).backgroundColor), /^rgb\(/);
     await page.emulateMedia({contrast:"no-preference"});
     const labelColor = await schedule.evaluate(el => getComputedStyle(el).color);
     assert(colorContrast(labelColor, menuFill) >= 4.5, labelColor + ' on ' + menuFill);
@@ -5849,7 +5850,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal((await drawer.boundingBox()).width, 252);
     await page.setViewportSize({width:390, height:844});
     await more.click();
-    const choices = page.locator('.rsi-panel-choices:popover-open');
+    const choices = page.locator('.rsi-panel-choices:not([hidden])');
     const popup = await choices.boundingBox();
     assert.equal(popup.width, 288);
     const strokes = await choices.evaluate(menu => [document.body, document.querySelector('.rsi-composer'), menu].map(el => {

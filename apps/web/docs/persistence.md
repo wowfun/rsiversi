@@ -117,10 +117,13 @@ Presentation-only layout and transcript view preferences live in browser-local
   in a microtask after the synchronous fold update. Editing one field in an
   older window keeps other windows' choices for the remaining fields. Session
   readings and Turn totals stay in memory for the selection.
-- `rsi.navigation.groupBy`: optional string `"flat"`, written only when the
-  operator switches the session list out of the default `"workspace"` grouping
-  (`+0 B` Host disk, zero writes on boot or in `"workspace"` mode), and removed
-  when switched back to `"workspace"`.
+- `rsi.workspace.view`: optional JSON object storing non-default sidebar
+  workspace view options (`groupBy`: `"workspace"` | `"workspace-tree"` | `"flat"`,
+  `orderBy`: `"updated"` | `"manual"`, `archivedFilter`: `"default"` | `"show"` |
+  `"only"`), written lazily only when at least one option differs from
+  `{ groupBy: "workspace", orderBy: "updated", archivedFilter: "default" }`
+  (`+0 B` Host disk, zero writes on boot or in the default view), and removed
+  via `removeItem` when restored to defaults.
 - `rsi.web.sidebarBrowserEnabled` stores Web opt-in. Only enabled profiles
   read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 local
   `{ title, url }` checkpoints. Restoring assigns fresh window-local tab IDs.

@@ -56,8 +56,9 @@ export function mountPackageMarket(
     return mux.call<T>(`/api/v2/${CONFIG_API}/package-market/${paths[operation]}`, body, lifetime.signal);
   }
   const {element, button} = pluginControls(doc);
-  const catalog = element("div");
+  const catalog = element("div", "", "rsi-discover-inner");
   const header = element("div", "", "rsi-market-header");
+  header.hidden = true;
   const title = element("h2");
   const refresh = button("", () => void request("status", {}));
   const notice = element("p", "", "rsi-market-notice");
@@ -68,11 +69,21 @@ export function mountPackageMarket(
   controls.hidden = true;
   const source = element("details");
   const summary = element("summary");
-  const intro = element("div", "", "rsi-market-intro");
+  const intro = element("div", "", "rsi-discover-empty");
   intro.hidden = true;
+  const introIconWrap = element("span", "", "rsi-discover-empty-icon");
+  introIconWrap.append(icon(doc, "plugin-artwork-default"));
   const introTitle = element("h2");
   const introText = element("p", "", "rsi-muted-note");
-  intro.append(icon(doc, "apps-add"), introTitle, introText);
+  const introAddLabel = element("span");
+  const introAddBtn = button("", () => {
+    source.hidden = false;
+    source.open = true;
+    syncActions();
+    name.input.focus();
+  }, "rsi-btn rsi-btn-primary");
+  introAddBtn.append(icon(doc, "plus-sm"), introAddLabel);
+  intro.append(introIconWrap, introTitle, introText, introAddBtn);
   const saved = element("div", "", "rsi-market-saved");
   const form = element("form");
   const hint = element("p", "", "rsi-muted-note");
@@ -356,7 +367,9 @@ export function mountPackageMarket(
 
   function draw(selection: Selection) {
     const listing = selection.listing;
-    intro.hidden = !!(listing || selection.default_source || selection.sources?.length || selection.installed.length);
+    const isEmptySources = !(listing || selection.default_source || selection.sources?.length || selection.installed.length);
+    intro.hidden = !isEmptySources;
+    source.hidden = isEmptySources && !source.open;
     drawSources(selection);
     summary.textContent = listing ? t("market.active", { name: listing.source.name })
       : t(intro.hidden ? "market.source" : "market.add");
@@ -565,6 +578,7 @@ export function mountPackageMarket(
     title.textContent = t("market.title");
     introTitle.textContent = t("market.intro");
     introText.textContent = t("market.about");
+    introAddLabel.textContent = t("market.add");
     controls.setAttribute("aria-label", title.textContent);
     refresh.textContent = t("tasks.refresh");
     name.caption.textContent = t("market.name");
@@ -585,6 +599,12 @@ export function mountPackageMarket(
   void request("status", {}, true);
   return {
     syncActions,
+    openSourceForm() {
+      source.hidden = false;
+      source.open = true;
+      syncActions();
+      name.input.focus();
+    },
     dispose() {
       lifetime.abort();
       stopConnection?.();

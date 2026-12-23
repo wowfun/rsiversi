@@ -3,9 +3,9 @@ import {
 } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { sessionMenu } from "./session-menu.ts";
-import { sessionPreview } from "./session-preview.ts";
+import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { t } from "../kernel/i18n.ts";
-import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
+import { conversationTitle, searchRow, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -17,6 +17,16 @@ import {
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListAnchor, type VirtualListController } from "../primitives/virtual-list.ts";
+
+export type WorkspaceGroupBy = "workspace" | "workspace-tree" | "flat";
+export type WorkspaceOrderBy = "updated" | "manual";
+export type WorkspaceArchivedFilter = "default" | "show" | "only";
+
+export interface WorkspaceViewOptions {
+  groupBy: WorkspaceGroupBy;
+  orderBy: WorkspaceOrderBy;
+  archivedFilter: WorkspaceArchivedFilter;
+}
 
 export interface WorkspaceRowMenuCallbacks {
   renameWorkspace?(workspace: WorkspaceItem): void;
@@ -37,29 +47,85 @@ interface Group {
 
 const pageSize = 5;
 const attentionLimit = 50;
-const GROUP_BY_STORAGE_KEY = "rsi.navigation.groupBy";
+const WORKSPACE_VIEW_STORAGE_KEY = "rsi.workspace.view";
 
-function loadPersistedGroupBy(doc: Document): "workspace" | "flat" {
+const DEFAULT_VIEW_OPTIONS: WorkspaceViewOptions = {
+  groupBy: "workspace",
+  orderBy: "updated",
+  archivedFilter: "default",
+};
+
+function isDefaultViewOptions(opts: WorkspaceViewOptions): boolean {
+  return opts.groupBy === DEFAULT_VIEW_OPTIONS.groupBy
+    && opts.orderBy === DEFAULT_VIEW_OPTIONS.orderBy
+    && opts.archivedFilter === DEFAULT_VIEW_OPTIONS.archivedFilter;
+}
+
+function loadPersistedViewOptions(doc: Document): WorkspaceViewOptions {
   try {
     const storage = doc.defaultView?.localStorage ?? globalThis.localStorage;
-    return storage?.getItem(GROUP_BY_STORAGE_KEY) === "flat" ? "flat" : "workspace";
+    const raw = storage?.getItem(WORKSPACE_VIEW_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VIEW_OPTIONS };
+    const parsed = JSON.parse(raw) as Partial<WorkspaceViewOptions>;
+    const groupBy: WorkspaceGroupBy =
+      parsed.groupBy === "flat" || parsed.groupBy === "workspace-tree" || parsed.groupBy === "workspace"
+        ? parsed.groupBy
+        : "workspace";
+    const orderBy: WorkspaceOrderBy = parsed.orderBy === "manual" ? "manual" : "updated";
+    const archivedFilter: WorkspaceArchivedFilter =
+      parsed.archivedFilter === "show" || parsed.archivedFilter === "only" ? parsed.archivedFilter : "default";
+    return { groupBy, orderBy, archivedFilter };
   } catch {
-    return "workspace";
+    return { ...DEFAULT_VIEW_OPTIONS };
   }
 }
 
-function savePersistedGroupBy(doc: Document, mode: "workspace" | "flat"): void {
+function savePersistedViewOptions(doc: Document, opts: WorkspaceViewOptions): void {
   try {
     const storage = doc.defaultView?.localStorage ?? globalThis.localStorage;
     if (!storage) return;
-    if (mode === "flat") {
-      storage.setItem(GROUP_BY_STORAGE_KEY, "flat");
+    if (isDefaultViewOptions(opts)) {
+      if (storage.getItem(WORKSPACE_VIEW_STORAGE_KEY) !== null) {
+        storage.removeItem(WORKSPACE_VIEW_STORAGE_KEY);
+      }
     } else {
-      storage.removeItem(GROUP_BY_STORAGE_KEY);
+      storage.setItem(WORKSPACE_VIEW_STORAGE_KEY, JSON.stringify(opts));
     }
   } catch {
     // Ignore storage access errors in restricted frames.
   }
+}
+
+function computeWorkspaceTreeDepths(workspaces: readonly WorkspaceItem[]): Map<string, number> {
+  const depths = new Map<string, number>();
+  const normalized = workspaces.map(ws => ({
+    id: ws.id,
+    location: ws.location,
+    cleanPath: ws.path.replace(/[\\/]+$/, ""),
+  }));
+  for (const current of normalized) {
+    if (!current.cleanPath) {
+      depths.set(current.id, 0);
+      continue;
+    }
+    let depth = 0;
+    for (const candidate of normalized) {
+      if (candidate.id === current.id || !candidate.cleanPath) continue;
+      const sameLoc = current.location.kind === "local"
+        ? candidate.location.kind === "local"
+        : candidate.location.kind === "ssh" && candidate.location.target === current.location.target;
+      if (!sameLoc) continue;
+      if (
+        current.cleanPath.length > candidate.cleanPath.length &&
+        (current.cleanPath.startsWith(candidate.cleanPath + "/") ||
+          current.cleanPath.startsWith(candidate.cleanPath + "\\"))
+      ) {
+        depth++;
+      }
+    }
+    depths.set(current.id, Math.min(6, depth));
+  }
+  return depths;
 }
 
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
@@ -76,7 +142,8 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
   archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void,
-  workspaceActionsCallback?: WorkspaceRowMenuCallbacks | ((workspaceId: string, name: string) => void)) {
+  workspaceActionsCallback?: WorkspaceRowMenuCallbacks | ((workspaceId: string, name: string) => void),
+  onViewOptionsChange?: () => void) {
   const workspaceMenuCallbacks: WorkspaceRowMenuCallbacks = typeof workspaceActionsCallback === "function"
     ? { archiveWorkspace: workspaceActionsCallback }
     : (workspaceActionsCallback ?? {});
@@ -85,7 +152,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
   const rowsShown = new Map<string, number>();
-  let groupBy: "workspace" | "flat" = loadPersistedGroupBy(doc);
+  let viewOptions: WorkspaceViewOptions = loadPersistedViewOptions(doc);
+  let archivedExtras: SessionSummaryItem[] = [];
+  let archivedFetch: AbortController | undefined;
+  let archivedEmptyBox: HTMLElement | undefined;
   let lastSelected: string | null = null;
   let revealedSession: string | undefined;
   let revealPage: ((offset: number) => HTMLElement | null | undefined) | undefined;
@@ -94,6 +164,64 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let catalog: WorkspaceItem[] | undefined;
   let defaultName: string;
   let names: Map<string, WorkspaceLabel>;
+
+  function ensureArchivedLoaded() {
+    if (viewOptions.archivedFilter === "default") {
+      archivedFetch?.abort();
+      archivedFetch = undefined;
+      archivedExtras = [];
+      return;
+    }
+    if (archivedFetch || typeof controller.searchConversations !== "function") return;
+    const req = archivedFetch = new AbortController();
+    void controller.searchConversations("", null, req.signal, true).then(reply => {
+      if (req.signal.aborted) return;
+      archivedExtras = (reply.entries ?? []).map(hit => ({
+        ...searchRow(hit),
+        archived: true,
+      }));
+      if (root.isConnected) render();
+    }).catch(() => {});
+  }
+
+  function mergeSessionsForFilter(sessions: readonly SessionSummaryItem[]): readonly SessionSummaryItem[] {
+    const filterMode = viewOptions.archivedFilter;
+    if (filterMode === "default") return sessions;
+    ensureArchivedLoaded();
+    const seen = new Set<string>();
+    const combined: SessionSummaryItem[] = [];
+    for (const item of sessions) {
+      seen.add(item.sessionId);
+      if (filterMode === "only" && !item.archived) continue;
+      combined.push(item);
+    }
+    for (const extra of archivedExtras) {
+      if (!seen.has(extra.sessionId)) {
+        seen.add(extra.sessionId);
+        combined.push(extra);
+      }
+    }
+    return combined;
+  }
+
+  function sortFlatForView(rows: readonly SessionSummaryItem[], activeSessionId: string | null): readonly SessionSummaryItem[] {
+    if (viewOptions.archivedFilter === "default" && viewOptions.orderBy === "updated") {
+      return sortSessionsForFlatList(rows, activeSessionId);
+    }
+    const visible = (item: SessionSummaryItem) => {
+      if (item.draftKind && item.sessionId !== activeSessionId) return false;
+      if (viewOptions.archivedFilter === "default") return !item.archived;
+      if (viewOptions.archivedFilter === "only") return Boolean(item.archived);
+      return true;
+    };
+    const filtered = rows.filter(visible);
+    if (viewOptions.orderBy === "manual") return filtered;
+    const rank = (item: SessionSummaryItem) =>
+      item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned && !item.archived ? 1 : 2;
+    return filtered.sort((a, b) =>
+      rank(a) - rank(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
+      (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+  }
 
   function labels(workspaces: WorkspaceItem[]) {
     const localized = t("workspace.default");
@@ -112,6 +240,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   interface SessionRow {
     item: SessionSummaryItem;
     row: HTMLButtonElement;
+    labelEl: HTMLSpanElement;
     title: Text;
     active: boolean;
     badge?: HTMLSpanElement;
@@ -193,8 +322,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   const bindingFor = (row: HTMLButtonElement) => rowBindings.get(row.parentElement!)!;
-  const preview = sessionPreview(root, slots, row => bindingFor(row).item);
   const {attention} = controller;
+  const preview = sessionPreview(root, slots, row => bindingFor(row).item, attention);
   const menu = sessionMenu(root, slots, handles, bindingFor, rename, attention);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
@@ -258,7 +387,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function fillFlatList(): void {
-    if (groupBy !== "flat" || !root.isConnected) return;
+    if (viewOptions.groupBy !== "flat" || !root.isConnected) return;
     const {recentNext, recentError} = controller.store.getSnapshot();
     if (recentNext && !recentError && root.scrollHeight - root.scrollTop - root.clientHeight <= flatRowPitch * 10) {
       void controller.refreshRecentSessions("next", 256);
@@ -269,6 +398,34 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   let pageAction: HTMLButtonElement | undefined;
   let pageError: HTMLParagraphElement | undefined;
+
+  function renderArchivedEmpty(showEmpty: boolean) {
+    if (!showEmpty) {
+      archivedEmptyBox?.remove();
+      return;
+    }
+    if (!archivedEmptyBox) {
+      const box = doc.createElement("div");
+      box.className = "rsi-archived-empty";
+      box.style.padding = "24px 12px";
+      box.style.textAlign = "center";
+      const note = doc.createElement("p");
+      note.className = "rsi-muted-note";
+      const reset = button("reset-archived-filter", "");
+      reset.className = "rsi-btn";
+      reset.style.marginTop = "8px";
+      reset.onclick = () => {
+        setViewOptions({ archivedFilter: "default" });
+        onViewOptionsChange?.();
+      };
+      box.append(note, reset);
+      archivedEmptyBox = box;
+    }
+    const [note, reset] = archivedEmptyBox.children as unknown as [HTMLParagraphElement, HTMLButtonElement];
+    note.textContent = t("nav.empty.noneArchived");
+    reset.textContent = t("nav.empty.viewOthers");
+    if (!archivedEmptyBox.parentNode) root.append(archivedEmptyBox);
+  }
 
   function renderPaging(hasNext: boolean, error: string | null) {
     if (!error) pageError?.remove();
@@ -283,7 +440,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (more.getAttribute("aria-busy") === "true") return;
         const {recentError, sessions} = controller.store.getSnapshot();
         more.setAttribute("aria-busy", "true");
-        await controller.refreshRecentSessions(recentError ? "first" : "next", groupBy === "flat" ? 256 : undefined);
+        await controller.refreshRecentSessions(recentError ? "first" : "next", viewOptions.groupBy === "flat" ? 256 : undefined);
         more.removeAttribute("aria-busy");
         const view = controller.store.getSnapshot();
         if (view.recentError || !root.isConnected || (doc.activeElement !== more && doc.activeElement !== doc.body)) return;
@@ -328,6 +485,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (row) markCurrent(row);
   }
 
+  let renameArmed = false;
+  const disarmRename = () => { renameArmed = false; };
+
   function createSessionRow(wrapper: HTMLElement, item: SessionSummaryItem): SessionRow {
     const row = doc.createElement("button");
     row.type = "button";
@@ -338,15 +498,39 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     label.append(title);
     row.append(label);
     wrapper.append(row);
-    const binding = {item, row, title, active:false};
-    if (groupBy === "flat") {
+    const binding: SessionRow = {item, row, labelEl: label, title, active:false};
+    if (viewOptions.groupBy === "flat") {
       wrapper.className = "rsi-session-flat-row";
       row.setAttribute("role", "treeitem");
     }
     rowBindings.set(wrapper, binding);
     row.onclick = () => { navigate(); void controller.selectSession(binding.item); };
+    row.onpointerenter = () => {
+      if (doc.defaultView?.matchMedia && !doc.defaultView.matchMedia("(hover: hover)").matches) return;
+      const overflow = label.scrollWidth - label.clientWidth;
+      if (overflow > 8) {
+        const range = overflow + 12;
+        row.dataset.marquee = "true";
+        row.style.setProperty("--rsi-marquee-range", `${range}px`);
+        row.style.setProperty("--rsi-marquee-duration", `${Math.round((range / 30) * 1000)}ms`);
+      }
+    };
+    row.onpointerleave = () => {
+      if (row.dataset.marquee) {
+        delete row.dataset.marquee;
+        row.style.removeProperty("--rsi-marquee-range");
+        row.style.removeProperty("--rsi-marquee-duration");
+      }
+    };
+    label.onmousedown = event => {
+      if (event.detail !== 1) return;
+      renameArmed = true;
+      doc.defaultView?.addEventListener?.("blur", disarmRename, { once: true });
+    };
     label.ondblclick = event => {
       if (binding.item.draftKind) return;
+      if (event.isTrusted && !renameArmed) return;
+      renameArmed = false;
       event.stopPropagation();
       rename(binding.item.sessionId);
     };
@@ -374,35 +558,61 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     control.setAttribute("aria-label", `${label} · ${title}`);
   }
 
+  function syncTail(binding: SessionRow, waiting: boolean) {
+    const {item, row} = binding;
+    if (item.draftKind) {
+      delete row.dataset.tailStatus;
+      delete row.dataset.tailTime;
+      return;
+    }
+    if (waiting && !item.archived) {
+      row.dataset.tailStatus = t("nav.status.approval");
+    } else {
+      delete row.dataset.tailStatus;
+    }
+    if (item.lastActivityMs !== undefined) {
+      row.dataset.tailTime = formatCompactRelativeTime(item.lastActivityMs);
+    } else {
+      delete row.dataset.tailTime;
+    }
+  }
+
   function syncStatus(binding: SessionRow) {
     const {item, row} = binding;
     const entry = !item.draftKind && !item.archived && attention.get(item.sessionId);
     if (!entry) {
       binding.badge?.remove();
       binding.badge = undefined;
+      syncTail(binding, false);
       return;
     }
     if (!binding.badge) {
       const badge = binding.badge = doc.createElement("span");
-      badge.className = "rsi-badge-attention";
+      badge.className = "rsi-badge-attention rsi-state-dot";
       badge.setAttribute("role", "img");
       row.prepend(badge);
     }
     const {badge} = binding;
     const unread = entry.reading.manual || entry.reading.unseen;
     const state = entry.status === "unread" && entry.reading.failed ? "failed" : entry.status;
+    const dotState = state === "running" ? "ongoing"
+      : state === "waiting" ? "warning"
+      : state === "failed" ? "error"
+      : state === "unknown" ? "unknown" : "done";
     const label = t(state === "waiting" ? "nav.attention" : `nav.${state}`);
     const description = unread && state !== "unread" ? `${label} · ${t("nav.unread")}` : label;
-    if (badge.title !== description) {
+    if (badge.title !== description || badge.dataset.state !== dotState) {
       badge.setAttribute("aria-label", description);
       badge.title = description;
       badge.dataset.status = state;
+      badge.dataset.state = dotState;
       badge.classList.toggle("has-reminder", unread && state !== "unread" && state !== "failed");
     }
+    syncTail(binding, state === "waiting");
   }
 
   function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
-    const flat = groupBy === "flat";
+    const flat = viewOptions.groupBy === "flat";
     const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
     const binding = reused ? rowBindings.get(reused)! : createSessionRow(wrapper, item);
     const previous = reused && binding.item;
@@ -412,6 +622,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (changed) {
       row.dataset.sessionId = item.sessionId;
       row.dataset.rowKey = `session:${item.sessionId}`;
+    }
+    if (changed || previous?.archived !== item.archived) {
+      row.classList.toggle("is-archived", Boolean(item.archived));
     }
     if (changed || previous.draftKind !== item.draftKind || item.archived !== previous.archived) {
       row.draggable = !item.archived && !item.draftKind;
@@ -435,11 +648,18 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
     const text = conversationTitle(item.title, item.draftKind);
     const titleChanged = title.data !== text;
-    if (titleChanged) title.data = text;
+    if (titleChanged) {
+      title.data = text;
+      if (row.dataset.marquee) {
+        delete row.dataset.marquee;
+        row.style.removeProperty("--rsi-marquee-range");
+        row.style.removeProperty("--rsi-marquee-duration");
+      }
+    }
     syncStatus(binding);
 
     const showPin = item.pinned !== undefined && !item.archived && !item.draftKind;
-    const showArchive = canArchive && !item.draftKind;
+    const showArchive = canArchive && !item.draftKind && !item.archived;
     if (menu.active && (renamed || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
         || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
@@ -678,7 +898,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
     function draw(shown = 0) {
       const {activeWorkspaceId} = controller.store.getSnapshot();
-      const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || group.hasPin ? pageSize : 0);
+      const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || group.hasPin ||
+        (viewOptions.archivedFilter === "only" && group.rows.length > 0) ? pageSize : 0);
       toggle.setAttribute("aria-expanded", String(limit > 0));
       const desired = limit > 0 ? "folder-open" : "folder";
       if (folderGlyph?.getAttribute("data-icon") !== desired) {
@@ -764,15 +985,17 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       for (const wrapper of visible.values()) releaseRow(wrapper);
     }
 
-    return {section, draw, releaseRows, update(next: Group) {
+    return {section, draw, releaseRows, update(next: Group, depth = 0) {
       group = next;
+      if (depth > 0) section.style.setProperty("--rsi-workspace-indent", `${depth * 12}px`);
+      else section.style.removeProperty("--rsi-workspace-indent");
       const {activeWorkspaceId, activeSessionId} = controller.store.getSnapshot();
       const active = key === activeWorkspaceId;
       const name = group.workspace?.name ?? t("nav.otherSessions");
       section.setAttribute("aria-label", name);
       toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
       if (group.workspace) {
-        const draft = active && !activeSessionId && Boolean(controller.store.getSnapshot().draft?.retained);
+        const draft = active && !activeSessionId && viewOptions.archivedFilter !== "only";
         updateHeader!(group.workspace, active, draft);
       }
       else select.textContent = name;
@@ -783,8 +1006,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const sections = new Map<string, ReturnType<typeof createSection>>();
 
   function drawDirectory() {
-    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
+    const {workspaces, sessions: rawSessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
       recentNext, recentError} = controller.store.getSnapshot();
+    const {groupBy, orderBy, archivedFilter} = viewOptions;
+    const sessions = mergeSessionsForFilter(rawSessions);
     root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
     root.dataset.groupMode = groupBy;
 
@@ -792,7 +1017,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (groupBy === "flat") {
       flatRowPitch = coarsePointer?.matches ? 44 : 34;
       let rows = sessions;
-      if (activeSessionId && !activeSummary?.archived && !sessions.some(s => s.sessionId === activeSessionId)) {
+      if (
+        archivedFilter !== "only" &&
+        activeSessionId &&
+        !activeSummary?.archived &&
+        !sessions.some(s => s.sessionId === activeSessionId)
+      ) {
         rows = [{
           sessionId: activeSessionId,
           workspaceId: activeWorkspaceId ?? undefined,
@@ -801,7 +1031,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           draftKind: activeSummary?.draftKind,
         }, ...sessions];
       }
-      const sorted = sortSessionsForFlatList(rows, activeSessionId);
+      const sorted = sortFlatForView(rows, activeSessionId);
       lastSelected = activeSessionId;
       if (!flatContainer || !flatVirtual || !flatContainer.isConnected) {
         clearFlatVirtual();
@@ -836,22 +1066,27 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           : sessions.slice(offset).find(row => !row.archived && (!row.draftKind || row.sessionId === activeSessionId));
         return item && flatVirtual?.scrollToKey(item.sessionId)?.querySelector<HTMLElement>(".rsi-session-item");
       };
-      renderPaging(!!recentNext, recentError);
+      renderArchivedEmpty(archivedFilter === "only" && sorted.length === 0);
+      renderPaging(!!recentNext && archivedFilter !== "only", recentError);
       // A store update can render synchronously before the current directory read releases its slot.
-      if (recentNext && !recentError) queueMicrotask(fillFlatList);
+      if (recentNext && !recentError && archivedFilter !== "only") queueMicrotask(fillFlatList);
       return;
     }
 
     clearFlatVirtual();
     const groups = new Map<string, Group>();
     const byId = new Map(workspaces.map(ws => [ws.id, ws]));
+    const treeDepths = groupBy === "workspace-tree" ? computeWorkspaceTreeDepths(workspaces) : undefined;
     for (const [id, workspace] of labels(workspaces)) {
       groups.set(id, {workspace, record: byId.get(id), rows:[], required:[], hasPin:false});
     }
     let paths: Map<string, WorkspaceItem[]> | undefined;
     let currentListed = false;
+    let totalVisibleSessions = 0;
     function append(item: SessionSummaryItem) {
       if (item.draftKind && item.sessionId !== activeSessionId) return;
+      if (archivedFilter === "default" && item.archived) return;
+      if (archivedFilter === "only" && !item.archived) return;
       let id = item.workspaceId;
       if (!id && item.workspaceCoordinates) {
         if (!paths) {
@@ -873,12 +1108,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (item.draftKind) {
         group.activeBlank = item;
         currentListed = true;
+        totalVisibleSessions++;
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
         return;
       }
       const index = group.rows.length;
       group.rows.push(item);
-      if (item.pinned) group.hasPin = true;
+      totalVisibleSessions++;
+      if (item.pinned && !item.archived) group.hasPin = true;
       if (item.sessionId === activeSessionId) {
         currentListed = true;
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
@@ -887,11 +1124,32 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           item.sessionId === revealedSession)) group.required.push(index);
     }
     for (const item of sessions) append(item);
-    if (activeSessionId && !currentListed && !activeSummary?.archived) append({
+    if (archivedFilter !== "only" && activeSessionId && !currentListed && !activeSummary?.archived) append({
       sessionId:activeSessionId,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace?.path ?? "",
       title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind,
     });
+    if (orderBy === "updated") {
+      for (const group of groups.values()) {
+        if (group.rows.length > 1 && group.rows.some(r => r.lastActivityMs !== undefined)) {
+          group.rows.sort((a, b) =>
+            ((b.pinned && !b.archived ? 1 : 0) - (a.pinned && !a.archived ? 1 : 0)) ||
+            (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0));
+          group.required.length = 0;
+          for (let index = attentionLimit; index < group.rows.length; index++) {
+            const item = group.rows[index]!;
+            if (item.pinned || item.sessionId === activeSessionId || item.sessionId === revealedSession) {
+              group.required.push(index);
+            }
+          }
+        }
+      }
+    }
+    if (archivedFilter === "only") {
+      for (const [key, group] of groups) {
+        if (group.rows.length === 0) groups.delete(key);
+      }
+    }
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
       if (groups.has(key)) continue;
@@ -906,7 +1164,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         view = createSection(key);
         sections.set(key, view);
       }
-      view.update(group);
+      view.update(group, treeDepths?.get(key) ?? 0);
       cursor = place(root, view.section, cursor);
     }
     revealPage = offset => {
@@ -932,22 +1190,44 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         return root.querySelector<HTMLElement>(selector);
       }
     };
-    renderPaging(!!recentNext, recentError);
+    renderArchivedEmpty(archivedFilter === "only" && totalVisibleSessions === 0);
+    renderPaging(!!recentNext && archivedFilter !== "only", recentError);
   }
+
+  function setViewOptions(patch: Partial<WorkspaceViewOptions>) {
+    const next: WorkspaceViewOptions = { ...viewOptions, ...patch };
+    if (
+      next.groupBy === viewOptions.groupBy &&
+      next.orderBy === viewOptions.orderBy &&
+      next.archivedFilter === viewOptions.archivedFilter
+    ) {
+      return;
+    }
+    viewOptions = next;
+    savePersistedViewOptions(doc, viewOptions);
+    if (viewOptions.archivedFilter === "default") {
+      archivedFetch?.abort();
+      archivedFetch = undefined;
+      archivedExtras = [];
+    }
+    render();
+  }
+
   return {
     root,
     hide,
     labels,
     render,
     updateSelection,
-    getGroupBy: () => groupBy,
-    setGroupBy(next: "workspace" | "flat") {
-      if (groupBy === next) return;
-      groupBy = next;
-      savePersistedGroupBy(doc, groupBy);
-      render();
+    getViewOptions: (): WorkspaceViewOptions => ({ ...viewOptions }),
+    setViewOptions,
+    getGroupBy: () => viewOptions.groupBy,
+    setGroupBy(next: WorkspaceGroupBy) {
+      setViewOptions({ groupBy: next });
     },
     dispose() {
+      archivedFetch?.abort();
+      archivedFetch = undefined;
       hide();
       wsContextMenu?.dispose();
       clearSections();

@@ -90,7 +90,8 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
     visible:false, mountFallback:mountLauncher, focusOnRemoval:focusMain,
   });
   function localize() {
-    moreLabel.data = menu.ariaLabel = t("nav.footerMenu");
+    moreLabel.data = t("nav.footerMenu");
+    more.ariaLabel = menu.ariaLabel = t("nav.accountMenu");
     button.ariaLabel = t("nav.settings");
     label.data = wide ? button.ariaLabel : "";
   }

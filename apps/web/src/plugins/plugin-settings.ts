@@ -36,7 +36,7 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
   loop: "plugin-artwork-loop",
   shell: "plugin-artwork-terminal",
   mcp: "plugin-artwork-default",
-  diagnostics: "sliders",
+  diagnostics: "plugin-artwork-default",
 };
 
 export function mountPluginSettings(

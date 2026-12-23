@@ -199,6 +199,23 @@ async function openSidebarBrowser(page, native, first) {
   await frame.locator('h1').filter({ hasText: 'Browser Fixture' }).waitFor();
 }
 
+async function openSessionHoverCard(page, native, compact, rowSelector) {
+  if (compact) {
+    const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
+      : page.getByRole('button', { name: /^(Open sidebar|打开侧边栏)$/ });
+    if (await toggle.isVisible().catch(() => false)) await toggle.click();
+    await page.locator(rowSelector).waitFor();
+    return;
+  }
+  await page.mouse.move(720, 450);
+  await page.locator(rowSelector).hover();
+  if (native) {
+    await page.locator('#rsi-session-preview').waitFor();
+  } else {
+    await page.locator('[role="button"][aria-label^="Copy:"], [role="button"][aria-label^="复制"]').first().waitFor();
+  }
+}
+
 async function openHistorySearch(page, native, compact) {
   if (compact) {
     const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
@@ -210,11 +227,13 @@ async function openHistorySearch(page, native, compact) {
     const box = page.locator('search.rsi-history-search').getByRole('searchbox');
     await box.fill(seed.slice(0, 12));
     await page.locator('search.rsi-history-search [data-history="recent"] button[data-session-id]').first().waitFor();
+    await page.locator('search.rsi-history-search .rsi-history-title-skeleton').waitFor({ state: 'hidden' });
   } else {
     await page.getByRole('button', { name: /^(Search sessions|搜索会话)$/ }).click();
     const box = page.getByPlaceholder(/Search session|搜索会话/i).first();
     await box.fill(seed.slice(0, 12));
     await page.getByRole('treeitem').filter({ hasText: seed.slice(0, 12) }).first().waitFor();
+    await page.locator('[class*="skeletonRow"]').first().waitFor({ state: 'hidden' });
   }
 }
 
@@ -332,6 +351,7 @@ export async function startConversation(options) {
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
+        if (surface === 'session-hover-card') return openSessionHoverCard(page, native, compact, sessionRow);
         if (surface === 'history-search') return openHistorySearch(page, native, compact);
         if (surface === 'diff-review') return showDiffReview(page, native);
         if (surface === 'sidebar-browser') return openSidebarBrowser(page, native, first);

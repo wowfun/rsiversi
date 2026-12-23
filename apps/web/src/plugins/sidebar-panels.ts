@@ -9,8 +9,28 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
   choices.className = "rsi-panel-choices";
-  choices.popover = "auto";
   choices.setAttribute("role", "menu");
+  choices.hidden = true;
+  const material = doc.createElement("div");
+  material.className = "rsi-menu-material";
+  material.setAttribute("aria-hidden", "true");
+
+  let detachChoices: (() => void) | undefined;
+  function isChoicesOpen() {
+    return !choices.hidden;
+  }
+  function closeChoices(focusLauncher = false) {
+    if (choices.hidden) return;
+    restoreMenuFocus();
+    choices.hidden = true;
+    more.setAttribute("aria-expanded", "false");
+    detachChoices?.();
+    detachChoices = undefined;
+    if (reminderRow.parentElement !== root) taskMark(undefined);
+    showActions(undefined);
+    choicesScroll.remove();
+    if (focusLauncher) more.focus({ preventScroll: true });
+  }
 
   function action(id: string, glyph: WorkbenchIcon | HTMLElement, run?: () => void) {
     const button = doc.createElement("button");
@@ -21,7 +41,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     label.className = "rsi-panel-label";
     button.append(typeof glyph === "string" ? icon(doc, glyph) : glyph, label);
     if (run) button.onclick = () => {
-      choices.hidePopover();
+      closeChoices();
       run();
     };
     return button;
@@ -35,7 +55,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const {button:schedule, sync:taskMark} = panel("open-schedules", "tasks", "clock", openSchedules);
   const more = action("more-panels", "apps-add");
   more.setAttribute("aria-haspopup", "menu");
-  more.popoverTargetElement = choices;
+  more.setAttribute("aria-expanded", "false");
   const browse = action("browse-plugins", "plugins", openPlugins);
   const create = action("draft-plugin", "add", createPluginDraft);
   browse.setAttribute("role", "menuitem");
@@ -46,7 +66,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   pin.type = "button";
   pin.className = "rsi-btn-ghost";
   pin.dataset.action = "pin-schedules";
-  pin.append(icon(doc, "pin"));
+  pin.append(icon(doc, "pin-fill"));
   reminderRow.append(schedule, pin);
   const divider = doc.createElement("hr");
   const contributions = doc.createElement("div");
@@ -61,7 +81,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     }],
     onOpen(id: string) {
       if (id === "tasks" && isActionValid()) {
-        choices.hidePopover();
+        closeChoices();
         openSchedules();
       }
     },
@@ -73,7 +93,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       // A dialog opened by the same gesture captures its return target immediately.
       restoreMenuFocus();
       // Opening or pinning can still follow dismissal in this gesture.
-      queueMicrotask(() => { if (isActionValid()) choices.hidePopover(); });
+      queueMicrotask(() => { if (isActionValid()) closeChoices(); });
     },
   });
   const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
@@ -82,7 +102,8 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const choicesScroll = doc.createElement("div");
   choicesScroll.className = "rsi-panel-choices-scroll";
   choicesScroll.append(browse, create, contributions);
-  root.append(plugins, reminderRow, more, choices);
+  choices.append(material);
+  root.append(plugins, reminderRow, more);
   function panel(command: string, id: string, iconName: WorkbenchIcon, open: () => void) {
     const fallback = icon(doc, iconName);
     const glyph = doc.createElement("span");
@@ -116,7 +137,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   let wide: boolean | undefined;
   function syncMarks() {
     pluginMark(wide);
-    taskMark(reminderRow.parentElement === root ? wide : choices.matches(":popover-open") ? true : undefined);
+    taskMark(reminderRow.parentElement === root ? wide : isChoicesOpen() ? true : undefined);
   }
   choices.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -127,8 +148,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       if (!(item instanceof HTMLElement) || (!event.shiftKey && item.role !== "menuitem")) return;
       event.preventDefault();
       if (event.shiftKey || item.ariaDisabled === "true") {
-        choices.hidePopover();
-        more.focus();
+        closeChoices(true);
       } else if (!event.repeat) {
         item.click();
       }
@@ -143,28 +163,49 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     items[next]!.focus();
   });
   const anchored = CSS.supports("position-area", "bottom");
-  choices.addEventListener("beforetoggle", e => {
-    if (e.newState === "open") {
-      if (!choicesScroll.parentNode) choices.append(choicesScroll);
-      if (reminderRow.parentElement !== root) taskMark(true);
-      showActions(true);
-      if (!anchored) {
-        const bounds = more.getBoundingClientRect();
-        choices.style.setProperty("--panel-top", bounds.bottom + "px");
-        choices.style.setProperty("--panel-left", bounds.left + "px");
-      }
-    } else {
-      restoreMenuFocus();
-      if (reminderRow.parentElement !== root) taskMark(undefined);
-      showActions(undefined);
+  function openChoices() {
+    if (!choices.parentNode) doc.body.append(choices);
+    if (!choicesScroll.parentNode) choices.append(choicesScroll);
+    if (reminderRow.parentElement !== root) taskMark(true);
+    showActions(true);
+    if (!anchored) {
+      const bounds = more.getBoundingClientRect();
+      choices.style.setProperty("--panel-top", bounds.bottom + "px");
+      choices.style.setProperty("--panel-left", bounds.left + "px");
     }
-  });
-  choices.addEventListener("toggle", e => {
-    if (e.newState === "closed" && !choices.matches(":popover-open")) choicesScroll.remove();
-  });
+    choices.hidden = false;
+    more.setAttribute("aria-expanded", "true");
+    const target = schedule.autofocus ? schedule : browse;
+    target.focus({ preventScroll: true });
+    const onPointerDown = (event: PointerEvent) => {
+      const node = event.target as Node | null;
+      if (node && (choices.contains(node) || more.contains(node))) return;
+      closeChoices(false);
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeChoices(true);
+    };
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("keydown", onEscape, true);
+    detachChoices = () => {
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("keydown", onEscape, true);
+    };
+  }
+  more.onclick = () => {
+    if (isChoicesOpen()) closeChoices(false);
+    else openChoices();
+  };
 
   function labelPin() {
     const pinned = reminderRow.parentElement === root;
+    const pinKind = pinned ? "pin-fill" : "pin";
+    if (pin.firstElementChild?.getAttribute("data-icon") !== pinKind) {
+      pin.replaceChildren(icon(doc, pinKind));
+    }
     for (const button of [schedule, pin]) {
       if (pinned) button.removeAttribute("role");
       else button.setAttribute("role", "menuitem");
@@ -176,14 +217,15 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     schedule.autofocus = !pinned;
   }
   function setPinned(pinning: boolean) {
-    choices.hidePopover();
+    closeChoices(false);
     if (pinning) {
       divider.remove();
       more.before(reminderRow);
     } else choicesScroll.prepend(reminderRow, divider);
+    if (root.parentElement) root.parentElement.scrollLeft = 0;
     labelPin();
     syncMarks();
-    (pinning ? schedule : more).focus();
+    (pinning ? schedule : more).focus({ preventScroll: true });
   }
   pin.onclick = () => setPinned(reminderRow.parentElement !== root);
   function localize() {
@@ -199,9 +241,14 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   return {
     root, plugins, schedules: schedule, more, localize, syncMarks,
     setLayout(expanded: boolean | undefined) {
+      closeChoices(false);
       showActions(undefined);
       wide = expanded;
       syncMarks();
+    },
+    dispose() {
+      closeChoices(false);
+      choices.remove();
     },
   };
 }
