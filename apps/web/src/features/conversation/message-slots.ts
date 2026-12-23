@@ -79,9 +79,10 @@ function releaseMarkdown(row: MessageRow) {
   row.inlineImages = undefined;
 }
 
-function releaseNode(row: MessageRow) {
-  row.node?.dispose();
+function releaseNode(row: MessageRow, deferFocus = false): boolean {
+  const focused = row.node?.dispose(deferFocus) ?? false;
   row.node = undefined;
+  return focused;
 }
 
 export function releaseMessage(row: MessageRow) {
@@ -151,11 +152,12 @@ function mountNode(
       try { changes?.set(row.entry); }
       catch { outlet.rejectCurrent(); }
     },
-    dispose() {
+    dispose(deferFocus = false) {
       const focused = host.contains(body.ownerDocument.activeElement);
       outlet.dispose();
       host.remove();
-      if (focused) focusCopy(row);
+      if (focused && !deferFocus) focusCopy(row);
+      return focused;
     },
   };
 }
@@ -331,14 +333,22 @@ export function createMessageSlots(
     if (!row.bodyEl || (role !== "user" && role !== "assistant")) return;
     const custom = (role === "user" ? userNode : assistantNode) && !imported && !previewOnly
       && row.renderedMode === "chat" && nodeHandle;
-    if (row.node && (!custom || row.node.body !== row.bodyEl)) releaseNode(row);
+    const focusAfterRestore =
+      row.node && (!custom || row.node.body !== row.bodyEl) ? releaseNode(row, true) : false;
     if (custom) {
-      if (mode !== "chat") return;
+      if (mode !== "chat") {
+        if (focusAfterRestore) focusCopy(row);
+        return;
+      }
       if (row.node) row.node.update();
       else row.node = mountNode(row, custom, options.conceal, nativeBody);
-      if (row.node.active()) return;
+      if (row.node.active()) {
+        if (focusAfterRestore) focusCopy(row);
+        return;
+      }
     }
     nativeBody(row);
+    if (focusAfterRestore) focusCopy(row);
   }
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);

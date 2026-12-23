@@ -16,7 +16,7 @@ type VirtualListOptions<T, M extends string> = {
   getKey: (item: T) => string;
   renderItem: (item: T, existing: HTMLElement | undefined, mode: M) => HTMLElement;
   getGap?: (mode: M) => number;
-  threshold?: number;
+  threshold?: number | ((mode: M) => number);
   overscanPx?: number | ((mode: M) => number);
   getFocusTarget?: (el: HTMLElement) => HTMLElement | null;
   onUnmountItem?: (key: string, el: HTMLElement) => void;
@@ -561,7 +561,8 @@ export function createVirtualList<T, M extends string = string>(
       mode = nextMode;
       gap = nextGap;
 
-      virtualized = items.length > threshold;
+      const activeThreshold = typeof threshold === "function" ? threshold(mode) : threshold;
+      virtualized = items.length > activeThreshold;
       if (fixedHeight) {
         uniformHeight = fixedHeight(mode);
         totalHeight = items.length ? rowBottom(items.length - 1) : 0;
@@ -584,7 +585,11 @@ export function createVirtualList<T, M extends string = string>(
         pinnedToEnd = false;
         const anchorIdx = keyToIndex.get(opts.anchor.key);
         if (anchorIdx !== undefined) {
-          let target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
+          const clampMax = (y: number) =>
+            scrollPort.clientHeight > 0
+              ? Math.min(y, Math.max(0, totalHeight - scrollPort.clientHeight))
+              : y;
+          let target = clampMax(rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop);
           let anchorWindow = computeWindow(false, Math.max(0, target));
           reconcile(true, anchorWindow);
           if (!fixedHeight && mode === prevMode) {
@@ -602,7 +607,7 @@ export function createVirtualList<T, M extends string = string>(
               }
               if (firstChanged === items.length) break;
               recomputeLayout(firstChanged);
-              target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
+              target = clampMax(rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop);
               anchorWindow = pass === 0 ? computeWindow(false, Math.max(0, target)) : anchorWindow;
               reconcile(false, anchorWindow);
             }

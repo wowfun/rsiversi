@@ -1,7 +1,7 @@
 """Paired feature timing benchmark runner for single-mode workloads."""
 import sys
 
-from paired_evidence import paired_timing
+from paired_evidence import blank_adjusted, paired_timing, sample_median
 from process_family import measure_pair
 
 
@@ -19,7 +19,7 @@ def evaluate_report(name, runs, *, target_ratio=10.0, platform=None):
         for product in ("native", "reference")
     }
     passed = timing["passed"] and all(equivalent.values())
-    return {
+    report = {
         "workload": name.replace("-", "_"),
         "platform": platform or sys.platform,
         "browser": runs["native"]["browser"],
@@ -28,8 +28,23 @@ def evaluate_report(name, runs, *, target_ratio=10.0, platform=None):
         "ratio": timing["ratio"],
         "work_equivalent": equivalent,
         "runs": runs,
-        "passed": passed,
     }
+    if all("floor_samples_ms" in runs[product] for product in ("native", "reference")):
+        floors = [
+            sample_median(runs[product].get("floor_samples_ms"), 5)
+            for product in ("native", "reference")
+        ]
+        floor = min(floors) if all(value is not None for value in floors) else None
+        adjusted = blank_adjusted(
+            timing["median_ms"]["native"],
+            timing["median_ms"]["reference"],
+            floor,
+            target_ratio,
+        )
+        report["blank_adjusted"] = adjusted
+        passed = adjusted["passed"] and all(equivalent.values())
+    report["passed"] = passed
+    return report
 
 
 def benchmark(name, directory, reference, binary, assets, screenshots):

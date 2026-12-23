@@ -129,7 +129,6 @@ fn field_number(input: &mut &[u8]) -> Option<u64> {
 
 impl<'a> FrameRecord<'a> {
     fn parse(line: &'a [u8]) -> Option<Self> {
-        rsi_counters::observe!(Verification);
         let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
         } else {

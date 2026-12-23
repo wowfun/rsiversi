@@ -50,7 +50,6 @@ impl StoreDirectory {
         })
     }
     pub(super) fn check(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         owned(&self.root)?;
         owned(&self.objects)?;
         let current =
@@ -121,7 +120,6 @@ impl StoreDirectory {
         let maximum = limits
             .maximum_object_bytes
             .min(rsi_meta_native_loader::MAX_ARTIFACT_BYTES);
-        rsi_counters::observe!(Budgets);
         if source.metadata()?.len() > maximum {
             return Err(NativeAddonError::Capacity("artifact bytes"));
         }
@@ -156,11 +154,8 @@ impl StoreDirectory {
             Err(NativeAddonError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        if rsi_counters::observe!(Budgets, objects >= limits.maximum_objects)
-            || rsi_counters::observe!(
-                Budgets,
-                copied > limits.maximum_object_bytes.saturating_sub(bytes)
-            )
+        if objects >= limits.maximum_objects
+            || copied > limits.maximum_object_bytes.saturating_sub(bytes)
         {
             return Err(NativeAddonError::Capacity("source objects"));
         }
@@ -195,7 +190,6 @@ impl StoreDirectory {
                 continue;
             }
             entries += 1;
-            rsi_counters::observe!(Budgets);
             if entries > super::MAXIMUM_NATIVE_ADDON_OBJECTS + 16 {
                 return Err(NativeAddonError::Capacity("object directory entries"));
             }
@@ -213,7 +207,6 @@ impl StoreDirectory {
             let file = regular_at(&self.objects, name)?;
             owned(&file)?;
             let length = file.metadata()?.len();
-            rsi_counters::observe!(Budgets);
             if length > rsi_meta_native_loader::MAX_ARTIFACT_BYTES {
                 return Err(NativeAddonError::Capacity("artifact bytes"));
             }
@@ -221,8 +214,8 @@ impl StoreDirectory {
             bytes = bytes
                 .checked_add(length)
                 .ok_or(NativeAddonError::Capacity("object bytes"))?;
-            if rsi_counters::observe!(Budgets, objects > limits.maximum_objects)
-                || rsi_counters::observe!(Budgets, bytes > limits.maximum_object_bytes)
+            if objects > limits.maximum_objects
+                || bytes > limits.maximum_object_bytes
             {
                 return Err(NativeAddonError::Capacity("source objects"));
             }
@@ -247,7 +240,6 @@ fn reclaim_stage(directory: &File, name: &str, maximum: u64) -> Result<()> {
     }
     let file = regular_at(directory, name)?;
     owned(&file)?;
-    rsi_counters::observe!(Budgets);
     if file.metadata()?.len() > maximum {
         return Err(NativeAddonError::Capacity("abandoned staging bytes"));
     }
@@ -289,7 +281,6 @@ fn regular_at(parent: &File, name: &str) -> Result<File> {
     Ok(file)
 }
 fn verify_object(file: File, expected: &str, bytes: u64) -> Result<()> {
-    rsi_counters::observe!(Verification);
     owned(&file)?;
     if file.metadata()?.len() != bytes {
         return Err(NativeAddonError::DigestMismatch);
@@ -308,7 +299,7 @@ fn verify_object(file: File, expected: &str, bytes: u64) -> Result<()> {
         hash.update(&buffer[..length]);
     }
     if read != bytes
-        || rsi_counters::observe!(Verification, hex::encode(hash.finalize()) != expected)
+        || hex::encode(hash.finalize()) != expected
     {
         return Err(NativeAddonError::DigestMismatch);
     }
@@ -362,7 +353,6 @@ pub(super) fn encode_index(state: &State) -> Result<Vec<u8>> {
     struct Bounded(Vec<u8>);
     impl std::io::Write for Bounded {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            rsi_counters::observe!(Budgets);
             if bytes.len() > MAXIMUM_NATIVE_ADDON_STATE_BYTES.saturating_sub(self.0.len()) {
                 return Err(std::io::Error::other("native addon state byte bound"));
             }
@@ -381,8 +371,7 @@ pub(super) fn encode_index(state: &State) -> Result<Vec<u8>> {
 }
 
 fn validate_root_path(path: &std::path::Path) -> Result<()> {
-    rsi_counters::observe!(Verification);
-    if rsi_counters::observe!(Budgets, path.as_os_str().len() > 4096)
+    if path.as_os_str().len() > 4096
         || rsi_counters::observe!(Counting, path.components().count()) > 64
     {
         return Err(NativeAddonError::Invalid("store path bounds"));

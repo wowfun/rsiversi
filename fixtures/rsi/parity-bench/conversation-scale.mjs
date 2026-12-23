@@ -585,17 +585,8 @@ default = "low"
     await checkFoldBoundaries(page, corpus.turns);
     const folding = await measureFolding(page, service);
 
-    const streamSessionId = 'conv-stream-100k';
-    const streamCreated = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
-      workspace_id: workspace.id,
-      fresh: streamSessionId,
-      agent_preset_id: null,
-    });
-    assert.equal(streamCreated.status, 200);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator(`[data-session-id="${streamSessionId}"]`).click();
-    await page.locator(`[data-session-id="${streamSessionId}"].is-active`).waitFor({ state: 'visible' });
+    await page.locator('[data-action="new-session"]:visible').first().click();
+    await page.locator('.rsi-new-conversation').waitFor({ state: 'visible' });
     return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars, service);
   } catch (err) {
     failure = err;

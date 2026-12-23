@@ -218,12 +218,19 @@ export class GovernedModuleLoader {
     }
 
     const candidates: CandidateActivation[] = [];
+    const prefetched = manifest.modules.map(mod => {
+      const existing = this.#loadedModules.get(mod.id);
+      if (existing && isUnchangedModule(existing, mod)) return null;
+      const pending = this.#importer(mod.entry_url);
+      pending.catch(() => {});
+      return pending;
+    });
 
     try {
       for (let index = 0; index < manifest.modules.length; index++) {
         const mod = manifest.modules[index]!;
-        const existing = this.#loadedModules.get(mod.id);
-        if (existing && isUnchangedModule(existing, mod)) {
+        const pendingImport = prefetched[index];
+        if (!pendingImport) {
           continue;
         }
 
@@ -253,7 +260,7 @@ export class GovernedModuleLoader {
         });
 
         const scopedContext = this.#createScopedContext(mod.id, generationId, abort.signal, cleanups);
-        const ns = (await this.#importer(mod.entry_url)) as {
+        const ns = (await pendingImport) as {
           activate?: (
             ctxOrConfig: unknown,
             maybeConfig?: unknown,

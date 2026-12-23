@@ -1,11 +1,25 @@
 import { pathLeaf } from "./path-label.ts";
-import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from "./code-file-icon-artwork.ts";
 import {
   classifyCodeFileType,
   isCodeFileType,
   type CodeFileType,
   type FileTypeProjectContext,
 } from "./code-file-types.ts";
+
+let codeArtworkCache: Record<CodeFileType, string> | undefined;
+let codeIconIdToken = "__RSI_CODE_ICON_ID__";
+let codeArtworkLoad: Promise<void> | undefined;
+
+function ensureCodeArtwork(): Promise<void> {
+  return (codeArtworkLoad ??= import("./code-file-icon-artwork.ts").then(mod => {
+    codeArtworkCache = mod.CODE_FILE_ARTWORK;
+    codeIconIdToken = mod.CODE_FILE_ICON_ID_TOKEN;
+  }));
+}
+
+if (typeof window === "undefined") {
+  void ensureCodeArtwork();
+}
 
 export { CODE_FILE_TYPES, isCodeFileType, isLinkCodeExtension, type CodeFileType, type FileTypeProjectContext } from "./code-file-types.ts";
 
@@ -236,8 +250,17 @@ export function createFileTypeIcon(doc: Document, options: FileTypeIconOptions):
   svg.setAttribute("data-file-type", resolvedType);
   svg.setAttribute("class", ["rsi-file-type-icon", options.className].filter(Boolean).join(" "));
   const instanceId = `rsi-code-icon-${nextCodeIconInstance++}`;
-  const artwork = CODE_FILE_ARTWORK[resolvedType].replaceAll(CODE_FILE_ICON_ID_TOKEN, instanceId);
-  // Static compile-time artwork table with per-instance gradient/clipPath IDs.
-  svg.innerHTML = artwork;
+  if (codeArtworkCache) {
+    // Static compile-time artwork table with per-instance gradient/clipPath IDs.
+    svg.innerHTML = codeArtworkCache[resolvedType].replaceAll(codeIconIdToken, instanceId);
+    return svg;
+  }
+  const fallback = createTraditionalGlyph(doc, "code", size, options.className);
+  svg.replaceChildren(...Array.from(fallback.childNodes));
+  void ensureCodeArtwork().then(() => {
+    if (codeArtworkCache) {
+      svg.innerHTML = codeArtworkCache[resolvedType].replaceAll(codeIconIdToken, instanceId);
+    }
+  });
   return svg;
 }

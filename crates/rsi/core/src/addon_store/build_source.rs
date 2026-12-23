@@ -133,7 +133,7 @@ impl NativeAddonBuild {
     ) -> Result<NativeAddonReceipt> {
         let check = || {
             if cancelled()
-                || rsi_counters::observe!(Verification, self.fingerprint()? != fingerprint)
+                || self.fingerprint()? != fingerprint
             {
                 return Err(NativeAddonError::Conflict);
             }
@@ -154,7 +154,6 @@ impl NativeAddonBuild {
             .expect("validated build declaration")
     }
     fn check_root(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let manifest_parent = self
             .source
             .path

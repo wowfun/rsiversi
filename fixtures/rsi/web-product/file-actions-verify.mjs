@@ -204,13 +204,14 @@ try {
   await waitUntil(() => readFile(join(service.workspace, renamed), 'utf8').then(text => text === 'Recorded notes.', () => false), 'renamed file on disk');
   await assert.rejects(access(join(service.workspace, original)), {code:'ENOENT'});
   await nav.getByRole('button', {name:'Notes 2.txt', exact:true}).click();
-  const viewer = page.frameLocator('.rsi-file-viewer iframe');
-  await viewer.getByText('Recorded notes.', {exact:true}).waitFor();
+  const inlineViewer = page.locator('.rsi-file-viewer .rsi-inline-preview');
+  const htmlViewer = page.frameLocator('.rsi-file-viewer iframe');
+  await inlineViewer.getByText('Recorded notes.', {exact:true}).waitFor();
   const beforeTheme = documentReads;
   const colors = await checkPreviewThemes(page, report, settingsDocument);
   assert.equal(documentReads,beforeTheme);
   await writeFile(join(service.workspace, renamed), 'Updated notes.');
-  await viewer.getByText('Updated notes.', {exact:true}).waitFor();
+  await inlineViewer.getByText('Updated notes.', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await menu(folder, 'new-file');
   assert.equal(await form.getByRole('textbox').inputValue(), folder + '/');
@@ -229,7 +230,7 @@ try {
   async function show(name, first) {
     if (!await nav.isVisible()) await toggle.click();
     await nav.getByRole('button', {name,exact:true}).click();
-    await waitUntil(() => viewer.locator('pre').evaluate(
+    await waitUntil(() => inlineViewer.locator('pre').evaluate(
       (el, expected) => el.textContent.charAt(0) === expected, first,
     ), 'rendered ' + name);
   }
@@ -243,7 +244,7 @@ try {
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await writeFile(join(service.workspace, 'B.txt'), 'Reopened.');
   await show('B.txt', 'R');
-  assert.equal(await viewer.locator('pre').textContent(), 'Reopened.');
+  assert.equal(await inlineViewer.locator('pre').textContent(), 'Reopened.');
   assert.equal(documentReads - beforeClose,1);
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(dormantFrames,0);
@@ -252,14 +253,15 @@ try {
   assert.equal(documentReads - beforeClose,1);
   if (await directory.getAttribute("aria-expanded") !== "true") await directory.click();
   await nav.getByRole("button",{name:"Pictures.md",exact:true}).click();
-  const embedded = viewer.getByRole("img",{name:"Sample"});
+  const embedded = inlineViewer.getByRole("img",{name:"Sample"});
   assert.equal(await embedded.evaluate(async image=>{await image.decode();return image.naturalWidth;}),123);
-  await viewer.getByText("Missing",{exact:true}).waitFor();
-  await viewer.getByText("External",{exact:true}).waitFor();
-  assert.equal(await viewer.locator(".md-body img").count(),1);
+  await inlineViewer.getByText("Missing",{exact:true}).waitFor();
+  await inlineViewer.getByText("External",{exact:true}).waitFor();
+  assert.equal(await inlineViewer.locator(".md-body img").count(),1);
   await page.screenshot({path:join(report,"markdown-image.png")});
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await nav.getByRole('button', {name:htmlName, exact:true}).click();
+  const viewer = htmlViewer;
   const title = viewer.getByRole('heading',{name:'Review complete'});
   await title.waitFor();
   assert.equal(await viewer.getByRole('button', {name:'Static safe'}).getAttribute('aria-pressed'),'true');

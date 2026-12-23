@@ -13,13 +13,18 @@ reconciles against the Host's actual revision and retries once. The [permission 
 is the source of saved rules and the automatic review switch.
 
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
-The release document loads one minified JavaScript shell and one stylesheet.
+The release document loads one minified JavaScript shell (`assets/workbench.js`),
+lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
 Source Map v3 files accompany both assets. The development profile exposes
 individual source modules for browser inspection. Both builds resolve the QR
-encoder locally. The development build serves the pinned ESM distribution
-beside the workbench modules and the release build bundles the used exports.
+encoder locally: the development build serves the pinned ESM distribution
+beside the workbench modules and the release build emits a lazy ESM chunk
+loaded only when rendering a pairing invitation QR canvas.
 Markdown uses the local Marked GFM lexer with CJK emphasis. Only a
-complete formula in settled content imports the separate KaTeX module.
+complete formula in settled content imports the separate KaTeX module,
+external HTTP links lazily import the site-glyph chunk, and browser documents
+lazily import the multi-gradient code-file artwork table on first code-file
+icon render.
 There is no formula preload, stylesheet, font download or network fallback.
 The browser renders MathML. Untrusted Markdown and TeX never supply HTML,
 script, CSS or navigation authority. Local links enter the selected
@@ -44,7 +49,8 @@ Both notices are available as plain text beside the document assets. The
 launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
 preferences. After authentication the same page imports the workbench
-and reports connection and initial module activation in place. Mounting
+and reports connection and initial module activation in place, detaching the
+launcher shell once activation completes. Mounting
 hands native close handling to the workbench. A failed import, initialization
 or required module transition leaves a localized diagnostic and Reload
 action. It releases the partial mount, keeps access receipts out of errors
@@ -185,9 +191,9 @@ remains until its own settlement or abandonment arrives. The streaming flag cont
 attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
-the original event boundary. Initial conversation opens and earlier-page loads request the
+the original event boundary. Initial conversation opens request the latest 32-row tail window from the
 server-derived [`session/conversation-history/14/read`](../../../crates/rsi/session-api/README.md)
-projection. Selecting a Session starts its history read before publishing
+projection, while earlier-page loads request 128-row continuation pages. Selecting a Session starts its history read before publishing
 the pending view, including when opened by keyboard. The selected view
 publishes loaded history only after the reply. Browsing the directory,
 moving focus or cancelling a pointer gesture starts no history request.
@@ -621,8 +627,9 @@ of only its main file.
 
 A line target is presentation state on the selected file, never part of
 its identity or read. A new target while the file is loading replaces the
-pending target. The loaded viewer can reveal another line using a location
-message alone. Find runs entirely inside the opaque document.
+pending target. The loaded viewer can reveal another line in place.
+Find runs directly inside the active viewer container (or inside the opaque
+sandboxed frame when previewing HTML).
 
 A file action uses still-observed bytes or a fresh authorized read.
 The Mux binary view uses an ordinary `ArrayBuffer` and can start after

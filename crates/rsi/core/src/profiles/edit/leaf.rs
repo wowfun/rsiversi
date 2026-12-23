@@ -76,7 +76,6 @@ impl WritableHostSource {
         ) else {
             return DryToggleResult::SourceUnavailable;
         };
-        rsi_counters::observe!(Budgets);
         if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
             return DryToggleResult::SourceUnavailable;
         }
@@ -155,7 +154,6 @@ impl ProfileCatalog {
         let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
         let opened = open_absolute_directory_no_follow(parent)?;
         let snapshot = host.snapshot_file(&path)?;
-        rsi_counters::observe!(Verification);
         if opened.stamp()?.file_id != open_absolute_directory_no_follow(parent)?.stamp()?.file_id {
             return Err(ProfileEditError::Conflict);
         }
@@ -183,7 +181,6 @@ impl ProfileCatalog {
         let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
         let original = read_root(&directory, &path)?;
         let proposed = patch(&original.bytes, instance, change)?;
-        rsi_counters::observe!(Budgets);
         if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
             return Err(ProfileEditError::TooLarge);
         }

@@ -76,7 +76,6 @@ pub fn installation_origin() -> Option<&'static InstallationOrigin> {
 impl InstallationOrigin {
     /// Checks structural bounds; the launcher owns record and executable admission.
     pub fn validate(&self) -> Result<(), ServiceHostError> {
-        rsi_counters::observe!(Verification);
         if self.id.len() != 32
             || !self
                 .id
@@ -87,7 +86,7 @@ impl InstallationOrigin {
                 .prefix
                 .components()
                 .any(|part| matches!(part, std::path::Component::ParentDir))
-            || rsi_counters::observe!(Budgets, self.prefix.as_os_str().len() > 4096)
+            || self.prefix.as_os_str().len() > 4096
         {
             return Err(ServiceHostError::Invalid(
                 "invalid installation origin".into(),
@@ -168,7 +167,6 @@ impl HostOwnerMetadata {
     /// executable. Lifecycle clients must be able to inspect an older live
     /// generation after their own binary has been replaced.
     pub fn validate(&self) -> Result<(), ServiceHostError> {
-        rsi_counters::observe!(Verification);
         if !matches!(
             (self.format, &self.endpoint_id),
             (1, None) | (2..=4, Some(_))
@@ -231,9 +229,8 @@ impl HostOwnerMetadata {
 }
 
 pub(crate) fn validate_process_identity(pid: u32, token: &str) -> Result<(), ServiceHostError> {
-    rsi_counters::observe!(Verification);
     let native = !token.is_empty()
-        && rsi_counters::observe!(Budgets, token.len() <= 20)
+        && token.len() <= 20
         && token.bytes().all(|byte| byte.is_ascii_digit())
         && token.parse::<u64>().is_ok();
     if pid == 0 || !(native || token == format!("process-{pid}")) {
@@ -244,7 +241,6 @@ pub(crate) fn validate_process_identity(pid: u32, token: &str) -> Result<(), Ser
 
 /// Validates a bounded local launch key or canonical home authority.
 pub fn validate_launch_key(value: &str) -> Result<(), ServiceHostError> {
-    rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
             .bytes()
@@ -277,14 +273,8 @@ pub(crate) fn process_generation_is_current(
             Err(error) if error.raw_os_error() == Some(87) => return Ok(false),
             Err(error) => return Err(io_error(error)),
         };
-        Ok(rsi_counters::observe!(
-            Verification,
-            process.identity().start_token == process_start_token
-        ) && rsi_counters::observe!(
-            Verification,
-            process.identity().user_sid
-                == rsi_process_native::current_user_sid().map_err(io_error)?
-        ) && process.is_running().map_err(io_error)?)
+        Ok(process.identity().start_token == process_start_token && process.identity().user_sid
+                == rsi_process_native::current_user_sid().map_err(io_error)? && process.is_running().map_err(io_error)?)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -538,7 +528,6 @@ impl ServiceHostPaths {
     /// endpoint, rather than the reader's environment-derived candidate, is
     /// authoritative.
     pub fn validate_daemon_endpoint(&self) -> Result<(), ServiceHostError> {
-        rsi_counters::observe!(Verification);
         validate_socket_path(&self.socket)
     }
 
@@ -594,7 +583,6 @@ impl ServiceHostPaths {
     }
 
     fn validate_home_authority(&self, authority: Option<&str>) -> Result<(), ServiceHostError> {
-        rsi_counters::observe!(Verification);
         if let Some(authority) = authority
             && self.home_authority()?.as_str() != authority
         {
@@ -647,7 +635,6 @@ impl ServiceHostPaths {
         file.take(16 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
-        rsi_counters::observe!(Budgets);
         if bytes.len() > 16 * 1024 {
             return Err(ServiceHostError::Invalid(
                 "owner metadata exceeds 16 KiB".into(),
@@ -672,7 +659,7 @@ pub(crate) fn lifecycle_endpoint(endpoint: &Path) -> PathBuf {
 
 pub(crate) fn sibling_endpoint(endpoint: &Path, name: &str) -> Result<PathBuf, ServiceHostError> {
     if name.is_empty()
-        || rsi_counters::observe!(Budgets, name.len() > 8)
+        || name.len() > 8
         || !name.bytes().all(|byte| byte.is_ascii_lowercase())
         || matches!(name, "control" | "host")
     {
@@ -719,7 +706,6 @@ impl HostOwnerLease {
     /// Checks for competing owners without retaining ownership or issuing an identity.
     /// The launching child still has to acquire its own lease.
     pub fn check_available(paths: &ServiceHostPaths) -> Result<(), ServiceHostError> {
-        rsi_counters::observe!(Verification);
         acquire_home_locks(paths, OWNER_LOCK_FILE).map(drop)
     }
 
@@ -742,7 +728,6 @@ impl HostOwnerLease {
         F: FnOnce(Option<rsi_api_protocol::EndpointId>) -> Fut,
         Fut: std::future::Future<Output = Result<rsi_api_protocol::EndpointId, E>>,
     {
-        rsi_counters::observe!(Locking);
         let mut pinned = self.endpoint.lock().await;
         if let Some((route, _)) = pinned.as_ref()
             && route != backend
@@ -767,7 +752,6 @@ impl HostOwnerLease {
                 "cannot publish owner metadata for an incompatible protocol or format".into(),
             ));
         }
-        rsi_counters::observe!(Locking);
         let mut published = self
             .published_epoch
             .lock()
@@ -829,6 +813,7 @@ fn acquire_home_locks(
     paths: &ServiceHostPaths,
     name: &str,
 ) -> Result<(Vec<HomeLock>, [PathBuf; 3]), ServiceHostError> {
+    rsi_counters::observe!(Locking);
     let homes = paths.map_homes(|directory| {
         let root = create_private_directories(directory)?;
         Ok((canonical_home(directory)?, root))
@@ -880,7 +865,7 @@ impl HomeLock {
                 io_error(error)
             })?
         };
-        match rsi_counters::observe!(Locking, file.try_lock()) {
+        match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(ServiceHostError::OwnerActive),
             Err(std::fs::TryLockError::Error(error)) => return Err(io_error(error)),
@@ -908,7 +893,7 @@ impl Drop for HostOwnerLease {
                 .ok()
                 .flatten()
                 .is_some_and(|metadata| {
-                    rsi_counters::observe!(Verification, metadata.host_epoch == *epoch)
+                    metadata.host_epoch == *epoch
                 })
         {
             let _ = fs::remove_file(self.paths.owner_metadata());
@@ -1005,7 +990,6 @@ fn process_start_token_from_stat(
 }
 
 pub(crate) fn validate_socket_path(path: &Path) -> Result<(), ServiceHostError> {
-    rsi_counters::observe!(Verification);
     if !path.is_absolute() || path.as_os_str().is_empty() {
         return Err(ServiceHostError::Invalid(
             "Service Host socket path must be absolute".into(),
@@ -1149,7 +1133,6 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
 
 #[cfg(not(windows))]
 fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError> {
-    rsi_counters::observe!(Verification);
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
     #[cfg(unix)]

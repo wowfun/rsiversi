@@ -101,7 +101,7 @@ export interface SearchableModelPickerOptions {
 }
 
 /**
- * Provider-grouped model list with optional search (DSH shows search when > 4 models)
+ * Provider-grouped model list with optional search (shown when > 4 models)
  * and trailing selection checkmark. Stays hidden when `models.length === 0`.
  */
 export function createSearchableModelPicker(options: SearchableModelPickerOptions): SearchableModelPicker {
@@ -469,7 +469,7 @@ export interface ModelMenuView {
 }
 
 /**
- * Two-level composer model menu aligned with DSH `ModelSelect`:
+ * Two-level composer model menu:
  * - Root pane (240px): Model row, Effort row (when supported), Agent teamwork row, plugin options.
  * - Drilled panes: Model list (search when > 4 models), Effort list (with checkmarks), Team / plugin detail pane.
  * - Opens directly to Model list when no routable model is currently selected.
@@ -528,8 +528,6 @@ export function createModelMenu(opts: ModelMenuOptions) {
   effortPane.setAttribute("role", "menu");
   effortPane.hidden = true;
 
-  menu.replaceChildren(rootPane, modelPane, effortPane);
-
   type PaneKind = "root" | "model" | "effort" | "detail";
   let currentPane: PaneKind = "root";
   let detailView: {
@@ -540,26 +538,56 @@ export function createModelMenu(opts: ModelMenuOptions) {
   let route: ModelRefWire | undefined;
   let effortProfile: ReasoningEffortProfileWire | undefined;
   let effortValue: string | null = null;
+  let isOpen = false;
   let menuValueSlot: SlotOutletController | undefined;
+  let stopMenuValueWatch: (() => void) | undefined;
   let menuValueRoute: ModelRefWire | undefined;
   let menuValueText = "";
 
   function clearMenuValueSlot() {
+    stopMenuValueWatch?.();
+    stopMenuValueWatch = undefined;
     menuValueSlot?.dispose();
     menuValueSlot = undefined;
     menuValueRoute = undefined;
     menuValueText = "";
   }
 
+  function ensureMenuValueWatch() {
+    if (
+      !isOpen ||
+      menuValueSlot ||
+      stopMenuValueWatch ||
+      !menuValueRoute ||
+      !labelSlot?.slots.activeSessionId
+    ) {
+      return;
+    }
+    stopMenuValueWatch = labelSlot.slots.subscribe(labelSlot.handle.name, () => {
+      if (isOpen && labelSlot.slots.contributionsFor(labelSlot.handle.name).length > 0) {
+        showMenuValue(menuValueText, menuValueRoute);
+      }
+    });
+  }
+
   function showMenuValue(text: string, selected: ModelRefWire | undefined) {
-    if (menuValueSlot && menuValueRoute === selected && menuValueText === text) return;
+    const hasContributions = Boolean(
+      selected &&
+        labelSlot?.slots.activeSessionId &&
+        labelSlot.slots.contributionsFor(labelSlot.handle.name).length > 0,
+    );
+    if (Boolean(menuValueSlot) === hasContributions && menuValueRoute === selected && menuValueText === text) {
+      ensureMenuValueWatch();
+      return;
+    }
     clearMenuValueSlot();
     menuValueRoute = selected;
     menuValueText = text;
-    if (selected && labelSlot?.slots.activeSessionId) {
+    if (hasContributions && selected && labelSlot) {
       menuValueSlot = mountModelLabel(labelSlot.handle, modelCellValue, selected, "menu", true, text);
     } else {
       modelCellValue.textContent = text;
+      ensureMenuValueWatch();
     }
   }
 
@@ -787,6 +815,9 @@ export function createModelMenu(opts: ModelMenuOptions) {
       }
     },
     open() {
+      if (!rootPane.parentNode) menu.replaceChildren(rootPane, modelPane, effortPane);
+      isOpen = true;
+      ensureMenuValueWatch();
       pluginOptions?.show(true);
       setPane(route ? "root" : "model");
     },
@@ -794,9 +825,12 @@ export function createModelMenu(opts: ModelMenuOptions) {
       closeMenu(restoreFocus, selectionFocus);
     },
     hide() {
+      isOpen = false;
       teardownDetail();
       clearMenuValueSlot();
       pluginOptions?.show(false);
+      effortPane.replaceChildren();
+      menu.replaceChildren();
       route = effortProfile = undefined;
       effortValue = null;
       currentPane = "root";

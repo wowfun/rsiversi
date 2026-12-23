@@ -161,11 +161,12 @@ keeps the same in-workbench reference gesture. Session feedback on Desktop
 can insert local system details into the editable note on explicit request.
 The pane supports gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
 preview invalidation, and multi-format
-previews inside opaque-origin `/preview-local.html`: PDF (canvas + selectable text
+in-document previews inside `.rsi-file-viewer` alongside opaque-origin
+`/preview-local.html` isolation for HTML: PDF (canvas + selectable text
 layer, `0°/90°/180°/270°` rotation, `ZoomControls`), `.xlsx`/`.xls`/`.csv`/`.tsv`
 (cell styles, formula notice, worksheet switcher, zoom), `.docx`/`.pptx` paginated
 OOXML preview, Markdown (`Rendered | Source` toggle + YAML Frontmatter table),
-Sandboxed HTML (`Preview | Static Safe | Source`), Image/SVG (`<img>` Blob URL +
+Sandboxed HTML (`Preview | Static Safe | Source` inside `/preview-local.html`), Image/SVG (`<img>` Blob URL +
 `25%–400%` `ZoomControls` + grab/grabbing pan), and syntax-highlighted Code &
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
 pane). In Split mode, the file picker, notices and review toolbar

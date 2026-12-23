@@ -269,7 +269,6 @@ struct Record {
     receipt: InputState,
 }
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    rsi_counters::observe!(Locking);
     value
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -291,7 +290,6 @@ fn native(error: rsi_process::ProcessError) -> PtyError {
     }
 }
 fn reserve(budget: &Arc<Semaphore>, bytes: usize) -> Result<OwnedSemaphorePermit> {
-    rsi_counters::observe!(Budgets);
     budget
         .clone()
         .try_acquire_many_owned(u32::try_from(bytes).map_err(|_| PtyError::Capacity)?)

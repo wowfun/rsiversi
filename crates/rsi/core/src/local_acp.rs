@@ -48,7 +48,6 @@ impl PluginFactory for ListenerFactory {
                     tokio::select! { () = stop.cancelled() => break, () = tokio::time::sleep(Duration::from_millis(50)) => {} }
                     continue;
                 };
-                rsi_counters::observe!(Budgets);
                 if tasks.len() >= 16 { continue; }
                 let context = context.clone();
                 let hello = hello.clone();
@@ -110,7 +109,7 @@ pub(crate) async fn attach(
         bytes[..4].copy_from_slice(&header);
         stream.read_exact(&mut bytes[4..]).await.map_err(failure)?;
         let hello = rsi_acp_agent::decode_attachment_hello(&bytes).map_err(failure)?;
-        if rsi_counters::observe!(Verification, hello.epoch != owner.host_epoch)
+        if hello.epoch != owner.host_epoch
             || hello.protocol != rsi_acp_agent::attachment_protocol()
         {
             return Err(failure(

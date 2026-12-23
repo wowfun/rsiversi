@@ -27,13 +27,9 @@ pub struct SessionFilesClient {
 }
 impl FileMutationReceipt {
     fn matches_upload(&self, path: &str, kind: CreateEntryKind, encoded: &str) -> bool {
-        rsi_counters::observe!(Verification);
         self.path == path
             && self.kind == kind
-            && rsi_counters::observe!(
-                Verification,
-                self.version.is_some() == (kind == CreateEntryKind::File)
-            )
+            && self.version.is_some() == (kind == CreateEntryKind::File)
             && self.bytes == (encoded.trim_end_matches('=').len() * 3 / 4) as u64
     }
 }
@@ -141,16 +137,10 @@ impl SessionFilesClient {
             target,
             &input,
             |receipt: &RenameEntryReceipt| {
-                rsi_counters::observe!(Verification, receipt.from == input.from)
-                    && rsi_counters::observe!(Verification, receipt.to == input.to)
-                    && rsi_counters::observe!(
-                        Verification,
-                        receipt.version.is_some()
-                            == (rsi_counters::observe!(
-                                Verification,
-                                receipt.kind == CreateEntryKind::File
-                            ))
-                    )
+                receipt.from == input.from
+                    && receipt.to == input.to
+                    && receipt.version.is_some()
+                            == (receipt.kind == CreateEntryKind::File)
             },
         )
         .await
@@ -169,7 +159,7 @@ impl SessionFilesClient {
             target,
             &input,
             |receipt: &DeleteEntryReceipt| {
-                rsi_counters::observe!(Verification, receipt.path == input.path)
+                receipt.path == input.path
             },
         )
         .await
@@ -282,24 +272,15 @@ impl SessionFiles for SessionFilesClient {
                 let valid = match file {
                     crate::DisplayFile::Document(_) => {
                         mime == "text/plain"
-                            && rsi_counters::observe!(
-                                Budgets,
-                                bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
-                            )
+                            && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
                     }
                     crate::DisplayFile::WorkspaceBody(_) => {
                         mime == "application/octet-stream"
-                            && rsi_counters::observe!(
-                                Budgets,
-                                bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
-                            )
+                            && bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
                     }
                     crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => {
                         !bytes.is_empty()
-                            && rsi_counters::observe!(
-                                Budgets,
-                                bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
-                            )
+                            && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
                             && matches!(
                                 mime.as_str(),
                                 "image/png"

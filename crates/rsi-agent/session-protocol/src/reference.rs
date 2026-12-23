@@ -33,7 +33,6 @@ pub struct ReferenceBinding {
 impl ReferenceBinding {
     /// Validates the fingerprint; `SessionId` is already a validated typed identity.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_sha256("reference Header", &self.header_sha256)
     }
 }
@@ -70,7 +69,6 @@ pub struct ReferenceSnapshotRef {
 impl ReferenceSnapshotRef {
     /// Revalidates digest and the reference-specific CAS size ceiling.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_safe_text("reference capture", &self.capture_id, 64, false)?;
         if self.capture_id.is_empty() {
             return Err(SessionError::Invalid(
@@ -79,10 +77,7 @@ impl ReferenceSnapshotRef {
         }
         validate_sha256("reference snapshot", &self.sha256)?;
         if self.byte_len == 0
-            || rsi_counters::observe!(
-                Budgets,
-                self.byte_len > MAXIMUM_REFERENCE_SNAPSHOT_BYTES as u64
-            )
+            || self.byte_len > MAXIMUM_REFERENCE_SNAPSHOT_BYTES as u64
         {
             return Err(SessionError::Invalid(
                 "invalid reference snapshot length".into(),
@@ -130,7 +125,6 @@ impl FrozenReference {
 
     /// Checks finite input bounds without reading the Store.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.snapshot.validate()?;
         self.metadata.validate()?;
         validate_safe_text(
@@ -139,7 +133,6 @@ impl FrozenReference {
             MAXIMUM_REFERENCE_PREVIEW_BYTES,
             false,
         )?;
-        rsi_counters::observe!(Budgets);
         if self.preview.len() > self.metadata.text_bytes {
             return Err(SessionError::Invalid(
                 "reference preview exceeds content length".into(),
@@ -168,7 +161,6 @@ impl ReferenceSnapshotEnvelope {
 
     /// Revalidates canonical payload bounds and exact preview binding.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.metadata.validate()?;
         validate_safe_text(
             "reference text",
@@ -176,16 +168,13 @@ impl ReferenceSnapshotEnvelope {
             MAXIMUM_REFERENCE_TEXT_BYTES,
             false,
         )?;
-        if rsi_counters::observe!(Verification, self.version != Self::VERSION)
+        if self.version != Self::VERSION
             || self.text.len() != self.metadata.text_bytes
             || self.preview
                 != self.text[..self
                     .text
                     .floor_char_boundary(self.text.len().min(MAXIMUM_REFERENCE_PREVIEW_BYTES))]
-            || rsi_counters::observe!(
-                Budgets,
-                compact_json_len(self)? > MAXIMUM_REFERENCE_SNAPSHOT_BYTES
-            )
+            || compact_json_len(self)? > MAXIMUM_REFERENCE_SNAPSHOT_BYTES
         {
             return Err(SessionError::Invalid(
                 "invalid reference envelope or preview".into(),
@@ -268,7 +257,6 @@ impl ReferenceReadRequest {
     }
     /// Validates request bounds before Store work.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.fact_seq == 0 || self.fact_seq == u64::MAX {
             return Err(SessionError::Invalid(
                 "invalid reference read coordinates or page".into(),
@@ -279,8 +267,7 @@ impl ReferenceReadRequest {
 }
 /// Validates draft and recorded-reference page bounds at their common wire boundary.
 pub fn validate_reference_page_bounds(offset: usize, maximum: usize) -> Result<()> {
-    rsi_counters::observe!(Verification);
-    if rsi_counters::observe!(Budgets, offset > MAXIMUM_REFERENCE_TEXT_BYTES)
+    if offset > MAXIMUM_REFERENCE_TEXT_BYTES
         || !(4..=MAXIMUM_REFERENCE_PAGE_BYTES).contains(&maximum)
     {
         return Err(SessionError::Invalid(
@@ -310,19 +297,18 @@ pub struct ReferenceTextPage {
 impl ReferenceTextPage {
     /// Verifies the bounded text and all echoed cursors.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.reference.validate()?;
         if let Some(request) = &self.recorded {
             request.validate()?;
             if request.recorded_session_id != self.reference.metadata.target.session_id
-                || rsi_counters::observe!(Budgets, self.text.len() > request.maximum)
+                || self.text.len() > request.maximum
             {
                 return Err(SessionError::Invalid(
                     "reference page request mismatch".into(),
                 ));
             }
         }
-        if rsi_counters::observe!(Budgets, self.text.len() > MAXIMUM_REFERENCE_PAGE_BYTES)
+        if self.text.len() > MAXIMUM_REFERENCE_PAGE_BYTES
             || self.offset > self.next_offset
             || self.next_offset - self.offset != self.text.len()
             || self.next_offset > self.reference.metadata.text_bytes

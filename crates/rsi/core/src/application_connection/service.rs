@@ -245,7 +245,6 @@ mod tests {
 impl Service {
     async fn close_launches(&self) {
         let launches = {
-            rsi_counters::observe!(Locking);
             let launches = self.launches.lock().expect("browser launch poisoned");
             launches.close();
             launches.clone()
@@ -266,7 +265,6 @@ impl ApiDispatch for Service {
         origin: CallOrigin,
         browser_owner: Option<rsi_api_protocol::DeviceId>,
     ) -> rsi_api_protocol::Result<Box<dyn ApiInvocation>> {
-        rsi_counters::observe!(Verification);
         self.current::<rsi_api_protocol::ApiDispatchContract>()?
             .admit_with_browser_owner(operation, origin, browser_owner)
     }
@@ -286,13 +284,11 @@ impl ApiDispatch for Service {
         &self,
         class: rsi_api_protocol::OperationClass,
     ) -> rsi_api_protocol::ByteBudget {
-        rsi_counters::observe!(Budgets);
         self.inputs[class.lane()].clone()
     }
 }
 impl DeviceAuthentication for Service {
     fn authenticate(&self, token: &SecretValue) -> rsi_api_protocol::Result<AuthenticatedDevice> {
-        rsi_counters::observe!(Verification);
         self.current::<rsi_api_protocol::DeviceAuthenticationContract>()?
             .authenticate(token)
     }
@@ -376,7 +372,6 @@ impl crate::application_services::LocalBrowserAdministration for Service {
     async fn launch(&self) -> rsi_api_protocol::Result<LocalBrowserCredential> {
         let running = self.running.upgrade().ok_or(ApiError::ShuttingDown)?;
         let task = {
-            rsi_counters::observe!(Locking);
             let launches = self.launches.lock().expect("browser launch poisoned");
             if launches.is_closed() {
                 return Err(ApiError::ShuttingDown);
@@ -433,7 +428,6 @@ async fn authorize_browser<F: std::future::Future<Output = rsi_api_protocol::Res
     administration: &dyn DeviceAdministration,
     grant: impl FnOnce(rsi_api_protocol::DeviceId) -> F,
 ) -> rsi_api_protocol::Result<RegisteredDevice> {
-    rsi_counters::observe!(Verification);
     let slot = crate::application_services::LOCAL_WEB_SLOT;
     if let Some(previous) = administration.managed_device(slot)? {
         grant(previous.clone()).await?;

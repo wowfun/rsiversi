@@ -27,10 +27,19 @@ Do not count nested wrappers for the same operation twice.
 ## Coverage
 
 Measure the active document, additional documents, frames and workers,
-and the application Host and its descendants. Each interval has its own
-expected participants. The reference Node Host inherits a preloaded observer.
-Register the main thread of each child and each worker before application
-code. Compare registrations with observed process and worker lifetimes.
+and the application Host and its Node or native runtime descendants. Each
+interval has its own expected participants. Browser realms initialize all eight
+categories to zero and increment observed browser and application hooks so
+categories without browser API primitives (`fingerprinting`, `counting`, and
+`budgets`) report explicit zero or observed counts rather than `null`. The
+reference Node Host inherits a preloaded observer across Node child processes
+and `worker_threads` workers, flushing final counts on worker or process exit
+before socket teardown. Non-Node OS tool subprocesses (`git`, `rg`, `sh`,
+`bash`, `landlock-run`) are outside the application runtime boundary
+(`out_of_scope`) and do not enter `expected_realms`.
+Register the main thread of each runtime child and each worker before
+application code. Compare registrations with observed runtime process and worker
+lifetimes.
 The native Host uses its authenticated, feature-only management command.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.

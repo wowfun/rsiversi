@@ -41,10 +41,9 @@ fn invalid(value: impl std::fmt::Display) -> DownloadError {
 }
 
 pub(crate) fn validate(source: &LaunchRepository) -> crate::Result<()> {
-    rsi_counters::observe!(Verification);
     crate::ApplicationProfileId::new(&source.name).map_err(error)?;
     if source.url.is_empty()
-        || rsi_counters::observe!(Budgets, source.url.len() > 2048)
+        || source.url.len() > 2048
         || source.public_key.len() != 64
         || !source
             .public_key
@@ -97,14 +96,13 @@ async fn receive(
     }
     if response
         .content_length()
-        .is_some_and(|length| rsi_counters::observe!(Budgets, length > limit))
+        .is_some_and(|length| length > limit)
     {
         return Err(invalid("download exceeds declared length"));
     }
     let mut total = 0_u64;
     while let Some(chunk) = response.chunk().await? {
         total += chunk.len() as u64;
-        rsi_counters::observe!(Budgets);
         if total > limit {
             return Err(invalid("download exceeds declared length"));
         }
@@ -304,7 +302,7 @@ impl Catalog {
                 .selection(&name, target)
                 .ok_or_else(|| invalid(format!("repository has no {name} package for {target}")))?;
             if required.is_some_and(|digest| {
-                rsi_counters::observe!(Verification, digest != selection.digest)
+                digest != selection.digest
             }) {
                 return Err(invalid(format!(
                     "repository dependency {name} does not match its exact digest"
@@ -319,7 +317,6 @@ impl Catalog {
                 rsi_packages::MAX_DOCUMENT,
             )
             .await?;
-            rsi_counters::observe!(Verification);
             if hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&bytes)))
                 != selection.digest
             {
@@ -335,7 +332,6 @@ impl Catalog {
             manifest.admit_interfaces(interfaces)?;
             admit_manifest(&manifest).map_err(invalid)?;
             total += manifest.files.iter().map(|file| file.bytes).sum::<u64>();
-            rsi_counters::observe!(Budgets);
             if total > rsi_packages::MAX_STORE_BYTES {
                 return Err(invalid(format!(
                     "download transaction exceeds {} bytes",
@@ -423,7 +419,7 @@ impl Catalog {
             })
             .await?;
             if bytes != file.bytes
-                || rsi_counters::observe!(Verification, hex::encode(hash.finalize()) != file.digest)
+                || hex::encode(hash.finalize()) != file.digest
             {
                 return Err(rsi_packages::Error::Digest.into());
             }

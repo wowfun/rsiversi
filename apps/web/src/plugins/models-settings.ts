@@ -998,6 +998,7 @@ export function createModelsSettingsController(
         // Editable password input with inline reveal button
         const keyWrap = doc.createElement("div");
         keyWrap.className = "rsi-models-key-input";
+        let renderedEyeIcon: "eye" | "eye-off" | null = null;
         const canReveal = () => secretInput.value.length > 0 && !secretInput.disabled;
         const syncSecretVisual = () => {
           const revealAvailable = canReveal();
@@ -1009,7 +1010,11 @@ export function createModelsSettingsController(
           toggleBtn.hidden = !revealAvailable;
           toggleBtn.setAttribute("aria-label", t(d.keyRevealed ? "settings.models.keyHide" : "settings.models.keyReveal"));
           toggleBtn.setAttribute("aria-pressed", String(d.keyRevealed));
-          toggleBtn.replaceChildren(icon(doc, d.keyRevealed ? "eye-off" : "eye"));
+          const nextEyeIcon = d.keyRevealed ? "eye-off" : "eye";
+          if (renderedEyeIcon !== nextEyeIcon) {
+            renderedEyeIcon = nextEyeIcon;
+            toggleBtn.replaceChildren(icon(doc, nextEyeIcon));
+          }
         };
         keySyncVisual = syncSecretVisual;
 
@@ -1064,7 +1069,12 @@ export function createModelsSettingsController(
         keyWrap.addEventListener("focusout", event => {
           if (!hasStoredFileOrKeyringKey(currentKeyStatus()) || d.pendingKeyRemoval) return;
           if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
-          if (event.relatedTarget instanceof Node && keyWrap.contains(event.relatedTarget)) return;
+          if (doc.querySelector("dialog.rsi-shortcuts[open]")) return;
+          if (event.relatedTarget instanceof Node) {
+            if (keyWrap.contains(event.relatedTarget)) return;
+            const host = opts.dialogHost();
+            if (host.tagName === "DIALOG" && !host.contains(event.relatedTarget)) return;
+          }
           d.keyRevealed = false;
           d.keyEditMode = "readOnly";
           renderKeyWidget();

@@ -148,7 +148,6 @@ impl AgentPresetManager {
         )
         .await
         .map_err(|error| {
-            rsi_counters::observe!(Locking);
             factory
                 .diagnostic
                 .lock()
@@ -392,10 +391,8 @@ async fn boot_settings_host<C: rsi_meta::LocalContract>(
 }
 
 fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
     let wire = SettingsWire::deserialize(value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
-    rsi_counters::observe!(Budgets);
     if wire.roots.len() > MAX_ROOTS {
         return Err(SettingsError::InvalidInput(format!(
             "`{AGENT_PRESET_SETTINGS_NAMESPACE}.roots` exceeds {MAX_ROOTS} entries"

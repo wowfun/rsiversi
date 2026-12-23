@@ -34,16 +34,12 @@ pub struct PackageImport {
 }
 impl PackageImport {
     fn validate(&self) -> crate::Result<()> {
-        rsi_counters::observe!(Verification);
         if let Some(options) = &self.options
             && (!options.is_object()
-                || rsi_counters::observe!(
-                    Budgets,
-                    rsi_counters::observe!(Serialization, serde_json::to_vec(options))
+                || rsi_counters::observe!(Serialization, serde_json::to_vec(options))
                         .map_err(error)?
                         .len()
-                        > 64 * 1024
-                ))
+                        > 64 * 1024)
         {
             return Err(error("invalid importer options"));
         }
@@ -53,7 +49,7 @@ impl PackageImport {
             || !self.temporary_root.is_absolute()
             || !self.program.is_absolute()
             || self.specifications.is_empty()
-            || rsi_counters::observe!(Budgets, self.specifications.len() > 128)
+            || self.specifications.len() > 128
             || self
                 .specifications
                 .iter()
@@ -105,7 +101,7 @@ fn imported(value: serde_json::Value) -> crate::Result<Imported> {
     let result: Imported = serde_json::from_value(value).map_err(error)?;
     if result.format != 1
         || result.directories.is_empty()
-        || rsi_counters::observe!(Budgets, result.directories.len() > 128)
+        || result.directories.len() > 128
     {
         return Err(error("import result format or capacity"));
     }

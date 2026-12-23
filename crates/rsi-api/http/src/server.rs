@@ -391,7 +391,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                 {
                     match crate::mux_stream::prepare_h1(&state, request, &delivery).await {
                         Ok((response, socket)) => {
-                            *rsi_counters::observe!(Locking, pending.lock())
+                            *(pending.lock())
                                 .expect("upgrade slot poisoned") =
                                 Some(PendingUpgrade::Mux(socket));
                             state.decorate(response, http::Version::HTTP_11)
@@ -401,7 +401,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                 } else if !application_route && crate::browser_stream::is_upgrade(&request) {
                     match crate::browser_stream::prepare(&state, request, &delivery).await {
                         Ok((response, socket)) => {
-                            *rsi_counters::observe!(Locking, pending.lock())
+                            *(pending.lock())
                                 .expect("upgrade slot poisoned") =
                                 Some(PendingUpgrade::BrowserStream(socket));
                             state.decorate(response, http::Version::HTTP_11)
@@ -461,7 +461,6 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
             () = activity.expired() => {},
         }
     }
-    rsi_counters::observe!(Locking);
     let pending = upgraded.lock().expect("upgrade slot poisoned").take();
     match pending {
         Some(PendingUpgrade::BrowserStream(pending)) => pending.run(owner, stop).await,
@@ -743,10 +742,7 @@ impl State {
         let caller = self.access.authenticate(&parts.headers)?;
         let operation = operation(parts.uri.path())?;
         if operation != *DESCRIBE
-            && rsi_counters::observe!(
-                Verification,
-                one(&parts.headers, "x-rsi-host-epoch")? != Some(self.epoch.as_str())
-            )
+            && one(&parts.headers, "x-rsi-host-epoch")? != Some(self.epoch.as_str())
         {
             return Err(ApiError::EpochStale);
         }
@@ -1003,7 +999,6 @@ impl ListenerConfig {
 }
 
 fn validate_bootstrap(address: SocketAddr, tls: bool) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if !address.ip().is_loopback() || tls {
         return Err(ApiError::Invalid(
             "browser bootstrap requires loopback HTTP".into(),

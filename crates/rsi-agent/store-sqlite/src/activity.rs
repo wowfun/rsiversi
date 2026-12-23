@@ -1,5 +1,5 @@
 use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
-use super::text::{borrowed_text, optional_borrowed_text};
+use super::text::{borrowed_text, optional_borrowed_bytes};
 use super::{
     Connection, Result, SessionId, SqliteStore, StoreError, TransactionBehavior, decode_json,
     decode_u64, encode_json, sql_error, sqlite_u64,
@@ -131,7 +131,7 @@ impl SqliteStore {
         }
         let owner = std::sync::Arc::clone(&self.inner);
         #[cfg(test)]
-        let pause = rsi_counters::observe!(Locking, self.inner.activity_cut_pause.lock())
+        let pause = self.inner.activity_cut_pause.lock()
             .unwrap()
             .take();
         self.with_reader_named(super::StoreOperation::ActivityCuts, move |connection| {
@@ -167,9 +167,9 @@ impl SqliteStore {
                     Err(error) => Err(error),
                     Ok(()) if !present => compact_cut(&blanks, session),
                     Ok(()) => {
-                        let meta_raw = optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
+                        let meta_raw = optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
-                        ActivityMeta::decode(meta_raw).map(|meta| {
+                        ActivityMeta::decode_bytes(meta_raw).map(|meta| {
                             StoreActivityCut {
                                 session_id: session,
                                 durable_fact_seq: meta.fs,
@@ -239,7 +239,6 @@ impl SqliteStore {
         if let Some(blanks) = self.compact_catalog() {
             let (mut sessions, newest) =
                 blanks.matching_activity_rows(locations, scope.coordinates(), after, limit + 1);
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
@@ -261,7 +260,6 @@ impl SqliteStore {
         let after = after.cloned();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -300,7 +298,6 @@ impl SqliteStore {
                         .then_with(|| right.session_id.cmp(&left.session_id))
                 });
             }
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
@@ -399,8 +396,8 @@ fn activity_row(
     coordinates: Option<&ExecutionCoordinates>,
 ) -> Result<StoreActivityRow> {
     let coordinates = row_coordinates(row, coordinates)?.into_owned();
-    let meta = ActivityMeta::decode(
-        optional_borrowed_text(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
+    let meta = ActivityMeta::decode_bytes(
+        optional_borrowed_bytes(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
     let working_directory = super::validation::indexed_working_directory(
         &coordinates,
@@ -539,7 +536,6 @@ pub(super) fn ordered_query(
         }
     } else if let Some(selected) = locations.selected() {
         const FILTER: &str = " AND json_extract(coordinates_key,'$.l') = ";
-        rsi_counters::observe!(Budgets);
         if selected.len() > 1 {
             let tail = format!(" ORDER BY {order} LIMIT ?1");
             let mut sql = String::with_capacity(

@@ -2538,7 +2538,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.deepEqual(picked, [{ deployment: "ds", model: "deepseek-chat" }]);
   picker.dispose();
 
-  // DSH-aligned two-level composer model menu: no scope selector, search only when > 4 models,
+  // Two-level composer model menu: no scope selector, search only when > 4 models,
   // trailing checkmarks without capability badge pills, root -> model/effort/team drill & Escape back.
   {
     const menu = doc.createElement("div");

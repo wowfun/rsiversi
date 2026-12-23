@@ -50,12 +50,12 @@ impl FrontendRuntime {
     pub async fn prepare(context: &Context, recipe: FrontendRecipe) -> rsi_meta::Result<Self> {
         if !recipe.directory.is_absolute()
             || recipe.command.is_empty()
-            || rsi_counters::observe!(Budgets, recipe.command.len() > 128)
+            || recipe.command.len() > 128
             || !std::path::Path::new(&recipe.command[0]).is_absolute()
             || recipe
                 .command
                 .iter()
-                .any(|v| rsi_counters::observe!(Budgets, v.len() > 16 * 1024) || v.contains('\0'))
+                .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
             || rsi::scrub_child_environment(recipe.environment.clone()) != recipe.environment
         {
             return Err(error("invalid frozen frontend recipe"));
@@ -231,7 +231,6 @@ impl FrontendSession {
         let mut bytes =
             serde_json::to_vec(&frame).map_err(|_| "frontend command encoding failed")?;
         bytes.push(b'\n');
-        rsi_counters::observe!(Budgets);
         if bytes.len() > MAXIMUM_FRAME_BYTES {
             return Err("frontend command exceeds limit".into());
         }
@@ -260,7 +259,6 @@ impl FrontendSession {
                     .into_message(&self.run_id)
                     .map_err(|_| "frontend session differs".into());
             }
-            rsi_counters::observe!(Budgets);
             if self.buffered.len() >= MAXIMUM_FRAME_BYTES {
                 return Err("frontend frame exceeds limit".into());
             }
@@ -345,7 +343,6 @@ async fn bundle_family(directory: PathBuf) -> Result<String, String> {
         .take(32 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "frontend bundle receipt unreadable")?;
-        rsi_counters::observe!(Budgets);
         if bytes.len() > 32 * 1024 {
             return Err("frontend bundle receipt exceeds limit");
         }

@@ -15,8 +15,16 @@ import { nativeReminder, referenceReminder } from './schedule.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
 import { launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
-import { measureConversationOpen, measureTrajectorySwitch, nativeHistory, referenceHistory,
-  verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
+import {
+  measureConversationOpen,
+  measureConversationOpenFloor,
+  measureTrajectorySwitch,
+  measureTrajectorySwitchFloor,
+  nativeHistory,
+  referenceHistory,
+  verifyChatBoundaries,
+  verifyStoredTurns,
+} from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -57,7 +65,11 @@ async function timeConversation(page, row, ready, readPage) {
     : { switch_ms: await measureTrajectorySwitch(page, last, product, row) };
   await captureConversation(page);
   await verifyChatBoundaries(page, product, prompts);
-  return { ...samples, ...await verifyStoredTurns(prompts, readPage) };
+  const verified = await verifyStoredTurns(prompts, readPage);
+  const floor_samples_ms = measureOpen
+    ? await measureConversationOpenFloor(page, 'Reviewed: ' + last)
+    : await measureTrajectorySwitchFloor(page, last, assets);
+  return { ...samples, floor_samples_ms, ...verified };
 }
 
 async function resizeSidebar(page) {
@@ -90,6 +102,13 @@ async function rememberDenial(page, target, coordinates) {
     arguments:{action:'save',rule:{scope,allow:false}},
   }});
   assert.equal(saved.status, 200);
+}
+
+async function selectNativeSession(page, sessionId) {
+  const row = page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]');
+  if (await row.count()) await row.click();
+  else await page.locator('[data-action="new-session"]').first().click();
+  await page.locator('[aria-current="page"][data-session-id="' + sessionId + '"]').waitFor();
 }
 
 async function nativeCorpus(page) {
@@ -128,7 +147,7 @@ async function nativeCorpus(page) {
     assert.equal(opened.body.header?.session_id ?? opened.body.session_id, fresh);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('[data-session-id="' + fresh + '"]').click();
+    await selectNativeSession(page, fresh);
     for (const prompt of prompts) {
       await editor.fill(prompt);
       await page.locator('[data-action="send-prompt"]').click();
@@ -152,9 +171,7 @@ async function nativeCorpus(page) {
       await service.restart(undefined, {crashHost:true});
       await connectWithLocalLaunch(page, service.launchUrl);
       for (const session of [id, fresh]) {
-        const row = page.locator('.rsi-session-item[data-session-id="' + session + '"]');
-        await row.click();
-        await page.locator('[aria-current="page"][data-session-id="' + session + '"]').waitFor();
+        await selectNativeSession(page, session);
         if (session === id) assert.equal(await page.locator('.rsi-entry-assistant').count(), 0);
         else await page.locator('.rsi-entry-assistant').filter({hasText:'Reviewed: ' + prompts[0]}).waitFor();
       }

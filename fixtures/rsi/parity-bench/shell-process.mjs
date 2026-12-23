@@ -12,7 +12,8 @@ export async function readReferenceMarket(reference, home) {
   const yaml = createRequire(join(reference, 'packages/settings/settings/package.json'))('yaml');
   const directory = join(home, 'profiles/web');
   const patch = yaml.parse(await readFile(join(directory, 'cordis.patch.yml'), 'utf8'));
-  const {dsh:{profile}} = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+  const { profile } = manifest['dsh'];
   return {config:patch.find(entry => entry.id === 'plugin-market')?.config, profile};
 }
 
@@ -333,8 +334,8 @@ function isolate(env, home, product) {
     env.RSI_PERSONAL_HOME = home;
     env.XDG_CONFIG_HOME = join(home, 'config');
   } else {
-    env.DSH_HOME = home;
-    env.DSH_TELEMETRY_DISABLED = '1';
+    env['DSH_HOME'] = home;
+    env['DSH_TELEMETRY_DISABLED'] = '1';
   }
 }
 
@@ -363,7 +364,7 @@ export function launchShell({ product, home, reference, binary, assets, environm
     child.once('error', error => { clearTimeout(timer); reject(error); });
     for (const stream of [child.stdout, child.stderr]) {
       createInterface({ input: stream }).on('line', line => {
-        const link = /(?:rsi|dsh) web: (https?:\/\/\S+)/.exec(line);
+        const link = new RegExp('(?:rsi|dsh) web: (https?://\\S+)').exec(line);
         if (!link) {
           const safe = line.replace(/https?:\/\/\S+|[a-zA-Z0-9_+=/-]{32,}/g, '[redacted]');
           lastDiagnostic = (lastDiagnostic + '\n' + safe).slice(-2048);
@@ -421,8 +422,8 @@ export function referenceDesktopLaunch(reference, home, profile, locale) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)$/i.test(key)));
   isolate(env, home, 'reference');
-  Object.assign(env, {DSH_DESKTOP_USER_DATA_DIR:profile, DSH_DESKTOP_OPEN_DEVTOOLS:'0',
-    DSH_DESKTOP_PRIMARY_RUNTIME_DIR:join(app,'.desktop-build','targets',
+  Object.assign(env, {'DSH_DESKTOP_USER_DATA_DIR':profile, 'DSH_DESKTOP_OPEN_DEVTOOLS':'0',
+    'DSH_DESKTOP_PRIMARY_RUNTIME_DIR':join(app,'.desktop-build','targets',
       process.platform === 'win32' ? 'win-x64' : 'linux-x64', 'runtime','primary-runtime')});
   return {
     options: {executablePath:createRequire(join(app,'package.json'))('electron'), cwd:app,

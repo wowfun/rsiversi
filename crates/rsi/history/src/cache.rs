@@ -226,9 +226,143 @@ fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Resul
     Ok(())
 }
 
+pub(super) fn encode_scope(scope: &Scope) -> String {
+    let (kind, id) = match &scope.conversation {
+        rsi_history_api::ConversationIdentity::Native(id) => ("n", id.as_str()),
+        rsi_history_api::ConversationIdentity::External(id) => ("e", id.as_str()),
+    };
+    let ws = scope.workspace.as_str();
+    let mut out = String::with_capacity(6 + ws.len() + id.len());
+    out.push_str("v1\n");
+    out.push_str(kind);
+    out.push('\n');
+    out.push_str(ws);
+    out.push('\n');
+    out.push_str(id);
+    out
+}
+
+pub(super) fn decode_scope(text: &str) -> Result<Scope> {
+    if let Some(rest) = text.strip_prefix("v1\n") {
+        let mut parts = rest.split('\n');
+        let (Some(kind), Some(ws), Some(id), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(invalid("invalid history scope"));
+        };
+        let workspace = rsi_workspace_protocol::WorkspaceKey::parse(ws).map_err(invalid)?;
+        let conversation = match kind {
+            "n" => rsi_history_api::ConversationIdentity::Native(
+                rsi_agent_session_protocol::SessionId::new(id).map_err(invalid)?,
+            ),
+            "e" => rsi_history_api::ConversationIdentity::External(
+                rsi_acp_protocol::observation::ConversationId::new(id)
+                    .map_err(|_| invalid("invalid external conversation identity"))?,
+            ),
+            _ => return Err(invalid("invalid history scope")),
+        };
+        return Ok(Scope {
+            workspace,
+            conversation,
+        });
+    }
+    rsi_counters::observe!(Serialization);
+    serde_json::from_str(text).map_err(invalid)
+}
+
+fn encode_coverage(coverage: &Coverage) -> String {
+    let mut out = String::with_capacity(144);
+    out.push_str("v1\n");
+    match &coverage.source {
+        ReferenceSource::Native { binding } => {
+            out.push_str("n\n");
+            out.push_str(binding.session_id.as_str());
+            out.push('\n');
+            out.push_str(&binding.header_sha256);
+        }
+        ReferenceSource::Observed { owner, id, epoch } => {
+            use std::fmt::Write as _;
+            out.push_str("o\n");
+            out.push_str(owner);
+            out.push('\n');
+            out.push_str(id);
+            out.push('\n');
+            let _ = write!(out, "{epoch}");
+        }
+    }
+    out.push('\n');
+    out.push_str(&coverage.indexed_through);
+    out.push('\n');
+    out.push_str(&coverage.observed_through);
+    out.push('\n');
+    out.push_str(&coverage.omissions);
+    out.push('\n');
+    out.push(if coverage.has_more { '1' } else { '0' });
+    out
+}
+
 fn decode_coverage(text: &str) -> Result<Coverage> {
     if !(1..=8192).contains(&text.len()) {
         return Err(invalid("history coverage exceeds limit"));
+    }
+    if let Some(rest) = text.strip_prefix("v1\n") {
+        let mut parts = rest.split('\n');
+        let source = match parts.next() {
+            Some("n") => {
+                let (Some(sid), Some(sha)) = (parts.next(), parts.next()) else {
+                    return Err(invalid("invalid history coverage"));
+                };
+                ReferenceSource::Native {
+                    binding: rsi_agent_session_protocol::ReferenceBinding {
+                        session_id: rsi_agent_session_protocol::SessionId::new(sid)
+                            .map_err(invalid)?,
+                        header_sha256: sha.to_owned(),
+                    },
+                }
+            }
+            Some("o") => {
+                let (Some(owner), Some(id), Some(epoch_str)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(invalid("invalid history coverage"));
+                };
+                let epoch = epoch_str
+                    .parse::<u64>()
+                    .map_err(|_| invalid("invalid history coverage"))?;
+                if epoch.to_string() != epoch_str {
+                    return Err(invalid("invalid history coverage"));
+                }
+                ReferenceSource::Observed {
+                    owner: owner.to_owned(),
+                    id: id.to_owned(),
+                    epoch,
+                }
+            }
+            _ => return Err(invalid("invalid history coverage")),
+        };
+        let (Some(indexed), Some(observed), Some(omissions), Some(more_str), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(invalid("invalid history coverage"));
+        };
+        let has_more = match more_str {
+            "1" => true,
+            "0" => false,
+            _ => return Err(invalid("invalid history coverage")),
+        };
+        let coverage = Coverage {
+            source,
+            indexed_through: indexed.to_owned(),
+            observed_through: observed.to_owned(),
+            omissions: omissions.to_owned(),
+            has_more,
+        };
+        coverage.validate()?;
+        return Ok(coverage);
     }
     rsi_counters::observe!(Serialization);
     let coverage: Coverage = serde_json::from_str(text).map_err(invalid)?;
@@ -268,7 +402,8 @@ fn open(path: &Path) -> Result<Connection> {
     )
     .map_err(sql)?;
     budget(&mut connection, CancellationToken::new())?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-2048;PRAGMA page_size=4096;").map_err(sql)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=FILE;PRAGMA cache_size=-1024;PRAGMA page_size=4096;").map_err(sql)?;
+    rsi_counters::observe!(Budgets);
     connection
         .pragma_update(None, "max_page_count", MAXIMUM_PAGES)
         .map_err(sql)?;
@@ -335,7 +470,6 @@ fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) ->
     loop {
         check(stop)?;
         budget(&mut db.connection, stop.clone())?;
-        rsi_counters::observe!(Locking);
         let tx = db.connection.transaction().map_err(sql)?;
         let deleted = tx.execute(
             "DELETE FROM documents WHERE rowid IN (SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 128)",
@@ -411,7 +545,6 @@ fn directory(root: &Path) -> Result<File> {
         }
     }
     let lease = private_file(&root.join(".writer.lock"))?;
-    rsi_counters::observe!(Locking);
     lease.try_lock().map_err(|_| ApiError::Capacity)?;
     Ok(lease)
 }
@@ -510,7 +643,6 @@ fn publish_index(
     baseline: Baseline,
     stop: &CancellationToken,
 ) -> Result<()> {
-    rsi_counters::observe!(Locking);
     let mut tx = db.connection.transaction().map_err(sql)?;
     let mut changes = Vec::new();
     let mut starts = Vec::new();
@@ -571,7 +703,7 @@ fn publish_index(
             return Ok(());
         }
         budget(&mut db.connection, stop.clone())?;
-        tx = rsi_counters::observe!(Locking, db.connection.transaction()).map_err(sql)?;
+        tx = (db.connection.transaction()).map_err(sql)?;
     }
     {
         let mut insert_doc = tx
@@ -591,8 +723,7 @@ fn publish_index(
             upsert
                 .execute(params![
                     source_state_key(key),
-                    rsi_counters::observe!(Serialization, serde_json::to_string(coverage))
-                        .map_err(invalid)?
+                    encode_coverage(coverage)
                 ])
                 .map_err(sql)?;
         }
@@ -642,7 +773,6 @@ impl Cache {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || {
             check(&stop)?;
-            rsi_counters::observe!(Locking);
             let mut guard = inner.lock().expect("history cache");
             let owner = guard.as_mut().ok_or(ApiError::ShuttingDown)?;
             let database = match owner.database {
@@ -665,7 +795,7 @@ impl Cache {
         let inner = self.inner.clone();
         let _ = tokio::task::spawn_blocking(move || {
             drop(
-                rsi_counters::observe!(Locking, inner.lock())
+                inner.lock()
                     .expect("history cache")
                     .take(),
             )
@@ -723,7 +853,6 @@ impl Cache {
             return Ok(());
         }
         self.run(stop.clone(), move |db| {
-            rsi_counters::observe!(Locking);
             let tx = db.connection.transaction().map_err(sql)?;
             {
                 let mut delete = tx
@@ -751,7 +880,6 @@ impl Cache {
     ) -> Result<Reply> {
         self.run(stop, move |db| {
             let start = if let Some(after) = after {
-                rsi_counters::observe!(Verification);
                 if after.generation != db.meta.generation {
                     return Err(invalid("history cursor expired after rebuild"));
                 }
@@ -1068,7 +1196,7 @@ mod tests {
         let journal: String = connection
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(cache, -2048);
+        assert_eq!(cache, -1024);
         assert_eq!(journal, "delete");
     }
 
@@ -1552,5 +1680,60 @@ mod tests {
             "history.sqlite3 must have 20 total columns including FTS5 shadow tables"
         );
         cache.close().await;
+    }
+
+    #[test]
+    fn compact_scope_and_coverage_roundtrip_and_accept_json_fallback() {
+        let ws = rsi_workspace_protocol::WorkspaceKey::parse("a".repeat(64)).unwrap();
+        let native_scope = Scope {
+            workspace: ws.clone(),
+            conversation: rsi_history_api::ConversationIdentity::Native(
+                rsi_agent_session_protocol::SessionId::new("sess_1").unwrap(),
+            ),
+        };
+        assert_eq!(decode_scope(&encode_scope(&native_scope)).unwrap(), native_scope);
+        assert_eq!(
+            decode_scope(&serde_json::to_string(&native_scope).unwrap()).unwrap(),
+            native_scope
+        );
+
+        let ext_scope = Scope {
+            workspace: ws,
+            conversation: rsi_history_api::ConversationIdentity::External(
+                rsi_acp_protocol::observation::ConversationId::new("ext_conv-1").unwrap(),
+            ),
+        };
+        assert_eq!(decode_scope(&encode_scope(&ext_scope)).unwrap(), ext_scope);
+
+        let native_cov = Coverage {
+            source: ReferenceSource::Native {
+                binding: rsi_agent_session_protocol::ReferenceBinding {
+                    session_id: rsi_agent_session_protocol::SessionId::new("sess_1").unwrap(),
+                    header_sha256: "b".repeat(64),
+                },
+            },
+            indexed_through: "12".into(),
+            observed_through: "12".into(),
+            omissions: "0".into(),
+            has_more: false,
+        };
+        assert_eq!(decode_coverage(&encode_coverage(&native_cov)).unwrap(), native_cov);
+        assert_eq!(
+            decode_coverage(&serde_json::to_string(&native_cov).unwrap()).unwrap(),
+            native_cov
+        );
+
+        let obs_cov = Coverage {
+            source: ReferenceSource::Observed {
+                owner: "acp".into(),
+                id: "conv_1".into(),
+                epoch: 7,
+            },
+            indexed_through: "3".into(),
+            observed_through: "9".into(),
+            omissions: "1".into(),
+            has_more: true,
+        };
+        assert_eq!(decode_coverage(&encode_coverage(&obs_cov)).unwrap(), obs_cov);
     }
 }

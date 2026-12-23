@@ -120,7 +120,6 @@ impl PairedWebAssetsFactory {
     }
     fn diagnosed(&self, error: impl std::fmt::Display) -> MetaError {
         let mut message = error.to_string();
-        rsi_counters::observe!(Budgets);
         if message.len() > 4096 {
             let mut end = 4096;
             while !message.is_char_boundary(end) {
@@ -128,14 +127,13 @@ impl PairedWebAssetsFactory {
             }
             message.truncate(end);
         }
-        *rsi_counters::observe!(Locking, self.diagnostic.lock())
+        *(self.diagnostic.lock())
             .expect("pairing diagnostic poisoned") = Some(RsiError::Boot(message.clone()));
         MetaError::InvalidInput(message)
     }
 }
 impl ApplicationDiagnostic for PairedWebAssetsFactory {
     fn take_diagnostic(&self) -> Option<RsiError> {
-        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .expect("pairing diagnostic poisoned")
@@ -187,14 +185,13 @@ pub(super) fn read(
     let info = file
         .metadata()
         .map_err(|_| failure("cannot inspect receipt".into()))?;
-    if !info.is_file() || rsi_counters::observe!(Budgets, info.len() > MAXIMUM_RECEIPT_BYTES) {
+    if !info.is_file() || info.len() > MAXIMUM_RECEIPT_BYTES {
         return Err(failure("invalid receipt size or type".into()));
     }
     let mut bytes = Vec::new();
     file.take(MAXIMUM_RECEIPT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failure("cannot read receipt".into()))?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() as u64 > MAXIMUM_RECEIPT_BYTES {
         return Err(failure("receipt exceeds limit".into()));
     }

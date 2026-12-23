@@ -31,6 +31,7 @@ import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
   bytes?: Uint8Array<ArrayBuffer>;
+  decodedImageUrl?: string;
   format?: string;
   parser?: Blob;
   assets?: PreviewAssets;
@@ -54,10 +55,37 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
+interface InlinePreviewRenderer {
+  render(payload: Record<string, unknown>): void;
+  reset(): void;
+  setTheme(theme: string | undefined): void;
+  revealLine(line: number): void;
+  forget(pathKey: string): void;
+  dispose(): void;
+}
+
+const inlinePreviewRenderers = new WeakMap<HTMLElement, InlinePreviewRenderer>();
+let inlinePreviewModulePromise: Promise<{
+  createLocalPreviewRenderer(hostElement: HTMLElement): InlinePreviewRenderer;
+}> | undefined;
+
+function loadInlinePreviewModule() {
+  return (inlinePreviewModulePromise ??= import("../../viewers/local-preview.js" as string) as Promise<{
+    createLocalPreviewRenderer(hostElement: HTMLElement): InlinePreviewRenderer;
+  }>);
+}
+
+function needsIframeIsolation(spec: Pick<ReturnType<typeof classifyDocument>, "kind" | "format">): boolean {
+  return spec.kind === "html" || spec.format === "xls";
+}
+
 export function syncPreviewTheme(inspector: HTMLElement) {
   const theme = inspector.ownerDocument.documentElement.dataset.theme;
   for (const frame of inspector.querySelectorAll<HTMLIFrameElement>(".rsi-file-viewer > iframe:not([hidden])")) {
     frame.contentWindow!.postMessage({type:"theme", theme}, "*");
+  }
+  for (const inline of inspector.querySelectorAll<HTMLElement>(".rsi-file-viewer > .rsi-inline-preview:not([hidden])")) {
+    inlinePreviewRenderers.get(inline)?.setTheme(theme);
   }
 }
 
@@ -79,6 +107,7 @@ export function mountWorkspaceFiles(
   const contextMenu = createContextMenu(doc);
   const {mux, desktopBridge} = controller;
   const files = workspaceFiles(mux, target);
+  void loadInlinePreviewModule().catch(() => {});
 
   function mutationBlock() {
     if (!controller.store.getSnapshot().connected) return "status.reconnecting";
@@ -151,11 +180,17 @@ export function mountWorkspaceFiles(
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let displayed: string | undefined;
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
+  let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
   const workerBlobs: Partial<Record<"xls", Blob>> = {};
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
+    if (entry.decodedImageUrl) {
+      URL.revokeObjectURL(entry.decodedImageUrl);
+      entry.decodedImageUrl = undefined;
+    }
     if (!entry.bytes) viewerFrame?.frame.contentWindow?.postMessage({type: "forget", pathKey: key}, "*");
+    inlineView?.renderer.forget(key);
     if (selected?.path !== key) stopPreviewWatch(key);
   });
   const directories = new Map<Element, {
@@ -221,6 +256,28 @@ export function mountWorkspaceFiles(
     });
   }
 
+  async function ensureInlineView(): Promise<{host: HTMLDivElement; renderer: InlinePreviewRenderer}> {
+    if (inlineView) return inlineView;
+    const {createLocalPreviewRenderer} = await loadInlinePreviewModule();
+    if (inlineView) return inlineView;
+    const host = doc.createElement("div");
+    host.className = "rsi-inline-preview";
+    host.hidden = true;
+    const renderer = createLocalPreviewRenderer(host);
+    inlinePreviewRenderers.set(host, renderer);
+    viewer.append(host);
+    inlineView = {host, renderer};
+    return inlineView;
+  }
+
+  function teardownInlineView() {
+    if (!inlineView) return;
+    inlinePreviewRenderers.delete(inlineView.host);
+    inlineView.renderer.dispose();
+    inlineView.host.remove();
+    inlineView = undefined;
+  }
+
   function teardownFrame() {
     viewerFrame?.frame.remove();
     viewerFrame = undefined;
@@ -232,11 +289,16 @@ export function mountWorkspaceFiles(
 
   function resetActivePreview() {
     previewStatus.hidden = true;
-    if (viewerFrame && displayed) {
+    if (inlineView && !inlineView.host.hidden) {
+      inlineView.host.hidden = true;
+      delete inlineView.host.dataset.previewName;
+      inlineView.renderer.reset();
+    }
+    if (viewerFrame && !viewerFrame.frame.hidden) {
       viewerFrame.frame.hidden = true;
       viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
-      displayed = undefined;
     }
+    displayed = undefined;
   }
 
   function button(label: string, glyph?: WorkbenchIcon) {
@@ -616,14 +678,27 @@ export function mountWorkspaceFiles(
       ? await packDocument(doc,viewerKind,path,reply.bytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
       : undefined;
     signal.throwIfAborted();
-    const entry = {name, path, ...reply, format, parser, assets};
-    if (!assets && !reply.changing && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) {
+    const entry: CachedPreview = {name, path, ...reply, format, parser, assets};
+    if (!assets && !reply.changing && entry.bytes && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) {
       viewerPool.set(path, entry);
     }
     return entry;
   }
 
   const rowEntries = new WeakMap<Element, TreeEntry>();
+
+  tree.addEventListener("pointerover", event => {
+    const button = event.target instanceof Element ? event.target.closest("button") : null;
+    const row = button?.parentElement;
+    if (!button || !row || button === row.lastElementChild) return;
+    const entry = rowEntries.get(row);
+    if (!entry || entry.kind === "directory") return;
+    if (!needsIframeIsolation(classifyDocument(entry.name))) {
+      void ensureInlineView().catch(() => {});
+    } else {
+      ensureFrame();
+    }
+  }, listeners);
 
   tree.addEventListener("click", event => {
     const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -680,7 +755,40 @@ export function mountWorkspaceFiles(
   }
   tree.addEventListener("contextmenu", openRowMenu, listeners);
 
+  function displayInlinePreview(view: {host: HTMLDivElement; renderer: InlinePreviewRenderer}, entry: CachedPreview) {
+    if (viewerFrame && !viewerFrame.frame.hidden) {
+      viewerFrame.frame.hidden = true;
+      viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
+    }
+    const {host, renderer} = view;
+    const {bytes, name, path, mime, format} = entry;
+    host.title = name;
+    viewer.hidden = false;
+    host.hidden = false;
+    renderer.render({
+      name,
+      mime,
+      format,
+      bytes,
+      decodedImageUrl: entry.decodedImageUrl,
+      assets: entry.assets,
+      line: selectedLine,
+      theme: doc.documentElement.dataset.theme,
+      locale: localeStore.getSnapshot(),
+    });
+    host.dataset.previewName = name;
+    displayed = path;
+    if (!selected?.button) openInApp.refresh();
+    previewStatus.hidden = !entry.changing;
+    if (entry.changing) previewStatus.textContent = t("files.changing");
+  }
+
   function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
+    if (inlineView && !inlineView.host.hidden) {
+      inlineView.host.hidden = true;
+      delete inlineView.host.dataset.previewName;
+      inlineView.renderer.reset();
+    }
     const {frame} = view;
     const {bytes, name, path, mime, format, parser} = entry;
     const transfer = bytes && bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength;
@@ -709,7 +817,7 @@ export function mountWorkspaceFiles(
     const {path, name} = file;
     if (!forceReload) selectedLine = file.line;
     const opener = doc.activeElement;
-    const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
+    const needsReveal = !selected || viewer.hidden || (!viewer.hidden && doc.defaultView?.getComputedStyle(viewer).visibility === "hidden");
     let revealed = false;
     const revealLayout = () => {
       if (revealed) return;
@@ -720,7 +828,7 @@ export function mountWorkspaceFiles(
           !active || active === doc.body || active === opener || active === file.button;
         showNavigator(false);
         toolbar.hidden = false;
-        if (shouldFocusToggle) toggle.focus();
+        if (shouldFocusToggle) toggle.focus({preventScroll:true});
       }
     };
 
@@ -732,7 +840,8 @@ export function mountWorkspaceFiles(
       }
       selected.button = file.button;
       if (selectedLine && displayed === path && !readTask) {
-        viewerFrame?.frame.contentWindow?.postMessage({type:"line",line:selectedLine},"*");
+        if (inlineView && !inlineView.host.hidden) inlineView.renderer.revealLine(selectedLine);
+        else viewerFrame?.frame.contentWindow?.postMessage({type:"line",line:selectedLine},"*");
       }
       revealLayout();
       return;
@@ -782,15 +891,46 @@ export function mountWorkspaceFiles(
         return;
       }
     }
-    const view = ensureFrame();
+    const useFrame = needsIframeIsolation(spec);
+    const view = useFrame ? ensureFrame() : undefined;
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
-    const task = cached && view.ready ? undefined : createBoundedPreviewTask(async signal => {
-      const entry = cached ?? await readPreview(file, spec, signal);
-      if (!view.ready) await waitForViewer(view.frame, signal);
-      return entry;
-    }, lifetime.signal);
+    const readyNow = useFrame ? Boolean(cached && view!.ready) : Boolean(cached && inlineView);
+    const task = readyNow ? undefined : createBoundedPreviewTask(async signal => {
+      if (useFrame) {
+        const entry = cached ?? await readPreview(file, spec, signal);
+        if (!view!.ready) await waitForViewer(view!.frame, signal);
+        return {entry, inline: undefined};
+      }
+      const [entry, inline] = await Promise.all([
+        cached ?? readPreview(file, spec, signal),
+        ensureInlineView(),
+      ]);
+      signal.throwIfAborted();
+      return {entry, inline};
+    }, lifetime.signal) as unknown as BoundedPreviewTask<CachedPreview>;
     readTask = task;
+    if (!readyNow && (useFrame ? view!.ready : Boolean(inlineView))) {
+      commitChrome();
+      revealLayout();
+      previewStatus.hidden = true;
+      viewer.hidden = false;
+      if (useFrame) {
+        if (inlineView && !inlineView.host.hidden) {
+          inlineView.host.hidden = true;
+          delete inlineView.host.dataset.previewName;
+          inlineView.renderer.reset();
+        }
+        view!.frame.hidden = false;
+      } else {
+        if (viewerFrame && !viewerFrame.frame.hidden) {
+          viewerFrame.frame.hidden = true;
+          viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
+        }
+        delete inlineView!.host.dataset.previewName;
+        inlineView!.host.hidden = false;
+      }
+    }
 
     const current = () => readTask === task && selected === file && !lifetime.signal.aborted;
     const showStatus = (text: string) => {
@@ -805,15 +945,19 @@ export function mountWorkspaceFiles(
       if (current()) showStatus(t("files.loading"));
     }, 80);
     try {
-      const entry = task ? await task.promise : cached!;
+      const resolved = task
+        ? await (task.promise as unknown as Promise<{entry: CachedPreview; inline?: {host: HTMLDivElement; renderer: InlinePreviewRenderer}}>)
+        : {entry: cached!, inline: inlineView};
       if (!current()) return;
-      displayPreview(view, entry);
-      commitChrome().ready();
+      const readyChrome = commitChrome();
       revealLayout();
+      if (useFrame) displayPreview(view!, resolved.entry);
+      else displayInlinePreview(resolved.inline ?? inlineView!, resolved.entry);
+      readyChrome.ready();
     } catch (error) {
       if (current()) {
         task?.abort();
-        if (!view.ready) teardownFrame();
+        if (view && !view.ready) teardownFrame();
         showStatus(error instanceof DOMException && error.name === "TimeoutError"
           ? t("files.previewTimeout")
           : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
@@ -977,8 +1121,7 @@ export function mountWorkspaceFiles(
     function observe() {
       if (observation?.active) return;
       observation = observeEntry(path, () => void load(true));
-      if (observation) void observation.ready.then(() => load(true));
-      else void load(true);
+      void load(true);
     }
     directories.set(container, {
       path,
@@ -1119,6 +1262,7 @@ export function mountWorkspaceFiles(
       stopReveal();
       openInApp.dispose();
       lifetime.abort();
+      teardownInlineView();
       teardownFrame();
       viewerPool.clear();
       for (const watch of previewWatches.values()) watch.stop();

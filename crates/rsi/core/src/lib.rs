@@ -183,7 +183,6 @@ fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
             continue;
         }
         total += 1;
-        rsi_counters::observe!(Budgets);
         if rows.len() < 16 {
             // Profile states contain dependency identities, never configuration or
             // raw plugin failures. Keep this product diagnostic bounded as well.
@@ -205,7 +204,6 @@ fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
             && !status.observed().iter().any(|row| row.id() == target.id())
         {
             total += 1;
-            rsi_counters::observe!(Budgets);
             if rows.len() < 16 {
                 rows.push(format!("{}=not observed", target.id()));
             }

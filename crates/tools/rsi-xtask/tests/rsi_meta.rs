@@ -90,7 +90,7 @@ fn ci_executes_offline_install_policy_and_an_isolated_ordinary_runtime_smoke() {
         build["run"]
             .as_str()
             .unwrap()
-            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --debug")
+            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug")
     );
     let smoke = steps
         .iter()
@@ -1556,7 +1556,7 @@ fn paired_web_consumers_have_independent_failure_domains() {
         build["run"]
             .as_str()
             .unwrap()
-            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --debug")
+            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug")
     );
     assert!(!build["run"].as_str().unwrap().contains("sudo sysctl"));
     let readiness = step("web_readiness");

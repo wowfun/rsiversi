@@ -5,6 +5,50 @@ import { addVisibility, hiddenRuns, isHidden, workbookCells } from "./workbook-l
 
 const maxMarkup = 64 * 1024 * 1024;
 const spreadsheetNamespace = /^https?:\/\/(?:schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main|purl\.oclc\.org\/ooxml\/spreadsheetml\/main)$/;
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+let utf16LeFatalDecoder;
+let utf16BeFatalDecoder;
+
+let parsedRefRow = 0;
+let parsedRefCol = 0;
+
+function decodeCellRefInto(ref) {
+  let col = 0;
+  let idx = 0;
+  const len = ref.length;
+  while (idx < len) {
+    const code = ref.charCodeAt(idx);
+    if (code >= 65 && code <= 90) {
+      col = col * 26 + (code - 64);
+      idx++;
+    } else if (code >= 97 && code <= 122) {
+      col = col * 26 + (code - 96);
+      idx++;
+    } else {
+      break;
+    }
+  }
+  if (col === 0 || idx >= len) {
+    const fallback = utils.decode_cell(ref.toUpperCase());
+    parsedRefRow = fallback.r;
+    parsedRefCol = fallback.c;
+    return;
+  }
+  let row = 0;
+  while (idx < len) {
+    const code = ref.charCodeAt(idx);
+    if (code < 48 || code > 57) {
+      const fallback = utils.decode_cell(ref.toUpperCase());
+      parsedRefRow = fallback.r;
+      parsedRefCol = fallback.c;
+      return;
+    }
+    row = row * 10 + (code - 48);
+    idx++;
+  }
+  parsedRefRow = row - 1;
+  parsedRefCol = col - 1;
+}
 
 function archive(bytes) {
   const names = new Set();
@@ -19,13 +63,17 @@ function archive(bytes) {
     return true;
   } });
   if (!names.has("[content_types].xml")) throw new Error("invalid");
-  return new Map(Object.entries(entries).map(([name, data]) => [name.toLowerCase(), data]));
+  const parts = new Map();
+  for (const name in entries) parts.set(name.toLowerCase(), entries[name]);
+  return parts;
 }
 
 function decodeXmlBytes(bytes) {
   const le = bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 60 && bytes[1] === 0;
+  if (le) return (utf16LeFatalDecoder ??= new TextDecoder("utf-16le", { fatal: true })).decode(bytes);
   const be = bytes[0] === 0xfe && bytes[1] === 0xff || bytes[0] === 0 && bytes[1] === 60;
-  return new TextDecoder(le ? "utf-16le" : be ? "utf-16be" : "utf-8", {fatal:true}).decode(bytes);
+  if (be) return (utf16BeFatalDecoder ??= new TextDecoder("utf-16be", { fatal: true })).decode(bytes);
+  return utf8FatalDecoder.decode(bytes);
 }
 
 function xml(parts, path, open, close, text) {
@@ -162,10 +210,9 @@ function readStyles(parts, path) {
   return { formats, cellStyles };
 }
 
-function cellText(cell, shared, formats, date1904) {
-  const {type} = cell;
-  const value = cell.value ?? "";
-  if (cell.formula && (cell.value === undefined || value === "" && type !== "str")) return undefined;
+function cellText(type, rawValue, hasValue, styleIdx, formula, shared, formats, date1904) {
+  const value = rawValue ?? "";
+  if (formula && (!hasValue || (value === "" && type !== "str"))) return undefined;
   if (type === "s") {
     const text = shared[Number(value)];
     if (text === undefined) throw new Error("invalid");
@@ -174,7 +221,7 @@ function cellText(cell, shared, formats, date1904) {
   if (type === "b") return value === "1" || value === "true" ? "TRUE" : "FALSE";
   if (type === "inlineStr" || type === "str") return unescapeText(value);
   if (type === "e" || value === "") return value;
-  const format = formats[cell.style] ?? 0;
+  const format = formats[styleIdx] ?? 0;
   if (type === "d") return format ? SSF.format(format, new Date(value), {date1904}) : value;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return value;
@@ -211,10 +258,11 @@ export function readOpenXml(bytes, maxCells) {
     let stylesMap = null;
     const hiddenRows = [], columnRanges = [];
     let columnsHidden, rowHidden = false;
-    let row = -1, column = -1, cell, field, inData = false, phonetic = false;
+    let row = -1, column = -1, field = 0, inData = false, phonetic = false;
+    let cellActive = false, cellRow = 0, cellType = "n", cellStyle = 0, cellValue = "", cellHasValue = false, cellFormula = "";
     function include(r, c) {
-      sheet.height = Math.max(sheet.height, r + 1);
-      sheet.columns = Math.max(sheet.columns, c + 1);
+      if (r + 1 > sheet.height) sheet.height = r + 1;
+      if (c + 1 > sheet.columns) sheet.columns = c + 1;
       if (!Number.isSafeInteger(r) || !Number.isSafeInteger(c) || r < 0 || c < 0 ||
           area + sheet.height * sheet.columns > maxCells) throw new Error("large");
     }
@@ -231,19 +279,35 @@ export function readOpenXml(bytes, maxCells) {
         switch (local) {
           case "c": {
             const ref = attr.r?.value;
-            const {r:posR, c:posC} = ref ? utils.decode_cell(ref.toUpperCase()) : {r:row, c:column + 1};
+            let posR, posC;
+            if (ref) {
+              decodeCellRefInto(ref);
+              posR = parsedRefRow;
+              posC = parsedRefCol;
+            } else {
+              posR = row;
+              posC = column + 1;
+            }
             include(posR, posC);
             column = posC;
             if (!rowHidden && !(columnsHidden && isHidden(columnsHidden, column))) {
-              cell = {row:posR, type:attr.t?.value ?? "n", style:Number(attr.s?.value ?? 0), formula:""};
+              cellActive = true;
+              cellRow = posR;
+              cellType = attr.t?.value ?? "n";
+              cellStyle = attr.s ? Number(attr.s.value) : 0;
+              cellValue = "";
+              cellHasValue = false;
+              cellFormula = "";
+            } else {
+              cellActive = false;
             }
             return;
           }
           case "v":
-            if (cell) { cell.value ??= ""; field = "value"; }
+            if (cellActive) { cellHasValue = true; field = 1; }
             return;
           case "t":
-            if (!phonetic && cell?.type === "inlineStr") { cell.value ??= ""; field = "value"; }
+            if (!phonetic && cellActive && cellType === "inlineStr") { cellHasValue = true; field = 1; }
             return;
           case "row":
             row = attr.r ? Number(attr.r.value) - 1 : row + 1;
@@ -253,7 +317,7 @@ export function readOpenXml(bytes, maxCells) {
             if (rowHidden) hiddenRows.push([row, row]);
             return;
           case "f":
-            field = "formula";
+            if (cellActive) field = 2;
             return;
           case "rPh":
             phonetic = true;
@@ -275,24 +339,32 @@ export function readOpenXml(bytes, maxCells) {
     }, el => {
       if (el.uri !== namespace) return;
       switch (el.local) {
-        case "t": case "v": case "f": field = undefined; break;
+        case "t": case "v": case "f": field = 0; break;
         case "rPh": phonetic = false; break;
         case "sheetData": inData = false; break;
         case "c":
-          if (cell) {
-            const value = previewCell(sheet, cellText(cell, shared, formats, date1904), cell.formula);
+          if (cellActive) {
+            const value = previewCell(
+              sheet,
+              cellText(cellType, cellValue, cellHasValue, cellStyle, cellFormula, shared, formats, date1904),
+              cellFormula,
+            );
             if (value) {
-              (sheet.rows[cell.row] ??= [])[column] = value;
-              const styleHint = cellStyles[cell.style];
+              (sheet.rows[cellRow] ??= [])[column] = value;
+              const styleHint = cellStyles[cellStyle];
               if (styleHint) {
                 stylesMap ??= Object.create(null);
-                stylesMap[`${cell.row}:${column}`] = styleHint;
+                stylesMap[`${cellRow}:${column}`] = styleHint;
               }
             }
-            cell = undefined;
+            cellActive = false;
           }
       }
-    }, chunk => { if (cell && field) cell[field] += chunk; });
+    }, chunk => {
+      if (!cellActive) return;
+      if (field === 1) cellValue += chunk;
+      else if (field === 2) cellFormula += chunk;
+    });
     area += sheet.height * sheet.columns;
     if (area > maxCells) throw new Error("large");
     if (hiddenRows.length) addVisibility(sheet, "rowJumps", sheet.height, hiddenRuns(hiddenRows));

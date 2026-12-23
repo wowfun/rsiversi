@@ -39,8 +39,7 @@ impl OutputBudgetTable {
     }
 
     fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
-        if rsi_counters::observe!(Budgets, self.0.len() > 256)
+        if self.0.len() > 256
             || crate::compact_json_len(self)? > 64 * 1024
         {
             return Err(SessionError::Invalid(

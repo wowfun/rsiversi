@@ -10,7 +10,10 @@ REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "models-settings", "agent
                   "sidebar-more", "schedule", "remote-pairing", "plugins", "discover", "connectors",
                   "narrow-rail-1024", "conversation", "session-panel", "terminal", "file-preview",
                   "diff-review", "sidebar-browser", "approval-and-questions", "history-search",
-                  "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat")
+                  "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat",
+                  "workspace-view-options", "session-hover-card", "command-execution-block",
+                  "background-jobs-live", "subagent-split-tabs", "settings-agent-loop",
+                  "settings-subagent", "settings-shell", "settings-web-search")
 WORKLOADS = ("credential-matching", "shell", "cold-boot", "session-storage", "session-storage-extended",
              "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
@@ -74,7 +77,8 @@ def run_all(measure, screenshots):
     measured_surfaces = {name.removeprefix("visual-") for name, item in results.items()
                          if name.startswith("visual-") and "report" in item}
     memory = {surface: family_comparison(results.get(owner, {}).get("report", {}).get("runs", {}),
-                                         web=surface.startswith("web_"))
+                                         web=surface.startswith("web_"),
+                                         desktop=surface.startswith("desktop_"))
               for surface, owner in MEMORY_CASES.items()}
     missing = sorted(set(REQUIRED_SURFACES) - measured_surfaces)
     passed = (not missing and all(item["status"] != "failed" for item in results.values())

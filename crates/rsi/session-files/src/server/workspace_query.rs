@@ -72,7 +72,6 @@ impl ReferenceIndexCache {
     ) -> Arc<ReferenceIndex> {
         // Drop potentially large directory listings after unlocking.
         let mut retired = Vec::new();
-        rsi_counters::observe!(Locking);
         let mut entries = self
             .entries
             .lock()
@@ -106,7 +105,6 @@ impl ReferenceIndexCache {
     }
 
     pub fn clear(&self) {
-        rsi_counters::observe!(Locking);
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -272,7 +270,7 @@ pub(crate) async fn execute_tree(
         let Some(kind) = child.kind else { continue };
         if visibility.visible(&child.name, &child.path, kind, &rules) {
             if total >= options.offset
-                && rsi_counters::observe!(Budgets, entries.len() < options.maximum)
+                && entries.len() < options.maximum
             {
                 entries.push(TreeEntry {
                     name: child.name,
@@ -337,7 +335,6 @@ async fn walk_workspace(
             }
             let Some(kind) = child.kind else { continue };
             visited += 1;
-            rsi_counters::observe!(Budgets);
             if visited > MAX_VISITED_ENTRIES {
                 return Ok(true);
             }
@@ -350,16 +347,7 @@ async fn walk_workspace(
                         pending.push_back((child.path, rules.clone()));
                         continue;
                     }
-                    if rsi_counters::observe!(
-                        Budgets,
-                        page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                    ) || rsi_counters::observe!(
-                        Budgets,
-                        page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                    ) || rsi_counters::observe!(
-                        Budgets,
-                        page.matches.len() >= MAXIMUM_SEARCH_MATCHES
-                    ) {
+                    if page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES || page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES || page.matches.len() >= MAXIMUM_SEARCH_MATCHES {
                         return Ok(true);
                     }
                     page.scanned_files += 1;
@@ -388,7 +376,6 @@ async fn walk_workspace(
                         path: child.path,
                         kind,
                     });
-                    rsi_counters::observe!(Budgets);
                     if entries.len() >= MAX_INDEXED_CANDIDATES {
                         return Ok(true);
                     }
@@ -546,9 +533,8 @@ impl FileLines<'_> {
             if !pending.is_empty() {
                 self.finish(rsi_counters::observe!(Encoding, std::str::from_utf8(pending)).ok()?);
             }
-        } else if rsi_counters::observe!(Budgets, pending.len() >= MAXIMUM_FILE_PAGE_BYTES) {
+        } else if pending.len() >= MAXIMUM_FILE_PAGE_BYTES {
             let text = pending.utf8_chunks().next()?.valid();
-            rsi_counters::observe!(Budgets);
             if pending.len() - text.len() > 3 {
                 return None;
             }
@@ -585,7 +571,7 @@ impl FileLines<'_> {
             return;
         };
         if !complete
-            && rsi_counters::observe!(Budgets, line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES)
+            && line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES
         {
             return;
         }
@@ -643,7 +629,6 @@ impl SearchPattern {
         if line.is_ascii() {
             // Short ASCII lines need no copy. For longer lines, substring search
             // avoids retrying long common prefixes at every byte.
-            rsi_counters::observe!(Budgets);
             if line.len() <= 64 {
                 let needle = self.needle.as_bytes();
                 let start = line.as_bytes().windows(needle.len()).position(|part| {
@@ -687,7 +672,6 @@ impl SearchPattern {
 }
 
 fn build_preview(line: &str, match_byte_idx: usize) -> String {
-    rsi_counters::observe!(Budgets);
     if line.len() <= MAXIMUM_SEARCH_PREVIEW_BYTES {
         return line.to_owned();
     }
@@ -898,7 +882,6 @@ fn rank_candidates(
             candidate,
             display_path,
         };
-        rsi_counters::observe!(Budgets);
         if heap.len() < limit {
             heap.push(entry);
         } else if let Some(mut worst) = heap.peek_mut()

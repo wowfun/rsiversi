@@ -38,7 +38,6 @@ pub(super) fn read(
             "queue receipt index points to another control".into(),
         ));
     };
-    rsi_counters::observe!(Verification);
     if &receipt.operation_id != operation {
         return Err(StoreError::Corrupt(
             "queue receipt operation differs".into(),

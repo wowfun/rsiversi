@@ -40,7 +40,6 @@ struct UploadLease {
 
 impl Drop for UploadLease {
     fn drop(&mut self) {
-        rsi_counters::observe!(Locking);
         let mut guard = self
             .quotas
             .inner
@@ -62,8 +61,7 @@ impl Drop for UploadLease {
 
 impl UploadQuotas {
     fn admit(self: &Arc<Self>, credential_origin: &CallOrigin) -> Result<Arc<UploadLease>> {
-        rsi_counters::observe!(Verification);
-        rsi_counters::observe!(Locking);
+        
         let mut guard = self
             .inner
             .lock()
@@ -95,7 +93,7 @@ impl UploadQuotas {
 }
 
 fn decode_upload_name(raw: &str) -> Result<String> {
-    if raw.is_empty() || rsi_counters::observe!(Budgets, raw.len() > 1024) {
+    if raw.is_empty() || raw.len() > 1024 {
         return Err(ApiError::Invalid("invalid X-Rsi-Upload-Name header".into()));
     }
     let bytes = raw.as_bytes();
@@ -137,7 +135,6 @@ pub(crate) async fn handle(
         .as_ref()
         .ok_or(ApiError::Unavailable)?;
     let caller = state.access.authenticate(headers)?;
-    rsi_counters::observe!(Verification);
     if one(headers, "x-rsi-host-epoch")? != Some(state.epoch.as_str()) {
         return Err(ApiError::EpochStale);
     }
@@ -224,7 +221,6 @@ pub(crate) async fn handle(
         total = total
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| ApiError::Invalid("upload length overflow".into()))?;
-        rsi_counters::observe!(Budgets);
         if total > MAXIMUM_STREAMING_UPLOAD_BYTES {
             return Err(ApiError::Invalid(
                 "file upload exceeds 32 MiB maximum".into(),

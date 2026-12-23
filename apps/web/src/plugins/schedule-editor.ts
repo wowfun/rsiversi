@@ -33,8 +33,14 @@ type Timing = {kind:"at"; at_ms:number} | {kind:"every"; interval_ms:number} |
 type Change = {action:"create"; prompt:string; rule:Timing; new_session_interval_secs?:number}
   | {action:"edit"; expected:Reminder; prompt?:string; rule?:Timing; active?:boolean; new_session_interval_secs?:number | null};
 
-export async function reminderCommand(controller: WorkbenchController, target: string, change: Change, workspace?: string) {
-  const revision = await controller.prepareApplicationCommand(target, workspace);
+export async function reminderCommand(
+  controller: WorkbenchController,
+  target: string,
+  change: Change,
+  workspace?: string,
+  preparedRevision?: Promise<Awaited<ReturnType<WorkbenchController["prepareApplicationCommand"]>>>,
+) {
+  const revision = await (preparedRevision ?? controller.prepareApplicationCommand(target, workspace));
   return {command:"rsi.schedule.change", request_id:"cmd_" + randomHex(), expected_revision:revision, arguments:change};
 }
 
@@ -225,6 +231,23 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
   let target = "session" in source ? source.session : "";
   let workspace: string | undefined;
   let retry: CommandInput | undefined;
+  let preparedRevision:
+    | {target: string; promise: Promise<Awaited<ReturnType<WorkbenchController["prepareApplicationCommand"]>>>}
+    | undefined;
+
+  function warmTargetRevision() {
+    if (!("pages" in source)) return;
+    const opt = destination?.selectedOptions[0];
+    const existingTarget = opt && !opt.dataset.workspace ? opt.value : "";
+    if (!existingTarget || preparedRevision?.target === existingTarget) return;
+    const promise = controller.prepareApplicationCommand(existingTarget);
+    promise.catch(() => {
+      if (preparedRevision?.promise === promise) preparedRevision = undefined;
+    });
+    preparedRevision = {target: existingTarget, promise};
+  }
+  warmTargetRevision();
+
   function show(input: HTMLInputElement, visible: boolean) {
     input.parentElement!.hidden = input.disabled = !visible;
   }
@@ -245,7 +268,11 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
         freshInterval() === expected.new_session_interval_secs);
     if (!available) notice.textContent = t("schedule.disconnected");
   }
-  if (destination) destination.oninput = () => { target = ""; };
+  if (destination) destination.oninput = () => {
+    target = "";
+    preparedRevision = undefined;
+    warmTargetRevision();
+  };
   cadence.oninput = delivery.oninput = showSchedule;
   form.oninput = () => { notice.textContent = ""; refresh(); };
   form.onkeydown = event => {
@@ -273,7 +300,9 @@ export function openScheduleEditor(root: HTMLElement, controller: WorkbenchContr
           workspace = destination.selectedOptions[0]!.dataset.workspace;
           target = workspace ? "sess_" + randomHex() : destination.value;
         }
-        retry = await reminderCommand(controller, target, change, workspace);
+        const prewarmed = !workspace && preparedRevision?.target === target ? preparedRevision.promise : undefined;
+        preparedRevision = undefined;
+        retry = await reminderCommand(controller, target, change, workspace, prewarmed);
         if (destination && workspace) addDirectory!.disabled = destination.disabled = true;
         workspace = undefined;
       }

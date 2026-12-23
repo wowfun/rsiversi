@@ -57,6 +57,7 @@ pub struct AddonFactoryDescription {
 #[derive(Clone, Debug)]
 struct Factory {
     description: AddonFactoryDescription,
+    description_bytes: usize,
     resolved: ResolvedFactory,
 }
 
@@ -139,7 +140,6 @@ impl StandardAddonBuilder {
     ) -> rsi_host::Result<&mut Self> {
         let mut selected = BTreeSet::new();
         for platform in platforms {
-            rsi_counters::observe!(Budgets);
             if selected.len() >= MAXIMUM_ADDON_PLATFORMS {
                 return Err(capacity("addon platforms", MAXIMUM_ADDON_PLATFORMS));
             }
@@ -195,29 +195,31 @@ impl StandardAddonBuilder {
                 plugin: plugin.into(),
             });
         }
-        rsi_counters::observe!(Budgets);
         if self.addon.factories.len() >= HostLimits::default().maximum_factories {
             return Err(capacity(
                 "addon factories",
                 HostLimits::default().maximum_factories,
             ));
         }
+        let description = AddonFactoryDescription {
+            addon: self.addon.id.clone(),
+            plugin: plugin.clone(),
+            scope,
+            identity: resolved.identity().clone(),
+            update_mode: match resolved.update_mode() {
+                UpdateMode::Replayable => "replayable",
+                UpdateMode::RestartRequired => "restart_required",
+            }
+            .into(),
+            summary: String::new(),
+            configuration_schema: None,
+        };
+        let description_bytes = measure_description(&description)?;
         self.addon.factories.insert(
-            plugin.clone(),
+            plugin,
             Factory {
-                description: AddonFactoryDescription {
-                    addon: self.addon.id.clone(),
-                    plugin,
-                    scope,
-                    identity: resolved.identity().clone(),
-                    update_mode: match resolved.update_mode() {
-                        UpdateMode::Replayable => "replayable",
-                        UpdateMode::RestartRequired => "restart_required",
-                    }
-                    .into(),
-                    summary: String::new(),
-                    configuration_schema: None,
-                },
+                description,
+                description_bytes,
                 resolved,
             },
         );
@@ -236,11 +238,8 @@ impl StandardAddonBuilder {
             .isolate_portable(key.clone())
             .map_err(|error| profile_error(&error))?;
         if !self.addon.portable_isolations.contains(&key)
-            && rsi_counters::observe!(
-                Budgets,
-                self.addon.portable_isolations.len()
+            && self.addon.portable_isolations.len()
                     >= rsi_agent_composition::MAXIMUM_CATALOG_MARKERS
-            )
         {
             return Err(capacity(
                 "Agent Portable isolation keys",
@@ -267,7 +266,7 @@ impl StandardAddonBuilder {
         let mut description = factory.description.clone();
         description.summary = summary.into();
         description.configuration_schema = configuration_schema;
-        let _ = bounded_json(&description)?;
+        factory.description_bytes = measure_description(&description)?;
         factory.description = description;
         Ok(self)
     }
@@ -345,7 +344,6 @@ impl StandardAddonBuilder {
         register_agent: RegisterAgentMarker,
         generation_isolated: bool,
     ) -> rsi_host::Result<&mut Self> {
-        rsi_counters::observe!(Budgets);
         if self.addon.markers.len() >= HostLimits::default().maximum_local_contracts {
             return Err(capacity(
                 "addon markers",
@@ -419,7 +417,6 @@ impl StandardAddonBuilder {
                 "Agent activation is selected by its preset Profile".into(),
             ));
         }
-        rsi_counters::observe!(Budgets);
         if self.addon.fragments.len() >= HostLimits::default().maximum_fragments {
             return Err(capacity(
                 "addon fragments",
@@ -469,7 +466,6 @@ impl StandardAddonSet {
         let mut exports = BTreeSet::new();
         let mut description_bytes = 0_usize;
         for addon in addons {
-            rsi_counters::observe!(Budgets);
             if frozen.len() >= MAXIMUM_STANDARD_ADDONS {
                 return Err(capacity("standard addons", MAXIMUM_STANDARD_ADDONS));
             }
@@ -480,7 +476,6 @@ impl StandardAddonSet {
                 )));
             }
             for plugin in addon.factories.keys() {
-                rsi_counters::observe!(Budgets);
                 if plugins.len() >= HostLimits::default().maximum_factories {
                     return Err(capacity(
                         "addon factories",
@@ -494,8 +489,7 @@ impl StandardAddonSet {
                 }
             }
             for factory in addon.factories.values() {
-                description_bytes += bounded_json(&factory.description)?.len();
-                rsi_counters::observe!(Budgets);
+                description_bytes += factory.description_bytes;
                 if description_bytes > MAXIMUM_ADDON_DESCRIPTION_BYTES {
                     return Err(capacity(
                         "addon descriptions",
@@ -580,7 +574,6 @@ impl StandardAddonSet {
     }
 
     pub(crate) fn validate_platform(&self, platform: &str) -> rsi_host::Result<()> {
-        rsi_counters::observe!(Verification);
         for addon in self.addons.iter() {
             if !addon.platforms.is_empty() && !addon.platforms.contains(platform) {
                 return Err(HostError::Bootstrap(format!(
@@ -683,7 +676,6 @@ impl StandardAddonSet {
     }
 
     pub(crate) fn validate_application_only(&self) -> rsi_host::Result<()> {
-        rsi_counters::observe!(Verification);
         for addon in self.addons.iter() {
             if addon
                 .factories
@@ -719,7 +711,7 @@ fn component(digest: &mut Sha256, bytes: &[u8]) {
 
 fn identifier(kind: &'static str, value: &str) -> rsi_host::Result<()> {
     let maximum = HostLimits::default().maximum_identifier_bytes;
-    if value.is_empty() || rsi_counters::observe!(Budgets, value.len() > maximum) {
+    if value.is_empty() || value.len() > maximum {
         return Err(HostError::InvalidIdentifier { kind, maximum });
     }
     Ok(())
@@ -730,58 +722,77 @@ fn capacity(resource: &'static str, maximum: usize) -> HostError {
 }
 
 fn validate_schema_depth(schema: &Value) -> rsi_host::Result<()> {
-    rsi_counters::observe!(Verification);
-    let mut pending: Vec<Box<dyn Iterator<Item = &Value>>> =
-        vec![Box::new(std::iter::once(schema))];
-    let mut nodes = 0_usize;
-    while let Some(children) = pending.last_mut() {
-        let Some(value) = children.next() else {
-            pending.pop();
-            continue;
-        };
-        rsi_counters::observe!(Budgets);
-        if pending.len() > MAXIMUM_ADDON_SCHEMA_DEPTH + 1 {
+    fn walk(value: &Value, depth: usize, nodes: &mut usize) -> rsi_host::Result<()> {
+        if depth > MAXIMUM_ADDON_SCHEMA_DEPTH {
             return Err(capacity("addon schema depth", MAXIMUM_ADDON_SCHEMA_DEPTH));
         }
-        nodes += 1;
-        rsi_counters::observe!(Budgets);
-        if nodes > MAXIMUM_FACTORY_DESCRIPTION_BYTES {
+        *nodes += 1;
+        if *nodes > MAXIMUM_FACTORY_DESCRIPTION_BYTES {
             return Err(capacity(
                 "addon schema nodes",
                 MAXIMUM_FACTORY_DESCRIPTION_BYTES,
             ));
         }
         match value {
-            Value::Array(values) => pending.push(Box::new(values.iter())),
-            Value::Object(values) => pending.push(Box::new(values.values())),
+            Value::Array(values) => {
+                for item in values {
+                    walk(item, depth + 1, nodes)?;
+                }
+            }
+            Value::Object(values) => {
+                for item in values.values() {
+                    walk(item, depth + 1, nodes)?;
+                }
+            }
             _ => {}
         }
+        Ok(())
     }
-    Ok(())
+    let mut nodes = 0_usize;
+    walk(schema, 0, &mut nodes)
 }
 
-fn bounded_json(value: &impl Serialize) -> rsi_host::Result<Vec<u8>> {
-    struct Bounded(Vec<u8>);
-    impl std::io::Write for Bounded {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            rsi_counters::observe!(Budgets);
-            if bytes.len() > MAXIMUM_FACTORY_DESCRIPTION_BYTES.saturating_sub(self.0.len()) {
-                return Err(std::io::Error::other(
-                    "factory description exceeds its byte limit",
+pub(crate) fn measure_compact_json(value: &impl Serialize, maximum: usize) -> std::result::Result<usize, ()> {
+    struct CountingSink {
+        len: usize,
+        maximum: usize,
+    }
+    impl std::io::Write for CountingSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let next = self.len.checked_add(buf.len()).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "json limit exceeded")
+            })?;
+            if next > self.maximum {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "json limit exceeded",
                 ));
             }
-            self.0.write_all(bytes)?;
-            Ok(bytes.len())
+            self.len = next;
+            Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let mut output = Bounded(Vec::new());
     rsi_counters::observe!(Serialization);
-    serde_json::to_writer(&mut output, value)
-        .map_err(|error| HostError::Bootstrap(error.to_string()))?;
-    Ok(output.0)
+    let mut sink = CountingSink { len: 0, maximum };
+    serde_json::to_writer(&mut sink, value).map_err(|_| ())?;
+    Ok(sink.len)
+}
+
+fn measure_description(value: &impl Serialize) -> rsi_host::Result<usize> {
+    measure_compact_json(value, MAXIMUM_FACTORY_DESCRIPTION_BYTES)
+        .map_err(|_| HostError::Bootstrap("factory description exceeds its byte limit".into()))
+}
+
+fn bounded_json(value: &impl Serialize) -> rsi_host::Result<Vec<u8>> {
+    rsi_counters::observe!(Serialization);
+    let bytes = serde_json::to_vec(value).map_err(|error| HostError::Bootstrap(error.to_string()))?;
+    if bytes.len() > MAXIMUM_FACTORY_DESCRIPTION_BYTES {
+        return Err(HostError::Bootstrap("factory description exceeds its byte limit".into()));
+    }
+    Ok(bytes)
 }
 
 fn profile_error(error: &rsi_meta_profile::ProfileError) -> HostError {

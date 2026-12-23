@@ -197,11 +197,174 @@ fn contains_retired_shipped_token(rel_path: &str, text: &str) -> Option<&'static
 const MAX_ARCHITECTURE_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUNDLE_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 
+fn is_code_source_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    [".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".rs"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn strip_strings_and_comments(rel_path: &str, content: &str) -> String {
+    let is_py = rel_path.to_ascii_lowercase().ends_with(".py");
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0;
+    let mut template_stack: Vec<usize> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if is_py {
+            if b == b'#' {
+                while i < len && bytes[i] != b'\n' {
+                    out.push(b' ');
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 2 < len && ((b == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"')
+                || (b == b'\'' && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\''))
+            {
+                let q = b;
+                out.extend_from_slice(b"   ");
+                i += 3;
+                while i < len {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                        out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                        i += 2;
+                        continue;
+                    }
+                    if i + 2 < len && bytes[i] == q && bytes[i + 1] == q && bytes[i + 2] == q {
+                        out.extend_from_slice(b"   ");
+                        i += 3;
+                        break;
+                    }
+                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                    i += 1;
+                }
+                continue;
+            }
+        } else {
+            if i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
+                while i < len && bytes[i] != b'\n' {
+                    out.push(b' ');
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < len && b == b'/' && bytes[i + 1] == b'*' {
+                out.extend_from_slice(b"  ");
+                i += 2;
+                while i < len {
+                    if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        break;
+                    }
+                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(depth) = template_stack.last_mut() {
+                if b == b'{' {
+                    *depth += 1;
+                    out.push(b);
+                    i += 1;
+                    continue;
+                }
+                if b == b'}' {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        template_stack.pop();
+                        out.push(b' ');
+                        i += 1;
+                        while i < len {
+                            if bytes[i] == b'\\' && i + 1 < len {
+                                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                                out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                                i += 2;
+                                continue;
+                            }
+                            if bytes[i] == b'`' {
+                                out.push(b' ');
+                                i += 1;
+                                break;
+                            }
+                            if i + 1 < len && bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                                template_stack.push(1);
+                                out.extend_from_slice(b"  ");
+                                i += 2;
+                                break;
+                            }
+                            out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                            i += 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+            if b == b'`' {
+                out.push(b' ');
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                        out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'`' {
+                        out.push(b' ');
+                        i += 1;
+                        break;
+                    }
+                    if i + 1 < len && bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                        template_stack.push(1);
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        break;
+                    }
+                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            out.push(b' ');
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    out.push(b' ');
+                    i += 1;
+                    break;
+                }
+                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
     for rel in collect_scan_files(root)? {
-        if is_coupling_exempt(&rel) {
+        let allowlisted_code = COUPLING_ALLOWLIST.contains(&rel.as_str()) && is_code_source_path(&rel);
+        if is_coupling_exempt(&rel) && !allowlisted_code {
             continue;
         }
         let full = root.join(&rel);
@@ -246,6 +409,19 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
         let Ok(content) = std::str::from_utf8(&bytes) else {
             continue;
         };
+        if allowlisted_code {
+            let stripped = strip_strings_and_comments(&rel, content);
+            for (idx, line) in stripped.lines().enumerate() {
+                if let Some(token) = contains_forbidden_coupling_token(line) {
+                    errors.push(format!(
+                        "{rel}:{}: allowlisted source declares forbidden identifier token `{token}`",
+                        idx + 1
+                    ));
+                    break;
+                }
+            }
+            continue;
+        }
         for (idx, line) in content.lines().enumerate() {
             if let Some(token) = contains_forbidden_coupling_token(line) {
                 errors.push(format!(
@@ -1031,5 +1207,36 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("workbench.js.map"));
         assert!(errors[0].contains("`cordis`"));
+    }
+
+    #[test]
+    fn allowlisted_runner_scripts_may_contain_external_strings_but_never_dsh_identifiers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("apps")).unwrap();
+        fs::create_dir_all(root.path().join("crates")).unwrap();
+        fs::create_dir_all(root.path().join("fixtures/rsi/parity-bench")).unwrap();
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
+        fs::write(
+            root.path().join("fixtures/rsi/parity-bench/shell-process.mjs"),
+            "const manifest = JSON.parse('{}');\nconst { profile } = manifest['dsh'];\nenv['DSH_HOME'] = home;\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("fixtures/rsi/parity-bench/run.py"),
+            "RECORD = '.dsh-build/env.json'\n",
+        )
+        .unwrap();
+        run(root.path()).unwrap();
+
+        fs::write(
+            root.path().join("fixtures/rsi/parity-bench/shell-process.mjs"),
+            "const { dsh: { profile } } = JSON.parse('{}');\n",
+        )
+        .unwrap();
+        let err = run(root.path()).unwrap_err();
+        assert!(
+            err.contains("allowlisted source declares forbidden identifier token `dsh`"),
+            "{err}"
+        );
     }
 }

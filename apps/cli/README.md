@@ -65,7 +65,12 @@ Its async runtime uses at most two worker threads by default, or one when only
 one CPU is available or CPU availability cannot be determined. Set
 `TOKIO_WORKER_THREADS` before launching the process to override this default;
 Tokio owns parsing and validation of that value. The blocking pool remains
-independent. Restart an existing resident Host to apply a different worker count.
+independent. On Linux, once the resident Service Host or long-lived application
+listener finishes startup initialization (and after initial connection warmup),
+the process trims unused allocator arenas (`malloc_trim`) and releases clean,
+non-writable file-backed startup pages (`MADV_DONTNEED` on verified zero-anon,
+non-RELRO read-only segments of `/proc/self/exe`) from its page tables while
+retaining OS page-cache backing. Restart an existing resident Host to apply a different worker count.
 Resident launch follows the [executable and generation lease contract](../../crates/rsi/core/docs/launch.md).
 Windows batch commands dispatch through the invoking CLI executable. Each
 managed CLI process holds its generation lease while dispatching the command.

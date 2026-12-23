@@ -37,21 +37,21 @@ impl Captured {
         if rsi_packages::validate_identifier(&recipe.package).is_err()
             || !recipe.directory.is_absolute()
             || recipe.command.is_empty()
-            || rsi_counters::observe!(Budgets, recipe.command.len() > 128)
+            || recipe.command.len() > 128
             || !Path::new(&recipe.command[0]).is_absolute()
             || recipe
                 .command
                 .iter()
-                .any(|v| rsi_counters::observe!(Budgets, v.len() > 16 * 1024) || v.contains('\0'))
+                .any(|v| v.len() > 16 * 1024 || v.contains('\0'))
             || recipe.inputs.is_empty()
-            || rsi_counters::observe!(Budgets, recipe.inputs.len() > 256)
-            || rsi_counters::observe!(Budgets, recipe.environment.len() > 256)
+            || recipe.inputs.len() > 256
+            || recipe.environment.len() > 256
             || recipe.environment.iter().any(|(k, v)| {
                 k.is_empty()
                     || k.contains(['=', '\0'])
-                    || rsi_counters::observe!(Budgets, k.len() > 256)
+                    || k.len() > 256
                     || v.contains('\0')
-                    || rsi_counters::observe!(Budgets, v.len() > 16 * 1024)
+                    || v.len() > 16 * 1024
             })
         {
             return Err("invalid source recipe");
@@ -117,10 +117,7 @@ fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
 }
 #[cfg(windows)]
 fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
-    Ok(rsi_counters::observe!(
-        Verification,
-        a.version()?.identity == b.version()?.identity
-    ))
+    Ok(a.version()?.identity == b.version()?.identity)
 }
 struct Job {
     captured: Arc<Captured>,
@@ -179,7 +176,6 @@ impl Manager {
                 .await
                 .map_err(|_| "source admission worker failed")??,
         );
-        rsi_counters::observe!(Locking);
         let mut jobs = self.jobs.lock().expect("source builds");
         if self.stop.is_cancelled() {
             return Err("source builds are stopping".into());
@@ -202,7 +198,6 @@ impl Manager {
                 });
             }
         }
-        rsi_counters::observe!(Budgets);
         if jobs.len() >= 8 {
             return Err("source build capacity exhausted".into());
         }
@@ -218,7 +213,6 @@ impl Manager {
         let work = job.clone();
         self.tasks.spawn(async move {
             owner.observe(&work).await;
-            rsi_counters::observe!(Locking);
             owner
                 .jobs
                 .lock()
@@ -336,7 +330,7 @@ impl Manager {
         let interfaces = self.interfaces.clone();
         tokio::task::spawn_blocking(move || {
             let check = || {
-                if stop.is_cancelled() || rsi_counters::observe!(Verification, captured.fingerprint()? != fingerprint) { return Err("source inputs changed before publication"); }
+                if stop.is_cancelled() || captured.fingerprint()? != fingerprint { return Err("source inputs changed before publication"); }
                 Ok(())
             };
             check()?;

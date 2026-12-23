@@ -45,13 +45,22 @@ pub(super) enum Source {
 
 pub(super) fn cold(path: &str) -> bool {
     let path = path.strip_prefix("document/").unwrap_or(path);
-    Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
+    Path::new(path).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("map")
+            || ext.eq_ignore_ascii_case("woff2")
+            || ext.eq_ignore_ascii_case("woff")
+            || ext.eq_ignore_ascii_case("ttf")
+            || ext.eq_ignore_ascii_case("txt")
+            || ext.eq_ignore_ascii_case("md")
+    }) || path.starts_with("assets/chunks/")
+        || path.starts_with("assets/vendor/")
         || matches!(
             path,
-            "assets/preview-xls.js"
-                | "assets/vendor/katex.js"
+            "preview-local.html"
+                | "preview-online.html"
+                | "plugin-sandbox.html"
+                | "assets/icons.svg"
+                | "assets/preview-xls.js"
                 | "assets/chat-import.js"
                 | "assets/mcp-import.js"
         )
@@ -188,7 +197,7 @@ impl DeferredAsset {
                 read_asset_bytes(range, self.size, &self.pool, None)?
             }
         };
-        if rsi_counters::observe!(Verification, loaded.digest != self.digest) {
+        if loaded.digest != self.digest {
             return Err(AssetError::Invalid("changed Web asset digest".into()));
         }
         Ok(loaded)

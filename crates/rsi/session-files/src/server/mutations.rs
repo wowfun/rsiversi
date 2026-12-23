@@ -25,7 +25,6 @@ fn decode_bounded_base64(encoded: &str) -> std::result::Result<Vec<u8>, FilesMut
         .map_err(|_| FilesMutationError::Invalid {
             message: "invalid base64 file content".into(),
         })?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() > MAXIMUM_WRITE_FILE_BYTES {
         return Err(FilesMutationError::TooLarge {
             maximum: MAXIMUM_WRITE_FILE_BYTES,

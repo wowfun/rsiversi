@@ -85,7 +85,8 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
       const toggle = group.locator('[data-action="toggle-workspace"]');
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
       const row = group.locator('.rsi-session-item[data-session-id="' + id + '"]');
-      await row.click();
+      if (await row.count()) await row.click();
+      else await group.locator('[data-action="new-workspace-session"]').click();
       await row.and(page.locator('[aria-current="page"]')).waitFor();
       const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 14, 'read',
         {target:id, input:{before:null, limit:1, include_inherited:false}});

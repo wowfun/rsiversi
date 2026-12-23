@@ -125,7 +125,6 @@ impl Follower {
             .end
             .checked_add(text.len() as u64)
             .ok_or(PtyError::Capacity)?;
-        rsi_counters::observe!(Budgets);
         self.bytes += chunk_cost(text.len());
         self.chunks.push_back(Chunk { start, text });
         while self.bytes > MAXIMUM_FOLLOWER_BYTES {
@@ -193,7 +192,6 @@ impl Term {
         Ok(())
     }
     pub(super) fn feed(&self, bytes: &[u8]) -> Result<()> {
-        rsi_counters::observe!(Budgets);
         if bytes.len() > rsi_process::MAXIMUM_PTY_IO_BYTES {
             return Err(PtyError::Invalid(
                 "native PTY output exceeds its bound".into(),
@@ -205,7 +203,6 @@ impl Term {
             return Ok(());
         }
         let text: Arc<str> = text.as_ref().into();
-        rsi_counters::observe!(Budgets);
         state.unparsed_bytes += text.len();
         state.unparsed.push_back(text.clone());
         while state.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
@@ -307,7 +304,6 @@ impl Term {
                 }
                 let reset = epoch != follower.stream_epoch;
                 let cursor = if reset { 0 } else { cursor };
-                rsi_counters::observe!(Budgets);
                 let available = follower
                     .end
                     .checked_sub(cursor)

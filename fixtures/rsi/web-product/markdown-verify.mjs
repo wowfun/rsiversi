@@ -73,7 +73,7 @@ try {
   const links = ordinary.locator('button.rsi-md-file');
   const reads = documentReads;
   await links.filter({hasText:"line 4900"}).click();
-  const sourceFrame = page.frameLocator('.rsi-file-viewer iframe[title="example.ts"]');
+  const sourceFrame = page.locator('.rsi-file-viewer .rsi-inline-preview[title="example.ts"]');
   const late = sourceFrame.locator('[data-line="4900"].is-target');
   await late.waitFor();
   assert(await late.evaluate(el => el.getBoundingClientRect().top < window.innerHeight && el.getBoundingClientRect().top >= 0));
@@ -93,7 +93,7 @@ try {
   assert.equal(documentReads-reads,1);
   await page.screenshot({path:join(report,"source-view.png")});
   await links.filter({hasText:"the file"}).click();
-  await page.frameLocator('.rsi-file-viewer iframe[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
+  await page.locator('.rsi-file-viewer .rsi-inline-preview[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,

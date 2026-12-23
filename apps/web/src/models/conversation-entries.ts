@@ -14,7 +14,7 @@ function pages(rows: Page): Page[] {
 }
 
 export function transcript(rows: Page): EntryList {
-  if (rows.length <= pageSize) return rows;
+  if (rows.length <= pageSize) return Object.isFrozen(rows) ? rows : Object.freeze(rows.slice());
   const chunks = pages(rows);
   const tail = chunks.pop()!;
   return new EntryPages(chunks, tail);
@@ -108,7 +108,7 @@ class EntryPages {
     const rows: Entry[] = [];
     for (const page of this.#head) rows.push(...page);
     rows.push(...this.#tail);
-    return this.#flat = rows;
+    return this.#flat = Object.freeze(rows) as Entry[];
   }
 
   sharedHead(next: EntryPages) {

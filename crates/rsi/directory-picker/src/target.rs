@@ -29,7 +29,6 @@ pub(super) enum Request {
 }
 impl Request {
     fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::List(request) => request.validate(),
             Self::Create(request) => request.validate(),
@@ -59,13 +58,11 @@ pub fn maybe_run_directory_picker_helper(arguments: &[OsString]) -> Option<u8> {
     }
     let result = (|| {
         let mut bytes = Vec::new();
-        rsi_counters::observe!(Locking);
         std::io::stdin()
             .lock()
             .take(MAXIMUM_REQUEST as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| Failure::Invalid)?;
-        rsi_counters::observe!(Budgets);
         if bytes.len() > MAXIMUM_REQUEST {
             return Err(Failure::Invalid);
         }
@@ -83,10 +80,10 @@ pub fn maybe_run_directory_picker_helper(arguments: &[OsString]) -> Option<u8> {
     rsi_counters::observe!(Serialization);
     let bytes = serde_json::to_vec(&result)
         .ok()
-        .filter(|bytes| rsi_counters::observe!(Budgets, bytes.len() <= MAXIMUM_REPLY + 1024));
+        .filter(|bytes| bytes.len() <= MAXIMUM_REPLY + 1024);
     Some(match bytes {
         Some(bytes)
-            if rsi_counters::observe!(Locking, std::io::stdout().lock())
+            if std::io::stdout().lock()
                 .write_all(&bytes)
                 .is_ok() =>
         {
@@ -107,7 +104,6 @@ fn failure(error: &ProcessError) -> Failure {
     }
 }
 fn check(stop: &CancellationToken) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if stop.is_cancelled() {
         Err(Failure::Cancelled)
     } else {
@@ -134,7 +130,6 @@ pub(super) async fn exchange(
         .ok_or(Failure::HomeUnavailable)?;
     rsi_counters::observe!(Serialization);
     let stdin = serde_json::to_vec(&request).map_err(|_| Failure::Invalid)?;
-    rsi_counters::observe!(Budgets);
     if stdin.len() > MAXIMUM_REQUEST {
         return Err(Failure::Invalid);
     }
@@ -192,7 +187,7 @@ pub(super) async fn exchange(
         (Request::List(request), Ok(Reply::Listing(value))) => value.validate(request)?,
         (Request::Create(request), Ok(Reply::Created(value))) => value.validate(request)?,
         (_, Err(Failure::Io { message }))
-            if rsi_counters::observe!(Budgets, message.len() > 512) =>
+            if message.len() > 512 =>
         {
             return Err(uncertain());
         }

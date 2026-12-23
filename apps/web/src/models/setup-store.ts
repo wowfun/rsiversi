@@ -724,6 +724,12 @@ export class SetupController {
           providersSnapshot = await readProviders();
         }
         if (signal.aborted) return;
+        this.store.setState(s => ({
+          ...s,
+          loading: false,
+          allowed,
+          providersSnapshot,
+        }));
         const targets = new Map<string, CredentialTarget>();
         for (const entry of providersSnapshot.deployments) {
           const slot = providerSlot(entry);

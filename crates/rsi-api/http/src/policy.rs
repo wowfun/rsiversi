@@ -70,12 +70,10 @@ pub(crate) struct Policy {
 impl HttpConfig {
     /// Validates the trust boundary before opening a socket or TLS file.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.validated_authority().map(|_| ())
     }
 
     pub(crate) fn admit(self) -> Result<ListenerConfig> {
-        rsi_counters::observe!(Verification);
         Ok(ListenerConfig {
             authority: self.validated_authority()?,
             bind: self.bind,
@@ -84,7 +82,6 @@ impl HttpConfig {
     }
 
     fn validated_authority(&self) -> Result<http::uri::Authority> {
-        rsi_counters::observe!(Budgets);
         if self.public_origin.len() > 2048 {
             return Err(ApiError::Invalid("public origin is too long".into()));
         }

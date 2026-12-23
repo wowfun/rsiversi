@@ -133,9 +133,50 @@ fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[Smo
     len
 }
 
+fn opt_u64_json_len(value: Option<u64>) -> usize {
+    value.map_or(4, u64_decimal_len)
+}
+
+fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
+    use rsi_ai_protocol::{ContentStart, FinishReason, ToolCallKind};
+    match event {
+        LanguageEvent::ContentStarted { index, content } => {
+            let content_len = match content {
+                ContentStart::Text => 15,
+                ContentStart::Reasoning => 20,
+                ContentStart::ToolCall { id, name, kind } => {
+                    let kind_len = match kind {
+                        ToolCallKind::Function | ToolCallKind::Freeform => 10,
+                    };
+                    42 + json_escaped_str_len(id) + json_escaped_str_len(name) + kind_len
+                }
+            };
+            Ok(46 + u64_decimal_len(u64::from(*index)) + content_len)
+        }
+        LanguageEvent::ContentFinished { index } => Ok(36 + u64_decimal_len(u64::from(*index))),
+        LanguageEvent::Usage { usage } => Ok(122
+            + u64_decimal_len(usage.input_tokens())
+            + u64_decimal_len(usage.output_tokens())
+            + opt_u64_json_len(usage.cache_read_tokens())
+            + opt_u64_json_len(usage.cache_write_tokens())
+            + opt_u64_json_len(usage.reasoning_tokens())),
+        LanguageEvent::Finished { reason, replay } => {
+            let reason_len = match reason {
+                FinishReason::Stop => 6,
+                FinishReason::ToolCalls | FinishReason::MaxTokens => 12,
+                FinishReason::ContentFilter => 16,
+                FinishReason::Cancelled => 11,
+            };
+            let replay_len = replay.as_ref().map_or(4, |ext| ext.encoded_len());
+            Ok(39 + reason_len + replay_len)
+        }
+        _ => compact_json_len(event),
+    }
+}
+
 fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
     // `{"k":"event","t":` (17) + t + `,"e":` (5) + event + `}` (1)
-    Ok(17 + u64_decimal_len(t) + 5 + compact_json_len(event)? + 1)
+    Ok(17 + u64_decimal_len(t) + 5 + language_event_json_len(event)? + 1)
 }
 
 /// One packed UTF-8 JSON record inside a version-2 durable or prefix model stream.
@@ -372,7 +413,6 @@ impl<'de> Deserialize<'de> for ModelAttemptLog {
 
 impl ModelAttemptLog {
     fn validate_data(data: StreamData) -> Result<Self> {
-        rsi_counters::observe!(Verification);
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
@@ -473,7 +513,6 @@ impl ModelAttemptLog {
                     let call = &mut calls[positions[*i as usize]];
                     for fragment in s {
                         let actual = call.arguments.len() + fragment.len();
-                        rsi_counters::observe!(Budgets);
                         if actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES {
                             return Err(SessionError::TooLarge {
                                 kind: "model Tool arguments",
@@ -533,7 +572,6 @@ impl ModelAttemptLog {
             }
             for part in parts {
                 let left = maximum - field.len();
-                rsi_counters::observe!(Budgets);
                 if part.len() > left {
                     field.push_str(&part[..part.floor_char_boundary(left)]);
                     *more = true;
@@ -811,7 +849,7 @@ struct LivePages {
 impl LivePages {
     fn push(&mut self, record: ModelLiveRecord, bytes: usize) {
         if self.pages.is_empty()
-            || rsi_counters::observe!(Budgets, self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES)
+            || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES
         {
             self.pages.push(Vec::new());
             self.used = 2; // JSON array delimiters
@@ -828,7 +866,6 @@ impl LivePages {
         let mut bytes = 0;
         for (i, ch) in text.char_indices() {
             let width = char_json_len(ch);
-            rsi_counters::observe!(Budgets);
             if bytes + width > MAX_LIVE_FRAGMENT_JSON_BYTES {
                 self.push(make(text[start..i].into(), true), HEADER + bytes);
                 start = i;
@@ -840,7 +877,6 @@ impl LivePages {
     }
 
     fn append(&mut self, sealed: &PrefixRecord, offset: usize) {
-        rsi_counters::observe!(Budgets);
         let whole_fits = sealed.json_bytes + 2 <= MAX_LIVE_PAGE_RECORD_BYTES;
         if let ModelStreamRecord::Event { t, e } = &sealed.record {
             if whole_fits {
@@ -1012,7 +1048,6 @@ impl ModelPrefixDecoder {
                 }
                 ModelLiveRecord::Event { t, e } => self.append_event(t, e)?,
             }
-            rsi_counters::observe!(Budgets);
             if self.builder.encoded_len() > max_encoded_bytes {
                 return Err(invalid("prefix capacity exceeded"));
             }
@@ -1040,7 +1075,6 @@ impl ModelPrefixDecoder {
             return Err(invalid("empty live part"));
         }
         let received = self.partial.as_ref().map_or(0, |part| part.text.len()) + slice.len();
-        rsi_counters::observe!(Budgets);
         if self.builder.encoded_len() + received > max_encoded_bytes.min(STREAM_BYTES) {
             return Err(invalid("prefix capacity exceeded"));
         }
@@ -1141,7 +1175,6 @@ pub struct ModelAttemptBuilder {
 }
 
 fn check_capacity(actual: usize, maximum: usize) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if actual > maximum {
         return Err(SessionError::TooLarge {
             kind: "model_output.capacity",
@@ -1258,7 +1291,7 @@ impl ModelAttemptBuilder {
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
         if self.open.as_ref().is_some_and(|run| {
-            rsi_counters::observe!(Budgets, run.json_bytes >= MAX_OPEN_RUN_BYTES)
+            run.json_bytes >= MAX_OPEN_RUN_BYTES
                 || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
         }) {
             self.seal_open();
@@ -2289,5 +2322,73 @@ mod tests {
         let log = builder.finish(true).unwrap();
         assert_eq!(log.events().count(), accepted + 2);
         assert!(serde_json::to_vec(&log).unwrap().len() < MAXIMUM_MODEL_ATTEMPT_BYTES);
+    }
+
+    #[test]
+    fn arithmetic_language_event_json_len_matches_serde_json() {
+        use rsi_ai_protocol::ToolCallKind;
+
+        let cases = [
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::Text,
+            },
+            LanguageEvent::ContentStarted {
+                index: 42,
+                content: ContentStart::Reasoning,
+            },
+            LanguageEvent::ContentStarted {
+                index: 999,
+                content: ContentStart::ToolCall {
+                    id: "call_abc_123".into(),
+                    name: "shell_exec".into(),
+                    kind: ToolCallKind::Function,
+                },
+            },
+            LanguageEvent::ContentStarted {
+                index: 7,
+                content: ContentStart::ToolCall {
+                    id: "id\"with\\escapes\n".into(),
+                    name: "tool_1".into(),
+                    kind: ToolCallKind::Freeform,
+                },
+            },
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::ContentFinished { index: u32::MAX },
+            LanguageEvent::Usage {
+                usage: TokenUsage::new(120, 45, Some(10), None, Some(0)).unwrap(),
+            },
+            LanguageEvent::Finished {
+                reason: FinishReason::Stop,
+                replay: None,
+            },
+            LanguageEvent::Finished {
+                reason: FinishReason::ToolCalls,
+                replay: None,
+            },
+            LanguageEvent::Finished {
+                reason: FinishReason::MaxTokens,
+                replay: None,
+            },
+            LanguageEvent::Finished {
+                reason: FinishReason::ContentFilter,
+                replay: None,
+            },
+            LanguageEvent::Finished {
+                reason: FinishReason::Cancelled,
+                replay: None,
+            },
+        ];
+        for (i, event) in cases.into_iter().enumerate() {
+            let t = (i as u64) * 137;
+            let expected_event = serde_json::to_string(&event).unwrap().len();
+            assert_eq!(language_event_json_len(&event).unwrap(), expected_event);
+            let record = ModelStreamRecord::Event {
+                t,
+                e: event.clone(),
+            };
+            let expected_record = serde_json::to_string(&record).unwrap().len();
+            assert_eq!(record.json_len().unwrap(), expected_record);
+        }
     }
 }

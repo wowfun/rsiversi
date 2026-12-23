@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import socket
 from threading import Event
 
 from provider_input import current_input
@@ -21,6 +22,10 @@ class ActiveWorkspace:
             raise AssertionError('Expected exactly one seed followed by one held prompt')
 
     def respond(self, handler, body):
+        try:
+            handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         messages = body['messages']
         index = current_input(messages)
         content = messages[index]['content'] if index >= 0 else ''

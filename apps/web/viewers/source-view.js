@@ -29,7 +29,18 @@ export function findLiteral(text, query, from = 0, previous = false) {
 }
 
 export function mountSource(stage, text, lang, strings, highlight, wrapped = false) {
-  const pre = document.createElement("pre");
+  const doc = stage.ownerDocument;
+  const win = doc.defaultView || window;
+  const highlights = win.CSS?.highlights;
+  function clearPreviewHighlights(includeTokens = false) {
+    highlights?.delete("source-match");
+    if (includeTokens) {
+      for (const kind of ["kw", "str", "cmt", "num", "typ", "tag"]) {
+        highlights?.delete("rsi-tok-" + kind);
+      }
+    }
+  }
+  const pre = doc.createElement("pre");
   pre.className = "code-pre";
   pre.classList.toggle("is-wrapped",wrapped);
   pre.tabIndex = 0;
@@ -44,18 +55,18 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     if (chunk.firstChild?.nodeType !== Node.TEXT_NODE) return;
     observer.unobserve(chunk);
     const content = chunk.firstChild.data;
-    const rows = document.createDocumentFragment();
+    const rows = doc.createDocumentFragment();
     let number = Number(chunk.dataset.first);
     const end = Math.min(number + PAGE, lines + 1);
     let start = 0;
     const tokens = [];
     while (number < end) {
-      const row = document.createElement("span");
+      const row = doc.createElement("span");
       row.className = "code-line";
       row.dataset.line = String(number++);
       const newline = content.indexOf("\n",start);
       const stop = newline < 0 ? content.length : newline + 1;
-      const node = document.createTextNode(content.slice(start,stop));
+      const node = doc.createTextNode(content.slice(start,stop));
       row.append(node);
       rows.append(row);
       if (lang !== "text") tokens.push({node,text:node.data,offset:0});
@@ -65,10 +76,10 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     if (tokens.length) pre.dataset.highlighted = String(Number(pre.dataset.highlighted || 0) + highlight(tokens,lang,true));
   }
   for (let i = 0; i < starts.length; i++) {
-    const chunk = document.createElement("span");
+    const chunk = doc.createElement("span");
     chunk.className = "code-chunk";
     chunk.dataset.first = String(i * PAGE + 1);
-    chunk.append(document.createTextNode(text.slice(starts[i],starts[i+1])));
+    chunk.append(doc.createTextNode(text.slice(starts[i],starts[i+1])));
     pre.append(chunk);
     if (!i) expand(chunk);
     else observer.observe(chunk);
@@ -79,7 +90,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     clearTimeout(fade);
     marker?.classList.remove("is-target");
     marker = undefined;
-    CSS.highlights?.delete("source-match");
+    clearPreviewHighlights(false);
   }
   function row(number) {
     const chunk = pre.children[Math.floor((number - 1) / PAGE)];
@@ -102,14 +113,14 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       search.select();
       return;
     }
-    form = document.createElement("form");
+    form = doc.createElement("form");
     form.className = "source-find";
     form.setAttribute("role","search");
-    const input = document.createElement("input");
+    const input = doc.createElement("input");
     input.type = "search";
     input.placeholder = strings.find;
     input.setAttribute("aria-label",strings.find);
-    const status = document.createElement("output");
+    const status = doc.createElement("output");
     status.setAttribute("aria-live","polite");
     let match;
     function find(backward) {
@@ -125,11 +136,11 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       let start = starts[page];
       for (let next; (next = text.indexOf("\n",start)) >= 0 && next < at; line++) start = next + 1;
       const target = row(line);
-      const range = document.createRange();
+      const range = doc.createRange();
       range.setStart(target.firstChild, at - start);
       range.setEnd(target.firstChild, at - start + match[0].length);
       target.scrollIntoView({block:"center",inline:"nearest"});
-      if (CSS.highlights) CSS.highlights.set("source-match",new Highlight(range));
+      if (highlights) highlights.set("source-match",new win.Highlight(range));
       else {
         marker = target;
         target.classList.add("is-target");
@@ -155,7 +166,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     };
     form.append(input,status);
     for (const [glyph,title,action] of [["↑",strings.previous,()=>find(true)],["↓",strings.next,()=>find(false)],["×",strings.close,close]]) {
-      const button = document.createElement("button");
+      const button = doc.createElement("button");
       button.type = "button";
       button.textContent = glyph;
       button.title = title;
@@ -167,20 +178,22 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     input.focus();
   }
   function onKey(event) {
+    const scope = stage.parentElement || stage;
+    if (win === win.top && !scope.contains(doc.activeElement)) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && event.key.toLowerCase() === "f") {
       event.preventDefault();
       openFind();
     }
   }
-  window.addEventListener("keydown",onKey);
+  win.addEventListener("keydown",onKey);
   return {
     pre, scrollToLine,
     dispose() {
-      window.removeEventListener("keydown",onKey);
+      win.removeEventListener("keydown",onKey);
       observer.disconnect();
       clear();
       form?.remove();
-      CSS.highlights?.clear();
+      clearPreviewHighlights(true);
     },
   };
 }

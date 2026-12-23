@@ -74,7 +74,7 @@ fn fact_window_in_tx(
             |seq, meta| {
                 let length = meta.logical_bytes();
                 if length == 0
-                    || rsi_counters::observe!(Budgets, length > MAXIMUM_SESSION_FACT_BYTES)
+                    || length > MAXIMUM_SESSION_FACT_BYTES
                 {
                     return Err(StoreError::Corrupt(
                         "Fact exceeds durable byte bound".into(),
@@ -131,7 +131,6 @@ impl SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -187,7 +186,6 @@ impl SqliteStore {
         }
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;

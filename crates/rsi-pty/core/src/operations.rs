@@ -9,7 +9,6 @@ impl Scope {
         operation: Operation,
         lease: Option<rsi_execution::ExecutionLease>,
     ) -> Result<Reply> {
-        rsi_counters::observe!(Verification);
         operation.validate()?;
         match operation {
             Operation::List => Ok(Reply::List(

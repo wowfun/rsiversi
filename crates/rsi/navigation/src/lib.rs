@@ -122,8 +122,7 @@ impl Document {
         pins
     }
     fn validate(&mut self) -> Result<()> {
-        rsi_counters::observe!(Verification);
-        rsi_counters::observe!(Budgets);
+        
         if self.records.len() > 8192 {
             return Err(ApiError::Invalid("at most 8192 navigation records".into()));
         }
@@ -397,7 +396,7 @@ impl Navigation {
         limit: Option<u16>,
     ) -> Result<BoxFuture<'static, Result<NavigationPage>>> {
         let max_entries = usize::from(limit.unwrap_or(64));
-        if max_entries == 0 || rsi_counters::observe!(Budgets, max_entries > 256) {
+        if max_entries == 0 || max_entries > 256 {
             return Err(ApiError::Invalid(
                 "navigation page limit must be 1..=256".into(),
             ));
@@ -430,7 +429,7 @@ impl Navigation {
         let document = self.document();
         if let Some(after) = &after
             && (after.filter != filter
-                || rsi_counters::observe!(Verification, after.host_epoch != self.epoch)
+                || after.host_epoch != self.epoch
                 || revision(&after.metadata_revision)? != document.revision
                 || after
                     .after
@@ -471,7 +470,6 @@ impl Navigation {
         let cut = after
             .as_ref()
             .map(|after| {
-                rsi_counters::observe!(Locking);
                 self.cursors
                     .lock()
                     .map_err(|_| ApiError::Unavailable)?
@@ -564,13 +562,10 @@ impl Navigation {
         let mut missing = Vec::new();
         let mut available = Vec::new();
         let mut batch = Vec::new();
-        while rsi_counters::observe!(Budgets, entries.len() < max_entries) {
+        while entries.len() < max_entries {
             let mut slots = max_entries - entries.len();
             while slots != 0
-                && rsi_counters::observe!(
-                    Budgets,
-                    batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ
-                )
+                && batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ
             {
                 let Some((candidate, registered)) = rows.next().await else {
                     scanned = page.sessions.len();
@@ -674,7 +669,6 @@ impl Navigation {
                 page.sessions[..scanned]
                     .last()
                     .map(|row| {
-                        rsi_counters::observe!(Locking);
                         self.cursors
                             .lock()
                             .map_err(|_| ApiError::Unavailable)?
@@ -693,7 +687,6 @@ impl Navigation {
                     .transpose()?
             } else {
                 if let Some(after) = &after {
-                    rsi_counters::observe!(Locking);
                     self.cursors
                         .lock()
                         .map_err(|_| ApiError::Unavailable)?
@@ -1003,7 +996,6 @@ impl Navigation {
         session: &SessionId,
         metadata: &SessionMetadata,
     ) -> Result<Arc<Document>> {
-        rsi_counters::observe!(Locking);
         let change = self
             .state
             .lock()
@@ -1050,7 +1042,6 @@ impl Navigation {
             );
         }
         self.domain.batch(batch).await.map_err(storage_error)?;
-        rsi_counters::observe!(Locking);
         let mut state = self.state.lock().expect("navigation state poisoned");
         let archive_changed = change.records.iter().any(|(id, next)| {
             state
@@ -1110,7 +1101,6 @@ impl rsi_session_protocol::SessionPurgeCleanup for PurgeCleanup {
             .await
             .map_err(|e| SessionError::Backend(e.to_string()))?
             .ok_or_else(|| SessionError::NotFound(operation.into()))?;
-        rsi_counters::observe!(Locking);
         let state = owner.state.lock().expect("navigation state poisoned");
         let absent = request.targets.iter().all(|target| {
             !state.document.records.contains_key(&target.session_id)
@@ -1156,7 +1146,6 @@ impl rsi_session_protocol::SessionPurgeCleanup for PurgeCleanup {
                 Box::pin(async move {
                     let _permit = permit;
                     let change = {
-                        rsi_counters::observe!(Locking);
                         let state = owner.state.lock().expect("navigation state poisoned");
                         DocumentChange::purge(&state.document, &request.targets)?
                     };
@@ -1195,7 +1184,7 @@ impl PluginFactory for NavigationFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let input: Config = Config::deserialize(config)
             .map_err(|_| MetaError::InvalidInput("invalid navigation configuration".into()))?;
-        if input.backend.is_empty() || rsi_counters::observe!(Budgets, input.backend.len() > 256) {
+        if input.backend.is_empty() || input.backend.len() > 256 {
             return Err(MetaError::InvalidInput("invalid navigation backend".into()));
         }
         Ok(PreparedActivation::unchanged()
@@ -1344,7 +1333,6 @@ impl Navigation {
         rsi_execution::ExecutionOperation,
         Option<tokio_util::sync::CancellationToken>,
     )> {
-        rsi_counters::observe!(Verification);
         let lease = match header.protection() {
             Some(scope) => Some(
                 self.protection_view(scope, origin)?

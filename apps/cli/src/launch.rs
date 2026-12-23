@@ -84,7 +84,6 @@ pub(super) fn maintain() -> rsi::Result<()> {
 }
 
 pub(super) fn validate_command(options: &Options, command: &super::Parse) -> rsi::Result<()> {
-    rsi_counters::observe!(Verification);
     if !(options.reset_config || options.reset_state) {
         return Ok(());
     }
@@ -195,7 +194,6 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
             );
             return Ok(());
         }
-        rsi_counters::observe!(Budgets);
         if arguments.len() > 1 {
             return Err(super::cli::usage(
                 "config accepts one operation: init, show, validate or paths [--legacy]",

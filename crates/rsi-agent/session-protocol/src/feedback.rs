@@ -47,7 +47,7 @@ impl TryFrom<String> for FeedbackNote {
     type Error = SessionError;
 
     fn try_from(text: String) -> Result<Self> {
-        if rsi_counters::observe!(Budgets, text.len() > 8192)
+        if text.len() > 8192
             || text.chars().all(|c| {
                 // Browser clients use ECMAScript WhiteSpace and LineTerminator for blank notes.
                 (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
@@ -154,7 +154,6 @@ impl MessageFeedbackChange {
         if current.is_none() && self.value.is_none() {
             return FeedbackDecision::Unchanged;
         }
-        rsi_counters::observe!(Verification);
         if current.map(|item| item.version) != self.if_version {
             return FeedbackDecision::Conflict;
         }

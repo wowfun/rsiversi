@@ -1,8 +1,10 @@
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {readdirSync, readFileSync} from 'node:fs';
+import {mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {readBrowserCalls} from './browser-operations.mjs';
 
@@ -11,21 +13,43 @@ const excluded = ['engine locks', 'browser cache', 'hash buckets', 'structured c
                   'type system', 'maintained lengths', 'OS limits'];
 const host = (pid, thread) => 'host:' + pid + (thread ? '/' + thread : '');
 
-function tree(pid) {
+function isNodeRuntimeProcess(pid) {
+  if (process.platform === 'win32') return true;
+  try {
+    const cmdline = readFileSync('/proc/' + pid + '/cmdline', 'utf8');
+    const first = cmdline.split('\0')[0] ?? '';
+    if (/(?:^|\/)node(?:\.exe)?$/i.test(first)) return true;
+    const environ = readFileSync('/proc/' + pid + '/environ', 'utf8');
+    return environ.split('\0').includes('ELECTRON_RUN_AS_NODE=1');
+  } catch {
+    return false;
+  }
+}
+
+function tree(pid, {nodeOnly = false} = {}) {
   const pids = new Set([pid]);
   if (process.platform === 'win32') {
-    const script = 'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)';
+    const script = 'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine)';
     const processes = JSON.parse(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script],
       {encoding:'utf8', windowsHide:true}));
     for (const parent of pids) {
-      for (const child of processes) if (child.ParentProcessId === parent) pids.add(child.ProcessId);
+      for (const child of processes) {
+        if (child.ParentProcessId !== parent) continue;
+        if (nodeOnly && !/^node(?:\.exe)?$/i.test(child.Name ?? '')) continue;
+        pids.add(child.ProcessId);
+      }
     }
   } else {
     for (const parent of pids) {
       try {
         for (const tid of readdirSync('/proc/' + parent + '/task')) {
           const path = '/proc/' + parent + '/task/' + tid + '/children';
-          for (const child of readFileSync(path, 'utf8').trim().split(/\s+/)) if (child) pids.add(Number(child));
+          for (const child of readFileSync(path, 'utf8').trim().split(/\s+/)) {
+            if (!child) continue;
+            const childPid = Number(child);
+            if (nodeOnly && !isNodeRuntimeProcess(childPid)) continue;
+            pids.add(childPid);
+          }
         }
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
@@ -39,11 +63,15 @@ function browserCounts(calls) {
   if (!calls || calls === 'unknown') return 'unknown';
   const sum = (...names) => names.reduce((total, name) => total + (calls[name] ?? 0), 0);
   return [
-    sum('LockManager.request','LockManager.acquired','IDBDatabase.transaction'), null,
-    sum('SubtleCrypto.digest'), sum('JSON.parse','JSON.stringify'),
+    sum('LockManager.request','LockManager.acquired','IDBDatabase.transaction'),
+    sum('Application.fingerprint'),
+    sum('SubtleCrypto.digest'),
+    sum('JSON.parse','JSON.stringify'),
     sum('TextEncoder.encode','TextEncoder.encodeInto','TextDecoder.decode','atob','btoa',
         'encodeURI','decodeURI','encodeURIComponent','decodeURIComponent'),
-    sum('SubtleCrypto.verify'), null, null,
+    sum('SubtleCrypto.verify','Application.verify'),
+    sum('Application.count'),
+    sum('Application.budget'),
   ];
 }
 
@@ -104,13 +132,57 @@ function nativeCollector() {
 
 async function referenceCollector() {
   const pipe = (process.platform === 'win32' ? '\\\\.\\pipe\\' : '') + 'rsi-counters-' + randomUUID();
+  const spool = mkdtempSync(join(tmpdir(), 'rsi-ceremony-spool-'));
+  const zeroSpoolBytes = new Uint8Array(64);
   const expected = new Set();
   const active = new Map();
+  const retired = new Map();
   const pendingRegistration = new Set();
   const expect = id => {
     if (!expected.has(id)) pendingRegistration.add(id);
     expected.add(id);
   };
+  function spoolPathForId(id) {
+    if (!id.startsWith('host:')) return null;
+    const rest = id.slice(5);
+    const [pidStr, threadStr] = rest.split('/');
+    return join(spool, `${pidStr}_${threadStr ?? '0'}.bin`);
+  }
+  function harvestSpoolFiles() {
+    try {
+      for (const name of readdirSync(spool)) {
+        const m = /^(\d+)_(\d+)\.bin$/.exec(name);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const tid = Number(m[2]);
+        expect(host(pid, tid));
+      }
+    } catch {}
+  }
+  function consumeSpoolForId(id) {
+    const filePath = spoolPathForId(id);
+    if (!filePath) return null;
+    try {
+      const buf = readFileSync(filePath);
+      if (buf.byteLength < 64) return null;
+      const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + 64);
+      const arr = Array.from(new Float64Array(aligned), v => Math.trunc(v));
+      try { writeFileSync(filePath, zeroSpoolBytes); } catch {}
+      return arr;
+    } catch {
+      return null;
+    }
+  }
+  function clearSpoolFiles(keepRootPid) {
+    const keepPids = keepRootPid ? tree(keepRootPid) : new Set();
+    try {
+      for (const name of readdirSync(spool)) {
+        const m = /^(\d+)_(\d+)\.bin$/.exec(name);
+        if (m && keepPids.has(Number(m[1]))) continue;
+        try { rmSync(join(spool, name), {force: true}); } catch {}
+      }
+    } catch {}
+  }
   let registered, root;
   const server = createServer(socket => {
     socket.unref();
@@ -128,7 +200,7 @@ async function referenceCollector() {
           socket,
           read() {
             return new Promise(resolve => {
-              const timeout = setTimeout(() => socket.destroy(), 5000);
+              const timeout = setTimeout(() => socket.destroy(), 60000);
               pending = counts => {
                 clearTimeout(timeout);
                 resolve(counts);
@@ -140,11 +212,35 @@ async function referenceCollector() {
         });
       } else if (data.child) expect(host(data.child));
       else if (data.worker) expect(host(Number(key.slice(5).split('/')[0]), data.worker));
-      else if (Array.isArray(data)) pending?.(data);
+      else if (Array.isArray(data.final) && (key || data.finalPid)) {
+        if (!key && data.finalPid) key = host(data.finalPid, data.thread);
+        expected.add(key);
+        pendingRegistration.delete(key);
+        if (!pendingRegistration.size) registered?.();
+        const prev = retired.get(key) ?? Array(8).fill(0);
+        retired.set(key, prev.map((v, idx) => v + (data.final[idx] ?? 0)));
+        consumeSpoolForId(key);
+        pending?.(retired.get(key));
+      } else if (Array.isArray(data)) pending?.(data);
     });
     socket.on('error', () => socket.destroy());
     socket.on('close', () => {
-      pending?.('unknown');
+      const spooled = key ? consumeSpoolForId(key) : null;
+      if (key && spooled) {
+        const prev = retired.get(key) ?? Array(8).fill(0);
+        retired.set(key, prev.map((v, idx) => v + (spooled[idx] ?? 0)));
+      }
+      if (pending) {
+        const saved = key ? retired.get(key) : undefined;
+        if (saved) {
+          retired.set(key, Array(8).fill(0));
+          pending(saved);
+        } else {
+          pending('unknown');
+        }
+      } else if (key && !retired.has(key)) {
+        retired.set(key, Array(8).fill(0));
+      }
       if (active.get(key)?.socket === socket) active.delete(key);
     });
   });
@@ -155,32 +251,54 @@ async function referenceCollector() {
     environment: {
       NODE_OPTIONS:'--import=' + new URL('ceremony-preload.mjs', import.meta.url).href,
       RSI_COUNTER_PIPE:pipe,
+      RSI_COUNTER_SPOOL:spool,
     },
     launched(pid) {
       // A new fixture-owned launch follows the preceding explicit final barrier.
       expected.clear();
+      retired.clear();
       pendingRegistration.clear();
+      clearSpoolFiles(pid);
       root = pid;
       expect(host(pid));
     },
     async hosts() {
-      for (const id of tree(root)) expect(host(id));
+      for (const id of tree(root, {nodeOnly: true})) expect(host(id));
+      harvestSpoolFiles();
       if (pendingRegistration.size) {
         await new Promise(resolve => {
-          const timer = setTimeout(resolve, 1000);
+          const timer = setTimeout(resolve, 2000);
           registered = () => { clearTimeout(timer); resolve(); };
         });
         registered = undefined;
         pendingRegistration.clear();
+        harvestSpoolFiles();
       }
-      const values = await Promise.all([...expected].map(async id => [id, await active.get(id)?.read() ?? 'unknown']));
+      const values = await Promise.all([...expected].map(async id => {
+        const live = active.get(id);
+        if (live) {
+          const counts = await live.read();
+          if (counts !== 'unknown') {
+            consumeSpoolForId(id);
+            return [id, counts];
+          }
+        }
+        const saved = retired.get(id) ?? consumeSpoolForId(id);
+        if (saved) {
+          retired.set(id, Array(8).fill(0));
+          return [id, saved];
+        }
+        return [id, 'unknown'];
+      }));
       return Object.fromEntries(values);
     },
     close() {
       for (const {socket} of active.values()) socket.destroy();
       expected.clear();
       active.clear();
+      retired.clear();
       server.close();
+      try { rmSync(spool, {recursive: true, force: true}); } catch {}
     },
   };
 }

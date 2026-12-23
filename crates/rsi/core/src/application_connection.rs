@@ -67,7 +67,6 @@ impl ConnectionFactory {
 
     fn diagnosed(&self, error: impl std::fmt::Display) -> MetaError {
         let mut message = error.to_string();
-        rsi_counters::observe!(Budgets);
         if message.len() > 4096 {
             let mut end = 4096;
             while !message.is_char_boundary(end) {
@@ -75,7 +74,7 @@ impl ConnectionFactory {
             }
             message.truncate(end);
         }
-        *rsi_counters::observe!(Locking, self.diagnostic.lock())
+        *(self.diagnostic.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(RsiError::Boot(message.clone()));
         MetaError::Activation(message)
@@ -186,7 +185,6 @@ impl ApplicationDiagnostics {
 }
 impl rsi_application::ApplicationDiagnostic for ConnectionFactory {
     fn take_diagnostic(&self) -> Option<RsiError> {
-        rsi_counters::observe!(Locking);
         self.diagnostic
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -10,8 +10,9 @@ apply. These records carry no execution identity, claims, model events,
 usage, tools or references. Readers group them by source Session and
 sequence, using `imported-<seq>` as the conversation Turn key.
 
-For ephemeral comparisons within one process, `transient_digest` streams a
-typed value's Rust `Hash` representation into SHA-256. These bytes never cross
+For ephemeral comparisons within one process, `transient_digest` folds a
+typed value's Rust `Hash` representation into a deterministic 256-bit
+in-memory digest without cryptographic hashing. These bytes never cross
 a process or persistence boundary. Durable identities keep their specified
 encodings.
 

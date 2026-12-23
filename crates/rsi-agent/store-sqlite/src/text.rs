@@ -2,11 +2,11 @@
 
 use rusqlite::{Row, types::ValueRef};
 
-pub(super) fn borrowed_text<'a>(
+pub(super) fn borrowed_bytes<'a>(
     row: &'a Row<'_>,
     index: usize,
     limit: usize,
-) -> rusqlite::Result<&'a str> {
+) -> rusqlite::Result<&'a [u8]> {
     let value = row.get_ref(index)?;
     let ValueRef::Text(bytes) = value else {
         return Err(rusqlite::Error::InvalidColumnType(
@@ -15,7 +15,6 @@ pub(super) fn borrowed_text<'a>(
             value.data_type(),
         ));
     };
-    rsi_counters::observe!(Budgets);
     if bytes.len() > limit {
         return Err(rusqlite::Error::FromSqlConversionFailure(
             index,
@@ -27,7 +26,28 @@ pub(super) fn borrowed_text<'a>(
             .into(),
         ));
     }
-    rsi_counters::observe!(Encoding);
+    Ok(bytes)
+}
+
+pub(super) fn optional_borrowed_bytes<'a>(
+    row: &'a Row<'_>,
+    index: usize,
+    limit: usize,
+) -> rusqlite::Result<Option<&'a [u8]>> {
+    if matches!(row.get_ref(index)?, ValueRef::Null) {
+        Ok(None)
+    } else {
+        borrowed_bytes(row, index, limit).map(Some)
+    }
+}
+
+pub(super) fn borrowed_text<'a>(
+    row: &'a Row<'_>,
+    index: usize,
+    limit: usize,
+) -> rusqlite::Result<&'a str> {
+    let value = row.get_ref(index)?;
+    let bytes = borrowed_bytes(row, index, limit)?;
     std::str::from_utf8(bytes).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(index, value.data_type(), error.into())
     })

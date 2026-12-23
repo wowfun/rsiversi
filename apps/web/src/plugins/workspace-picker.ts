@@ -211,7 +211,7 @@ export function openWorkspacePicker(
   pluginError.hidden = true;
   pluginHeader.append(pluginTitleRow, pluginError);
 
-  const outlet = doc.createElement("div");
+  const outlet = doc.createElement("fieldset");
   outlet.className = "rsi-dir-outlet";
   dialog.append(pluginHeader, outlet);
   root.append(dialog);
@@ -220,13 +220,15 @@ export function openWorkspacePicker(
   let manual: ReturnType<typeof directoryBrowserView> | undefined;
 
   function syncPluginChrome(manualMounted: boolean) {
-    pluginHeader.hidden = manualMounted;
     if (manualMounted) {
       pluginHeading.removeAttribute("id");
       pluginError.hidden = true;
       pluginError.textContent = "";
+      pluginHeader.remove();
     } else {
       pluginHeading.id = "rsi-workspace-heading";
+      pluginHeader.hidden = false;
+      if (!pluginHeader.isConnected) dialog.prepend(pluginHeader);
     }
   }
 
@@ -242,6 +244,7 @@ export function openWorkspacePicker(
   async function register(location: WorkspaceLocation, path: string, live: () => boolean) {
     if (busy || !live()) return;
     busy = true;
+    outlet.disabled = true;
     pluginCancel.disabled = true;
     manual?.setBusy(true);
     manual?.abort();
@@ -256,6 +259,7 @@ export function openWorkspacePicker(
       if (live()) showDialogError(failureText(error));
     } finally {
       busy = false;
+      outlet.disabled = false;
       pluginCancel.disabled = false;
       manual?.setBusy(false);
     }
@@ -308,7 +312,7 @@ export function openWorkspacePicker(
     const browserHost = doc.createElement("div");
     browserHost.className = "rsi-directory-browser";
 
-    // Footer bar (exact DSH layout: [+ New folder] [Show hidden files ✓] [native?]  <gap>  [Cancel] [Open]).
+    // Footer bar: [+ New folder] [Show hidden files ✓] [native?]  <gap>  [Cancel] [Open].
     const footer = doc.createElement("div");
     footer.className = "rsi-dir-footer-bar";
     const newFolderBtn = doc.createElement("button");
@@ -347,6 +351,8 @@ export function openWorkspacePicker(
     let selectedEntry: ListingEntry | null = null;
     let childListing: DirectoryListing | null = null;
     let homePath: string | null = null;
+    let listingUnsupported = false;
+    let manualTypedPath: string | null = null;
     let loading = false;
     let slowScan = false;
     let slowScanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -373,7 +379,11 @@ export function openWorkspacePicker(
     const selectedLocation = (): WorkspaceLocation => location.value === "ssh"
       ? { kind: "ssh", target: sshTarget.value }
       : { kind: "local" };
-    const currentTargetPath = () => selectedEntry?.path ?? parentListing?.path ?? null;
+    const currentTargetPath = () =>
+      selectedEntry?.path ??
+      parentListing?.path ??
+      manualTypedPath ??
+      (listingUnsupported && pathDraft?.trim() ? pathDraft.trim() : null);
     const currentTargetName = () => {
       if (selectedEntry) return selectedEntry.name;
       if (!parentListing) return "";
@@ -454,6 +464,8 @@ export function openWorkspacePicker(
       };
       void scan.then(target => {
         if (seq !== requestSeq || !live()) return;
+        listingUnsupported = false;
+        manualTypedPath = null;
         if (path === undefined && homePath === null) homePath = target.path;
         if (!opts.closeEditor && path !== undefined) scanned = { directory: path, landed: target.path };
         let committed = false;
@@ -492,6 +504,22 @@ export function openWorkspacePicker(
       }, reason => {
         if (seq !== requestSeq || !live()) return;
         finishLoading();
+        const isUnsupported =
+          reason instanceof MuxCallError &&
+          reason.kind === "domain" &&
+          (reason.message.includes("unsupported") ||
+            (reason.detail as { code?: string; kind?: string } | null)?.code === "unsupported" ||
+            (reason.detail as { code?: string; kind?: string } | null)?.kind === "unsupported");
+        if (isUnsupported) {
+          listingUnsupported = true;
+          if (path !== undefined && path.trim()) {
+            manualTypedPath = path.trim();
+            if (opts.closeEditor) pathDraft = null;
+          }
+          errorMessage = null;
+          render();
+          return;
+        }
         if (opts.announce) errorMessage = failureText(reason);
         renderChrome();
       });
@@ -633,7 +661,11 @@ export function openWorkspacePicker(
         trail.className = "rsi-directory-trail";
         trail.setAttribute("role", "navigation");
         trail.setAttribute("aria-label", t("workspace.path"));
-        const crumbs = crumbSource ? displayCrumbs(crumbSource, homePath, t("workspace.home")) : [];
+        const crumbs = crumbSource
+          ? displayCrumbs(crumbSource, homePath, t("workspace.home"))
+          : manualTypedPath
+            ? [{ name: manualTypedPath, path: manualTypedPath }]
+            : [];
         crumbs.forEach((crumb, index) => {
           const seat = doc.createElement("span");
           seat.className = "rsi-dir-crumb-seat";
@@ -649,7 +681,19 @@ export function openWorkspacePicker(
           btn.title = crumb.path;
           btn.disabled = inert;
           if (index === crumbs.length - 1) btn.setAttribute("aria-current", "location");
-          btn.onclick = () => navigate(crumb.path);
+          btn.onclick = () => {
+            if (crumb.path === currentTargetPath()) return;
+            if (parentListing && parentListing.path === crumb.path) {
+              supersede();
+              finishLoading();
+              selectedEntry = null;
+              childListing = null;
+              errorMessage = null;
+              render();
+              return;
+            }
+            navigate(crumb.path);
+          };
           seat.append(btn);
           trail.append(seat);
         });
@@ -667,7 +711,7 @@ export function openWorkspacePicker(
           finishLoading();
           previewSuspended = false;
           if (!parentListing) {
-            pathDraft = "";
+            pathDraft = manualTypedPath ?? "";
           } else {
             const base = selectedEntry?.path ?? parentListing.path;
             const sep = separatorOf(parentListing, homePath);
@@ -760,8 +804,9 @@ export function openWorkspacePicker(
       showHiddenBtn.setAttribute("aria-pressed", String(showHidden));
       showHiddenBtn.classList.toggle("is-active", showHidden);
       showHiddenCheck.style.display = showHidden ? "" : "none";
+      const canOpenDraft = listingUnsupported && Boolean(pathDraft?.trim());
       cancelBtn.disabled = inert;
-      openBtn.disabled = !currentTargetPath() || loading || inert || draftPending;
+      openBtn.disabled = !currentTargetPath() || loading || inert || (draftPending && !canOpenDraft);
       location.disabled = inert;
       sshTarget.disabled = inert;
       sshBrowse.disabled = inert;
@@ -809,7 +854,8 @@ export function openWorkspacePicker(
     };
     openBtn.onclick = () => {
       const targetPath = currentTargetPath();
-      if (!targetPath || loading || busy || pathDraft !== null) return;
+      const canOpenDraft = listingUnsupported && Boolean(pathDraft?.trim());
+      if (!targetPath || loading || busy || (pathDraft !== null && !canOpenDraft)) return;
       void register(selectedLocation(), targetPath, live);
     };
 
@@ -884,7 +930,7 @@ export function openWorkspacePicker(
           if (!live() || !createDialog.open) return;
           creating = false;
           createDialog.close();
-          // Reload parent and select newly created folder (DSH flow).
+          // Reload parent and select newly created folder.
           const { seq, scan } = launchListing(targetParent);
           errorMessage = null;
           render();
@@ -1049,7 +1095,7 @@ export function openWorkspacePicker(
             );
           }
           render();
-          // Open immediately at Host home directory (DSH behavior).
+          // Open immediately at Host home directory.
           navigate();
         } else {
           render();
@@ -1074,6 +1120,8 @@ export function openWorkspacePicker(
       selectedEntry = null;
       childListing = null;
       homePath = null;
+      listingUnsupported = false;
+      manualTypedPath = null;
       scanned = null;
       pathDraft = null;
       errorMessage = null;

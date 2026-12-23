@@ -91,10 +91,9 @@ fn validate_reference_page(
     offset: usize,
     maximum: usize,
 ) -> rsi_session_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
     page.validate().map_err(|_| malformed(operation))?;
     let requested = offset.min(page.reference.metadata.text_bytes);
-    if rsi_counters::observe!(Budgets, page.text.len() > maximum)
+    if page.text.len() > maximum
         || page.offset < requested
         || page.offset > requested.saturating_add(3)
         || (page.has_more && page.text.is_empty())
@@ -144,7 +143,7 @@ pub(super) fn failure(
                     | Operation::TerminalInput
             ) && error.validate().is_ok()
         }
-        Failure::Invalid { message } => rsi_counters::observe!(Budgets, message.len() <= 4096),
+        Failure::Invalid { message } => message.len() <= 4096,
         Failure::QueueOperationConflict { .. } | Failure::QueueOutcomeUnknown { .. } => {
             operation == Operation::MutateQueue
         }
@@ -238,7 +237,6 @@ impl SessionService for SessionClient {
         }
         let result: Vec<rsi_agent_store_protocol::CasGcTarget> =
             self.state.call(Operation::CasGcPreview, &limit).await?;
-        rsi_counters::observe!(Budgets);
         if result.len() > limit {
             return Err(malformed(Operation::CasGcPreview));
         }
@@ -274,7 +272,6 @@ impl SessionService for SessionClient {
         let result: Option<rsi_agent_store_protocol::CasGcReceipt> =
             self.state.call(Operation::CasGcStatus, &operation).await?;
         if let Some(receipt) = &result {
-            rsi_counters::observe!(Verification);
             if receipt.operation_id.as_str() != operation {
                 return Err(malformed(Operation::CasGcStatus));
             }
@@ -315,10 +312,7 @@ impl SessionService for SessionClient {
             .await?;
         match &result {
             Ok(receipt)
-                if rsi_counters::observe!(
-                    Verification,
-                    receipt.store.operation_id != request.operation_id
-                ) =>
+                if receipt.store.operation_id != request.operation_id =>
             {
                 return Err(malformed(Operation::Purge));
             }
@@ -338,10 +332,7 @@ impl SessionService for SessionClient {
             .call(Operation::PurgeStatus, &operation_id)
             .await?;
         if result.as_ref().is_some_and(|receipt| {
-            rsi_counters::observe!(
-                Verification,
-                receipt.store.operation_id.as_str() != operation_id
-            )
+            receipt.store.operation_id.as_str() != operation_id
         }) {
             return Err(malformed(Operation::PurgeStatus));
         }
@@ -555,7 +546,6 @@ impl wire::History {
     }
 
     fn matches_cursor(&self, before: u64, durable: u64) -> bool {
-        rsi_counters::observe!(Verification);
         // Unpublished drafts have a single empty window, including after a reset.
         let Some(end) = durable.checked_add(1) else {
             return false;
@@ -571,7 +561,6 @@ impl wire::History {
 
 impl Handle {
     fn cached_header(&self) -> Arc<SessionHeader> {
-        rsi_counters::observe!(Locking);
         self.binding
             .read()
             .expect("Session binding poisoned")
@@ -624,7 +613,6 @@ impl BoundSession {
         requests: &[PendingApproval],
         verified: &mut BTreeSet<String>,
     ) -> rsi_session_protocol::Result<()> {
-        rsi_counters::observe!(Verification);
         if requests
             .iter()
             .any(|request| !verified.contains(request.request.subject.session_id()))
@@ -636,10 +624,7 @@ impl BoundSession {
                     .into_iter()
                     .map(|entry| entry.status.session_id.to_string()),
             );
-            if rsi_counters::observe!(
-                Budgets,
-                verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
-            ) || requests
+            if verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES || requests
                 .iter()
                 .any(|request| !verified.contains(request.request.subject.session_id()))
             {
@@ -811,10 +796,7 @@ impl SessionHandle for Handle {
         )?;
         if page.recorded.as_ref() != Some(&request)
             || parent.is_some_and(|digest| {
-                rsi_counters::observe!(
-                    Verification,
-                    page.reference.metadata.target.header_sha256 != digest
-                )
+                page.reference.metadata.target.header_sha256 != digest
             })
         {
             return Err(malformed(Operation::ReadReference));
@@ -1202,7 +1184,7 @@ impl SessionHandle for Handle {
             self.call(Operation::QueueMutationStatus, operation).await?;
         if receipt.as_ref().is_some_and(|receipt| {
             receipt.validate().is_err()
-                || rsi_counters::observe!(Verification, &receipt.operation_id != operation)
+                || &receipt.operation_id != operation
         }) {
             return Err(malformed(Operation::QueueMutationStatus));
         }
@@ -1219,9 +1201,9 @@ impl SessionHandle for Handle {
             return Err(malformed(Operation::Image));
         }
         let receipt = result?;
-        if rsi_counters::observe!(Verification, receipt.session_id != self.session.target)
-            || rsi_counters::observe!(Verification, receipt.turn_id != request.turn_id)
-            || rsi_counters::observe!(Verification, receipt.accepted_seq == 0)
+        if receipt.session_id != self.session.target
+            || receipt.turn_id != request.turn_id
+            || receipt.accepted_seq == 0
         {
             return Err(malformed(Operation::Image));
         }
@@ -1262,7 +1244,7 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<SessionHistoryPage> {
         let request = wire::History::local(before, limit)?;
         let page: SessionHistoryPage = self.call(Operation::History, &request).await?;
-        if rsi_counters::observe!(Budgets, page.facts.len() > limit)
+        if page.facts.len() > limit
             || !request.matches_cursor(page.before_seq, page.durable_seq)
         {
             return Err(malformed(Operation::History));
@@ -1284,7 +1266,7 @@ impl SessionHandle for Handle {
             || page
                 .next_before_seq
                 .is_some_and(|next| next <= 1 || next >= page.before_seq)
-            || rsi_counters::observe!(Budgets, page.before_seq - first > limit as u64)
+            || page.before_seq - first > limit as u64
             || page
                 .entries
                 .iter()
@@ -1452,7 +1434,7 @@ impl SessionHandle for Handle {
     async fn pending_questions(&self) -> rsi_session_protocol::Result<Vec<PendingQuestion>> {
         let requests: Vec<PendingQuestion> = self.call(Operation::Questions, &()).await?;
         let mut ids = BTreeSet::new();
-        if rsi_counters::observe!(Budgets, requests.len() > 256)
+        if requests.len() > 256
             || requests.iter().any(|request| {
                 request.request.session_id() != self.session.target.as_str()
                     || !ids.insert(request.request.id())
@@ -1514,8 +1496,8 @@ impl Handle {
         message: &MessageId,
         operation: Operation,
     ) -> rsi_session_protocol::Result<MessageReceipt> {
-        if rsi_counters::observe!(Verification, receipt.session_id != self.session.target)
-            || rsi_counters::observe!(Verification, receipt.message_id != *message)
+        if receipt.session_id != self.session.target
+            || receipt.message_id != *message
             || receipt.validate().is_err()
         {
             return Err(if operation == Operation::Submit {
@@ -1531,8 +1513,7 @@ impl Handle {
     }
 }
 pub(super) fn validate_approvals(requests: &[PendingApproval]) -> rsi_session_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
-    rsi_counters::observe!(Budgets);
+    
     if requests.len() > 1024 {
         return Err(malformed(Operation::Approvals));
     }
@@ -1563,9 +1544,7 @@ fn validate_purge_preview(
     request: &rsi_agent_store_protocol::PurgeRequest,
     preview: &rsi_agent_store_protocol::PurgePreview,
 ) -> rsi_session_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
     use rsi_agent_store_protocol::PurgeBlocker;
-    rsi_counters::observe!(Budgets);
     if preview.blockers.len() > rsi_agent_store_protocol::MAXIMUM_PURGE_BLOCKERS {
         return Err(malformed(operation));
     }

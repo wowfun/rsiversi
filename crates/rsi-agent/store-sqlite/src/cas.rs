@@ -189,6 +189,7 @@ pub(super) fn install_cas(
     cas_dir: &Path,
     candidate: PreparedCandidate,
     publication: &Publication,
+    verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
     let cas = PublicationDirectory::new(
         rsi_files_native_fs::open_absolute_directory_no_follow(cas_dir).map_err(io_error)?,
@@ -202,7 +203,7 @@ pub(super) fn install_cas(
         .map_err(io_error)?,
     )
     .map_err(io_error)?;
-    install_in_namespaces(&cas, &staging, candidate, publication)
+    install_in_namespaces(&cas, &staging, candidate, publication, verified_cache)
 }
 
 #[cfg(any(unix, windows))]
@@ -211,18 +212,25 @@ fn install_in_namespaces(
     staging: &PublicationDirectory,
     candidate: PreparedCandidate,
     publication: &Publication,
+    verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
-    let PreparedCandidate { reference, bytes } = candidate;
-    let bytes = bytes.as_ref();
+    let PreparedCandidate {
+        reference,
+        bytes: arc_bytes,
+    } = candidate;
+    let bytes = arc_bytes.as_ref();
     let sha256 = &reference.sha256;
     let target = Path::new(sha256);
     match cas.open(target) {
         Ok((file, metadata)) => {
-            sync_verified_existing(file, &metadata, bytes, publication)
+            let stamp = sync_verified_existing(file, &metadata, bytes, publication)
                 .map_err(|error| cas_read_error(sha256, error))?;
             publication
                 .run(PublicationStep::NamespaceSync, || cas.sync())
                 .map_err(io_error)?;
+            if let (Some(cache), Some(stamp)) = (verified_cache, stamp) {
+                cache.insert(reference.sha256.clone(), stamp, arc_bytes);
+            }
             return Ok(reference);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -237,17 +245,21 @@ fn install_in_namespaces(
     let mut file =
         rsi_files_native_fs::create_relative_private_file_no_follow(&staging.directory, temporary)
             .map_err(io_error)?;
+    let mut published_stamp = None;
     let publish = (|| -> std::io::Result<()> {
         publication.run(PublicationStep::Write, || file.write_all(bytes))?;
         publication.run(PublicationStep::FileSync, || file.sync_all())?;
+        let staged_stamp = rsi_files_native_fs::file_stamp(&file).ok();
         drop(file);
         match publication.run(PublicationStep::Link, || {
             cas.link(staging, temporary, target)
         }) {
-            Ok(()) => {}
+            Ok(()) => {
+                published_stamp = staged_stamp;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let (file, metadata) = cas.open(target)?;
-                sync_verified_existing(file, &metadata, bytes, publication)?;
+                published_stamp = sync_verified_existing(file, &metadata, bytes, publication)?;
             }
             Err(error) => return Err(error),
         }
@@ -261,6 +273,9 @@ fn install_in_namespaces(
         let _ignored = staging.remove(temporary);
         return Err(io_error(error));
     }
+    if let (Some(cache), Some(stamp)) = (verified_cache, published_stamp) {
+        cache.insert(reference.sha256.clone(), stamp, arc_bytes);
+    }
     Ok(reference)
 }
 
@@ -269,6 +284,7 @@ pub(super) fn install_cas(
     _cas_dir: &Path,
     _candidate: PreparedCandidate,
     _publication: &Publication,
+    _verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
     filesystem::require_native_platform()?;
     unreachable!("unsupported platforms refuse native authority")
@@ -304,6 +320,7 @@ mod publication_authority_tests {
             &staging,
             PreparedCandidate::new(Arc::from(b"retained body".as_slice())),
             &Publication::default(),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -320,7 +337,7 @@ fn sync_verified_existing(
     metadata: &fs::Metadata,
     bytes: &[u8],
     publication: &Publication,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<rsi_files_native_fs::FileStamp>> {
     if metadata.len() != bytes.len() as u64 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -357,7 +374,15 @@ fn sync_verified_existing(
             "existing CAS body grew during verification",
         ));
     }
-    publication.run(PublicationStep::ExistingFileSync, || file.sync_all())
+    publication.run(PublicationStep::ExistingFileSync, || file.sync_all())?;
+    #[cfg(any(unix, windows))]
+    {
+        Ok(rsi_files_native_fs::file_stamp(&file).ok())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(None)
+    }
 }
 
 #[cfg(unix)]
@@ -403,7 +428,7 @@ pub(super) fn decode_context_checkpoint(
         .validate()
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let header: SessionHeader =
-        decode_projected_json("session header", header_json, MAXIMUM_SESSION_HEADER_BYTES)?;
+        super::validation::decode_cached_session_header(header_json.as_deref().map(str::as_bytes))?;
     let expected_fingerprint = header.fingerprint();
     rsi_counters::observe!(Verification);
     if checkpoint.header_fingerprint != expected_fingerprint {
@@ -420,7 +445,6 @@ pub(super) fn decode_context_checkpoint(
 }
 
 pub(super) fn validate_sha256(label: &str, value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
             .bytes()
@@ -453,9 +477,18 @@ pub(super) fn decode_json<'a, T: serde::Deserialize<'a>>(label: &str, json: &'a 
         .map_err(|error| StoreError::Corrupt(format!("invalid {label}: {error}")))
 }
 
+pub(super) fn decode_json_bytes<'a, T: serde::Deserialize<'a>>(
+    label: &str,
+    json: &'a [u8],
+) -> Result<T> {
+    rsi_counters::observe!(Serialization);
+    serde_json::from_slice(json)
+        .map_err(|error| StoreError::Corrupt(format!("invalid {label}: {error}")))
+}
+
 pub(super) fn decode_projected_json<T: serde::de::DeserializeOwned>(
     label: &str,
-    json: Option<impl AsRef<str>>,
+    json: Option<impl AsRef<[u8]>>,
     maximum_bytes: usize,
 ) -> Result<T> {
     super::cold_validation::check()?;
@@ -464,7 +497,7 @@ pub(super) fn decode_projected_json<T: serde::de::DeserializeOwned>(
     let json = json.ok_or_else(|| {
         StoreError::Corrupt(format!("{label} exceeds {maximum_bytes} encoded bytes"))
     })?;
-    decode_json(label, json.as_ref())
+    decode_json_bytes(label, json.as_ref())
 }
 
 pub(super) fn sqlite_u64(label: &str, value: u64) -> Result<i64> {
@@ -542,7 +575,6 @@ impl VerifiedCasCache {
         digest: &str,
         stamp: &rsi_files_native_fs::FileStamp,
     ) -> Option<Arc<[u8]>> {
-        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
@@ -550,8 +582,7 @@ impl VerifiedCasCache {
         let idx = state
             .entries
             .iter()
-            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == digest))?;
-        rsi_counters::observe!(Verification);
+            .position(|(sha, _, _)| sha == digest)?;
         if &state.entries[idx].1 != stamp {
             if let Some((_, _, old)) = state.entries.remove(idx) {
                 state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -574,7 +605,6 @@ impl VerifiedCasCache {
         stamp: rsi_files_native_fs::FileStamp,
         bytes: Arc<[u8]>,
     ) {
-        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
@@ -584,23 +614,19 @@ impl VerifiedCasCache {
             state.misses = state.misses.saturating_add(1);
         }
         let len = bytes.len();
-        rsi_counters::observe!(Budgets);
         if len > MAXIMUM_VERIFIED_CAS_BYTES {
             return;
         }
         if let Some(existing) = state
             .entries
             .iter()
-            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == &digest))
+            .position(|(sha, _, _)| sha == &digest)
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());
         }
-        while rsi_counters::observe!(Budgets, state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES)
-            || rsi_counters::observe!(
-                Budgets,
-                state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
-            )
+        while state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES
+            || state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
         {
             let Some((_, _, evicted)) = state.entries.pop_front() else {
                 break;
@@ -612,7 +638,6 @@ impl VerifiedCasCache {
     }
 
     pub(super) fn evict(&self, digest: &str) {
-        rsi_counters::observe!(Locking);
         let mut state = self
             .0
             .lock()
@@ -620,7 +645,7 @@ impl VerifiedCasCache {
         if let Some(existing) = state
             .entries
             .iter()
-            .position(|(sha, _, _)| rsi_counters::observe!(Verification, sha == digest))
+            .position(|(sha, _, _)| sha == digest)
             && let Some((_, _, old)) = state.entries.remove(existing)
         {
             state.total_bytes = state.total_bytes.saturating_sub(old.len());
@@ -675,7 +700,6 @@ pub(super) fn read_cas_file_cached(
         return Ok(AdmittedCasBytes::Cached(cached));
     }
     let bytes = read_admitted_cas_body(&mut file, length)?;
-    rsi_counters::observe!(Verification);
     if rsi_counters::observe!(Hashing, Sha256::digest(&bytes))[..] != expected {
         cache.evict(digest);
         return Err(StoreError::Corrupt(

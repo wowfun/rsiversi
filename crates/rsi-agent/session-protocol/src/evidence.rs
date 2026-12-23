@@ -54,19 +54,18 @@ impl<'de> Deserialize<'de> for InlineEvidence {
             sha256: String,
         }
         let Wire { text, sha256 } = Wire::deserialize(deserializer)?;
-        rsi_counters::observe!(Budgets);
         if text.len() > MAXIMUM_REQUEST_EVIDENCE_BYTES {
             return Err(serde::de::Error::custom("inline evidence exceeds 16 MiB"));
         }
-        if sha256.len() != 64
-            || rsi_counters::observe!(
-                Verification,
-                sha256
-                    != hex::encode(rsi_counters::observe!(
-                        Hashing,
-                        Sha256::digest(text.as_bytes())
-                    ))
-            )
+        if crate::domain::is_trusted_durable_digest() {
+            crate::validate_sha256("evidence inline digest", &sha256)
+                .map_err(serde::de::Error::custom)?;
+        } else if sha256.len() != 64
+            || sha256
+                != hex::encode(rsi_counters::observe!(
+                    Hashing,
+                    Sha256::digest(text.as_bytes())
+                ))
         {
             return Err(serde::de::Error::custom("evidence inline digest mismatch"));
         }
@@ -117,7 +116,6 @@ impl EvidencePart {
         }
     }
     fn validate(&self, expected: EvidenceSection, intent_seq: Option<u64>) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::Reference {
             seq,
             section,
@@ -313,7 +311,6 @@ impl RequestEvidence {
     }
     /// Revalidates decoded section bounds, identity and a bounded content manifest.
     pub fn validate(&self, intent_seq: Option<u64>) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let mut bytes = 0usize;
         for (section, part) in self.parts() {
             part.validate(section, intent_seq)?;
@@ -321,21 +318,17 @@ impl RequestEvidence {
                 .checked_add(part.bytes())
                 .ok_or_else(|| SessionError::Invalid("evidence bytes overflow".into()))?;
         }
-        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_REQUEST_EVIDENCE_BYTES {
             return Err(SessionError::Invalid(
                 "evidence exceeds 16 MiB decoded bytes".into(),
             ));
         }
         if let Self::Available { manifest, .. } = self
-            && (rsi_counters::observe!(Budgets, manifest.len() > 6)
+            && (manifest.len() > 6
                 || manifest.windows(2).any(|pair| pair[0].kind >= pair[1].kind)
                 || manifest.iter().any(|item| {
                     item.count == 0
-                        || rsi_counters::observe!(
-                            Budgets,
-                            item.count as usize > MAXIMUM_EVIDENCE_CONTENT_COUNT
-                        )
+                        || item.count as usize > MAXIMUM_EVIDENCE_CONTENT_COUNT
                         || item.bytes > 512 * 1024 * 1024
                 }))
         {

@@ -69,7 +69,6 @@ impl ContainedEmitEventHandler<SessionActivityEvent> for Records {
                 sequence,
                 failed,
             } => {
-                rsi_counters::observe!(Locking);
                 let mut records = self.rows.lock().expect("reading records");
                 let record = records
                     .entry(ConversationIdentity::Native(session.clone()))
@@ -82,7 +81,6 @@ impl ContainedEmitEventHandler<SessionActivityEvent> for Records {
                 }
             }
             SessionActivityEvent::Retired(session) => {
-                rsi_counters::observe!(Locking);
                 if self
                     .rows
                     .lock()
@@ -146,7 +144,6 @@ fn page_fits(entries: &[Entry]) -> bool {
             };
             bytes += 128 + MAXIMUM_AGENT_IDENTIFIER_BYTES + 6 * request.len();
         }
-        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_PAGE_BYTES {
             return false;
         }
@@ -189,7 +186,6 @@ impl Attention {
         external: Vec<rsi_acp_protocol::service::Resident>,
     ) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        rsi_counters::observe!(Locking);
         let records = self.records.rows.lock().expect("reading records");
         for row in native {
             let id = ConversationIdentity::Native(row.session);
@@ -245,7 +241,7 @@ impl Attention {
             let sequence = revision(&row.sequence)?;
             let saved = records
                 .get(&id)
-                .filter(|record| rsi_counters::observe!(Verification, record.epoch == epoch));
+                .filter(|record| record.epoch == epoch);
             let reading = Reading {
                 manual: saved.is_some_and(|record| record.manual),
                 unseen: sequence > saved.map_or(0, |record| record.read),
@@ -282,7 +278,6 @@ impl Attention {
         let mut cold = Vec::new();
         loop {
             use std::ops::Bound::{Excluded, Unbounded};
-            rsi_counters::observe!(Locking);
             let batch: Vec<_> = self
                 .records
                 .rows
@@ -306,7 +301,6 @@ impl Attention {
                 .visible_activity_sessions(&batch)
                 .await
                 .map_err(session_error)?;
-            rsi_counters::observe!(Locking);
             let records = self.records.rows.lock().expect("reading records");
             for session in visible {
                 let id = ConversationIdentity::Native(session);
@@ -314,8 +308,8 @@ impl Attention {
                     cold.push(native_entry(id, *record, Status::Unread, Vec::new()));
                 }
             }
-            if rsi_counters::observe!(Budgets, batch.len() < 64)
-                || rsi_counters::observe!(Budgets, cold.len() > MAXIMUM_ENTRIES)
+            if batch.len() < 64
+                || cold.len() > MAXIMUM_ENTRIES
             {
                 break;
             }
@@ -331,7 +325,6 @@ impl Attention {
         entries.sort_unstable_by(|a, b| {
             (&a.status, &a.position.conversation).cmp(&(&b.status, &b.position.conversation))
         });
-        rsi_counters::observe!(Budgets);
         if entries.len() > MAXIMUM_ENTRIES {
             truncated = true;
             entries.truncate(MAXIMUM_ENTRIES);
@@ -366,7 +359,6 @@ impl Attention {
 
     async fn mark(&self, origin: CallOrigin, request: Mark) -> Result<Position> {
         let (epoch, through) = request.position.coordinates()?;
-        rsi_counters::observe!(Verification);
         if request.host_epoch != self.epoch {
             return Err(ApiError::Invalid("attention Host changed".into()));
         }
@@ -389,14 +381,13 @@ impl Attention {
                     .into_iter()
                     .find(|row| {
                         &row.snapshot.id == id
-                            && rsi_counters::observe!(Verification, row.snapshot.epoch == epoch)
+                            && row.snapshot.epoch == epoch
                     })
                     .ok_or_else(|| ApiError::Invalid("attention source changed".into()))?;
                 revision(&row.sequence)?
             }
         };
         super::finish_scope(&origin, &[])?;
-        rsi_counters::observe!(Locking);
         let mut records = self.records.rows.lock().expect("reading records");
         let previous = records.get(&position.conversation).copied();
         if through > current
@@ -408,7 +399,7 @@ impl Attention {
             ));
         }
         let mut record = previous
-            .filter(|r| rsi_counters::observe!(Verification, r.epoch == epoch))
+            .filter(|r| r.epoch == epoch)
             .unwrap_or(Record {
                 epoch,
                 ..Record::default()

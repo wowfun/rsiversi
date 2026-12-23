@@ -184,7 +184,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function showEditor(entry?: Entry) {
     const source = doc.activeElement;
     editor = openScheduleEditor(root, controller, entry
-      ? {rule:entry.rule, session:entry.group.position.session_id}
+      ? {rule: entry.rule, session: entry.group.position.session_id}
       : {pages, slots, pickWorkspace, created() {
           filter = "active";
           search.value = "";

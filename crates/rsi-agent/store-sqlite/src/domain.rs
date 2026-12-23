@@ -54,7 +54,6 @@ pub(super) fn read_heads(
                 StoreError::Corrupt("domain identity exceeds its stored byte bound".into())
             })?;
         let (_, domain_id) = split_session_suffix(&key, DH_PREFIX)?;
-        rsi_counters::observe!(Budgets);
         if domain_id.len() > 256 {
             return Err(StoreError::Corrupt(
                 "domain identity exceeds its stored byte bound".into(),
@@ -72,7 +71,6 @@ pub(super) fn read_heads(
             snapshot_bytes: record.4,
         });
     }
-    rsi_counters::observe!(Budgets);
     if heads.len() > MAXIMUM_SESSION_DOMAINS {
         return Err(StoreError::Corrupt(
             "domain head count exceeds its bound".into(),
@@ -237,12 +235,27 @@ pub(super) fn read_watermarks(
     })
 }
 
+#[cfg(test)]
 pub(super) fn read_states(
     root: &Path,
     connection: &Connection,
     session: &SessionId,
     horizon: Option<u64>,
     domain: Option<&str>,
+) -> Result<StoreDomainStatePage> {
+    read_states_cached(root, connection, session, horizon, domain, None)
+}
+
+pub(super) fn read_states_cached(
+    root: &Path,
+    connection: &Connection,
+    session: &SessionId,
+    horizon: Option<u64>,
+    domain: Option<&str>,
+    control_cache: Option<(
+        u64,
+        &std::sync::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>,
+    )>,
 ) -> Result<StoreDomainStatePage> {
     let state = session_log::load_live_session_log_state(connection, session)?;
     let durable_control_seq = state.control_seq;
@@ -277,7 +290,23 @@ pub(super) fn read_states(
         .chain(heads.peek().map(|head| head.control_seq))
         .min()
     {
-        let record = reader.read(&state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+        let cached = control_cache.and_then(|(epoch, cache)| {
+            cache
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.get(&(epoch, session.clone(), seq)).cloned())
+        });
+        let record = if let Some(hit) = cached {
+            hit
+        } else {
+            let loaded = reader.read(&state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+            if let Some((epoch, cache)) = control_cache
+                && let Ok(mut guard) = cache.lock()
+            {
+                guard.insert((epoch, session.clone(), seq), loaded.clone());
+            }
+            loaded
+        };
         if generation == Some(seq) {
             selection =
                 Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
@@ -520,14 +549,11 @@ impl Projection {
         session: &SessionId,
         index: &SessionIndex,
     ) -> Result<()> {
-        if rsi_counters::observe!(Verification, index.domain_versions != self.versions)
+        if index.domain_versions != self.versions
             || index.domain_removals != self.removals
             || index.domain_memberships != self.memberships
             || index.domain_requests != self.requests
-            || rsi_counters::observe!(
-                Verification,
-                index.generation_selections != self.generations
-            )
+            || index.generation_selections != self.generations
             || read_heads(connection, session)? != self.heads
         {
             return Err(StoreError::Corrupt(

@@ -305,7 +305,7 @@ fn create_staging_file(staging_dir: &native::Directory) -> Result<(PathBuf, File
 
 struct StagingSink {
     store: Arc<AttachmentStore>,
-    staging_name: PathBuf,
+    staging_name: Option<PathBuf>,
     file: Option<File>,
     buffer: Vec<u8>,
     name: String,
@@ -327,7 +327,9 @@ impl std::fmt::Debug for StagingSink {
 impl Drop for StagingSink {
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = self.store.staging_dir.remove_child(&self.staging_name);
+        if let Some(staging_name) = self.staging_name.take() {
+            let _ = self.store.staging_dir.remove_child(&staging_name);
+        }
     }
 }
 
@@ -336,10 +338,8 @@ impl StagingSink {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        let mut file = self
-            .file
-            .take()
-            .ok_or_else(|| MediaError::Io("staging file already closed".into()))?;
+        let existing_file = self.file.take();
+        let existing_name = self.staging_name.take();
         let mut digest = self
             .digest
             .take()
@@ -352,23 +352,33 @@ impl StagingSink {
             .acquire_owned()
             .await
             .expect("attachment writer semaphore open");
+        let store = self.store.clone();
         #[cfg(test)]
         self.store.flush_tasks.fetch_add(1, Ordering::Relaxed);
-        let (file, digest, mut buf, write_res) = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let res = file.write_all(&buf).map_err(super::native::io_error);
-            if res.is_ok() {
-                digest.update(&buf);
-            }
-            buf.clear();
-            (file, digest, buf, res)
-        })
-        .await
-        .map_err(|e| super::join_error(&e))?;
+        let (staging_name, file, digest, mut buf, write_res) =
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let (staging_name, mut file) = match (existing_name, existing_file) {
+                    (Some(name), Some(file)) => (name, file),
+                    _ => match create_staging_file(&store.staging_dir) {
+                        Ok(created) => created,
+                        Err(err) => return (None, None, digest, buf, Err(err)),
+                    },
+                };
+                let res = file.write_all(&buf).map_err(super::native::io_error);
+                if res.is_ok() {
+                    digest.update(&buf);
+                }
+                buf.clear();
+                (Some(staging_name), Some(file), digest, buf, res)
+            })
+            .await
+            .map_err(|e| super::join_error(&e))?;
         if buf.capacity() > WRITE_COALESCE_BYTES * 2 {
             buf.shrink_to(WRITE_COALESCE_BYTES);
         }
-        self.file = Some(file);
+        self.staging_name = staging_name;
+        self.file = file;
         self.digest = Some(digest);
         self.buffer = buf;
         write_res
@@ -401,27 +411,17 @@ impl FilePublish for LocalAttachmentWriter {
             .clone()
             .try_acquire_owned()
             .map_err(|_| MediaError::AdmissionFull("live attachment staging files".into()))?;
-        let permit = self
-            .store
-            .io
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| MediaError::AdmissionFull("attachment I/O workers".into()))?;
-        let store = self.store.clone();
-        let (staging_name, file) = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            create_staging_file(&store.staging_dir)
-        })
-        .await
-        .map_err(|e| super::join_error(&e))??;
+        if self.store.io.available_permits() == 0 {
+            return Err(MediaError::AdmissionFull("attachment I/O workers".into()));
+        }
 
         let initial_cap = declared_bytes.map_or(64 * 1024, |len| {
             usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).unwrap_or(WRITE_COALESCE_BYTES)
         });
         Ok(Box::new(StagingSink {
             store: self.store.clone(),
-            staging_name,
-            file: Some(file),
+            staging_name: None,
+            file: None,
             buffer: Vec::with_capacity(initial_cap),
             name: options.name,
             declared_bytes,
@@ -481,10 +481,8 @@ impl FilePublishSink for StagingSink {
                 "incomplete verbatim file stream".into(),
             ));
         }
-        let mut file = self
-            .file
-            .take()
-            .ok_or_else(|| MediaError::Io("staging file already closed".into()))?;
+        let existing_file = self.file.take();
+        let existing_name = self.staging_name.take();
         let mut digest = self
             .digest
             .take()
@@ -497,24 +495,32 @@ impl FilePublishSink for StagingSink {
             .await
             .expect("attachment writer semaphore open");
         #[cfg(test)]
-        if !self.buffer.is_empty() {
+        if !self.buffer.is_empty() || existing_file.is_none() {
             self.store.flush_tasks.fetch_add(1, Ordering::Relaxed);
         }
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            if !self.buffer.is_empty() {
-                file.write_all(&self.buffer)
-                    .map_err(super::native::io_error)?;
-                digest.update(&self.buffer);
-            }
-            file.sync_all().map_err(super::native::io_error)?;
-            drop(file);
+            let (staging_name, mut file) = match (existing_name, existing_file) {
+                (Some(name), Some(file)) => (name, file),
+                _ => create_staging_file(&self.store.staging_dir)?,
+            };
+            let result = (|| {
+                if !self.buffer.is_empty() {
+                    file.write_all(&self.buffer)
+                        .map_err(super::native::io_error)?;
+                    digest.update(&self.buffer);
+                }
+                file.sync_data().map_err(super::native::io_error)?;
+                drop(file);
 
-            let id = MediaId::new(hex::encode(digest.finalize()))?;
-            let file_ref = FileRef::new(id, std::mem::take(&mut self.name), self.written)?;
-            self.store.publish(&self.staging_name, &file_ref)?;
-            Ok(file_ref)
+                let id = MediaId::new(hex::encode(digest.finalize()))?;
+                let file_ref = FileRef::new(id, std::mem::take(&mut self.name), self.written)?;
+                self.store.publish(&staging_name, &file_ref)?;
+                Ok(file_ref)
+            })();
+            let _ = self.store.staging_dir.remove_child(&staging_name);
+            result
         })
         .await
         .map_err(|_| super::publication_unknown())?

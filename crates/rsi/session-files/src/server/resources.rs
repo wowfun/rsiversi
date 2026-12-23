@@ -66,7 +66,6 @@ impl FileOwners {
         Err(FilesError::Capacity)
     }
     fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<FileToken, Arc<Entry>>> {
-        rsi_counters::observe!(Locking);
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -231,7 +230,6 @@ impl FilesView {
         token: &FileToken,
         entry: &Arc<Entry>,
     ) {
-        rsi_counters::observe!(Verification);
         if matches!(
             files.describe(binding, &entry.provider_token),
             Err(FilesError::Unavailable)

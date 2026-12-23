@@ -120,7 +120,6 @@ impl DomainStateValue {
         rsi_ai_protocol::validate_json_structure(value)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let encoded_len = compact_json_len(value)?;
-        rsi_counters::observe!(Budgets);
         if encoded_len > MAXIMUM_DOMAIN_STATE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "domain state",
@@ -312,7 +311,6 @@ impl DomainMutationSource {
     }
 
     fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Baseline
             | Self::Turn { .. }
@@ -474,7 +472,7 @@ impl DomainFactSpan {
     fn new(first_seq: u64, count: u64, bodies_sha256: String) -> Result<Self> {
         if first_seq == 0
             || count == 0
-            || rsi_counters::observe!(Budgets, count > crate::MAXIMUM_FACTS_PER_READ as u64)
+            || count > crate::MAXIMUM_FACTS_PER_READ as u64
             || first_seq.checked_add(count - 1).is_none()
             || bodies_sha256.len() != 64
             || !bodies_sha256
@@ -508,57 +506,53 @@ impl DomainFactSpan {
 }
 
 /// Streaming verifier for a mixed request; retains no Fact bodies.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DomainFactSpanBuilder {
     first_seq: Option<u64>,
     count: u64,
-    writer: Sha256,
-}
-
-impl Default for DomainFactSpanBuilder {
-    fn default() -> Self {
-        rsi_counters::observe!(Hashing);
-        let mut writer = Sha256::new();
-        writer.update(b"rsi-agent-domain-facts-v1\0[");
-        Self {
-            first_seq: None,
-            count: 0,
-            writer,
-        }
-    }
+    writer: Option<Sha256>,
 }
 
 impl DomainFactSpanBuilder {
     /// Adds the next canonical Fact without retaining or copying its body.
     pub fn push(&mut self, fact: &crate::SessionFact) -> Result<()> {
         let first = self.first_seq.unwrap_or(fact.seq());
-        if rsi_counters::observe!(Budgets, self.count >= crate::MAXIMUM_FACTS_PER_READ as u64)
+        if self.count >= crate::MAXIMUM_FACTS_PER_READ as u64
             || first.checked_add(self.count) != Some(fact.seq())
         {
             return Err(SessionError::Invalid(
                 "domain Fact span is not bounded and contiguous".into(),
             ));
         }
+        let writer = self.writer.get_or_insert_with(|| {
+            rsi_counters::observe!(Hashing);
+            let mut h = Sha256::new();
+            h.update(b"rsi-agent-domain-facts-v1\0[");
+            h
+        });
         if self.count > 0 {
-            self.writer.update(b",");
+            writer.update(b",");
         }
         rsi_counters::observe!(Serialization);
-        serde_json::to_writer(&mut self.writer, fact.body())
+        serde_json::to_writer(writer, fact.body())
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         self.first_seq = Some(first);
         self.count += 1;
         Ok(())
     }
     /// Completes the nonempty source-ordered body digest.
-    pub fn finish(mut self) -> Result<DomainFactSpan> {
+    pub fn finish(self) -> Result<DomainFactSpan> {
         let first = self
             .first_seq
             .ok_or_else(|| SessionError::Invalid("domain Fact span is empty".into()))?;
-        self.writer.update(b"]");
+        let mut writer = self
+            .writer
+            .ok_or_else(|| SessionError::Invalid("domain Fact span is empty".into()))?;
+        writer.update(b"]");
         Ok(DomainFactSpan {
             first_seq: first,
             count: self.count,
-            bodies_sha256: hex::encode(self.writer.finalize()),
+            bodies_sha256: hex::encode(writer.finalize()),
         })
     }
 }
@@ -661,6 +655,26 @@ impl DomainStateCommit {
         fact_span: Option<DomainFactSpan>,
         command_inputs: Vec<crate::CommandMessage>,
     ) -> Result<Self> {
+        Self::assemble_with_digest(
+            request_id,
+            source,
+            updates,
+            removed,
+            fact_span,
+            command_inputs,
+            None,
+        )
+    }
+
+    fn assemble_with_digest(
+        request_id: Option<crate::DomainRequestId>,
+        source: DomainMutationSource,
+        updates: Vec<DomainStateUpdate>,
+        removed: Vec<DomainIdentity>,
+        fact_span: Option<DomainFactSpan>,
+        command_inputs: Vec<crate::CommandMessage>,
+        trusted_sha256: Option<String>,
+    ) -> Result<Self> {
         source.validate()?;
         let baseline = source.is_initial();
         if !baseline && source.is_generation() != request_id.is_none() {
@@ -676,7 +690,6 @@ impl DomainStateCommit {
                 "command and domain request identities differ".into(),
             ));
         }
-        rsi_counters::observe!(Budgets);
         if updates.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(SessionError::Invalid(
                 "domain commit exceeds 64 complete replacements".into(),
@@ -684,7 +697,7 @@ impl DomainStateCommit {
         }
         if let DomainMutationSource::Continuation { domain, .. } = &source
             && (updates.len() != 1
-                || rsi_counters::observe!(Verification, updates[0].snapshot().identity() != domain))
+                || updates[0].snapshot().identity() != domain)
         {
             return Err(SessionError::Invalid(
                 "continuation commit must replace exactly its owning domain".into(),
@@ -692,10 +705,7 @@ impl DomainStateCommit {
         }
         if matches!(&source, DomainMutationSource::PluginRecords { .. })
             && (updates.len() != 1
-                || rsi_counters::observe!(
-                    Verification,
-                    updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity()
-                ))
+                || updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity())
         {
             return Err(SessionError::Invalid(
                 "plugin-records commit must replace exactly rsi.plugin-records".into(),
@@ -735,14 +745,12 @@ impl DomainStateCommit {
             bytes += update.snapshot.encoded_len();
             edges += update.snapshot.references().iter().len();
         }
-        rsi_counters::observe!(Budgets);
         if edges > crate::MAXIMUM_RECORD_REFERENCES {
             crate::ReferenceCollector::check_union(
                 updates.iter().map(|update| update.snapshot.references()),
             )
             .map_err(SessionError::Invalid)?;
         }
-        rsi_counters::observe!(Budgets);
         if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "domain replacement set",
@@ -767,17 +775,22 @@ impl DomainStateCommit {
                 "only a Turn domain request binds Facts".into(),
             ));
         }
-        commit.request_sha256 = commit.request_digest()?;
+        commit.request_sha256 = match trusted_sha256 {
+            Some(existing) => {
+                crate::validate_sha256("domain request", &existing)?;
+                existing
+            }
+            None => commit.request_digest()?,
+        };
         Ok(Self(std::sync::Arc::new(commit)))
     }
 }
 
 impl DomainRequest {
     fn validate_removed(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let removed = &self.removed;
         if (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
-            || rsi_counters::observe!(Budgets, removed.len() > MAXIMUM_SESSION_DOMAINS)
+            || removed.len() > MAXIMUM_SESSION_DOMAINS
             || removed.windows(2).any(|pair| pair[0].id() >= pair[1].id())
         {
             return Err(SessionError::Invalid(
@@ -803,7 +816,6 @@ impl DomainRequest {
         Ok(())
     }
     fn validate_command_inputs(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let inputs = &self.command_inputs;
         if self.updates.is_empty() && inputs.is_empty() && !self.source.is_generation() {
             return Err(SessionError::Invalid(
@@ -902,11 +914,46 @@ impl DomainStateCommit {
     }
 }
 
+std::thread_local! {
+    static TRUST_DURABLE_DIGEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Evaluates `operation` trusting already-admitted, checksummed durable domain digests
+/// after structural SHA-256 format validation, avoiding redundant re-serialization on reads.
+pub fn with_trusted_durable_digest<R>(operation: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TRUST_DURABLE_DIGEST.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = TRUST_DURABLE_DIGEST.with(|flag| flag.replace(true));
+    let _reset = Reset(previous);
+    operation()
+}
+
+pub(crate) fn is_trusted_durable_digest() -> bool {
+    TRUST_DURABLE_DIGEST.with(std::cell::Cell::get)
+}
+
 impl<'de> Deserialize<'de> for DomainStateCommit {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let wire = DomainRequest::deserialize(deserializer)?;
+        let trust = is_trusted_durable_digest();
+        if trust {
+            return Self::assemble_with_digest(
+                wire.request_id,
+                wire.source,
+                wire.updates,
+                wire.removed,
+                wire.fact_span,
+                wire.command_inputs,
+                Some(wire.request_sha256),
+            )
+            .map_err(serde::de::Error::custom);
+        }
         let commit = Self::assemble(
             wire.request_id,
             wire.source,

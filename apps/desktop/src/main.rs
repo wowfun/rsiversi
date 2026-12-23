@@ -26,6 +26,21 @@ fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `main` is single-threaded here before any Tokio worker, GTK thread,
+        // or child process exists, so setting process environment defaults cannot race
+        // with concurrent `getenv` readers.
+        #[allow(unsafe_code)]
+        unsafe {
+            if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+                std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+            }
+            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+                std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            }
+        }
+    }
     let code = match run() {
         Ok(code) => code,
         Err(error) => {
@@ -46,7 +61,10 @@ fn run() -> Result<i32, String> {
     let managed = options.managed();
     let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
-    runtime_builder.worker_threads(workers);
+    runtime_builder
+        .worker_threads(workers)
+        .thread_stack_size(512 * 1024)
+        .max_blocking_threads(4);
     let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
     let Some((stream, launch)) = prepare_launch(&options, &runtime)? else {
@@ -57,6 +75,8 @@ fn run() -> Result<i32, String> {
     let data = data::prepare(options.paths.state())?;
     let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone()));
     let app = create_window(root, launch, data, owner.clone())?;
+    #[cfg(target_os = "linux")]
+    webkit::schedule_post_startup_memory_trim();
     let cleanup = runtime.spawn(supervise(owner.clone(), app.handle().clone(), stream));
     let parent_thread = managed
         .then(|| {
@@ -151,7 +171,7 @@ fn prepare_launch(
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let input = std::thread::spawn(move || {
             let _ = sender.send(rsi_web_control::DesktopLaunch::read(
-                &mut rsi_counters::observe!(Locking, std::io::stdin().lock()),
+                &mut std::io::stdin().lock(),
             ));
         });
         let launch = receiver

@@ -36,7 +36,6 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     const app = mountWorkbenchApp(root, {controller});
     mounted = app;
     progress?.mounted();
-    await controller.initialize();
 
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
     const loader = new GovernedModuleLoader({
@@ -69,7 +68,12 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
         },
       },
     });
-    if (bootManifest) await loader.applyBootManifest(bootManifest, undefined, progress?.activating);
+    await Promise.all([
+      controller.initialize(),
+      bootManifest
+        ? loader.applyBootManifest(bootManifest, undefined, progress?.activating)
+        : Promise.resolve(),
+    ]);
     const stopModuleObservation = loader.startLiveObservation(mux);
     app.bridge.onBeforeClose(async () => { stopModuleObservation(); });
   } catch (error) {

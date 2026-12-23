@@ -7,18 +7,28 @@ use rusqlite::Row;
 fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
     rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
-    let visible = sources.iter().map(|(_, source)| {
-        (
-            &source.scope,
-            &source.coverage.source,
-            source.reference_allowed,
-        )
-    });
-    serde::Serializer::collect_seq(
-        &mut rsi_counters::observe!(Serialization, serde_json::Serializer::new(&mut hasher)),
-        visible,
-    )
-    .map_err(invalid)?;
+    hasher.update((sources.len() as u64).to_le_bytes());
+    for (key, source) in sources {
+        hasher.update((key.len() as u64).to_le_bytes());
+        hasher.update(key.as_bytes());
+        match &source.coverage.source {
+            ReferenceSource::Native { binding } => {
+                hasher.update([0]);
+                hasher.update((binding.session_id.as_str().len() as u64).to_le_bytes());
+                hasher.update(binding.session_id.as_str().as_bytes());
+                hasher.update(binding.header_sha256.as_bytes());
+            }
+            ReferenceSource::Observed { owner, id, epoch } => {
+                hasher.update([1]);
+                hasher.update((owner.len() as u64).to_le_bytes());
+                hasher.update(owner.as_bytes());
+                hasher.update((id.len() as u64).to_le_bytes());
+                hasher.update(id.as_bytes());
+                hasher.update(epoch.to_le_bytes());
+            }
+        }
+        hasher.update([u8::from(source.reference_allowed)]);
+    }
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -40,7 +50,6 @@ pub(super) struct Candidate<'a> {
 
 impl Candidate<'_> {
     fn preview(&self, text: &str) -> Result<String> {
-        rsi_counters::observe!(Budgets);
         if text.len() <= 240 {
             return Ok(text.to_owned());
         }
@@ -80,7 +89,6 @@ impl Candidate<'_> {
             .map_err(sql)?
             .as_bytes()
             .map_err(invalid)?;
-        rsi_counters::observe!(Budgets);
         if metadata.len() > 16384 {
             return Err(invalid("invalid cached hit length"));
         }
@@ -90,7 +98,6 @@ impl Candidate<'_> {
             .map_err(sql)?
             .as_bytes()
             .map_err(invalid)?;
-        rsi_counters::observe!(Budgets);
         if bytes.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
             return Err(invalid("invalid cached body length"));
         }
@@ -180,7 +187,6 @@ fn register<K: AsRef<str> + Into<String>>(
         return Ok(());
     }
 
-    rsi_counters::observe!(Locking);
     let tx = db.connection.transaction().map_err(sql)?;
     let mut totals = None;
     let mut additions = Vec::new();
@@ -191,8 +197,7 @@ fn register<K: AsRef<str> + Into<String>>(
             )
             .map_err(sql)?;
         for (source_key, scope) in scopes {
-            rsi_counters::observe!(Serialization);
-            let encoded = serde_json::to_string(&scope).map_err(invalid)?;
+            let encoded = super::encode_scope(&scope);
             if insert
                 .execute(params![catalog_key(source_key.as_ref()), encoded])
                 .map_err(sql)?
@@ -264,6 +269,43 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<(Vec<CatalogEntry>, bool)> {
         self.run(stop, move |db| {
+            let conversation_only = matches!(range, QueryScope::Conversation { .. });
+            if !conversation_only && db.meta.catalog.is_none() {
+                let mut retained = 0;
+                let mut entries = BTreeMap::new();
+                let mut stmt = db
+                    .connection
+                    .prepare_cached(
+                        "SELECT substr(c.key,3),c.value,s.value
+                         FROM state AS c LEFT JOIN state AS s ON s.key='s:'||substr(c.key,3)
+                         WHERE c.key>='c:' AND c.key<'c;'",
+                    )
+                    .map_err(sql)?;
+                let mut rows = stmt.query([]).map_err(sql)?;
+                while let Some(row) = rows.next().map_err(sql)? {
+                    let text = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
+                    retained += text.len();
+                    if entries.len() >= 4096
+                        || !(1..=8192).contains(&text.len())
+                        || retained > 2 * 1024 * 1024
+                    {
+                        return Err(ApiError::Capacity);
+                    }
+                    let scope = super::decode_scope(text)?;
+                    let coverage = row
+                        .get_ref(2)
+                        .map_err(sql)?
+                        .as_str_or_null()
+                        .map_err(invalid)?
+                        .map(decode_coverage)
+                        .transpose()?;
+                    entries.insert(row.get(0).map_err(sql)?, (scope, coverage));
+                }
+                db.meta.catalog = Some(Catalog {
+                    entries,
+                    bytes: retained,
+                });
+            }
             let limited =
                 match register(db, discovered.into_iter().map(|scope| (key(&scope), scope))) {
                     Ok(()) => false,
@@ -278,46 +320,7 @@ impl Cache {
                     .map(Cow::into_owned);
                 return Ok((vec![(source_key, source, cov)], limited));
             }
-            let snapshot = match &mut db.meta.catalog {
-                Some(entries) => entries,
-                slot => {
-                    let mut retained = 0;
-                    let mut entries = BTreeMap::new();
-                    let mut stmt = db
-                        .connection
-                        .prepare_cached(
-                            "SELECT substr(c.key,3),c.value,s.value
-                             FROM state AS c LEFT JOIN state AS s ON s.key='s:'||substr(c.key,3)
-                             WHERE c.key>='c:' AND c.key<'c;'",
-                        )
-                        .map_err(sql)?;
-                    let mut rows = stmt.query([]).map_err(sql)?;
-                    while let Some(row) = rows.next().map_err(sql)? {
-                        let text = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
-                        retained += text.len();
-                        if rsi_counters::observe!(Budgets, entries.len() >= 4096)
-                            || !(1..=8192).contains(&text.len())
-                            || retained > 2 * 1024 * 1024
-                        {
-                            return Err(ApiError::Capacity);
-                        }
-                        rsi_counters::observe!(Serialization);
-                        let scope = serde_json::from_str(text).map_err(invalid)?;
-                        let coverage = row
-                            .get_ref(2)
-                            .map_err(sql)?
-                            .as_str_or_null()
-                            .map_err(invalid)?
-                            .map(decode_coverage)
-                            .transpose()?;
-                        entries.insert(row.get(0).map_err(sql)?, (scope, coverage));
-                    }
-                    slot.insert(Catalog {
-                        entries,
-                        bytes: retained,
-                    })
-                }
-            };
+            let snapshot = db.meta.catalog.as_ref().expect("catalog loaded");
             let selected = snapshot
                 .entries
                 .iter()
@@ -346,9 +349,9 @@ impl Cache {
         self.run(stop, move |db| {
             let revision = db.meta.revision;
             let start = if let Some(cursor) = &after {
-                if rsi_counters::observe!(Verification, cursor.generation != db.meta.generation)
+                if cursor.generation != db.meta.generation
                     || cursor.revision != revision.to_string()
-                    || rsi_counters::observe!(Verification, cursor.caller != caller.digest())
+                    || cursor.caller != caller.digest()
                     || cursor.visibility != compute_visibility(&sources)?
                 {
                     return Ok(Reply::Stale {
@@ -548,7 +551,7 @@ mod tests {
             .unwrap()
         };
         let page = |scopes| cache.catalog(QueryScope::AccessibleHost, scopes, stop.clone());
-        let fit = 1024 * 1024 / serde_json::to_vec(&scope(0)).unwrap().len();
+        let fit = 1024 * 1024 / super::encode_scope(&scope(0)).len();
         assert!(fit < 4096);
         let (initial, limited) = page((1..fit).map(scope).collect()).await.unwrap();
         assert!(!limited);

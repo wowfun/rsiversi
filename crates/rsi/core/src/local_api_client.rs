@@ -44,7 +44,6 @@ impl ApiClient for LocalClient {
             .operation(key, &CallOrigin::Local)
     }
     fn input_budget(&self, _: OperationClass) -> ByteBudget {
-        rsi_counters::observe!(Budgets);
         self.inputs.clone()
     }
     async fn call(

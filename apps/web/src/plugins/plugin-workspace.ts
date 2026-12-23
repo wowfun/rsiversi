@@ -190,7 +190,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   contributed.setAttribute("aria-labelledby", extensions.id);
   directory.append(groupHead, shortcuts, extensions, contributed, empty);
 
-  // Inline Official Enhancements preview section under Built-in settings (mirrors DSH single-column Installed page).
+  // Inline Official Enhancements preview section under Built-in settings on the Installed page.
   const enhancementsPreview = element("section", "", "rsi-plugin-enhancements-preview");
   enhancementsPreview.hidden = true;
   const enhancementsHead = element("div", "", "rsi-plugin-group-head");

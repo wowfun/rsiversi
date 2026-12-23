@@ -45,7 +45,6 @@ impl Default for MetricsCache {
 }
 impl MetricsCache {
     pub(super) fn remove(&self, id: &SessionId) {
-        rsi_counters::observe!(Locking);
         self.entries
             .lock()
             .expect("metrics cache")
@@ -58,7 +57,6 @@ impl MetricsCache {
         })
     }
     fn key_entry(&self, key: Key) -> Result<Arc<tokio::sync::Mutex<Scan>>> {
-        rsi_counters::observe!(Locking);
         let mut entries = self
             .entries
             .lock()
@@ -89,7 +87,6 @@ impl MetricsCache {
     ) -> Result<Progress> {
         let session = header.session_id();
         let entry = self.entry(session)?;
-        rsi_counters::observe!(Locking);
         let mut scan = entry.lock().await;
         let through = scan.reducer.summary().through_seq;
         if through < scan.watermark || watermark > through {
@@ -129,7 +126,6 @@ impl MetricsCache {
             session: session.clone(),
             tree: true,
         })?;
-        rsi_counters::observe!(Locking);
         let mut scan = entry.lock().await;
         if !refresh && let Some(tree) = scan.tree.as_ref().filter(|tree| tree.complete) {
             return Ok(tree.clone());
@@ -248,7 +244,6 @@ fn tree_cycle(
         complete: watermark == Some(0),
     };
     let descendants = inspection.tree.descendants;
-    rsi_counters::observe!(Budgets);
     let membership_complete = descendants.len() < 256;
     let mut members = Vec::with_capacity((descendants.len() + 1).min(256));
     members.push(member(

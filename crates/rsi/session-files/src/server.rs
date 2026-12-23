@@ -62,7 +62,6 @@ impl Services {
         ),
         SessionFilesError,
     > {
-        rsi_counters::observe!(Verification);
         let lease = self
             .reads
             .acquire(origin.clone(), target)

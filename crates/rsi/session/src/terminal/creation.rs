@@ -65,7 +65,6 @@ impl super::Registry {
         size: Size,
         shell: &str,
     ) -> Result<Option<Attachment>> {
-        rsi_counters::observe!(Budgets);
         Ok(match self.creations.get(identity) {
             Some(Receipt::ClosingAllocation | Receipt::Retired { .. }) => {
                 return Err(SessionError::TerminalKeyRetired);
@@ -102,7 +101,7 @@ impl super::Registry {
         })
     }
     fn insert_creation(&mut self, identity: Identity, receipt: Receipt) -> Result<()> {
-        if rsi_counters::observe!(Budgets, self.creations.len() >= 8192)
+        if self.creations.len() >= 8192
             && !self.creations.contains_key(&identity)
         {
             return Err(PtyError::Capacity.into());
@@ -137,7 +136,6 @@ impl Terminals {
         let Reply::List(live) = self.operate(session, Operation::List, None).await? else {
             return Err(PtyError::OutcomeUnknown.into());
         };
-        rsi_counters::observe!(Locking);
         let state = self
             .state
             .lock()
@@ -208,9 +206,7 @@ impl Terminals {
             self.scope_locked(&mut state, &identity.0, new_key)?
                 .ok_or(SessionError::TerminalKeyRetired)?
         };
-        rsi_counters::observe!(Locking);
         let _mutation = scope.entry.mutation.lock().await;
-        rsi_counters::observe!(Locking);
         let prior = {
             let mut state = self.running()?;
             if let Some(existing) = state.creations.get(&identity)
@@ -245,7 +241,6 @@ impl Terminals {
                 scope.entry.scope.create_execution(spec, creator).await
             }
         };
-        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -300,7 +295,6 @@ impl Terminals {
                 .ok_or(SessionError::TerminalKeyRetired)?;
             (scope, terminal_id)
         };
-        rsi_counters::observe!(Locking);
         let _mutation = scope.entry.mutation.lock().await;
         if scope.entry.scope.phase(&terminal_id)?.is_none() {
             return Err(SessionError::TerminalKeyRetired);
@@ -340,10 +334,8 @@ impl Terminals {
             };
             scope
         };
-        rsi_counters::observe!(Locking);
         let _mutation = scope.entry.mutation.lock().await;
         let terminal = {
-            rsi_counters::observe!(Locking);
             let state = self
                 .state
                 .lock()
@@ -360,7 +352,6 @@ impl Terminals {
                 .scope
                 .execute(Operation::Close { terminal })
                 .await?;
-            rsi_counters::observe!(Locking);
             self.state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

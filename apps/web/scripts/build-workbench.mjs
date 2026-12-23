@@ -98,8 +98,10 @@ async function buildWithNativeStrip(srcRoot) {
   const dependencies = ["uqr", "marked", "marked-cjk-friendly", "katex", "entities/decode"];
   const vendor = await build({
     absWorkingDir: webDir, outdir: "assets/vendor", bundle: true, format: "esm", write: false,
-    entryPoints: dependencies.map(name =>
-      ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
+    entryPoints: [
+      ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
+      { in: "viewers/local-preview.js", out: "local-preview" },
+    ],
   });
   for (const file of vendor.outputFiles) {
     outputFiles.set(relative(webDir, file.path).split("\\").join("/"), file.contents);
@@ -114,12 +116,14 @@ async function buildWithNativeStrip(srcRoot) {
       : stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
     const rewritten = js.replace(
-      /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
+      /(from\s+["']|import\(\s*["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
       "$1$2.js$3",
-    ).replace(/(from\s+|import\()(["'])([^"']+)\2/g,
+    ).replace(/(from\s+|import\(\s*)(["'])([^"']+)\2/g,
       (match, prefix, quote, name) => {
-        if (!dependencies.includes(name)) return match;
-        const path = relative(dirname(jsRel), "vendor/" + name + ".js").split("\\").join("/");
+        const vendorName = name === "../../viewers/local-preview.js" ? "local-preview"
+          : dependencies.includes(name) ? name : null;
+        if (!vendorName) return match;
+        const path = relative(dirname(jsRel), "vendor/" + vendorName + ".js").split("\\").join("/");
         return prefix + quote + (path.startsWith(".") ? path : "./" + path) + quote;
       });
     outputFiles.set(`assets/${jsRel}`, Buffer.from(rewritten, "utf8"));
@@ -176,7 +180,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       outdir: "assets",
       format: "esm",
       splitting: true,
-      chunkNames: "vendor/[name]",
+      chunkNames: "chunks/[name]-[hash]",
       bundle: true,
       minify: true,
       sourcemap: "linked",

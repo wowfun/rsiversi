@@ -34,7 +34,87 @@ export async function openComposerFileChooser(page) {
   return chooser;
 }
 
+async function ensureInspectorStart(page, inspector) {
+  if (!(await inspector.isVisible())) {
+    await page.locator('[data-action="open-inspector"]').click();
+    await inspector.waitFor({ state: 'visible' });
+  }
+  const start = inspector.locator('.rsi-inspector-start');
+  if (!(await start.isVisible())) {
+    const guideChip = inspector.locator('[data-dock-strip-tab="guide"]');
+    if ((await guideChip.count()) > 0) await guideChip.locator('.rsi-dock-tab-title').click();
+    else await inspector.locator('[data-dock-action="add-tab"]').click();
+    await start.waitFor({ state: 'visible' });
+  }
+  return start;
+}
+
 export async function chooseConversationAction(page, selector) {
+  const dockMatch = /data-dock-tab=["']?([^"'\]]+)/.exec(selector);
+  if (dockMatch) {
+    const tabId = dockMatch[1];
+    const inspector = page.locator('#rsi-inspector');
+    const wasHidden = !(await inspector.isVisible());
+    if (wasHidden) {
+      await page.locator('[data-action="open-inspector"]').click();
+      await inspector.waitFor({ state: 'visible' });
+    }
+    if (await inspector.locator('.rsi-rightbar').isVisible()) {
+      await page.evaluate(id => {
+        const dock = window.__E2E__?.app?.dock;
+        if (dock) {
+          dock.selectRightTab(
+            id.startsWith('plugin:')
+              ? { kind: 'plugin', key: id.slice('plugin:'.length) }
+              : { kind: 'builtin', tab: id },
+          );
+        }
+      }, tabId);
+      return;
+    }
+    const existing = inspector.locator(`[data-dock-strip-tab="${tabId}"]`);
+    if ((await existing.count()) > 0) {
+      if ((await existing.getAttribute('aria-selected')) !== 'true') {
+        await existing.locator('.rsi-dock-tab-title').click();
+        return;
+      }
+      if (!wasHidden) return;
+    }
+    const start = await ensureInspectorStart(page, inspector);
+    if (tabId === 'guide') return;
+    if (tabId === 'files' || tabId === 'terminal') {
+      await start.locator(`[data-guide="${tabId}"]`).click();
+      return;
+    }
+    const menuAction = tabId.startsWith('plugin:') ? tabId.slice('plugin:'.length) : tabId;
+    await start.locator('[data-guide="more"]').click();
+    await page.locator(`.rsi-context-menu:popover-open [data-menu-action="${menuAction}"]`).click();
+    return;
+  }
+  const browserMatch = /data-action=["']?(new-browser-tab|toggle-web-browser)/.exec(selector);
+  if (browserMatch) {
+    const act = browserMatch[1];
+    const inspector = page.locator('#rsi-inspector');
+    const wasHidden = !(await inspector.isVisible());
+    const start = await ensureInspectorStart(page, inspector);
+    if (act === 'new-browser-tab') {
+      const card = start.locator('[data-guide="browser"]');
+      if ((await card.count()) > 0) {
+        await card.click();
+      } else {
+        await start.locator('[data-guide="more"]').click();
+        await page.locator('.rsi-context-menu:popover-open [data-menu-action="browser"]').click();
+      }
+      return;
+    }
+    await start.locator('[data-guide="more"]').click();
+    await page.locator('.rsi-context-menu:popover-open [data-menu-action="toggle-web-browser"]').click();
+    if (wasHidden && (await inspector.isVisible())) {
+      await inspector.locator('[data-action="close-inspector"]').click();
+      await inspector.waitFor({ state: 'hidden' });
+    }
+    return;
+  }
   await page.locator('[data-action="conversation-actions"]').click();
   await page.locator('.rsi-topbar :popover-open').locator(selector).click();
 }
@@ -62,13 +142,28 @@ export async function emulateTheme(page, colorScheme) {
 }
 
 export async function checkPreviewThemes(page, report, settingsDocument) {
-  const element = await page.locator('.rsi-file-viewer iframe').elementHandle();
-  const frame = await element.contentFrame();
-  const text = await frame.locator('pre').elementHandle();
+  const iframeCount = await page.locator('.rsi-file-viewer iframe:visible').count();
+  const element = iframeCount
+    ? await page.locator('.rsi-file-viewer iframe:visible').elementHandle()
+    : await page.locator('.rsi-file-viewer .rsi-inline-preview:visible').elementHandle();
+  const frame = iframeCount ? await element.contentFrame() : null;
+  const text = frame
+    ? await frame.locator('pre').elementHandle()
+    : await page.locator('.rsi-file-viewer .rsi-inline-preview pre').elementHandle();
   const colors = {};
   async function check() {
     const background = await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor);
-    await frame.waitForFunction(color => getComputedStyle(document.body).backgroundColor === color, background);
+    if (frame) {
+      await frame.waitForFunction(color => getComputedStyle(document.body).backgroundColor === color, background);
+    } else {
+      await page.waitForFunction(
+        color => {
+          const host = document.querySelector('.rsi-file-viewer .rsi-inline-preview:not([hidden])');
+          return Boolean(host && getComputedStyle(host).backgroundColor === color);
+        },
+        background,
+      );
+    }
     assert(await text.evaluate(el => el.isConnected));
     return background;
   }

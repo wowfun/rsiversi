@@ -6,18 +6,24 @@ import json
 @contextmanager
 def preview(name, script, click, until, frame):
     click(f'.rsi-file-entry-btn[title="{name}"]')
-    element = until(lambda: script("return document.querySelector('.rsi-file-viewer iframe:not([hidden])')"))
-    frame(element)
-    try:
-        until(lambda: script("return !!document.querySelector('.preview-bar')"))
-        assert script("""
-            if (window.origin !== 'null' || window.__RSI_DESKTOP_INVOKE__ || window.__TAURI__) return false;
-            try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { return error.name === 'SecurityError'; }
-            return false;
-        """), 'Preview could reach the native bridge or parent'
-        yield element
-    finally:
-        frame(None)
+    use_frame = name.endswith(('.html', '.htm', '.xls'))
+    if use_frame:
+        element = until(lambda: script("return document.querySelector('.rsi-file-viewer iframe:not([hidden])')"))
+        frame(element)
+        try:
+            until(lambda: script("return !!document.querySelector('.preview-bar')"))
+            assert script("""
+                if (window.origin !== 'null' || window.__RSI_DESKTOP_INVOKE__ || window.__TAURI__) return false;
+                try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { return error.name === 'SecurityError'; }
+                return false;
+            """), 'Preview could reach the native bridge or parent'
+            yield element
+        finally:
+            frame(None)
+    else:
+        element = until(lambda: script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview:not([hidden])')"))
+        until(lambda: script("return !!document.querySelector('.rsi-file-viewer .rsi-inline-preview .preview-bar')"))
+        yield None
     click('.rsi-file-preview > header > button:last-child')
 
 
@@ -53,8 +59,14 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
     files = {'sample.rs': code, 'report.md': markdown, 'diagram.svg': svg, 'demo.html': html}
     for name, text in files.items():
         (workspace / name).write_text(text, encoding='utf-8')
-    click('[data-action="conversation-actions"]')
-    click('.rsi-topbar :popover-open [data-dock-tab="files"]')
+    if not script("return Boolean(document.querySelector('#rsi-inspector:not([hidden])'))"):
+        click('[data-action="open-inspector"]')
+    if not script("return Boolean(document.querySelector('#rsi-inspector [data-dock-strip-tab=\"files\"]'))"):
+        if not script("return Boolean(document.querySelector('#rsi-inspector .rsi-inspector-start:not([hidden])'))"):
+            click('#rsi-inspector [data-dock-action="add-tab"]')
+        click('#rsi-inspector .rsi-inspector-start [data-guide="files"]')
+    else:
+        click('#rsi-inspector [data-dock-strip-tab="files"]')
 
     def open_file(name):
         return preview(name, script, click, until, frame)
@@ -74,7 +86,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         highlights = script("return Number(document.querySelector('pre').dataset.highlighted || 0)")
         if script("return Boolean(CSS.highlights && window.Highlight && window.StaticRange)"):
             assert highlights > 0
-        click('.preview-bar button')
+        click('.rsi-file-viewer .rsi-inline-preview .preview-bar button')
         assert script("return !!document.querySelector('pre.is-wrapped')")
         capture('code')
         colors = {}
@@ -83,8 +95,11 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
             click('textarea[name="prompt"]')
             resolved = appearance(script, click, enter, chord, until, theme)
             background = script('return getComputedStyle(document.body).backgroundColor')
-            frame(code_frame)
-            until(lambda: script('return getComputedStyle(document.body).backgroundColor') == background)
+            if code_frame is not None:
+                frame(code_frame)
+                until(lambda: script('return getComputedStyle(document.body).backgroundColor') == background)
+            else:
+                until(lambda: script("return getComputedStyle(document.querySelector('.rsi-file-viewer .rsi-inline-preview')).backgroundColor") == background)
             assert script("return document.querySelector('pre.is-wrapped')?.textContent") == code
             colors[resolved] = background
             if theme != 'system':
@@ -99,14 +114,14 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
                 !document.querySelector('.md-body script') && !window.markdownRan;
         """)
         capture('markdown')
-        click('.preview-bar button:nth-child(2)')
-        assert script("return document.querySelector('pre').textContent") == markdown
+        click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:nth-child(2)')
+        assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview pre').textContent") == markdown
     with open_file('diagram.svg'):
-        until(lambda: script("return document.querySelector('img.preview-image')?.naturalWidth > 0"))
-        click('.preview-bar button:last-child')
-        assert script("return document.querySelector('.meta-pill').textContent") == '100%'
-        click('.preview-bar button:first-child')
-        assert script("return document.querySelector('img').style.maxWidth") == '100%'
+        until(lambda: script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview img.preview-image')?.naturalWidth > 0"))
+        click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:last-child')
+        assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview .meta-pill').textContent") == '100%'
+        click('.rsi-file-viewer .rsi-inline-preview .preview-bar button:first-child')
+        assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview img').style.maxWidth") == '100%'
         capture('image')
     with open_file('demo.html') as original:
         assert script("""

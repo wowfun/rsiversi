@@ -1573,7 +1573,7 @@ test("settled status uses the recorded interval and omits unobserved time", () =
   }
 });
 
-test("workspace browser aligns workspace header actions, menu, and blank rows to DSH", async () => {
+test("workspace browser aligns workspace header actions, menu, and blank rows", async () => {
   setLocale("zh-CN");
   const { doc } = createFakeEnv();
   const ws = { id: "ws-1", name: "pretty-aui", location: { kind: "local" }, path: "/repo/pretty-aui" };

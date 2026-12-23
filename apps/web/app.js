@@ -132,6 +132,8 @@ function takeFragment() {
 }
 const fragment = takeFragment();
 const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
+let preloadedWorkbench =
+  ticket && location.protocol !== "https:" ? import("/assets/workbench.js") : null;
 
 const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
 let inlineBootstrap = null;
@@ -186,7 +188,9 @@ async function enterWorkbench(bootstrap) {
   let failure = copy.importFailed;
   let plugin;
   try {
-    const mod = await import("/assets/workbench.js");
+    const pendingMod = preloadedWorkbench ?? import("/assets/workbench.js");
+    preloadedWorkbench = null;
+    const mod = await pendingMod;
     failure = copy.initFailed;
     await mod.bootOwnedWorkbench(bootstrap ?? null, {
       mounted() {
@@ -206,6 +210,7 @@ async function enterWorkbench(bootstrap) {
       },
     });
     launcherShell.hidden = true;
+    launcherShell.remove();
   } catch (error) {
     console.error("[rsi] workbench activation failed", plugin || "(boot)", error);
     workbenchMounted = false;

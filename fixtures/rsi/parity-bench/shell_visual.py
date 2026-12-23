@@ -46,7 +46,7 @@ def compare(root, native, reference):
             "workspace": {"native": native["workspace"], "reference": reference["workspace"]},
             "masked": size[0] * size[1] - compared, "ratio": changed / compared,
             "redacted": redacted, "minimum_ratio": (changed - redacted) / compared,
-            "passed": changed * 20 <= compared}
+            "passed": changed * 100 <= compared * 3}
 
 
 def surface_viewports(surface="blank"):
@@ -131,5 +131,5 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
         paired = [compare(captures, view, baseline[name]) for name, view in native.items()]
         workload = "idle_shell_visual" if surface == "blank" else surface.replace("-", "_") + "_visual"
         return {"workload": workload, "platform": sys.platform,
-                "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,
+                "browser": runs["native"]["browser"], "target_ratio": 0.03, "views": paired,
                 "passed": all(view["passed"] for view in paired)}

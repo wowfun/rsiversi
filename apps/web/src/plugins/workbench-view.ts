@@ -79,8 +79,6 @@ import {
 import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
 import { createHistorySearch } from "./history-search.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
-import { openRenameSession } from "./rename-session.ts";
-import { openDeleteWorkspace, openRenameWorkspace } from "./workspace-dialogs.ts";
 import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
@@ -127,7 +125,6 @@ import {
 import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
-import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openFeedback } from "./message-feedback.ts";
@@ -296,7 +293,7 @@ export function mountWorkbenchApp(
       controller.store.setState(s => ({...s, lastError: t("rename.unavailable")}));
       return;
     }
-    openRenameSession(shell, controller, activeSessionId, isCompositionKey);
+    void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, activeSessionId, isCompositionKey));
   }
 
   let agentLocation: AgentLocation | undefined;
@@ -1261,10 +1258,11 @@ export function mountWorkbenchApp(
   const {run:archive, runWorkspace:archiveWorkspace, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
   const localLauncher = createLocalLauncher(root, controller.mux);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
-    () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey),
+    () => Boolean(panelArea.hidden), slots, composition.handles,
+    id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
     {
-      renameWorkspace: ws => openRenameWorkspace(shell, controller, ws, isCompositionKey),
-      deleteWorkspace: (ws, displayTitle) => openDeleteWorkspace(shell, controller, ws, displayTitle),
+      renameWorkspace: ws => { void import("./workspace-dialogs.ts").then(m => m.openRenameWorkspace(shell, controller, ws, isCompositionKey)); },
+      deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
       archiveWorkspace,
       canRevealWorkspace: async ws => {
         if (ws.location.kind !== "local") return false;
@@ -1355,7 +1353,9 @@ export function mountWorkbenchApp(
   let compositionEnded = false;
   const isCompositionKey = (event: KeyboardEvent) =>
     compositionTarget !== null || compositionEnded || event.isComposing || event.keyCode === 229;
-  const toggleShortcuts = () => toggleKeyboardShortcuts(shell, shortcuts, isCompositionKey);
+  const toggleShortcuts = () => {
+    void import("./keyboard-shortcuts.ts").then(m => m.toggleKeyboardShortcuts(shell, shortcuts, isCompositionKey));
+  };
   const shortcutButton = doc.createElement("button");
   shortcutButton.id = "rsi-edit-shortcuts";
   shortcutButton.type = "button";
@@ -2168,7 +2168,15 @@ export function mountWorkbenchApp(
   let extensions: HTMLDialogElement | undefined;
   const identity = doc.createElement("div");
   identity.className = "rsi-conversation-identity";
-  const headerLeading = controls("conversation.header.leading", tools);
+  const focusHeaderFallback = () =>
+    (tools.isConnected ? tools : inspectorOpener.isConnected ? inspectorOpener : promptInput).focus({
+      preventScroll: true,
+    });
+  const headerLeading = doc.createElement("div");
+  headerLeading.className = "rsi-contributed-controls";
+  composition.handles["conversation.header.leading"]?.mountOutlet(headerLeading, {
+    focusOnRemoval: focusHeaderFallback,
+  });
   const headerUtilities = controls("conversation.session.header.utilities", tools);
   const headerCorner = controls("conversation.session.header.corner", tools);
   const dockToggles = doc.createElement("div");
@@ -2218,10 +2226,14 @@ export function mountWorkbenchApp(
       syncHeaderEdges(dock.store.getSnapshot());
     }
     if (restore) {
-      const control = target
-        ? target.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ?? promptInput
-        : tools;
-      control.focus({preventScroll:true});
+      if (target) {
+        (
+          target.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ??
+          promptInput
+        ).focus({ preventScroll: true });
+      } else {
+        focusHeaderFallback();
+      }
     }
   }
 
@@ -2603,6 +2615,8 @@ export function mountWorkbenchApp(
   type TranscriptRow = MessageRow & {
     inherited?: boolean;
     record?: ReturnType<typeof mountRecord>;
+    recordToggle?: HTMLButtonElement;
+    recordSummary?: { entry: ConversationEntry; locale: string; summary: string };
     outcome?: HTMLElement;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2619,55 +2633,69 @@ export function mountWorkbenchApp(
     if (entry.role === "tool") return;
     const article = row.record?.main ?? row.el;
     if (!toggle) {
-      toggle = doc.createElement("button");
-      toggle.className = "rsi-record-toggle";
-      toggle.type = "button";
-      toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
-      toggle.addEventListener("click", function () {
-        const expand = this.getAttribute("aria-expanded") !== "true";
-        this.setAttribute("aria-expanded", String(expand));
-        if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
-        if (row.entry.files) durableRows.messages?.updateImages(row);
-      });
-      toggle.append(doc.createElement("span"), doc.createElement("span"));
-    }
-    const limit = 160;
-    let prefix: string;
-    let continued: boolean;
-    if (entry.imported && entry.isError) {
-      prefix = t(`history.${entry.imported}`);
-      continued = false;
-    } else if (entry.role === "user") {
-      if (row.hydrated) {
-        // The mask renderer keeps the literal prefix before the first credential in a text node.
-        const first = article.querySelector(".rsi-entry-body")?.firstChild;
-        prefix = first instanceof Text ? first.substringData(0, limit) : "";
-        continued = first instanceof Text ? !!first.nextSibling || first.length > limit : !!first;
+      if (row.recordToggle) {
+        toggle = row.recordToggle;
+        toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
       } else {
-        ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
+        toggle = doc.createElement("button");
+        toggle.className = "rsi-record-toggle";
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
+        toggle.addEventListener("click", function () {
+          const expand = this.getAttribute("aria-expanded") !== "true";
+          this.setAttribute("aria-expanded", String(expand));
+          if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
+          if (row.entry.files) durableRows.messages?.updateImages(row);
+        });
+        toggle.append(doc.createElement("span"), doc.createElement("span"));
+        row.recordToggle = toggle;
       }
-    } else if (!entry.text) {
-      const source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
-      prefix = source.slice(0, limit);
-      continued = source.length > limit;
-    } else if (row.hydrated) {
-      const source = renderedMarkdownPrefix(article.querySelector(".rsi-entry-body")!, limit + 1);
-      prefix = source.slice(0, limit);
-      continued = source.length > limit;
-    } else if (!/[`*_[\]#|\\>\n-]/.test(entry.text)) {
-      prefix = entry.text.slice(0, limit);
-      continued = entry.text.length > limit;
+    }
+    const localeKey = row.renderedLocale ?? localeStore.getSnapshot();
+    let summary: string;
+    if (row.recordSummary?.entry === entry && row.recordSummary.locale === localeKey) {
+      summary = row.recordSummary.summary;
     } else {
-      renderSafeMarkdown(markdownPrefixScratch, entry.text.slice(0, 1024));
-      const source = renderedMarkdownPrefix(markdownPrefixScratch, limit + 1);
-      markdownPrefixScratch.replaceChildren();
-      prefix = source.slice(0, limit);
-      continued = source.length > limit;
+      const limit = 160;
+      let prefix: string;
+      let continued: boolean;
+      if (entry.imported && entry.isError) {
+        prefix = t(`history.${entry.imported}`);
+        continued = false;
+      } else if (entry.role === "user") {
+        if (row.hydrated && row.userContent) {
+          // The mask renderer keeps the literal prefix before the first credential in a text node.
+          const first = article.querySelector(".rsi-entry-body")?.firstChild;
+          prefix = first instanceof Text ? first.substringData(0, limit) : "";
+          continued = first instanceof Text ? !!first.nextSibling || first.length > limit : !!first;
+        } else {
+          ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
+        }
+      } else if (!entry.text) {
+        const source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
+        prefix = source.slice(0, limit);
+        continued = source.length > limit;
+      } else if (row.hydrated && !row.needsMarkdown && row.bodyEl?.firstChild) {
+        const source = renderedMarkdownPrefix(row.bodyEl, limit + 1);
+        prefix = source.slice(0, limit);
+        continued = source.length > limit;
+      } else if (!/[`*_[\]#|\\>]/.test(entry.text) && !/^\s*-\s/m.test(entry.text)) {
+        prefix = entry.text.slice(0, limit);
+        continued = entry.text.length > limit;
+      } else {
+        renderSafeMarkdown(markdownPrefixScratch, entry.text.slice(0, 1024));
+        const source = renderedMarkdownPrefix(markdownPrefixScratch, limit + 1);
+        markdownPrefixScratch.replaceChildren();
+        prefix = source.slice(0, limit);
+        continued = source.length > limit;
+      }
+      summary = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
+      row.recordSummary = { entry, locale: localeKey, summary };
     }
     const role = t("trajectory." + (entry.notice?.kind === "context" ? "context" : entry.role));
     (toggle.firstElementChild as HTMLElement).dataset.short = role[0];
     toggle.firstElementChild!.textContent = entry.imported ? `${role} · ${t("history.imported")}` : role;
-    toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
+    if (toggle.lastElementChild!.textContent !== summary) toggle.lastElementChild!.textContent = summary;
     article.prepend(toggle);
   };
 
@@ -2806,12 +2834,14 @@ export function mountWorkbenchApp(
     if (viewMode === "trajectory" && entry.role !== "tool" && !entry.streaming &&
         !(toggle ? toggle.getAttribute("aria-expanded") === "true" : expandedOnEviction.has(entry))) {
       const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
+      addRecordToggle(row, entry, toggle);
+      const recordToggle = row.recordToggle ?? toggle;
       row.hydrated = false;
       removeReasoning(row);
       row.bodyEl = undefined;
-      article.replaceChildren();
-      addRecordToggle(row, entry, toggle);
-      if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
+      if (recordToggle) article.replaceChildren(recordToggle);
+      else article.replaceChildren();
+      if (toggleFocused && recordToggle?.isConnected) recordToggle.focus({ preventScroll: true });
       return;
     }
 
@@ -3081,7 +3111,6 @@ export function mountWorkbenchApp(
       const policy = currentFoldingPolicy();
       root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
       if (mode === "trajectory") {
-        lastTurns = [];
         return trajectory!.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
       }
       const previousTurns = lastTurns;
@@ -3171,13 +3200,15 @@ export function mountWorkbenchApp(
     };
 
     const coarsePointer = window.matchMedia("(pointer: coarse)");
+    let isCoarse = coarsePointer.matches;
+    coarsePointer.addEventListener?.("change", e => { isCoarse = e.matches; });
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
       scrollPort: transcript,
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
-        if (mode === "trajectory" || !("kind" in item)) return coarsePointer.matches ? 45 : 30;
+        if (mode === "trajectory" || !("kind" in item)) return isCoarse ? 45 : 30;
         if (item.kind === "action-card") return 150;
         if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
@@ -3186,8 +3217,9 @@ export function mountWorkbenchApp(
           ? 84
           : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
+      threshold: mode => (mode === "trajectory" ? 32 : 160),
       getGap: mode => (mode === "trajectory" ? 0 : 4),
-      overscanPx: mode => (mode === "trajectory" ? 220 : 600),
+      overscanPx: mode => (mode === "trajectory" ? 90 : 600),
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
@@ -3198,8 +3230,7 @@ export function mountWorkbenchApp(
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
             if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
-            row.record?.remove();
-            row.record = undefined;
+            row.record?.detach();
             releaseMessage(row);
           }
         }
@@ -3243,9 +3274,13 @@ export function mountWorkbenchApp(
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
         const info = mode === "trajectory" ? trajectory!.row(entry,!ownHistory) : undefined;
-        if (row.record && (mode !== "trajectory" || row.entry !== entry || row.renderedLocale !== activeLocale)) {
-          row.record.remove();
-          row.record = undefined;
+        if (row.record) {
+          if (row.entry !== entry || row.renderedLocale !== activeLocale) {
+            row.record.detach();
+            row.record = undefined;
+          } else if (mode !== "trajectory") {
+            row.record.detach();
+          }
         }
         if (existing) {
           if (!existingEl) {
@@ -3306,11 +3341,11 @@ export function mountWorkbenchApp(
           if (turnNumber) el.dataset.turnNumber = String(turnNumber);
           else delete el.dataset.turnNumber;
         }
-        if (entry.role === "assistant") {
+        if (mode === "chat" && entry.role === "assistant") {
           const closing = ownHistory ? item?.closing : undefined;
           if (closing?.files !== row.closing?.files || closing?.edits !== row.closing?.edits) {
             row.closing = closing;
-            if (mode === "chat" && entry.text.includes("`")) row.needsMarkdown = true;
+            if (entry.text.includes("`")) row.needsMarkdown = true;
           }
           const files = row.actions && renderTurnTail(row.actions, item?.tail);
           messages?.renderTurn(el, row.actions, item?.tail, files);
@@ -3319,11 +3354,13 @@ export function mountWorkbenchApp(
           row.restoreMasks();
           row.restoreMasks = undefined;
         }
-        if (messages) messages.render(row);
-        else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
-        else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
+        if (row.hydrated && (mode === "chat" || el.firstElementChild?.getAttribute("aria-expanded") === "true")) {
+          if (messages) messages.render(row);
+          else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
+          else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
+        }
         if (mode === "trajectory") {
-          if (row.record) row.record.update(info);
+          if (row.record) row.record.attach(info);
           else row.record = mountRecord(el,entry,info,controller,!ownHistory);
           if (row.tool) trajectory!.applyCalls(entry,row.tool.element);
         }
@@ -3564,6 +3601,21 @@ export function mountWorkbenchApp(
     }
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
+    if (nativeOffset !== undefined && !flowSource) {
+      transcript.scrollTop = nativeOffset;
+      nativeOffset = undefined;
+    }
+    const nearEnd = (foldOnly || (modeChanged && state.viewMode === "trajectory")) && durableRows.isVirtualized()
+      ? durableRows.isPinnedToEnd()
+      : modeChanged && state.viewMode === "trajectory"
+        ? transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 96
+        : nearListEnd(transcript);
+    const anchorToEnd = !flowSource && !prepended && !trajectoryQuery && (
+      pendingSessionOpenAnchor || nearEnd
+    );
+    const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
+    const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
+    const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
     if (trajectory && localeChanged) {
       trajectory.dispose();
       trajectory = undefined;
@@ -3579,17 +3631,6 @@ export function mountWorkbenchApp(
     } else if (trajectory && modeChanged) {
       trajectory.setActive(false);
     }
-    if (nativeOffset !== undefined && !flowSource) {
-      transcript.scrollTop = nativeOffset;
-      nativeOffset = undefined;
-    }
-    const anchorToEnd = !flowSource && !prepended && !trajectoryQuery && (
-      pendingSessionOpenAnchor || (foldOnly && durableRows.isVirtualized()
-        ? durableRows.isPinnedToEnd() : nearListEnd(transcript))
-    );
-    const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
-    const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
-    const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
     if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
@@ -3618,6 +3659,9 @@ export function mountWorkbenchApp(
       if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
+      if (chat === null && !turnOutline.nav.hidden) {
+        turnOutline.update(lastDurableTurns, 0, false);
+      }
     }
     if (changed || modeChanged || sessionChanged) syncStatistics();
     if (flowSource) {
@@ -3649,7 +3693,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
-    durableRows.messages?.show(empty ? undefined : state.viewMode);
+    if (!changed || chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
     if (chat && durable && state.completedThrough !== undefined) {
       renderedThrough = state.completedThrough;
       scheduleReading();
@@ -3660,12 +3704,16 @@ export function mountWorkbenchApp(
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
     if (matches && anchorToEnd && !durableRows.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
-    const turns = durableRows.getTurns();
-    if (lastDurableTurns !== turns || changed) {
-      lastDurableTurns = turns;
-      const entering = turnOutline.nav.hidden;
-      turnOutline.update(turns, readingWidth.getColumnWidth(), chat !== null);
-      if (entering || changed) scheduleActiveTurn();
+    if (chat !== null) {
+      const turns = durableRows.getTurns();
+      if (lastDurableTurns !== turns || changed) {
+        lastDurableTurns = turns;
+        const entering = turnOutline.nav.hidden;
+        turnOutline.update(turns, readingWidth.getColumnWidth(), true);
+        if (entering || changed) scheduleActiveTurn();
+      }
+    } else if (!turnOutline.nav.hidden) {
+      turnOutline.update(lastDurableTurns, 0, false);
     }
   };
   function releasePreviousSession() {
@@ -4409,6 +4457,11 @@ export function mountWorkbenchApp(
           plugins: pluginTabs,
           handles: state.activeSessionId ? composition.handles : undefined,
           select: tab => selectInspectorTab(tab, true, { replaceGuide: true }),
+          dismiss: () => {
+            const snap = dock.store.getSnapshot();
+            if (snap.openTabs.length <= 1 && snap.openTabs.every(isGuideTab)) toggleInspector();
+            else closeInspectorTab({ kind: "builtin", tab: "guide" });
+          },
           browserEnabled: () => browserFeatureEnabled,
           addBrowser: () => addBrowserTab({ replaceGuide: true }),
           toggleWebBrowser: bridge.isDesktop ? undefined : toggleWebBrowserFeature,
@@ -4742,6 +4795,15 @@ export function mountWorkbenchApp(
       renderErrorBanner();
     }
     if (!sessionChanged && next.viewMode !== prevModel.viewMode) views?.selectNative();
+    const stagePanelsChanged =
+      sessionChanged || next.viewMode !== prevModel.viewMode ||
+      next.activeWorkspace !== prevModel.activeWorkspace ||
+      next.activeSessionRunning !== prevModel.activeSessionRunning ||
+      next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
+      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins;
+    if (stagePanelsChanged) {
+      syncStagePanels();
+    }
     const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
@@ -4850,14 +4912,6 @@ export function mountWorkbenchApp(
         readPane?.sync?.();
       }
     }
-    if (sessionChanged || next.viewMode !== prevModel.viewMode ||
-      next.activeWorkspace !== prevModel.activeWorkspace ||
-      next.activeSessionRunning !== prevModel.activeSessionRunning ||
-      next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
-      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
-    ) {
-      syncStagePanels();
-    }
   });
 
   const unsubSetup = controller.setup.store.subscribe(() => {
@@ -4896,7 +4950,29 @@ export function mountWorkbenchApp(
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
     const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
     const documentsChanged = next.documents !== prevDock.documents;
-    const tabsChanged = next.openTabs !== prevDock.openTabs || next.browserTabs !== prevDock.browserTabs || documentsChanged;
+    const browserTitlesChanged =
+      next.browserTabs !== prevDock.browserTabs &&
+      (next.browserTabs.length !== prevDock.browserTabs.length ||
+        next.browserTabs.some(
+          (tab, idx) =>
+            tab.id !== prevDock.browserTabs[idx]?.id ||
+            tab.target?.title !== prevDock.browserTabs[idx]?.target?.title,
+        ));
+    const tabsChanged = next.openTabs !== prevDock.openTabs || browserTitlesChanged || documentsChanged;
+    if (
+      !compactChanged &&
+      !sidebarChanged &&
+      !primaryChanged &&
+      !secondaryChanged &&
+      !tabsChanged &&
+      next.splitRatio === prevDock.splitRatio &&
+      next.floatMode === prevDock.floatMode &&
+      next.fullscreen === prevDock.fullscreen &&
+      next.floatRect === prevDock.floatRect
+    ) {
+      prevDock = next;
+      return;
+    }
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
     if (slots.activeSessionId !== observedModel.activeSessionId) {

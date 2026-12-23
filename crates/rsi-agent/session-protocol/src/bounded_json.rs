@@ -69,7 +69,6 @@ impl Encoded {
             overflow: None,
         };
         rsi_counters::observe!(Serialization);
-        rsi_counters::observe!(Budgets);
         if let Err(error) = serde_json::to_writer(&mut writer, body) {
             if let Some(actual) = writer.overflow
                 && body_limit.is_none()

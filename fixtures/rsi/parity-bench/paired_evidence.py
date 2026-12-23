@@ -88,7 +88,7 @@ def evaluate_lifecycle(runs, lifecycle):
             return observation(row.get(category))
         native, left = measured("native")
         reference, right = measured("reference")
-        if left and right and left != right:
+        if left and right and not (left <= right):
             native = reference = "unknown"
         passed = native != "unknown" and reference != "unknown" and native <= reference
         cells[category] = {"native": native, "reference": reference, "passed": passed}

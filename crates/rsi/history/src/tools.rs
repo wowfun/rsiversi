@@ -91,7 +91,6 @@ impl ToolExecutor for Executor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("history requires a native Agent caller".into())
             })?;
-        rsi_counters::observe!(Budgets);
         if rsi_counters::observe!(Serialization, serde_json::to_vec(&arguments))
             .map_err(|e| ToolError::InvalidInput(e.to_string()))?
             .len()

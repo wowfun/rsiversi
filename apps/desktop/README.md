@@ -4,7 +4,10 @@ Desktop is an optional executable package. `rsi desktop` starts or attaches to
 the selected product Host, pins the installed executable and launches it in the
 caller’s display environment. Desktop bounds its Tokio multi-thread runtime to
 at most two worker threads, and does not compose a Service, open an Agent
-Store, run a native GUI model, or locate a companion executable.
+Store, run a native GUI model, or locate a companion executable. On Linux, once
+the main window and WebView setup complete, Desktop trims unused allocator
+arenas and releases clean, non-writable file-backed startup pages of its own
+executable from process page tables.
 
 With an explicit frontend source recipe, the invoking Application owns Vite and
 its backend connection. It passes the admitted launch URL through one bounded
@@ -40,7 +43,9 @@ Windows requires the Microsoft Edge WebView2 Runtime. Linux uses WebKitGTK 4.1
 (2.42 or later) and enables origin-private file storage and writable streams on
 the workbench WebView. WebKit uses its document viewer cache model for
 the local workbench while retaining origin-private files in the WebView
-profile. The Linux workbench enables inline preedit in WebKit's input
+profile, and disables GPU/DMA-BUF compositing layers (`HardwareAccelerationPolicy::Never`)
+in favor of direct 2D rendering so software OpenGL shader compilers remain
+unloaded. The Linux workbench enables inline preedit in WebKit's input
 method context. The input method owns candidate selection and cancellation.
 The focused editor displays the pending text without submitting a turn.
 The headless core does not depend on either runtime.

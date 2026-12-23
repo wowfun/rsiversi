@@ -4,7 +4,6 @@ use rsi_api_protocol::CallOrigin;
 impl Manager {
     #[cfg(all(target_os = "linux", feature = "full"))]
     pub(crate) fn visibility_revision(&self) -> u64 {
-        rsi_counters::observe!(Locking);
         self.state
             .lock()
             .expect("execution visibility grants")
@@ -18,11 +17,9 @@ impl Manager {
         server: &str,
         references: &std::collections::BTreeSet<rsi_credentials_protocol::CredentialRef>,
     ) -> rsi_api_protocol::Result<tokio_util::task::task_tracker::TaskTrackerToken> {
-        rsi_counters::observe!(Verification);
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("MCP stdio grants");
         if state.closed {
             return Err(ApiError::ShuttingDown);
@@ -75,7 +72,6 @@ impl Manager {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("execution visibility grants");
         if state.closed {
             return Err(ApiError::ShuttingDown);
@@ -127,7 +123,7 @@ impl Manager {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        Ok(Ok(rsi_counters::observe!(Locking, self.state.lock())
+        Ok(Ok(self.state.lock()
             .expect("Profile grants")
             .document
             .clone()))
@@ -142,7 +138,6 @@ impl Manager {
             .acquire()
             .await
             .map_err(|_| ApiError::ShuttingDown)?;
-        rsi_counters::observe!(Locking);
         let current = self.state.lock().expect("Profile grants").document.clone();
         if current.0.revision != change.expected {
             return Ok(Err(Failure::Conflict));
@@ -177,7 +172,6 @@ impl Manager {
         let drain = if change.granted {
             None
         } else {
-            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("Profile grant revocation");
             let drain = state.gates.get_mut(&change.scope).map(Gate::close);
             if ssh && drain.is_some() {
@@ -196,7 +190,6 @@ impl Manager {
             return Ok(Err(Failure::Busy));
         };
         {
-            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("Profile grant publication");
             state.document = committed.clone();
             if change.granted && !state.closed {

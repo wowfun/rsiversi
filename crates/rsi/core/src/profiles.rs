@@ -549,7 +549,6 @@ fn list_user_ids<I: CatalogId>(
     };
     let mut ids = BTreeSet::new();
     for (index, entry) in entries.enumerate() {
-        rsi_counters::observe!(Budgets);
         if index >= MAXIMUM_PROFILE_ENTRIES {
             return Err(ProfileCatalogError::CapacityExceeded {
                 maximum: MAXIMUM_PROFILE_ENTRIES,
@@ -582,9 +581,8 @@ fn list_user_ids<I: CatalogId>(
 }
 
 fn validate_id(kind: &'static str, value: &str) -> Result<(), ProfileCatalogError> {
-    rsi_counters::observe!(Verification);
     let valid = !value.is_empty()
-        && rsi_counters::observe!(Budgets, value.len() <= 255)
+        && value.len() <= 255
         && (value.as_bytes()[0].is_ascii_lowercase() || value.as_bytes()[0].is_ascii_digit());
     let grammar = value
         .bytes()
@@ -674,7 +672,6 @@ pub(super) fn read_open_document(
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io("read", path, error))?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() > maximum {
         return Err(too_large());
     }
@@ -682,7 +679,6 @@ pub(super) fn read_open_document(
 }
 
 fn create_new_document(path: &Path, bytes: &[u8]) -> Result<(), ProfileCatalogError> {
-    rsi_counters::observe!(Budgets);
     if bytes.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
         return Err(ProfileCatalogError::DocumentTooLarge {
             path: path.to_path_buf(),

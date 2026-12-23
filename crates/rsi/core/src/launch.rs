@@ -258,7 +258,6 @@ impl LaunchConfiguration {
 
     /// Validates the launch envelope without activating or downloading any plugin.
     pub fn parse(bytes: &[u8]) -> crate::Result<Self> {
-        rsi_counters::observe!(Budgets);
         if bytes.len() > MAXIMUM_LAUNCH_BYTES {
             return Err(invalid("launch document exceeds 1 MiB"));
         }
@@ -270,7 +269,6 @@ impl LaunchConfiguration {
 
     /// Validates bounded references independently from source availability.
     pub fn validate(&self) -> crate::Result<()> {
-        rsi_counters::observe!(Verification);
         if self.format != 1 {
             return Err(invalid("unsupported launch document format"));
         }
@@ -278,8 +276,8 @@ impl LaunchConfiguration {
         if let Some(repository) = &self.repository {
             crate::package_repository::validate(repository)?;
         }
-        if rsi_counters::observe!(Budgets, self.applications.len() > 256)
-            || rsi_counters::observe!(Budgets, self.sources.len() > 64)
+        if self.applications.len() > 256
+            || self.sources.len() > 64
         {
             return Err(invalid("too many launch applications or sources"));
         }
@@ -293,22 +291,22 @@ impl LaunchConfiguration {
             if let Some(frontend) = &source.frontend
                 && (id != "web"
                     || frontend.command.is_empty()
-                    || rsi_counters::observe!(Budgets, frontend.command.len() > 128)
+                    || frontend.command.len() > 128
                     || frontend.command[0].is_empty()
                     || frontend.command.iter().any(|arg| {
-                        rsi_counters::observe!(Budgets, arg.len() > 16 * 1024) || arg.contains('\0')
+                        arg.len() > 16 * 1024 || arg.contains('\0')
                     }))
             {
                 return Err(invalid("invalid Web frontend recipe"));
             }
             if source.command.is_empty()
-                || rsi_counters::observe!(Budgets, source.command.len() > 128)
+                || source.command.len() > 128
                 || source.command.iter().any(|arg| {
-                    rsi_counters::observe!(Budgets, arg.len() > 16 * 1024) || arg.contains('\0')
+                    arg.len() > 16 * 1024 || arg.contains('\0')
                 })
                 || source.command[0].is_empty()
                 || source.inputs.is_empty()
-                || rsi_counters::observe!(Budgets, source.inputs.len() > 256)
+                || source.inputs.len() > 256
                 || source.directory.as_os_str().is_empty()
             {
                 return Err(invalid("invalid or excessive source build declaration"));
@@ -358,7 +356,6 @@ fn package_profile(
 }
 
 fn validate_reference(reference: &LaunchProfile, host: bool) -> crate::Result<()> {
-    rsi_counters::observe!(Verification);
     match reference {
         LaunchProfile::Catalog { id } => {
             if host {

@@ -39,11 +39,9 @@ impl ReferenceAudit {
     }
 
     pub(super) fn check_cached(&self, connection: &Connection) -> Result<bool> {
-        rsi_counters::observe!(Verification);
-        rsi_counters::observe!(Locking);
+        
         let mut proof = self.cached.lock().expect("reference proof");
         if let Some(current) = *proof {
-            rsi_counters::observe!(Verification);
             if current == self.stamp(connection)? {
                 return Ok(true);
             }
@@ -53,7 +51,6 @@ impl ReferenceAudit {
     }
 
     pub(super) fn after_write(&self, connection: &Connection, success: bool) -> Result<()> {
-        rsi_counters::observe!(Locking);
         let mut proof = self.cached.lock().expect("reference proof");
         if let Some(current) = *proof {
             let after = self.stamp(connection)?;
@@ -66,14 +63,13 @@ impl ReferenceAudit {
 
     /// The immediate writer transaction excludes foreign commits between proof and admission.
     pub(super) fn ensure(&self, owner: &StoreInner, transaction: &Transaction<'_>) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.check_cached(transaction)? {
             return Ok(());
         }
         #[cfg(test)]
         owner.reference_audits.fetch_add(1, Ordering::Relaxed);
         reference_index::validate_all(&owner.root, transaction)?;
-        *rsi_counters::observe!(Locking, self.cached.lock()).expect("reference proof") =
+        *(self.cached.lock()).expect("reference proof") =
             Some(self.stamp(transaction)?);
         Ok(())
     }
@@ -91,11 +87,9 @@ impl StoreInner {
 
 impl SqliteStore {
     pub(super) async fn validate_references(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
             let audit = owner.track_references(connection)?;
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;

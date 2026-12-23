@@ -634,7 +634,6 @@ pub(super) fn trust_name(trust: AgentPresetTrust) -> &'static str {
 
 pub(super) fn write_roster_text(presets: &[PresetOutput]) -> rsi::Result<()> {
     let stdout = std::io::stdout();
-    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
     writeln!(stdout, "DEFAULT\tID\tSOURCE\tTRUST\tHEALTH\tNAME").map_err(output_error)?;
     for preset in presets {
@@ -659,7 +658,6 @@ pub(super) fn write_roster_text(presets: &[PresetOutput]) -> rsi::Result<()> {
 
 pub(super) fn write_show_text(preset: &PresetOutput, composition: Option<&str>) -> rsi::Result<()> {
     let stdout = std::io::stdout();
-    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
     writeln!(stdout, "id: {}", preset.id).map_err(output_error)?;
     writeln!(stdout, "source: {}", preset.source).map_err(output_error)?;
@@ -727,7 +725,6 @@ pub(super) fn write_default(
 
 pub(super) fn write_json(value: &impl Serialize) -> rsi::Result<()> {
     let stdout = std::io::stdout();
-    rsi_counters::observe!(Locking);
     let mut stdout = stdout.lock();
     rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut stdout, value)

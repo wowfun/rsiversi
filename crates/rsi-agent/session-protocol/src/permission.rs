@@ -63,7 +63,6 @@ impl SessionPermission {
 
     /// Validates a catalog name crossing the command or persistence boundary.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_safe_diagnostic("permission preset", &self.preset)
     }
 

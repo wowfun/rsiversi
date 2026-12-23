@@ -35,7 +35,6 @@ impl Owner {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        rsi_counters::observe!(Locking);
         let state = self.state.lock().expect("MCP SSH state");
         if state.closed {
             return Err(ApiError::ShuttingDown);
@@ -48,7 +47,6 @@ impl Owner {
         target: &wire::Target,
         config: Option<&SshServer>,
     ) -> Result<tokio_util::task::task_tracker::TaskTrackerToken> {
-        rsi_counters::observe!(Verification);
         if config.is_some_and(|server| server.transport.target != target.target) {
             return Err(ApiError::Unauthorized);
         }
@@ -131,7 +129,7 @@ impl Owner {
                 .set(Arc::unwrap_or_clone(document))
                 .await
                 .map_err(rsi_storage_domain::storage_error)?;
-            rsi_counters::observe!(Locking, self.state.lock())
+            self.state.lock()
                 .expect("MCP SSH publication")
                 .document = document.clone();
             self.mcp
@@ -160,7 +158,6 @@ impl Owner {
             .map_err(rsi_storage_domain::storage_error)?;
         let (send, receive) = oneshot::channel();
         {
-            rsi_counters::observe!(Locking);
             let state = self.state.lock().expect("MCP SSH admission");
             if state.closed {
                 return Err(ApiError::ShuttingDown);
@@ -180,7 +177,6 @@ impl Owner {
     }
     pub(crate) async fn close(&self) {
         {
-            rsi_counters::observe!(Locking);
             let mut state = self.state.lock().expect("MCP SSH retirement");
             state.closed = true;
             self.tasks.close();

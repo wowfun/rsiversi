@@ -25,9 +25,9 @@ impl ApplicationCatalogMetadata {
         let failure = |message: &str| rsi_host::HostError::Bootstrap(message.into());
         let mut ids = BTreeSet::new();
         for id in plugins {
-            if rsi_counters::observe!(Budgets, ids.len() >= 4096)
+            if ids.len() >= 4096
                 || id.is_empty()
-                || rsi_counters::observe!(Budgets, id.len() > 256)
+                || id.len() > 256
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -42,11 +42,8 @@ impl ApplicationCatalogMetadata {
         let mut total = 0_usize;
         for (id, bytes) in profiles {
             total = total.saturating_add(bytes.len());
-            if rsi_counters::observe!(Budgets, documents.len() >= 4096)
-                || rsi_counters::observe!(
-                    Budgets,
-                    bytes.len() > crate::MAXIMUM_PROFILE_DOCUMENT_BYTES
-                )
+            if documents.len() >= 4096
+                || bytes.len() > crate::MAXIMUM_PROFILE_DOCUMENT_BYTES
                 || total > 16 * 1024 * 1024
                 || id.as_str() == "session"
             {
@@ -80,7 +77,6 @@ impl ApplicationCatalogMetadata {
     ) -> rsi_host::Result<Self> {
         let mut names = BTreeSet::new();
         let core = crate::product_protocols();
-        rsi_counters::observe!(Budgets);
         if protocols.len() > 128 {
             return Err(rsi_host::HostError::Bootstrap(
                 "too many application interfaces".into(),

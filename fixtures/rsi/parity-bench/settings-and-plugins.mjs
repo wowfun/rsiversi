@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, open as openFile, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
@@ -74,11 +74,13 @@ try {
     const timeoutMs = 45_000 + round * 1_000;
     const dialog = await openSettings(page, native, 'en');
     await armClickToState(page, native
-      ? () => Boolean(document.querySelector('[data-action="add-provider"]'))
+      ? () => Boolean(document.querySelector('[data-action="add-provider"], [data-section="provider-editor"]'))
       : () => [...document.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Add model provider'));
     await dialog.getByRole(native ? 'tab' : 'button', { name: 'Models', exact: true }).click();
     const modelsMs = await page.evaluate(() => window.__clickSample);
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await (native
+      ? dialog.locator('[data-action="close-settings"]')
+      : dialog.getByRole('button', { name: 'Close', exact: true })).click();
     await dialog.waitFor({ state: 'hidden' });
 
     if (native) {
@@ -125,9 +127,68 @@ try {
       await page.getByRole('button', { name: /^new session$/i }).first().click();
     }
   }
+  const floorRoute = '**/__bench_floor_settings';
+  await page.route(floorRoute, async route => {
+    const tmp = join(home, 'floor-settings.tmp');
+    const fh = await openFile(tmp, 'w');
+    try {
+      await fh.writeFile('timeout_ms = 45000\n');
+      await fh.datasync();
+    } finally {
+      await fh.close();
+      await unlink(tmp).catch(() => {});
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+  });
+  const floorSamples = [];
+  try {
+    await page.evaluate(() => {
+      const btn = document.createElement('button');
+      btn.id = 'rsi-floor-btn';
+      btn.type = 'button';
+      btn.style.cssText = 'position:fixed;left:0;top:0;width:8px;height:8px;opacity:0.01;z-index:2147483647';
+      btn.addEventListener('click', () => {
+        const step = Number(btn.dataset.step || '0') + 1;
+        if (step % 2 === 1) {
+          btn.dataset.step = String(step);
+        } else {
+          void fetch('/__bench_floor_settings', { method: 'POST', body: '{}' }).then(() => {
+            btn.dataset.step = String(step);
+          });
+        }
+      });
+      document.body.append(btn);
+    });
+    for (let round = 0; round < ROUNDS; round++) {
+      const s1 = String(round * 2 + 1);
+      const s2 = String(round * 2 + 2);
+      await page.evaluate(t => { window.__floorTarget = t; }, s1);
+      await armClickToState(page, () => document.getElementById('rsi-floor-btn')?.dataset.step === window.__floorTarget);
+      await page.locator('#rsi-floor-btn').click();
+      const m1 = await page.evaluate(() => window.__clickSample);
+      await page.evaluate(t => { window.__floorTarget = t; }, s2);
+      await armClickToState(page, () => document.getElementById('rsi-floor-btn')?.dataset.step === window.__floorTarget);
+      await page.locator('#rsi-floor-btn').click();
+      const m2 = await page.evaluate(() => window.__clickSample);
+      if (round >= WARMUP) floorSamples.push(m1 + m2);
+    }
+    await page.evaluate(() => document.getElementById('rsi-floor-btn')?.remove());
+  } finally {
+    await page.unroute(floorRoute).catch(() => {});
+  }
   await writeFile(
     join(report, 'result.json'),
-    JSON.stringify({ product, browser: browser.version(), samples_ms: samples, work_equivalent: equivalent }, null, 2),
+    JSON.stringify(
+      {
+        product,
+        browser: browser.version(),
+        samples_ms: samples,
+        floor_samples_ms: floorSamples,
+        work_equivalent: equivalent,
+      },
+      null,
+      2,
+    ),
   );
 } catch (error) {
   failure = error;

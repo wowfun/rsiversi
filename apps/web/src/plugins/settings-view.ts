@@ -6,8 +6,13 @@ import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotOutletController, type SlotRegistry } from "../kernel/slots.ts";
 import { localizeGeneralSettings, renderGeneralSettings } from "./general-settings.ts";
-import { createModelsSettingsController } from "./models-settings.ts";
+import type { ModelsSettingsController } from "./models-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
+
+let modelsModulePromise: Promise<typeof import("./models-settings.ts")> | undefined;
+function loadModelsSettingsModule() {
+  return (modelsModulePromise ??= import("./models-settings.ts"));
+}
 
 export type SettingsTabId = "general" | "models";
 
@@ -40,11 +45,18 @@ export function createSettingsDialogController(
 
   const focusSelectedTab = () => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
 
-  const models = createModelsSettingsController(doc, controller, slots, handles, {
-    rerender: () => { if (activeTab === "models") rerender(); },
-    focusSelectedTab,
-    dialogHost: () => view?.dialogEl ?? shell,
-  });
+  let models: ModelsSettingsController | undefined;
+  function ensureModelsController(): Promise<ModelsSettingsController> {
+    if (models) return Promise.resolve(models);
+    return loadModelsSettingsModule().then(({ createModelsSettingsController }) => {
+      models ??= createModelsSettingsController(doc, controller, slots, handles, {
+        rerender: () => { if (activeTab === "models") rerender(); },
+        focusSelectedTab,
+        dialogHost: () => view?.dialogEl ?? shell,
+      });
+      return models;
+    });
+  }
 
   const close = () => {
     if (!view) return;
@@ -61,7 +73,7 @@ export function createSettingsDialogController(
     navLocale = undefined;
     navSelected = undefined;
     activeTab = "general";
-    models.resetOnClose();
+    models?.resetOnClose();
     launcher.ariaExpanded = "false";
     dialogEl.close();
     dialogEl.remove();
@@ -93,16 +105,25 @@ export function createSettingsDialogController(
       content.className = "rsi-model-settings";
       const footer = doc.createElement("div");
       host.append(content, footer);
-      let release = models.render(content);
+      let disposed = false;
+      let release: ((leaving: boolean) => void) | undefined = models?.render(content);
+      if (!models) {
+        void ensureModelsController().then(ctrl => {
+          if (disposed || release) return;
+          release = ctrl.render(content);
+        });
+      }
       const tail = handles["settings.models.footer"]?.mountOutlet(footer, {focusOnRemoval:focusSelectedTab});
       updateModels = () => {
-        release(false);
+        if (!models) return;
+        release?.(false);
         content.replaceChildren();
         release = models.render(content);
       };
       return () => {
+        disposed = true;
         updateModels = undefined;
-        release(true);
+        release?.(true);
         tail?.dispose();
       };
     }
@@ -287,7 +308,7 @@ export function createSettingsDialogController(
         tabBtn.addEventListener("click", () => {
           if (id === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;
           activeTab = id;
-          models.clearValidation();
+          models?.clearValidation();
           rerender();
         });
         tabsBarEl.appendChild(tabBtn);
@@ -362,11 +383,12 @@ export function createSettingsDialogController(
 
   return {
     open(tab = "general") {
+      void ensureModelsController();
       const current = view ??= createView();
       unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(true));
       activeTab = tab === "general" || tab === "models" ? tab
         : slots.contributionsFor("settings.section").find(section => section.id === tab) ?? "general";
-      models.clearValidation();
+      models?.clearValidation();
       rerender();
       for (const label of current.labels) {
         if (current !== view) return;
@@ -388,7 +410,7 @@ export function createSettingsDialogController(
     close,
     handleKeyDown(ev) {
       if (ev.key === "Escape") {
-        if (models.hasOpenSubModal()) {
+        if (models?.hasOpenSubModal()) {
           ev.preventDefault();
           models.closeTopSubModal();
           return;
@@ -398,7 +420,7 @@ export function createSettingsDialogController(
         return;
       }
       if (!view || ev.key !== "Tab" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (models.hasOpenSubModal()) return;
+      if (models?.hasOpenSubModal()) return;
       const {dialogEl, actions, topCloseBtnEl} = view;
       const inHeader = doc.activeElement === topCloseBtnEl || actions.contains(doc.activeElement);
       if (ev.shiftKey !== inHeader) return;

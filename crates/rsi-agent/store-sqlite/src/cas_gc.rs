@@ -73,7 +73,6 @@ impl SqliteStore {
         MaintenanceOperationId::validate_str(operation)?;
         target.validate()?;
         if let Some(receipt) = self.gc_status(operation).await? {
-            rsi_counters::observe!(Verification);
             if receipt.target != target {
                 return Err(StoreError::Invalid("CAS collection identity reused".into()));
             }
@@ -97,7 +96,6 @@ impl SqliteStore {
     }
     async fn gc_owned(&self, operation: String, target: CasGcTarget) -> Result<CasGcReceipt> {
         if let Some(receipt) = self.gc_status(&operation).await? {
-            rsi_counters::observe!(Verification);
             if receipt.target != target {
                 return Err(StoreError::Invalid("CAS collection identity reused".into()));
             }
@@ -110,12 +108,10 @@ impl SqliteStore {
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
             let audit = owner.track_references(connection)?;
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
             if let Some(receipt) = status(&transaction, &id)? {
-                rsi_counters::observe!(Verification);
                 if receipt.target != selected {
                     return Err(StoreError::Invalid("CAS collection identity reused".into()));
                 }
@@ -133,10 +129,7 @@ impl SqliteStore {
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(selected.object.sha256.clone()))?;
             if decode_u64("CAS bytes", current.0)? != selected.object.byte_len
-                || rsi_counters::observe!(
-                    Verification,
-                    decode_u64("CAS generation", current.1)? != selected.generation
-                )
+                || decode_u64("CAS generation", current.1)? != selected.generation
             {
                 return Err(StoreError::Invalid("CAS publication changed".into()));
             }
@@ -176,7 +169,6 @@ impl SqliteStore {
         })
         .await?;
         self.with_writer(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;

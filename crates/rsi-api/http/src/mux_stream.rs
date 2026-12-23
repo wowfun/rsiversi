@@ -58,7 +58,6 @@ pub(crate) struct PendingMux {
 }
 
 fn check_forbidden_headers(headers: &http::HeaderMap) -> Result<()> {
-    rsi_counters::observe!(Verification);
     for name in [
         "authorization",
         "x-rsi-expected-device",
@@ -84,7 +83,7 @@ pub(crate) async fn prepare_h1(
     delivery: &Delivery,
 ) -> Result<(Response<Body>, PendingMux)> {
     state.access.fence(&request)?;
-    if rsi_counters::observe!(Verification, request.version() != Version::HTTP_11)
+    if request.version() != Version::HTTP_11
         || request.method() != Method::GET
         || request.uri().query().is_some()
         || !request.body().is_end_stream()
@@ -125,7 +124,6 @@ async fn prepare_mux(
     let caller = state
         .access
         .authenticate_mux_socket(headers, &preface.device)?;
-    rsi_counters::observe!(Verification);
     if preface.epoch != state.epoch {
         return Err(ApiError::ShuttingDown);
     }
@@ -159,7 +157,7 @@ pub(crate) async fn prepare_h2(
     stop: CancellationToken,
 ) -> Result<Response<Body>> {
     state.access.fence(&request)?;
-    let is_ws_connect = rsi_counters::observe!(Verification, request.version() == Version::HTTP_2)
+    let is_ws_connect = request.version() == Version::HTTP_2
         && request.method() == Method::CONNECT
         && request
             .extensions()
@@ -228,7 +226,6 @@ impl OutFrame {
 
     fn messages(&self) -> Result<impl Iterator<Item = Message> + '_> {
         let (json, binary) = self.parts();
-        rsi_counters::observe!(Encoding);
         let text = std::str::from_utf8(json)
             .map_err(|_| ApiError::Invalid("mux JSON must be valid UTF-8".into()))?;
         Ok(
@@ -409,7 +406,6 @@ impl<'a> MuxSession<'a> {
     }
 
     async fn admit(&mut self, mux_id: u32, path: &str) -> Result<Option<Box<dyn ApiInvocation>>> {
-        rsi_counters::observe!(Verification);
         if self.pending.contains_key(&mux_id) || self.active.contains_key(&mux_id) {
             return Err(ApiError::Invalid("duplicate mux_id".into()));
         }
@@ -440,7 +436,6 @@ impl<'a> MuxSession<'a> {
             return Ok(());
         };
         let spec = invocation.spec();
-        rsi_counters::observe!(Budgets);
         if body.len() > spec.maximum_request_bytes {
             self.send_reply_error(
                 Some(invocation),
@@ -818,7 +813,6 @@ struct MuxWriter {
 
 impl MuxWriter {
     async fn feed(&mut self, message: Message) -> Result<()> {
-        rsi_counters::observe!(Budgets);
         if self.buffered + message.len() > MUX_SCRATCH_BYTES {
             self.flush().await?;
         }
@@ -870,8 +864,8 @@ impl MuxWriter {
     ) -> Result<()> {
         loop {
             let (json, binary) = frame.parts();
-            let chunked = rsi_counters::observe!(Budgets, json.len() > MUX_CHUNK_BYTES)
-                || rsi_counters::observe!(Budgets, binary.len() > MUX_CHUNK_BYTES);
+            let chunked = json.len() > MUX_CHUNK_BYTES
+                || binary.len() > MUX_CHUNK_BYTES;
             for (index, message) in frame.messages()?.enumerate() {
                 if index == 0 && self.buffered != 0 {
                     // A small envelope and its optional attachment share a flush.

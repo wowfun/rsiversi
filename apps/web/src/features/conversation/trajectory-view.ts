@@ -84,14 +84,27 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     if (!width || !records.length) return;
     const ctx = canvas.getContext("2d")!;
     const w = canvas.width, h = canvas.height / 3;
+    const barH = Math.round(h * 0.6);
     ctx.clearRect(0,0,w,canvas.height);
+    let lastFill = "";
+    let prevLane = -1;
+    let prevRight = -1;
     for (let i = 0; i < records.length; i++) {
       const entry = records[i]!;
       const role = kind(entry);
-      const x = offset(i) * w;
-      const y = role === "assistant" ? h : role === "tool" ? h * 2 : 0;
-      ctx.fillStyle = entry.isError ? "#db5757" : palette[role];
-      ctx.fillRect(Math.floor(x), Math.round(y + h*.2), Math.max(1, Math.floor(offset(i+1)*w)-Math.floor(x)-2), Math.round(h*.6));
+      const x = Math.floor(offset(i) * w);
+      const lane = role === "assistant" ? 1 : role === "tool" ? 2 : 0;
+      const fill = entry.isError ? "#db5757" : palette[role];
+      const barW = Math.max(1, Math.floor(offset(i + 1) * w) - x - 2);
+      const right = x + barW;
+      if (lane === prevLane && fill === lastFill && right <= prevRight) continue;
+      if (fill !== lastFill) {
+        ctx.fillStyle = fill;
+        lastFill = fill;
+      }
+      prevLane = lane;
+      prevRight = right;
+      ctx.fillRect(x, Math.round(lane * h + h * 0.2), barW, barH);
     }
     if (selected >= 0) {
       ctx.fillStyle = palette.user;
@@ -111,8 +124,9 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   function label(i:number) {
     const entry = records[i]!;
     const stamp = entry.timestampMs;
+    sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
     return [t("trajectory.record", {number:i + 1}), entry.toolName ?? roleLabel(entry),
-      stamp !== undefined ? new Date(stamp).toLocaleTimeString() : ""].filter(Boolean).join(" · ");
+      stamp !== undefined ? sharedClockFormat.format(stamp) : ""].filter(Boolean).join(" · ");
   }
   function select(i:number, focus=false) {
     if (!records.length) return;
@@ -179,6 +193,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
 }
 
 const palette = {user:"#6b93ec", assistant:"#977dba", system:"#84888c", context:"#61b985", tool:"#cf953e"};
+let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
 export function createTrajectoryView(
   host:HTMLElement, filter:HTMLInputElement, status:HTMLElement, transcript:HTMLElement,
@@ -250,15 +265,17 @@ export function createTrajectoryView(
         localRows = trajectoryRows(entries, turn => controller.turnResult(turn));
       }
       const rows = inherited ? parentRows : localRows;
-      const shown = query ? entries.filter(entry => matchesTrajectory(entry,query))
-        : !collapsed && !subcallsHidden ? entries : entries.filter(entry => {
+      const shown = query ? Object.freeze(entries.filter(entry => matchesTrajectory(entry,query)))
+        : !collapsed && !subcallsHidden ? entries : Object.freeze(entries.filter(entry => {
           const group = rows.get(entry)!.turn;
           if (group && collapsed) return group.first === entry;
           return !subcallsHidden || !entry.subcall;
-        });
+        }));
       if ((inherited ? parent : local) !== shown) changed = true;
       if (inherited) parent = shown;
       else local = shown;
+      const anyVisible = Boolean(parent.length || local.length);
+      if (track.element.hidden !== !anyVisible) track.element.hidden = !anyVisible;
       return shown;
     },
     sync(hasParent:boolean) {
@@ -279,11 +296,7 @@ export function createTrajectoryView(
     setActive(active:boolean) {
       transcript.classList.toggle("rsi-actual-time", active && duration);
       transcript.classList.toggle("rsi-wrap-json", active && wrap);
-      if (active) {
-        if (toolbar.parentNode !== host) host.replaceChildren(toolbar, track.element);
-      } else {
-        host.replaceChildren();
-      }
+      if (active && toolbar.parentNode !== host) host.replaceChildren(toolbar, track.element);
     },
     dispose() {
       track.dispose();
@@ -392,6 +405,7 @@ export function mountRecord(
   const main = cell("rsi-record-content");
   const number = cell("rsi-record-turn");
   const stamp = cell("rsi-record-time");
+  const role = kind(entry);
   function update(data:Row | undefined) {
     const turn = data?.turn;
     const first = turn?.first === entry;
@@ -412,24 +426,36 @@ export function mountRecord(
       stamp.textContent = "";
     }
   }
-  update(row);
   const inspect = entry.role !== "user" && !entry.streaming ? inspector(doc,entry,controller,inherited) : undefined;
-  article.setAttribute("role","row");
-  article.dataset.recordRole = kind(entry);
-  main.append(...article.childNodes);
   const action = cell("rsi-record-more");
   if (inspect) action.append(inspect.element);
-  article.append(number,main,stamp,action);
+  let attached = false;
+  function attach(data:Row | undefined) {
+    if (data !== row || !attached) update(row = data);
+    if (attached) return;
+    attached = true;
+    article.setAttribute("role","row");
+    article.dataset.recordRole = role;
+    main.append(...article.childNodes);
+    article.append(number,main,stamp,action);
+  }
+  function detach() {
+    if (!attached) return;
+    attached = false;
+    inspect?.clear();
+    article.replaceChildren(...main.childNodes);
+    article.removeAttribute("role");
+    delete article.dataset.recordRole;
+  }
+  attach(row);
   return {
-    main,
+    get main() { return attached ? main : article; },
+    get attached() { return attached; },
+    attach,
+    detach,
     update(data:Row | undefined) {
       if (data !== row) update(row = data);
     },
-    remove() {
-      inspect?.clear();
-      article.replaceChildren(...main.childNodes);
-      article.removeAttribute("role");
-      delete article.dataset.recordRole;
-    },
+    remove: detach,
   };
 }

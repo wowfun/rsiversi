@@ -172,7 +172,6 @@ impl SqliteStore {
         self.ensure_catalog_validated(session).await?;
         let id = session.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             let result = read(&transaction, &id)?;
             transaction.commit().map_err(sql_error)?;
@@ -276,7 +275,7 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     };
     if index.page_count != 0
         && matches!(key.selection, ForkTurnSelection::Last(_))
-        && rsi_counters::observe!(Budgets, limit <= index.turns.len())
+        && limit <= index.turns.len()
         && let Some((_, invoking)) = index.find_turn(source.as_str())
     {
         let through = cut(invoking)?;
@@ -431,7 +430,6 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let promoted_any = self
             .with_writer(move |connection| {
-                rsi_counters::observe!(Locking);
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -488,7 +486,6 @@ impl SessionStore for SqliteStore {
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let tx = connection.transaction().map_err(sql_error)?;
             let state = session_log::load_live_session_log_state(&tx, &id)?;
             let current = super::feedback::read(&root, &tx, &id, &state, &[], message)?;
@@ -516,7 +513,6 @@ impl SessionStore for SqliteStore {
         let command = command.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let tx = connection.transaction().map_err(sql_error)?;
             reference_index::available(&tx, &id)?;
             let state = match session_log::load_live_session_log_state(&tx, &id) {
@@ -552,7 +548,6 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let tx = connection.transaction().map_err(sql_error)?;
             let state = session_log::load_live_session_log_state(&tx, &id)?;
             let upper = before.saturating_sub(1).min(state.durable_seq);
@@ -582,7 +577,6 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &session_id)?;
             let state = match session_log::load_live_session_log_state(&transaction, &session_id) {
@@ -672,7 +666,6 @@ impl SessionStore for SqliteStore {
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 });
             }
-            rsi_counters::observe!(Budgets);
             let has_more = notices.len() > limit;
             notices.truncate(limit);
             Ok(StoreProgramNoticePage { notices, has_more })
@@ -691,7 +684,6 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session).await?;
         let (session, turn) = (session.clone(), turn.clone());
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             let state = session_log::load_live_session_log_state(&transaction, &session)?;
             Ok(find_program(&transaction, &session, &state.index, |head| {
@@ -792,7 +784,6 @@ impl SessionStore for SqliteStore {
             .with_writer_state(move |connection, active| {
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
                 journal.active = active.take();
-                rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -843,7 +834,6 @@ impl SessionStore for SqliteStore {
                 .with_writer_state(move |connection, active| {
                     let mut journal = session_log::LogRollbackJournal::new(&owner.root);
                     journal.active = active.take();
-                    rsi_counters::observe!(Locking);
                     let transaction = connection
                         .transaction_with_behavior(TransactionBehavior::Immediate)
                         .map_err(sql_error)?;
@@ -892,7 +882,6 @@ impl SessionStore for SqliteStore {
                         .map_err(sql_error)?;
                     journal.commit();
                     *active = journal.active.take();
-                    rsi_counters::observe!(Locking);
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
                         for id in proofs {
                             cache.insert(id);
@@ -936,7 +925,6 @@ impl SessionStore for SqliteStore {
     }
 
     async fn validate_session(&self, session_id: &SessionId) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.ensure_session_validated(session_id).await?;
         self.ensure_not_retired(session_id).await
     }
@@ -968,7 +956,6 @@ impl SessionStore for SqliteStore {
         let sessions = sessions.to_vec();
         let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             let mut statement = validation::live_headers(&transaction)?;
             let blanks = owner.blanks.view();
@@ -1030,7 +1017,6 @@ impl SessionStore for SqliteStore {
         let id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
-            rsi_counters::observe!(Locking);
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1084,18 +1070,19 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let domain = domain.map(str::to_owned);
-        let root = Arc::clone(&self.inner.root);
+        let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
-            rsi_counters::observe!(Locking);
+            let epoch = owner.catalog_epoch.load(Ordering::Acquire);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let states = super::domain::read_states(
-                &root,
+            let states = super::domain::read_states_cached(
+                &owner.root,
                 &transaction,
                 &session_id,
                 at_control_seq,
                 domain.as_deref(),
+                Some((epoch, &owner.domain_controls)),
             )?;
             transaction.commit().map_err(sql_error)?;
             Ok(states)
@@ -1116,7 +1103,6 @@ impl SessionStore for SqliteStore {
         let request_id = request_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1225,14 +1211,13 @@ impl SessionStore for SqliteStore {
         let barrier = Arc::clone(&self.inner.fact_page_barrier);
         let page = self
             .with_reader_named(StoreOperation::FactPage, move |connection| {
-                rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Deferred)
                     .map_err(sql_error)?;
                 let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
                 #[cfg(test)]
                 if let Some((entered, release)) =
-                    rsi_counters::observe!(Locking, owner.reader_snapshot_barrier.lock())
+                    owner.reader_snapshot_barrier.lock()
                         .unwrap()
                         .take()
                 {
@@ -1262,10 +1247,7 @@ impl SessionStore for SqliteStore {
                         |seq, meta| {
                             let encoded_len = meta.logical_bytes();
                             if encoded_len == 0
-                                || rsi_counters::observe!(
-                                    Budgets,
-                                    encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                                )
+                                || encoded_len > MAXIMUM_SESSION_FACT_BYTES
                             {
                                 return Err(StoreError::Corrupt(
                                     "session Fact exceeds its byte bound".into(),
@@ -1309,7 +1291,7 @@ impl SessionStore for SqliteStore {
             })
             .await?;
         #[cfg(feature = "test-support")]
-        let pause = rsi_counters::observe!(Locking, barrier.lock())
+        let pause = barrier.lock()
             .unwrap()
             .take();
         #[cfg(feature = "test-support")]
@@ -1352,7 +1334,6 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1451,7 +1432,6 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1486,10 +1466,7 @@ impl SessionStore for SqliteStore {
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
                         if encoded_len == 0
-                            || rsi_counters::observe!(
-                                Budgets,
-                                encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                            )
+                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
                         {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
@@ -1576,7 +1553,6 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1611,10 +1587,7 @@ impl SessionStore for SqliteStore {
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
                         if encoded_len == 0
-                            || rsi_counters::observe!(
-                                Budgets,
-                                encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                            )
+                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
                         {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
@@ -1708,7 +1681,6 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1747,10 +1719,7 @@ impl SessionStore for SqliteStore {
                         }
                         let encoded_len = meta.logical_bytes();
                         if encoded_len == 0
-                            || rsi_counters::observe!(
-                                Budgets,
-                                encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                            )
+                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
                         {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
@@ -1817,7 +1786,6 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1902,7 +1870,6 @@ impl SessionStore for SqliteStore {
                     #[cfg(test)]
                     {
                         owner.fork_resolutions.fetch_add(1, Ordering::Relaxed);
-                        rsi_counters::observe!(Locking);
                         let barrier = owner.fork_barrier.lock().unwrap().take();
                         if let Some((entered, release)) = barrier {
                             let _ = entered.send(());
@@ -1921,7 +1888,6 @@ impl SessionStore for SqliteStore {
             .await
         } else {
             self.with_reader(move |connection| {
-                rsi_counters::observe!(Locking);
                 let transaction = connection.transaction().map_err(sql_error)?;
                 let boundary = resolve_fork(&transaction, &key)?;
                 transaction.commit().map_err(sql_error)?;
@@ -1955,7 +1921,6 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -2001,7 +1966,6 @@ impl SessionStore for SqliteStore {
                         accepted_seq,
                     });
                 }
-                rsi_counters::observe!(Budgets);
                 let has_more = turns.len() > limit;
                 turns.truncate(limit);
                 let page = StoreOpenTurnPage {
@@ -2028,7 +1992,6 @@ impl SessionStore for SqliteStore {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
         if let Some(blanks) = self.compact_catalog() {
             let mut sessions = blanks.matching_session_ids(after, limit + 1);
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = rsi_agent_store_protocol::StoreSessionPage {
@@ -2075,10 +2038,9 @@ impl SessionStore for SqliteStore {
                 );
                 row = rows.next().map_err(sql_error)?;
             }
-            if compact > 0 && rsi_counters::observe!(Budgets, sessions.len() > compact) {
+            if compact > 0 && sessions.len() > compact {
                 sessions.sort_unstable();
             }
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = rsi_agent_store_protocol::StoreSessionPage {
@@ -2159,7 +2121,6 @@ impl SessionStore for SqliteStore {
             let mut has_more = false;
             while let Some(row) = rows.next().map_err(sql_error)? {
                 raw_count += 1;
-                rsi_counters::observe!(Budgets);
                 if raw_count > limit {
                     has_more = true;
                     break;
@@ -2205,7 +2166,6 @@ impl SessionStore for SqliteStore {
                 .collect());
         }
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             let mut statement = validation::live_headers(&transaction)?;
             let result = sessions
@@ -2278,7 +2238,6 @@ impl SessionStore for SqliteStore {
                         .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                 );
             }
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             Ok(rsi_agent_store_protocol::StoreSessionPage {
@@ -2307,7 +2266,6 @@ impl SessionStore for SqliteStore {
                 });
             }
             let mut sessions = blanks.matching_recent_sessions(locations, after, limit + 1);
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreRecentSessionPage {
@@ -2323,7 +2281,6 @@ impl SessionStore for SqliteStore {
         let edited_domain = edited_domain.map(str::to_owned);
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -2379,7 +2336,7 @@ impl SessionStore for SqliteStore {
                     });
                 }
             }
-            let has_more = sql_has_more || rsi_counters::observe!(Budgets, sessions.len() > limit);
+            let has_more = sql_has_more || sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreRecentSessionPage {
                 after,
@@ -2452,7 +2409,6 @@ impl SessionStore for SqliteStore {
                     );
                 }
             }
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = rsi_agent_store_protocol::StoreSessionPage {
@@ -2522,7 +2478,6 @@ impl SessionStore for SqliteStore {
                     target: MessageTarget::NextTurn,
                 });
             }
-            rsi_counters::observe!(Budgets);
             let has_more = messages.len() > limit;
             messages.truncate(limit);
             Ok(StoreReadyMessagePage { messages, has_more })
@@ -2549,7 +2504,6 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -2912,7 +2866,6 @@ impl SessionStore for SqliteStore {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            rsi_counters::observe!(Budgets);
             let has_more = children.len() > limit;
             children.truncate(limit);
             let page = StoreAgentChildPage {
@@ -2947,7 +2900,6 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &id)?;
             Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
@@ -2989,7 +2941,6 @@ impl SessionStore for SqliteStore {
                 with_lookahead(limit),
                 |id| SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string())),
             )?;
-            rsi_counters::observe!(Budgets);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreWaitingActivationPage {
@@ -3018,7 +2969,6 @@ impl SessionStore for SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -3054,7 +3004,6 @@ impl SessionStore for SqliteStore {
                 }
             }
             transaction.commit().map_err(sql_error)?;
-            rsi_counters::observe!(Budgets);
             let has_more = roots.len() > limit;
             roots.truncate(limit);
             let page = StoreReadyRootPage {
@@ -3080,7 +3029,6 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let tail = state.durable_seq;
@@ -3135,7 +3083,6 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -3168,7 +3115,7 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
             #[cfg(test)]
-            if let Some((entered, release)) = rsi_counters::observe!(Locking, owner.reader_snapshot_barrier.lock()).unwrap().take() {
+            if let Some((entered, release)) = (owner.reader_snapshot_barrier.lock()).unwrap().take() {
                 let _ = entered.send(());
                 let _ = release.recv();
             }
@@ -3189,7 +3136,7 @@ impl SessionStore for SqliteStore {
                     .transpose()?;
                 let length = uncompressed_len.unwrap_or(encoded_len) as usize;
                 if uncompressed_len.is_some_and(|raw| raw <= encoded_len)
-                    || rsi_counters::observe!(Budgets, length > MAXIMUM_CONTEXT_CHECKPOINT_BYTES)
+                    || length > MAXIMUM_CONTEXT_CHECKPOINT_BYTES
                 {
                     return Err(StoreError::Corrupt(
                         "checkpoint lengths are outside their durable bounds".into(),
@@ -3237,7 +3184,6 @@ impl SessionStore for SqliteStore {
         let (pending_reclaim, promoted_any) = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
-                rsi_counters::observe!(Locking);
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -3275,12 +3221,9 @@ impl SessionStore for SqliteStore {
                         actual,
                     });
                 }
-                let header: SessionHeader = decode_projected_json(
-                    "session header",
-                    header_json,
-                    MAXIMUM_SESSION_HEADER_BYTES,
+                let header: SessionHeader = validation::decode_cached_session_header(
+                    header_json.as_deref().map(str::as_bytes),
                 )?;
-                rsi_counters::observe!(Verification);
                 if write.checkpoint.header_fingerprint
                     != header.fingerprint()
                 {
@@ -3381,7 +3324,7 @@ impl SessionStore for SqliteStore {
         bytes: Arc<[u8]>,
     ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
         if bytes.is_empty()
-            || rsi_counters::observe!(Budgets, bytes.len() > MAXIMUM_STORE_CAS_BYTES)
+            || bytes.len() > MAXIMUM_STORE_CAS_BYTES
         {
             return Err(StoreError::Invalid(
                 "CAS bytes must be nonempty and bounded".into(),
@@ -3401,7 +3344,12 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let reference = self
             .with_cas_publication(move || {
-                let reference = install_cas(&owner.cas_dir, candidate, &owner.cas_publication)?;
+                let reference = install_cas(
+                    &owner.cas_dir,
+                    candidate,
+                    &owner.cas_publication,
+                    Some(&owner.verified_cas),
+                )?;
                 rsi_agent_store_protocol::PreparedCasObject::new(reference, ownership)
             })
             .await?;
@@ -3540,11 +3488,9 @@ impl StoreInner {
         connection: &Connection,
         session_id: &SessionId,
     ) -> Result<()> {
-        rsi_counters::observe!(Verification);
         #[cfg(any(test, feature = "test-support"))]
         {
             self.validation_runs.fetch_add(1, Ordering::Relaxed);
-            rsi_counters::observe!(Locking);
             if let Some((entered, release)) = self.validation_barrier.lock().unwrap().take() {
                 let _ = entered.send(());
                 let _ = release.recv();
@@ -3571,7 +3517,6 @@ impl StoreInner {
     }
 
     pub(super) fn mark_subtree_validated(&self, snapshot: &StoreAgentSubtreeSnapshot) {
-        rsi_counters::observe!(Locking);
         let Ok(mut validated) = self.validated_sessions.lock() else {
             return;
         };
@@ -3648,7 +3593,6 @@ impl StoreInner {
             }
             members.push(subtree_member_id(row)?);
         }
-        rsi_counters::observe!(Locking);
         let mut cache = self.validated_sessions.lock().ok();
         members
             .retain(|id| !known.contains(id) && !cache.as_mut().is_some_and(|c| c.has_proof(id)));
@@ -3698,7 +3642,6 @@ pub(super) fn read_agent_subtree(
     let mut session = None;
     let mut descendants = Vec::new();
     while let Some(row) = rows.next().map_err(sql_error)? {
-        rsi_counters::observe!(Budgets);
         if descendants.len() >= MAXIMUM_DURABLE_AGENT_TREE_NODES {
             return Err(StoreError::Corrupt(
                 "Agent subtree exceeds its node bound".into(),

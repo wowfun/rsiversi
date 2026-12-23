@@ -639,9 +639,18 @@ export { SESSION_API, SESSION_SURFACES_API, WORKSPACE_PLUGINS_API };
 export const DIRECTORY_PICKER_API = `/api/v2/${DIRECTORY_PICKER_API_CONTRACT}/directory-picker`;
 
 const utf8Encoder = new TextEncoder();
+const workspaceKeyCache = new Map<string, Promise<string>>();
 
 export function computeWorkspaceKey({location, path}: WorkspaceCoordinates): Promise<string> {
-  return sha256Hex(utf8Encoder.encode(location.kind === "ssh" ? `ssh\0${location.target}\0${path}` : path));
+  const raw = location.kind === "ssh" ? `ssh\0${location.target}\0${path}` : path;
+  const cacheKey = location.kind === "ssh" ? raw : `local\0${path}`;
+  let cached = workspaceKeyCache.get(cacheKey);
+  if (!cached) {
+    if (workspaceKeyCache.size >= 256) workspaceKeyCache.clear();
+    cached = sha256Hex(utf8Encoder.encode(raw));
+    workspaceKeyCache.set(cacheKey, cached);
+  }
+  return cached;
 }
 
 function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummary | undefined {
@@ -2425,7 +2434,7 @@ export class WorkbenchController {
                   type:"message_claimed"; claimed_fact_seq:number;
                 } | undefined;
                 if (record?.type === "workspace_changes_recorded" && record.turn_id) {
-                  if (state.reviewStatus === "loading") this.#recordedReviewTurn = record.turn_id;
+                  if (state.reviewStatus === "loading" || this.#reviewRead) this.#recordedReviewTurn = record.turn_id;
                   if (state.reviewStatus === "pending" && state.reviewPage?.turn === record.turn_id) {
                     void this.loadDiffReview({kind:"open", turn:state.reviewTurn, path:state.reviewFile ?? undefined});
                   }
@@ -2629,7 +2638,7 @@ export class WorkbenchController {
         target: sessionId,
         input: {
           before,
-          limit: options?.limit ?? 128,
+          limit: options?.limit ?? (before === null ? 32 : 128),
           include_inherited: options?.includeInherited ?? true,
           ...(includeCoordinates && { include_coordinates: true }),
         },
@@ -3634,6 +3643,8 @@ export class WorkbenchController {
         reviewFiles:files, reviewFile:target, reviewHunks:target ? hunks : []}));
     } catch {
       status("failed");
+    } finally {
+      if (this.#reviewRead === read) this.#reviewRead = undefined;
     }
   }
 

@@ -177,11 +177,9 @@ impl SessionTargetClient {
             .any(|key| key.id == operation.id && key.protocol == operation.protocol)
     }
     fn validate_target(&self, operation: &OperationSpec, input: &RetainedBytes) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if !self.grants(operation) {
             return Err(ApiError::Unauthorized);
         }
-        rsi_counters::observe!(Budgets);
         if input.len() > operation.maximum_request_bytes {
             return Err(ApiError::Invalid(
                 "Session request exceeds its operation bound".into(),
@@ -250,7 +248,6 @@ impl ApiClient for SessionTargetClient {
         }
     }
     fn input_budget(&self, class: OperationClass) -> ByteBudget {
-        rsi_counters::observe!(Budgets);
         self.input[class.lane()].clone()
     }
     async fn call(&self, operation: &OperationSpec, input: RetainedBytes) -> Result<ApiOutput> {

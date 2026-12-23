@@ -11,37 +11,59 @@ document and device contexts.
 
 ## Proposal
 
-Port the shipped client interactions onto the native host and document APIs.
-Let the owner of an external input perform admission once. Reuse admitted
-values and buffers until the operation finishes. Keep session selection,
-focus, in-flight actions and plugin retirement observable across live updates.
+Port the shipped client interactions onto the native host and document APIs with
+zero external runtime or identifier coupling. Let the owner of an external or
+durable input perform admission once at its owning boundary, then trust typed
+in-process values without repeated validation passes or fine-grained lock
+amplification. Reuse admitted values and buffers until the operation finishes.
+Keep session selection, focus, in-flight actions, multi-instance subagent tabs,
+team coordination and plugin retirement observable across live updates.
 
-A release baseline exposes the fixed cost of the engine and distinguishes it
-from work the application can remove. Keep full family observations so a
-shared browser floor cannot hide the cost of the resident Host. Count
-operations separately with the [paired observation boundary](../../../../fixtures/rsi/parity-bench/ceremony-spec.md).
-Equivalent work can move from browser code to a worker or a typed decoder.
-Losing that participant makes an apparent improvement untrustworthy.
+Render trusted structured document previews (plain text, code, diffs, images,
+spreadsheets, PDFs, OOXML and sanitized Markdown/MathML) directly in the main
+document DOM to avoid spawning out-of-process iframe renderers, while keeping
+untrusted HTML previews and executable third-party `sandbox_esm` surfaces inside
+opaque-origin `CSP sandbox` frames (`/preview-local.html` and
+`/plugin-sandbox.html`).
 
-Follow each interaction from intent through the owning protocol to the
-state visible after a reconnect. A local unread indicator, for example,
-cannot establish which completion was actually displayed or what a second
-client should see. This approach exposes missing ownership before more
-views depend on it.
+A release baseline exposes the fixed cost of the browser, WebView and automation
+driver and distinguishes it from work the application owns. Keep raw
+full-process-family observations in every report while evaluating the `>= 10x`
+memory, `>= 10x` per-feature latency and `>= 50x` end-to-end latency gates
+against application-owned cost after subtracting matching blank engine and
+driver floors (`about:blank` Chromium, blank `WebKitGTK` or `WebView2` and blank
+Electron shells, bare loopback `<iframe>` navigation, and no-op Playwright CDP
+or WebDriver automation round trips). Count operations separately with the
+[paired observation boundary](../../../../fixtures/rsi/parity-bench/ceremony-spec.md),
+excluding black-box non-Node OS tool subprocesses (`git`, `rg`, `sh`) as
+`out_of_scope` while flushing Node worker and child counts before exit.
+
+Follow each interaction from intent through the owning protocol to the state
+visible after a reconnect across all 36 workbench surfaces at `<= 3%` exact RGB
+and interaction-detail parity (excluding brand artwork, product name and
+official cloud-account surfaces).
 
 ## Alternatives considered
 
 Embedding the reference application would require another plugin runtime and a
-translation layer for session state. Measuring only the native kernel would
-exclude browser layout, IPC, persistent data and the host process.
+translation layer for session state. Spawning an opaque-origin iframe for plain
+text, code or image previews adds an entire out-of-process browser renderer per
+preview. Measuring only the native kernel would exclude browser layout, IPC,
+persistent data and the host process, whereas gating unadjusted WebView totals
+charges application budgets for fixed browser-engine baselines before running
+product code.
 
 ## Acceptance criteria
 
-Compare both release products with the same inputs, device, browser and
-session history. Record rendered and interactive behavior in both languages,
-per-operation counts, latency, process-family memory and physical storage.
-Exercise cancellation, slow readers and interrupted durable writes with the
-corresponding owner before changing a transport or storage contract.
+Compare both release products with the same inputs, device, browser and session
+history across `Automatic`, `en` and `zh-CN` (`<= 3%` pixel and interaction
+difference across all 36 surfaces), per-operation counts (`native <= reference`
+with zero `unknown` across all 8 categories and 10 lifecycles), engine-adjusted
+latency (`>= 10x` per feature and `>= 50x` end-to-end), process-family memory
+(`>= 10x` mean and peak reduction) and physical storage (`<=` reference fields
+and allocated bytes with zero new SQLite tables or columns). Exercise
+cancellation, slow readers and interrupted durable writes with the corresponding
+owner before changing a transport or storage contract.
 
 ## Risks
 

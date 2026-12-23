@@ -334,9 +334,13 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       sessionId = next;
       const prior = next ? sessions.get(next) : undefined;
       if (next && prior) sessions.delete(next);
-      const validPriorTabs = (prior?.openTabs ?? [DEFAULT_RIGHT_DOCK_TAB]).filter(
+      const basePriorTabs = (prior?.openTabs ?? (s.browserTabs.length ? [] : [DEFAULT_RIGHT_DOCK_TAB])).filter(
         tab => tab.kind !== "browser" || s.browserTabs.some(item => item.id === tab.id),
       );
+      const missingBrowserTabs: RightDockTab[] = s.browserTabs
+        .filter(item => !basePriorTabs.some(tab => tab.kind === "browser" && tab.id === item.id))
+        .map(item => ({ kind: "browser", id: item.id }));
+      const validPriorTabs = [...basePriorTabs, ...missingBrowserTabs];
       const openTabs = validPriorTabs.length ? validPriorTabs : [DEFAULT_RIGHT_DOCK_TAB];
       const priorTab = prior?.rightTab ?? openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
       const rightTab = openTabs.some(tab => rightDockTabEquals(tab, priorTab))
@@ -376,9 +380,10 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         const browserTabs = targets.map(target => ({ id: browserId(), target }));
         const kept = s.openTabs.filter(tab => tab.kind !== "browser");
         const added = browserTabs.map(tab => ({ kind: "browser" as const, id: tab.id }));
-        const openTabs = [...kept, ...added];
+        const replaceIdleGuide = added.length > 0 && !s.rightOpen && kept.length === 1 && isGuideTab(kept[0]!);
+        const openTabs = replaceIdleGuide ? added : [...kept, ...added];
         const finalTabs = openTabs.length ? openTabs : [DEFAULT_RIGHT_DOCK_TAB];
-        const rightTab = s.rightTab.kind === "browser"
+        const rightTab = s.rightTab.kind === "browser" || replaceIdleGuide
           ? (finalTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
           : s.rightTab;
         return {
@@ -386,7 +391,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
           browserTabs,
           openTabs: finalTabs,
           rightTab,
-          secondaryTab: s.rightTab.kind === "browser" ? secondaryBeside(s, rightTab) : s.secondaryTab,
+          secondaryTab: s.rightTab.kind === "browser" || replaceIdleGuide ? secondaryBeside(s, rightTab) : s.secondaryTab,
         };
       }),
     openBrowserTab: (options?: { replaceGuide?: boolean }) => {
@@ -456,24 +461,24 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         if (!s.openTabs.some(missing) && !missing(s.rightTab)) return s;
         const remaining = s.openTabs.filter(tab => !missing(tab));
         const activeMissing = missing(s.rightTab);
-        if (activeMissing && s.rightAutoOpenedByPlugin && remaining.length === 0) {
+        const openTabs = remaining.length ? remaining : [DEFAULT_RIGHT_DOCK_TAB];
+        const rightTab = activeMissing ? openTabs[0]! : s.rightTab;
+        if (activeMissing && s.rightAutoOpenedByPlugin) {
           return {
             ...s,
             rightOpen: false,
-            openTabs: [DEFAULT_RIGHT_DOCK_TAB],
-            rightTab: DEFAULT_RIGHT_DOCK_TAB,
-            secondaryTab: null,
+            openTabs,
+            rightTab,
+            secondaryTab: secondaryBeside(s, rightTab),
             rightAutoOpenedByPlugin: false,
           };
         }
-        const openTabs = remaining.length ? remaining : [DEFAULT_RIGHT_DOCK_TAB];
-        const rightTab = activeMissing ? openTabs[0]! : s.rightTab;
         return {
           ...s,
           openTabs,
           rightTab,
           secondaryTab: secondaryBeside(s, rightTab),
-          rightAutoOpenedByPlugin: false,
+          rightAutoOpenedByPlugin: s.rightAutoOpenedByPlugin && !activeMissing,
         };
       }),
     closeCompactDrawers: () =>

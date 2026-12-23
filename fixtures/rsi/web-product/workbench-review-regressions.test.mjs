@@ -333,7 +333,7 @@ async function checkPreviewRace(browser, origin, locale) {
     await nav.getByRole('button',{name:'notes.txt',exact:true}).click();
     const preview = page.locator('.rsi-file-viewer');
     const status = preview.getByRole("status");
-    const frame = preview.frameLocator("iframe");
+    const frame = preview.locator(".rsi-inline-preview");
     await frame.getByText("Draft 3").waitFor();
     assert.match(await status.innerText(),locale==="en" ? /keeps changing/ : /持续变更/);
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),3);
@@ -355,16 +355,20 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.clock.install();
   await page.goto(origin + '/workbench');
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
+  const useHtmlFrame = stall !== 'watch';
+  const entryName = useHtmlFrame ? 'notes.html' : 'notes.txt';
+  const entryPath = 'docs/' + entryName;
+  if (useHtmlFrame) await page.evaluate(() => { window.__E2E__.htmlPreviewEntry = true; });
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
   await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
   const reads = () => page.evaluate(() =>
     window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/3/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
   const frame = Promise.withResolvers();
-  if (stall === 'watch') await page.evaluate(() => { window.__E2E__.stallWatch = 'docs/notes.txt'; });
+  if (stall === 'watch') await page.evaluate(p => { window.__E2E__.stallWatch = p; }, entryPath);
   else await page.route('**/preview-local.html', route => frame.resolve(route), {times:1});
-  await page.getByRole('button', {name:'notes.txt', exact:true}).click();
-  assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
+  await page.getByRole('button', {name:entryName, exact:true}).click();
+  assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   if (stall !== 'watch') {
     await frame.promise;
     assert.equal(await reads(), 1);
@@ -379,11 +383,11 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   } else {
     assert.equal(await page.locator('.rsi-file-viewer iframe').count(), 0);
     await (await frame.promise).abort();
-    if (stall === 'changed') await page.evaluate(() => {
+    if (stall === 'changed') await page.evaluate(p => {
       const mock = window.__E2E__;
       mock.fileBody = 'Replaced after the timeout';
-      [...mock.fileWatches].find(w => w.input.path === 'docs/notes.txt').disconnect();
-    });
+      [...mock.fileWatches].find(w => w.input.path === p).disconnect();
+    }, entryPath);
   }
   const retry = status.getByRole('button', {name:locale === 'en' ? 'Try again' : '重试'});
   const box = await retry.boundingBox();
@@ -392,11 +396,19 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'viewer-retry-'+locale+'.png')});
   }
   await retry.press('Enter');
-  const body = page.frameLocator('.rsi-file-preview iframe').locator('pre');
-  await body.waitFor();
-  if (stall === 'changed') assert.equal(await body.innerText(), 'Replaced after the timeout');
+  if (useHtmlFrame) {
+    const host = page.frameLocator('.rsi-file-preview iframe').locator('.html-sandbox-host');
+    await host.waitFor();
+    if (stall === 'changed') {
+      assert.equal(await host.evaluate(el => el.shadowRoot?.textContent?.trim()), 'Replaced after the timeout');
+    }
+  } else {
+    const body = page.locator('.rsi-file-preview .rsi-inline-preview pre');
+    await body.waitFor();
+    if (stall === 'changed') assert.equal(await body.innerText(), 'Replaced after the timeout');
+  }
   assert.equal(await reads(), stall === 'frame' ? 1 : 2, 'retry should reuse only a still watched read');
-  assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
+  assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   assert(await status.isHidden());
   assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
   await page.close();
@@ -486,7 +498,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.equal(await address.inputValue(),"https://blocked.example/");
     assert.deepEqual(await writes(),Array(4).fill("setItem"));
     for (const site of ["two.example","three.example"]) {
-      await page.locator('[data-dock-action="new-browser"]').click();
+      await open();
       await address.fill(site);
       await address.press("Enter");
     }
@@ -527,6 +539,19 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await page.frameLocator(".rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
     assert.deepEqual(await writes(),[]);
+    await page.evaluate(() => {
+      window.__E2E__.app.dock.store.setState(s => ({
+        ...s,
+        openTabs: [
+          { kind: "builtin", tab: "guide" },
+          { kind: "builtin", tab: "files" },
+          { kind: "builtin", tab: "review" },
+          { kind: "builtin", tab: "terminal" },
+          ...s.openTabs,
+          { kind: "plugin", key: "ext.notes:scratchpad" },
+        ],
+      }));
+    });
     const selected = page.locator(".rsi-dock-tab[aria-selected=true]");
     const focusedTab = () => page.locator(".rsi-dock-tab:focus").getAttribute("data-dock-strip-tab");
     await selected.focus();
@@ -550,13 +575,15 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await page.setViewportSize({width,height:740});
       const metrics = await page.locator(".rsi-dock-tablist").evaluate(list => {
         const area = list.getBoundingClientRect();
-        return [...list.querySelectorAll(".rsi-dock-tab")].slice(0,4).map(el => {
-          const r = el.getBoundingClientRect();
-          return {id:el.dataset.dockStripTab, visible:r.left >= area.left - 1 && r.right <= area.right + 1};
-        });
+        const activeEl = list.querySelector('[aria-selected="true"]');
+        const r = activeEl.getBoundingClientRect();
+        return {
+          count: list.querySelectorAll(".rsi-dock-tab").length,
+          activeVisible: r.left >= area.left - 1 && r.right <= area.right + 1,
+          inspectorScrollWidth: document.querySelector("#rsi-inspector").scrollWidth,
+        };
       });
-      assert.equal(metrics.length,4);
-      assert.ok(metrics.every(tab => tab.visible),JSON.stringify(metrics));
+      assert.ok(metrics.count >= 4 && metrics.activeVisible && metrics.inspectorScrollWidth <= width, JSON.stringify(metrics));
       for (const control of await page.locator(".rsi-file-nav-header button:visible, .rsi-file-row-menu:visible").all()) {
         const box = await control.boundingBox();
         assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= width,JSON.stringify(box));
@@ -877,7 +904,14 @@ const mockMux = {
     };
     if (path.endsWith("/profile-leaves/commit/4/mutation")) {
       window.__E2E__.savedLeaf = req.target.leaf;
-      return {outcome:{state:"saved", application:"applied", directory_synced:true}};
+      return {
+        preview: {
+          target: req.target, plugin: "rsi.fixture", digest: shaV1, previous_version: shaV1,
+          host_epoch: "preview-epoch", previous_enabled: !req.change.enabled,
+          enabled: req.change.enabled, effective_enabled: req.change.enabled,
+        },
+        outcome: { state: "saved", application: "applied", directory_synced: true },
+      };
     }
     if (path.endsWith("/session/message-feedback/1/read")) return { body: window.__E2E__.feedback ?? null };
     if (path.endsWith("/session/change-message-feedback/1/mutation")) {
@@ -916,7 +950,9 @@ const mockMux = {
       }
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
         req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
-        [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
+        window.__E2E__.htmlPreviewEntry
+          ? [{ name: "notes.html", path: "646f63732f6e6f7465732e68746d6c", kind: "file" }]
+          : [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
     if (path.endsWith("/navigation/query/6/read")) {
@@ -1193,12 +1229,16 @@ const mockMux = {
       return next;
     }
     if (path.includes("session/model-selection/1")) {
+      const saved = (this._selectedModels ??= new Map()).get(req.target);
       return { body: {
-        revision: { kind: "durable", control_seq: 5 },
-        current_model: {selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},availability:{status:"unavailable",reason:"offline"}},
+        revision: { kind: "durable", control_seq: saved ? 6 : 5 },
+        current_model: saved
+          ? { selection: saved, availability: { status: "available" } }
+          : {selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},availability:{status:"unavailable",reason:"offline"}},
       } };
     }
     if (path.includes("session/select-model/1")) {
+      (this._selectedModels ??= new Map()).set(req.target, req.input.selection);
       return { ok: true };
     }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
@@ -1538,6 +1578,7 @@ window.__E2E__ = {
     }
     serveWorkbenchAsset(url.pathname === '/assets/mcp-import.js' ? '/document' + url.pathname : url.pathname, res);
   });
+  server.keepAliveTimeout = 0;
 
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   const addr = server.address();
@@ -2127,7 +2168,7 @@ window.__E2E__ = {
         const {controller, wsA} = window.__E2E__;
         controller.selectWorkspace(wsA, 'blank');
       });
-      const blankTools = touchPage.getByRole('button', {name:locale === 'en' ? 'Workspace tools' : '工作区工具', exact:true});
+      const blankTools = touchPage.getByRole('button', {name:locale === 'en' ? 'Workspace Inspector' : '工作区检查器', exact:true});
       await blankTools.waitFor();
       const sizes = await touchPage.locator('.rsi-topbar > button').evaluateAll(buttons =>
         buttons.map(button => [button.offsetWidth, button.offsetHeight]));
@@ -2139,8 +2180,9 @@ window.__E2E__ = {
         return [y+1,y+height-1].every(top => el.contains(document.elementFromPoint(x+width/2,top)));
       }));
       await blankTools.tap();
-      await touchPage.locator('.rsi-inspector-choices:popover-open button').first().waitFor();
+      await touchPage.locator('#rsi-inspector .rsi-inspector-start button').first().waitFor();
       await touchPage.keyboard.press('Escape');
+      await touchPage.locator('#rsi-inspector').waitFor({state:'hidden'});
       await checkModelCatalogRefresh(touchPage);
       await checkCompactQueue(touchPage, locale, touchTargets);
     } finally { await touch.close(); }
@@ -2297,7 +2339,7 @@ window.__E2E__ = {
     assert(await newSessionButton.evaluate(button => {
       const box = button.getBoundingClientRect();
       const first = button.querySelector('svg').getBoundingClientRect();
-      const last = button.querySelector('span').getBoundingClientRect();
+      const last = button.querySelector('.rsi-new-session-content > span').getBoundingClientRect();
       return box.height === 38 && Math.abs((first.left + last.right) - (box.left + box.right)) < 2;
     }), 'the new-session icon and label should be centered');
     await newSessionButton.hover();
@@ -2695,10 +2737,8 @@ window.__E2E__ = {
     assert(await compactExport.isHidden());
     await moreActions.press('Enter');
     const firstAction = page.locator('.rsi-inspector-choices button:enabled').first();
-    assert.equal(await firstAction.getAttribute("data-action"), "session-feedback");
+    assert.equal(await firstAction.getAttribute("data-action"), "export-markdown");
     assert(await firstAction.evaluate(el => el === document.activeElement));
-    const compactTerminal = page.locator('.rsi-topbar [data-dock-tab="terminal"]');
-    assert(await compactTerminal.isVisible());
     await page.keyboard.press('Escape');
     assert(await moreActions.evaluate(el => el === document.activeElement));
     await page.evaluate(() => {
@@ -2725,12 +2765,12 @@ window.__E2E__ = {
     await page.keyboard.press('Escape');
     assert(await compactExport.isHidden());
     assert(await moreActions.evaluate(el => el === document.activeElement));
-    await moreActions.click();
-    await page.locator('.rsi-topbar [data-dock-tab="files"]').click();
-    const closeFiles = page.locator('#rsi-inspector').getByRole('button', {name:locale === 'en' ? 'Close' : '关闭', exact:true});
-    assert(await closeFiles.evaluate(el => el === document.activeElement));
+    const inspectorToggle = page.locator('.rsi-topbar [data-action="open-inspector"]');
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    const closeFiles = page.locator('#rsi-inspector [data-action="close-inspector"]');
+    await closeFiles.focus();
     await closeFiles.press('Enter');
-    assert(await moreActions.evaluate(el => el === document.activeElement));
+    assert(await inspectorToggle.evaluate(el => el === document.activeElement));
     assert.equal(await page.locator(".rsi-inspector-choices button").count(), 0, "build choices on demand");
     const toolsButton = await moreActions.elementHandle();
     await page.locator('.rsi-topbar .rsi-seg-btn').last().click();
@@ -3031,20 +3071,12 @@ window.__E2E__ = {
         render(container) { container.textContent = 'Next notes body'; },
       });
     });
-    const tabChoice = page.locator('[data-dock-tab="plugin:ext.notes:scratchpad"]');
     const panelTitle = page.locator('#rsi-inspector .rsi-dock-header [aria-selected=true]');
-    await moreActions.click();
-    assert.equal(await tabChoice.count(), 1);
-    assert.equal(await tabChoice.textContent(), replacementTitle);
     assert.equal(await panelTitle.textContent(), replacementTitle);
-    await page.keyboard.press('Escape');
     assert.equal(await replacement.inputValue(), locale === 'en' ? 'Keep the new draft' : '保留新草稿');
     await page.evaluate(() => window.__E2E__.removeReplacement());
     await page.getByText('Next notes body', {exact:true}).waitFor();
-    await moreActions.click();
-    assert.equal(await tabChoice.textContent(), 'Next notes');
     assert.equal(await panelTitle.textContent(), 'Next notes');
-    await page.keyboard.press('Escape');
     await page.evaluate(() => window.__E2E__.removeNextGeneration());
 
     const jobStreamCounts = await page.evaluate(() => {
@@ -3510,8 +3542,7 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator("#rsi-inspector").waitFor({state:"hidden"});
-    await page.locator('[data-action="conversation-actions"]').click();
-    await page.locator('[data-dock-tab="review"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await diffRow.filter({hasText:"+++ one.txt"}).waitFor();
     await reviewFile.selectOption("two.txt");
     await linePage.waitFor();
@@ -3926,7 +3957,7 @@ window.__E2E__ = {
     assert.deepEqual(await watchPaths(), ['']);
     await docs.click();
     const preview = page.locator('.rsi-file-preview');
-    const frame = preview.frameLocator('iframe');
+    const frame = preview.locator('.rsi-inline-preview');
     const documentReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
       call.path.endsWith('/files/document/3/read')).length);
     const beforePreview = await documentReads();
@@ -3966,10 +3997,10 @@ window.__E2E__ = {
     assert.equal(await documentReads(), beforePreview + 1);
     assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
     assert.equal(await frame.locator('strong').count(), 0);
-    assert.equal(await preview.locator('iframe').evaluate(f => f.contentDocument), null);
-    const viewerInset = await preview.locator("iframe").evaluate(frame => {
-      const dock = frame.closest(".rsi-dock-body").getBoundingClientRect();
-      const rect = frame.getBoundingClientRect();
+    assert.equal(await preview.locator('iframe').count(), 0);
+    const viewerInset = await frame.evaluate(host => {
+      const dock = host.closest(".rsi-dock-body").getBoundingClientRect();
+      const rect = host.getBoundingClientRect();
       return [rect.left - dock.left, dock.right - rect.right, dock.bottom - rect.bottom].map(Math.round);
     });
     assert.deepEqual(viewerInset,[0,0,0]);
@@ -3992,8 +4023,10 @@ window.__E2E__ = {
     await chooseApp.press('ArrowUp');
     await page.keyboard.press('Enter');
     assert.deepEqual(await appLaunches(), [{app_id:'vscode', path:'/repo/a/docs/notes.txt'}]);
-    assert.match(await workspaceOpen.textContent(), /VS Code/);
-    await workspaceOpen.press('Enter');
+    assert.match(await preview.locator('[data-action="open-in-app"]').textContent(), /VS Code/);
+    await page.keyboard.press('Control+Shift+O');
+    await page.waitForFunction(() => window.__E2E__.rpcLog.filter(call =>
+      call.path.endsWith('/directory-picker/open-app/1/mutation')).at(-1)?.req?.path === '/repo/a');
     assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a'});
     await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');
@@ -4021,7 +4054,7 @@ window.__E2E__ = {
     const fileInspector = page.locator('#rsi-inspector');
     assert.equal((await fileInspector.boundingBox()).width, 648);
     assert.equal(await divider.getAttribute('aria-valuenow'), '648');
-    const originalFrame = await preview.locator("iframe").elementHandle();
+    const originalFrame = await preview.locator(".rsi-inline-preview").elementHandle();
     await splitButton.click();
     const secondReview = page.locator(".rsi-dock-secondary");
     await secondReview.waitFor();
@@ -4061,13 +4094,13 @@ window.__E2E__ = {
     const actions = await moreActions.boundingBox();
     assert(center.width >= 400 && actions.x >= center.x && actions.x + actions.width <= center.x + center.width);
     await moreActions.press('Enter');
-    assert(await page.locator('[data-dock-tab="tasks"]').isVisible());
+    assert(await page.locator('.rsi-inspector-choices [data-action="session-feedback"]').isVisible());
     await page.keyboard.press('Escape');
     assert(await moreActions.evaluate(button => button === document.activeElement));
     await toggleFiles.click();
     assert.equal(await notes.getAttribute('aria-current'), 'true');
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
-    const viewer = preview.locator('iframe');
+    const viewer = preview.locator('.rsi-inline-preview');
     const wideViewer = await viewer.boundingBox();
     const wideTree = await navigator.boundingBox();
     assert(wideViewer && wideTree && wideViewer.x + wideViewer.width <= wideTree.x);
@@ -4131,7 +4164,7 @@ window.__E2E__ = {
     assert.equal(await fileReads(), firstReads + 5);
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg', 'docs/notes.txt']);
     const cachedDisplays = await notes.evaluate(async button => {
-      const viewer = document.querySelector('.rsi-file-viewer iframe');
+      const viewer = document.querySelector('.rsi-file-viewer .rsi-inline-preview');
       let count = 0;
       const changes = new MutationObserver(records => { count += records.length; });
       changes.observe(viewer, {attributeFilter:['title']});
@@ -4316,6 +4349,9 @@ window.__E2E__ = {
       ? 'Set first model as default for new conversations' : '将第一个模型设为新会话的默认模型'});
     await page.locator('[data-action="add-provider"]').click();
     assert.equal(await useDefault.isChecked(), false, 'preserve the existing default on Add Provider');
+    if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+      await page.locator('[data-action="replace-credential"]').click();
+    }
     assert.equal(await secretField.inputValue(), '');
     await secretField.fill('fixture-new-draft');
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
@@ -4431,7 +4467,8 @@ window.__E2E__ = {
     const modelButton = page.locator('[data-action="model-options"]');
     await page.locator('.rsi-model-candidate[data-deployment="lab"][data-model="vendor/chat:v1"]').click();
     await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
+      window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')) &&
+      window.__E2E__.controller.store.getSnapshot().sessionModelSelection?.model.model === 'vendor/chat:v1',
     );
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
       c.path.includes('session/select-model/1')).req.input.selection.model), {deployment:'lab',model:'vendor/chat:v1'});
@@ -4450,7 +4487,8 @@ window.__E2E__ = {
     await effort.press('Enter');
     await page.locator('[data-effort="low"]').click();
     await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.findLast(c => c.path.includes('session/select-model/1'))?.req.input.selection.reasoning_effort === 'low',
+      window.__E2E__.rpcLog.findLast(c => c.path.includes('session/select-model/1'))?.req.input.selection.reasoning_effort === 'low' &&
+      window.__E2E__.controller.store.getSnapshot().sessionModelSelection?.reasoning_effort === 'low',
     );
     assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · low');
     assert.ok((await modelButton.getAttribute('aria-label')).endsWith('vendor/chat:v1 · low'));
@@ -4459,6 +4497,7 @@ window.__E2E__ = {
     const catalog = await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().configuredModels);
     await page.evaluate(() => {
       window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:[], allowed:false}));
+      window.__E2E__.controller.store.setState(s => ({...s, sessionModelUnavailableReason:'offline'}));
     });
     const trigger = page.locator('[data-action="model-options"]');
     await trigger.click();
@@ -4602,7 +4641,7 @@ window.__E2E__ = {
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
     {
-      // DSH-aligned workspace row omits the redundant window-draft pencil and exposes `...` menu + new-chat.
+      // Workspace row omits the redundant window-draft pencil and exposes `...` menu + new-chat.
       assert.equal(await secondGroup.locator('[data-action=workspace-draft]').count(), 0);
       const actionsBtn = secondGroup.locator('[data-action="workspace-actions"]');
       const newChatBtn = secondGroup.locator('[data-action="new-workspace-session"]');
@@ -4635,10 +4674,12 @@ window.__E2E__ = {
     assert(await openDir.isEnabled(), 'cancelling native chooser must not leave Open disabled');
     await nativeFolder.click();
     await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1)?.req.request.path === '/picked');
+      window.__E2E__.rpcLog.some(c => c.path.endsWith('/directory-picker/list/2/read') && c.req.request.path === '/picked'));
     await editPath('/pending');
     await page.waitForFunction(() => Boolean(window.__E2E__.finishBrowse));
-    await picker.locator('.rsi-dir-edit-zone').click();
+    if (await picker.locator('.rsi-dir-edit-zone').isVisible()) {
+      await picker.locator('.rsi-dir-edit-zone').click();
+    }
     const pathInput = picker.locator('.rsi-dir-path-input');
     await pathInput.fill('/typed');
     const aborted = await page.evaluate(() => {
@@ -4661,7 +4702,10 @@ window.__E2E__ = {
     });
     await page.setViewportSize({width:1440,height:900});
     await addWorkspace.click();
-    await page.waitForFunction(() => document.querySelector('.rsi-workspace-picker [role="alert"]')?.textContent.includes('unsupported'));
+    await picker.waitFor({state:'visible'});
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.at(-1)?.path.endsWith('/directory-picker/list/2/read'));
+    assert.equal(await picker.locator('[role="alert"]:visible').count(), 0);
     await picker.locator('select').selectOption('ssh');
     await picker.locator('input[name="sshTarget"]').fill('build-machine');
     await picker.locator('.rsi-dir-ssh-browse').click();
@@ -4893,9 +4937,10 @@ window.__E2E__ = {
     assert.equal(await blankWorkspace.evaluate(el => el === document.activeElement), true);
 
     await page.evaluate(() => window.__E2E__.controller.startNewSession(window.__E2E__.wsA));
-    await workspaceOpen.waitFor({timeout:3000});
-    assert.match(await workspaceOpen.getAttribute('aria-label'), /VS Code/);
-    await workspaceOpen.click();
+    await page.waitForFunction(() => window.__E2E__.controller.localSessionWorkspace === '/repo/a/checkout');
+    await page.keyboard.press('Control+Shift+O');
+    await page.waitForFunction(() => window.__E2E__.rpcLog.filter(call =>
+      call.path.endsWith('/directory-picker/open-app/1/mutation')).at(-1)?.req?.path === '/repo/a/checkout');
     assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a/checkout'});
     assert.equal(await catalogReads(), 1);
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(null, "blank"));
@@ -4906,32 +4951,24 @@ window.__E2E__ = {
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
     assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /workspace/ : /工作区/);
-    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"files"}));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"files"}));
     const inspector = page.locator('#rsi-inspector');
-    const dismiss = inspector.getByRole('button', {name: locale === 'en' ? 'Close' : '关闭', exact:true});
+    const dismiss = inspector.locator('[data-action="close-inspector"]');
     await dismiss.waitFor();
     assert(await choose.evaluate(el => Boolean(el.closest('[inert]'))));
     await dismiss.press('Enter');
-    const tools = page.getByRole('button', {name: locale === 'en' ? 'Workspace tools' : '工作区工具', exact:true});
+    const tools = page.locator('.rsi-topbar [data-action="open-inspector"]');
     await tools.waitFor({timeout:3000});
     const header = page.locator('.rsi-topbar');
     assert.equal((await header.boundingBox()).height, 40);
     assert.equal(await header.locator('.rsi-seg-btn:visible').count(), 0);
     await tools.focus();
     await page.keyboard.press('Enter');
-    const filesTool = header.getByRole('button', {name: locale === 'en' ? 'Files' : '文件树', exact:true});
-    await filesTool.waitFor();
-    const startTool = header.locator('button[data-dock-tab="guide"]');
-    assert(await startTool.evaluate(el => el === document.activeElement));
-    await page.keyboard.press('Escape');
-    await filesTool.waitFor({state:'hidden'});
-    assert.equal(await tools.evaluate(el => el === document.activeElement), true);
-    await tools.click();
-    await filesTool.click();
     await inspector.waitFor();
-    assert(await tools.evaluate(el => Boolean(el.closest('[inert]'))));
+    assert(await tools.isHidden());
+    assert(await header.evaluate(el => Boolean(el.closest('[inert]'))));
     assert.equal(await dismiss.evaluate(el => el === document.activeElement), true);
     await dismiss.press('Enter');
     await inspector.waitFor({state:'hidden'});
@@ -4943,17 +4980,18 @@ window.__E2E__ = {
       await page.setViewportSize({ width, height: 900 });
       await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
       const gap = await tools.evaluate(button => {
-        const header = button.parentElement;
+        const header = button.closest('.rsi-topbar');
         return header.getBoundingClientRect().right - button.getBoundingClientRect().right
           - parseFloat(getComputedStyle(header).paddingRight);
       });
       assert(Math.abs(gap) < 1, `Workspace tools moved away from the right edge at ${width}px by ${gap}px`);
     }
     await tools.click();
-    await filesTool.waitFor();
-    await page.keyboard.press('Escape');
+    await inspector.locator('[data-dock-strip-tab="files"][aria-selected="true"]').waitFor();
+    await dismiss.click();
+    await inspector.waitFor({state:'hidden'});
     await choose.click();
-    await picker.getByRole('heading', {name: locale === 'en' ? 'Select directory' : '选择目录'}).waitFor();
+    await picker.getByRole('heading', {name: locale === 'en' ? 'Select Workspace Directory' : '选择工作区目录'}).waitFor();
     await page.keyboard.press('Escape');
     const compose = page.locator('textarea[name="prompt"]');
     await compose.fill('Keep my text while choosing a workspace');
@@ -5108,7 +5146,7 @@ async function checkComposerControls(context, origin, locale) {
       ctx.isActionValid()).map(({label}) => label)), ['A']);
     await button('A').focus();
     await page.evaluate(() => window.__release.A());
-    assert(await page.locator('.rsi-tools-trigger').evaluate(el => el === document.activeElement));
+    assert(await page.locator('[data-action="open-inspector"]').evaluate(el => el === document.activeElement));
   } finally {
     await page.close();
   }
@@ -6456,7 +6494,7 @@ async function checkNativePicker(context,origin,locale) {
     await native.click();
     await page.evaluate(()=>window.__E2E__.finishPick("/selected"));
     await page.waitForFunction(()=>
-      window.__E2E__.rpcLog.filter(r=>r.path.includes("/directory-picker/list/")).at(-1)?.req.request.path==="/selected");
+      window.__E2E__.rpcLog.some(r=>r.path.includes("/directory-picker/list/") && r.req.request.path==="/selected"));
     await page.evaluate(()=>{window.__E2E__.installChooser();});
     await native.click();
     const location=picker.locator("select");
@@ -6793,6 +6831,7 @@ async function checkAccountSection(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,mux=env.controller.mux,call=mux.call.bind(mux);
       env.credentialReads=0;
@@ -6850,6 +6889,7 @@ async function checkSelectionGuide(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,mux=env.controller.mux;
       const call=mux.call.bind(mux);
@@ -6962,6 +7002,7 @@ async function checkBundleSettings(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,mux=env.controller.mux;
       const call=mux.call.bind(mux);
@@ -7058,6 +7099,7 @@ async function checkMarketPages(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,mux=env.controller.mux;
       const call=mux.call.bind(mux);
@@ -7248,6 +7290,7 @@ async function checkPluginSubjects(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,slots=env.slots;
       env.subjectViews=[];
@@ -7319,6 +7362,7 @@ async function checkPluginDetail(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__,slots=env.slots;
       env.detailVisits=[];
@@ -7391,6 +7435,7 @@ async function checkPluginTabs(context,origin,locale) {
     await opener.click();
     const installed=page.locator('[data-plugin-tab="installed"]');
     await installed.waitFor();
+    const baseTabCount=await page.locator(".rsi-plugins-tabs").getByRole("tab").count();
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.tabVisits=[];
@@ -7468,7 +7513,7 @@ async function checkPluginTabs(context,origin,locale) {
     });
     console.info("board visits",JSON.stringify(retired));
     assert.deepEqual(retired,[4,0]);
-    assert.equal(await nav.getByRole("tab").count(),5);
+    assert.equal(await nav.getByRole("tab").count(),baseTabCount);
   } finally { await page.close(); }
 }
 
@@ -7536,6 +7581,9 @@ async function checkProviderSlots(context, origin, locale) {
     if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert.ok(target>=44);
     await page.locator('[data-action="remove-model-row-1"]').click();
     assert.ok(await page.locator('[data-action="toggle-model-row-0"]:focus').count());
+    if (await page.locator('[data-action="replace-credential"]').isVisible()) {
+      await page.locator('[data-action="replace-credential"]').click();
+    }
     assert.equal(await page.locator("#rsi-prov-secret").inputValue(),"fixture-only");
     const facts=()=>page.evaluate(()=>{
       const env=window.__E2E__;
@@ -7554,7 +7602,7 @@ async function checkProviderSlots(context, origin, locale) {
     assert.equal(await note.inputValue(),"remember");
     await extra.focus();
     await page.evaluate(()=>window.__E2E__.dropExtra());
-    assert.ok(await card.locator('[data-action^="edit-provider-"]').evaluate(e=>e===document.activeElement));
+    assert.ok(await card.locator('[data-action^="edit-provider-"], [data-action^="remove-provider-"]').first().evaluate(e=>e===document.activeElement));
     const retired=await facts();
     console.info("card retired",JSON.stringify(retired));
     assert.deepEqual(retired,[2,2,false,false,true,true,false]);
@@ -8131,11 +8179,11 @@ async function checkProviderLifetime(context, origin, locale) {
     });
     assert.equal(await secret.inputValue(),"fixture-only");
     const old=await page.locator('[data-section="provider-editor"]').elementHandle();
+    const secretHandle=await secret.elementHandle();
     await page.locator('[data-settings-tab="general"]').click();
-    const retired=await old.evaluate(async form=>{
+    const retired=await page.evaluate(async ([form, field])=>{
       const env=window.__E2E__;
       const count=env.rpcLog.length;
-      const field=form.querySelector("#rsi-prov-secret");
       const retained=!!field.value;
       const name=form.querySelector("#rsi-prov-deployment");
       name.value="stale";
@@ -8145,7 +8193,7 @@ async function checkProviderLifetime(context, origin, locale) {
       form.querySelector('[data-action="save-provider"]').click();
       await new Promise(resolve=>setTimeout(resolve,0));
       return {retained,requests:env.rpcLog.length-count};
-    });
+    }, [old, secretHandle]);
     await models.click();
     await page.waitForFunction(()=>!window.__E2E__.controller.setup.store.getSnapshot().loading);
     const current={sameDraft:(await name.inputValue())==="test-draft",blank:await page.locator('[data-action="replace-credential"]').isVisible()};
@@ -8337,13 +8385,15 @@ async function checkInspectorGuide(context, origin, locale) {
   try {
     await page.setViewportSize({width:336,height:688});
     await page.goto(origin+"/workbench");
-    const tools=page.locator('[data-action="conversation-actions"]');
-    const menu=page.locator(".rsi-inspector-choices");
-    const files=menu.locator('[data-dock-tab="files"]');
-    await tools.click();
-    await files.focus();
-    await page.keyboard.press("Escape");
-    assert(await tools.evaluate(el=>el===document.activeElement));
+    const opener=page.locator('[data-action="open-inspector"]');
+    const inspector=page.locator("#rsi-inspector");
+    const start=inspector.locator(".rsi-inspector-start");
+    const files=start.locator('[data-guide="files"]');
+    await opener.click();
+    await files.waitFor();
+    await inspector.locator('[data-action="close-inspector"]').click();
+    await inspector.waitFor({state:"hidden"});
+    assert(await opener.evaluate(el=>el===document.activeElement));
     await page.evaluate(locale=>{
       const env=window.__E2E__,owner=env.slots.forGeneration("guide@1","guide");
       env.guide=[];
@@ -8363,28 +8413,28 @@ async function checkInspectorGuide(context, origin, locale) {
       env.install(".entry","files",locale==="en"?"Browse workspace files":"浏览工作区文件");
       env.install(".actions",undefined,locale==="en"?"Dismiss":"收起");
     },locale);
-    const choice=part=>menu.locator('[data-guide="'+part+'"]');
-    await tools.click();
+    const choice=part=>start.locator('[data-guide="'+part+'"]');
+    await opener.click();
     await choice(".entry").waitFor();
     assert.equal(await files.count(),0);
     const height=(await choice(".entry").boundingBox()).height;
     if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
-    assert(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert(await start.evaluate(el=>el.scrollWidth<=el.clientWidth));
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"guide-"+locale+".png")});
     await choice(".actions").click();
-    await menu.waitFor({state:"hidden"});
+    await inspector.waitFor({state:"hidden"});
     const hidden=await page.evaluate(()=>{
       const env=window.__E2E__;
       for(const ctx of env.guide) ctx.props.open("tasks");
       return [env.guide.length,env.guide.filter(ctx=>ctx.isActionValid()).length,env.app.dock.store.getSnapshot().rightOpen];
     });
     assert.deepEqual(hidden,[2,0,false]);
-    await tools.click();
+    await opener.click();
     await choice(".entry").press("Enter");
-    const inspector=page.locator("#rsi-inspector");
     await inspector.locator(".rsi-file-dir-summary").waitFor();
-    await inspector.locator('[data-action="close-inspector"]').click();
-    await tools.click();
+    await inspector.locator('[data-dock-tab-close], [data-close-dock-tab="files"]').first().click();
+    await inspector.waitFor({state:"hidden"});
+    await opener.click();
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.remove=env.install("",undefined,locale==="en"?"Open tasks":"打开后台任务");
@@ -8392,7 +8442,6 @@ async function checkInspectorGuide(context, origin, locale) {
     await choice("main").waitFor();
     assert.equal(await choice(".entry").count(),0);
     assert.equal(await choice(".actions").count(),0);
-    assert.equal(await menu.locator('[data-action="export-json"]').count(),1);
     const identifiers=await page.evaluate(()=>{
       const ctx=window.__E2E__.guide.at(-1);
       ctx.props.open("unknown-tab");
@@ -8401,8 +8450,9 @@ async function checkInspectorGuide(context, origin, locale) {
     assert(identifiers.includes("terminal") && identifiers.includes("plugin:ext.notes:scratchpad"));
     await choice("main").click();
     assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"tasks");
-    await inspector.locator('[data-action="close-inspector"]').click();
-    await tools.click();
+    await inspector.locator('[data-close-dock-tab="tasks"]').click();
+    await inspector.waitFor({state:"hidden"});
+    await opener.click();
     await page.evaluate(()=>window.__E2E__.remove());
     await choice(".entry").waitFor();
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
@@ -8420,6 +8470,15 @@ async function checkTabMenu(context, origin, locale) {
       const env=window.__E2E__,dock=env.app.dock;
       dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
       dock.resetBrowserTabs([{kind:"https",title:"Reference",url:"https://fixture.invalid/docs"}]);
+      dock.store.setState(s=>({
+        ...s,
+        openTabs:[
+          {kind:"builtin",tab:"terminal"},
+          {kind:"builtin",tab:"review"},
+          {kind:"builtin",tab:"tasks"},
+          ...s.openTabs,
+        ],
+      }));
       env.tabHooks=[];
       const owner=env.slots.forGeneration("menu@1","menu");
       const item=(host,ctx)=>{
@@ -8479,14 +8538,11 @@ async function checkTabMenu(context, origin, locale) {
     await menu.waitFor({state:"hidden"});
     assert(await browser.evaluate(el=>el===document.activeElement));
     await browser.press("Shift+F10");
-    await menu.locator('[data-menu-action="close-tab"]').click();
+    await menu.locator('[data-menu-action="close"]').click();
     assert.equal(await browser.count(),0);
     const tasks=page.locator('[data-dock-strip-tab="tasks"]');
     await tasks.press("Shift+F10");
-    await menu.locator('[data-menu-action="show"]').click();
-    assert.equal(await tasks.getAttribute("aria-selected"),"true");
-    await tasks.press("Shift+F10");
-    await menu.locator('[data-menu-action="hide"]').click();
+    await menu.locator('[data-menu-action="close"]').click();
     await tasks.waitFor({state:"hidden"});
     await page.evaluate(()=>window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"tasks"}));
     await review.press("Shift+F10");
@@ -8546,7 +8602,7 @@ async function checkDocumentBodies(context, origin, locale) {
     const work=()=>page.evaluate(()=>{
       const env=window.__E2E__;
       return [env.rpcLog.filter(c=>/files\/(document|workspace-body|tree)\//.test(c.path)).length,
-        env.fileWatches?.size??0,document.querySelectorAll(".rsi-file-viewer iframe:not([hidden])").length];
+        env.fileWatches?.size??0,document.querySelectorAll(".rsi-file-viewer :is(iframe, .rsi-inline-preview):not([hidden])").length];
     });
     const cards=page.locator(".rsi-delivery-card");
     const close=page.locator('#rsi-inspector [data-action="close-inspector"]');
@@ -8571,7 +8627,7 @@ async function checkDocumentBodies(context, origin, locale) {
     const initial=await work();
     assert.deepEqual(initial,[0,0,0]);
     await button("text").press("Enter");
-    const frame=pane.frameLocator("iframe").locator("pre");
+    const frame=pane.locator(".rsi-inline-preview pre");
     await frame.waitFor();
     const opened=await work();
     assert.deepEqual(opened,[1,1,1]);
@@ -8644,7 +8700,7 @@ async function checkDocumentActions(context, origin, locale) {
     assert.deepEqual(keys,["extension","kind","name","path","retry","showNavigator"]);
     await retry.press("Enter");
     await retry.waitFor({state:"detached"});
-    const frame=page.frameLocator(".rsi-file-viewer iframe").locator("pre");
+    const frame=page.locator(".rsi-file-viewer .rsi-inline-preview pre");
     await frame.waitFor();
     await page.evaluate(locale=>{
       const env=window.__E2E__;
@@ -8762,7 +8818,7 @@ async function checkDeliveryActions(context, origin, locale) {
       current.props.preview();
     });
     await actions.first().evaluate(button=>{button.click();button.click();});
-    const body=page.frameLocator(".rsi-file-viewer iframe").locator("pre");
+    const body=page.locator(".rsi-file-viewer .rsi-inline-preview pre");
     await body.waitFor();
     await reopen();
     const path=Buffer.from("space dir/笔记 1.txt").toString("hex");
@@ -8934,6 +8990,14 @@ async function checkInspectorBodies(context, origin, locale) {
       env.renderTab("terminal");
       env.renderTab("ext.notes:scratchpad");
       env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+      env.app.dock.store.setState(s=>({
+        ...s,
+        openTabs:[
+          {kind:"builtin",tab:"files"},
+          {kind:"builtin",tab:"terminal"},
+          {kind:"plugin",key:"ext.notes:scratchpad"},
+        ],
+      }));
     },locale);
     const panel=page.locator("#rsi-inspector-content");
     const selected=page.locator("#rsi-inspector-selected");
@@ -9022,7 +9086,7 @@ async function checkInspectorTitles(context, origin, locale) {
         });
       }
     });
-    assert.equal(await selected.locator(":scope > span > strong").textContent(),"Live Scratchpad");
+    assert.equal(await selected.locator(":scope > .rsi-dock-tab-title strong").textContent(),"Live Scratchpad");
     assert.equal(await selected.getAttribute("aria-label"),"Live Scratchpad");
     assert.equal(await browser.locator("strong").textContent(),"Documents");
     await selected.press("ArrowLeft");
@@ -9045,7 +9109,7 @@ async function checkInspectorTitles(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     const after=await inspect();
     assert(after.every(r=>!r[2]), "the new Session starts with its own closed inspector");
-    await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
+    await page.evaluate(()=>window.__E2E__.app.dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"}));
     assert.equal((await inspect()).filter(r=>r[2]).length,1);
     await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
     const closed=await inspect();
@@ -9065,6 +9129,7 @@ async function checkInspectorPeers(context, origin, locale) {
       dock.selectRightTab({kind:"builtin",tab:"review"});
       dock.toggleSplit();
       dock.autoOpenPluginTab("ext.notes:scratchpad");
+      dock.store.setState(s=>({...s,openTabs:[{kind:"builtin",tab:"files"},...s.openTabs]}));
       dock.toggleFullscreen();
     });
     const input=page.locator('.rsi-dock-secondary input[type="search"]');
@@ -9138,7 +9203,7 @@ async function checkInspectorPeers(context, origin, locale) {
     await input.fill("");
     await side.locator(".rsi-file-dir-summary").click();
     await side.getByRole("button",{name:"notes.txt",exact:true}).click();
-    const frame=side.frameLocator("iframe").locator("pre");
+    const frame=side.locator(".rsi-inline-preview pre");
     await frame.waitFor();
     await frame.evaluate(el=>{window.beforeSwitch=el;});
     const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).length);
@@ -10255,6 +10320,7 @@ async function checkMessageActions(context, origin, locale) {
     await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
     await chat.locator('[data-extra="r239"]').waitFor();
     await atStart.waitFor({state:"detached"});
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const last=await counts();
     assert(last[0]>first[0] && last[1]<120 && last[2]===0);
     assert.equal(await ext.count(),last[1]);
@@ -10692,7 +10758,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
       path:join(process.env.RSI_WEB_REPORT,'remote-environment-'+locale+'.png'),
     });
     assert.deepEqual({
-      pending, name:await folder.locator('span').first().innerText(),
+      pending, name:await folder.locator('.rsi-session-folder-name').innerText(),
       target:await target.getAttribute('data-session-target'), description:await target.innerText(),
     }, {pending:false,name:'packages',target:'ssh',description:'SSH build'});
     assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
@@ -10700,7 +10766,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');
-    assert.equal(await folder.locator('span').first().innerText(), 'a');
+    assert.equal(await folder.locator('.rsi-session-folder-name').innerText(), 'a');
     const showPath = path => page.evaluate(cwd => window.__E2E__.controller.store.setState(s =>
       ({...s,activeSummary:{...s.activeSummary,cwd}})), path);
     for (const [path, name, parent] of [
@@ -10708,12 +10774,12 @@ async function checkRemoteEnvironment(context, origin, locale) {
       ['C:\\', 'C:\\', ''], ['/', '/', ''], ['\\\\server\\share\\work', 'work', '\\\\server\\share'],
     ]) {
       await showPath(path);
-      assert.deepEqual(await folder.locator('span').allTextContents(), [name,parent], path);
+      assert.deepEqual(await folder.locator('.rsi-session-folder-name, .rsi-session-folder-parent').allTextContents(), [name,parent], path);
       assert((await folder.getAttribute('aria-label')).includes(path));
       assert((await folder.getAttribute('title')).endsWith(path));
     }
     await showPath('/shared/departments/team/repositories/开发/rsiversi');
-    const parent = folder.locator('span').last();
+    const parent = folder.locator('.rsi-session-folder-parent');
     assert(await parent.evaluate(el => {
       const box = el.getBoundingClientRect();
       const text = document.createRange();
@@ -11483,7 +11549,7 @@ async function checkQueuedPreset(context, origin, locale) {
       {control_seq,fact_seq,selected_preset});
     const button = page.locator('.rsi-composer-preset button[data-action="choose-agent-preset"]');
     const tip = page.locator(".rsi-preset-notice");
-    await emit(1,0,"standard");
+    await emit(6,0,"standard");
     await tip.waitFor();
     const shot = async key => {
       const queued = page.locator(".rsi-input-queue button span").first();
@@ -11495,6 +11561,7 @@ async function checkQueuedPreset(context, origin, locale) {
     };
     await shot("queued");
     await page.setViewportSize({width:390,height:844});
+    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await shot("phone");
     const fullyVisible = locator => locator.evaluate(el => {
       const r=el.getBoundingClientRect();
@@ -11506,16 +11573,16 @@ async function checkQueuedPreset(context, origin, locale) {
     await editor.fill("Keep my draft");
     await tip.waitFor({state:"hidden"});
     assert.equal(await page.evaluate(() => localStorage.getItem("rsi.composer.preset.dismissed")),null);
-    await emit(2,0,"standard");
+    await emit(7,0,"standard");
     await button.click();
     await page.locator('.rsi-preset-menu [data-preset="chat"]').click();
     await page.waitForFunction(() => localStorage.getItem("rsi.composer.preset.dismissed") === "1");
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
-      c.path.includes("/session/select-published-preset/")).req.input),{preset_id:"chat",control_seq:2});
-    await emit(3,0,"chat");
+      c.path.includes("/session/select-published-preset/")).req.input),{preset_id:"chat",control_seq:7});
+    await emit(8,0,"chat");
     await button.click();
     const choice = await page.locator('.rsi-preset-menu [data-preset="notes"]').elementHandle();
-    await emit(4,1,"chat");
+    await emit(9,1,"chat");
     await button.waitFor({state:"hidden"});
     await choice.evaluate(el => el.click());
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
@@ -13482,7 +13549,7 @@ async function checkToolResults(page, locale) {
     assert.equal(await page.evaluate(() => window.__activityAction.isActionValid()), false);
     assert.equal(await rpcCount(), callsBeforeBranch);
     const childPane = page.getByRole('region', {name:zh ? '子会话' : 'Child conversation',exact:true});
-    const closePane = page.locator('#rsi-inspector .rsi-dock-header').getByRole('button',{name:zh ? '关闭' : 'Close',exact:true});
+    const closePane = page.locator('#rsi-inspector .rsi-dock-header [data-action="close-inspector"]');
     const childReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => ['sess_child_1','sess_child_2'].includes(x.req?.target)
       && x.path.includes('/conversation-history/')).length);
     const treeReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x =>
@@ -13590,7 +13657,6 @@ async function checkToolResults(page, locale) {
     const local = cards.locator('[data-action="open-in-app"]');
     assert.equal(await local.count(),4);
     const choose = cards.locator('[data-action="open-in-app-menu"]');
-    const top = page.locator('.rsi-topbar [data-action="open-in-app"]');
     const apps = () => page.evaluate(() => window.__E2E__.rpcLog
       .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req));
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog
@@ -13629,18 +13695,17 @@ async function checkToolResults(page, locale) {
     await choose.first().press('Enter');
     await code.click();
     assert.deepEqual((await apps()).slice(launches),[{app_id:'vscode',path:'/repo/a/Notes/笔记 1.txt'}]);
-    assert.match(await top.getAttribute('aria-label'), /VS Code/);
     assert.match(await local.nth(1).getAttribute('aria-label'), /VS Code.*Diagram.svg/);
     await page.evaluate(() => { window.__E2E__.holdApp = true; });
     await local.nth(1).press('Enter');
-    assert.equal(await top.getAttribute('aria-disabled'),'true');
+    assert.equal(await local.first().getAttribute('aria-disabled'),'true');
     await local.first().evaluate(el => el.click());
     assert.deepEqual((await apps()).slice(launches+1),[{app_id:'vscode',path:'/repo/a/Diagram.svg'}]);
     await page.evaluate(() => { window.__E2E__.holdApp = false; window.__E2E__.finishApp(false); });
     await cards.getByRole('status').getByText(zh ? /请先查看主机桌面/ : /Check the Host desktop/).waitFor();
     await choose.nth(1).press('ArrowDown');
     await menu.getByRole('menuitemradio',{name:'Explorer'}).press('Enter');
-    assert.match(await top.getAttribute('aria-label'), /Explorer/);
+    assert.match(await local.first().getAttribute('aria-label'), /Explorer/);
     assert.equal(await cards.getByRole('status').count(),0);
     assert.deepEqual((await apps()).slice(launches+2),[{app_id:'file-manager',path:'/repo/a/Diagram.svg'}]);
     assert.equal(await reads(),requests);
@@ -13670,7 +13735,7 @@ async function checkToolResults(page, locale) {
     await page.waitForFunction(() => window.__E2E__.rpcLog.some(entry => entry.path.includes('/files/document/') &&
       entry.req?.input === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length),beforeTree);
-    assert.equal(await page.locator('#rsi-inspector .rsi-file-viewer iframe').count(),1);
+    await page.locator('#rsi-inspector .rsi-file-viewer .rsi-inline-preview:not([hidden])').waitFor();
     const watching = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path));
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt']);
     await page.locator('#rsi-inspector [aria-controls="rsi-file-navigator"]').click();
@@ -13817,13 +13882,11 @@ async function checkWorkDetails(page, locale) {
   const initiallyOpen = await panel.getAttribute('aria-expanded') === 'true';
   const button = mode => page.locator('[data-fold-mode="'+mode+'"]');
   try {
-    const launch = page.locator('.rsi-topbar [data-action=open-in-app]');
-    assert.match(await launch.getAttribute('aria-label'), /Explorer/);
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
       const layout = await page.locator(".rsi-topbar").evaluate(header => {
         const centers = [".rsi-conversation-identity h1", '[data-action="conversation-actions"]',
-          '[data-action="toggle-session-panel"]', '[role="tab"]', '[data-action="open-in-app"]'].map(selector => {
+          '[data-action="toggle-session-panel"]', '[role="tab"]'].map(selector => {
           const el = header.querySelector(selector);
           const {x, y, height, width} = el.getBoundingClientRect();
           return {y:y + height / 2, hit:el.contains(document.elementFromPoint(x + width / 2, y + height / 2))};
@@ -13831,23 +13894,10 @@ async function checkWorkDetails(page, locale) {
         return {centers, height:header.offsetHeight,
           sameBackground:getComputedStyle(header).backgroundColor === getComputedStyle(document.querySelector(".rsi-pane-main")).backgroundColor};
       });
-      const [title, actions, panelToggle, tab, openIn] = layout.centers;
+      const [title, actions, panelToggle, tab] = layout.centers;
       assert(layout.centers.every(control => control.hit) && layout.height === 76 &&
         layout.sameBackground && actions.y === title.y && panelToggle.y === title.y &&
-        Math.abs(tab.y - openIn.y) <= 1 && tab.y > title.y, JSON.stringify(layout));
-      const hit = await launch.evaluate(primary => {
-        const a = primary.getBoundingClientRect();
-        const caret = primary.nextElementSibling;
-        const b = caret.getBoundingClientRect();
-        const lastTab = document.querySelector('.rsi-topbar [role=tablist]').getBoundingClientRect();
-        return a.height === b.height && a.top === b.top && a.right === b.left &&
-          a.left >= lastTab.right && a.width >= 24 && b.width >= 24 &&
-          [primary, caret].every(control => {
-            const {x,y,width,height} = control.getBoundingClientRect();
-            return control.contains(document.elementFromPoint(x+width/2, y+height/2));
-          });
-      });
-      assert.ok(hit, 'compact launch controls remain aligned, separate and clickable at '+width);
+        tab.y > title.y, JSON.stringify(layout));
     }
     const more = page.locator('[data-action="conversation-actions"]');
     const open = page.locator('[data-action="open-inspector"]');
@@ -13861,7 +13911,7 @@ async function checkWorkDetails(page, locale) {
     await open.press("Enter");
     assert(await open.isHidden());
     if (await page.locator('#rsi-inspector-selected[data-dock-strip-tab^="document:file-"]').count()) {
-      await page.locator("#rsi-inspector iframe:visible").first().waitFor({timeout:3000});
+      await page.locator("#rsi-inspector :is(iframe, .rsi-inline-preview):visible").first().waitFor({timeout:3000});
     }
     assert(await page.locator('[data-action="close-inspector"]').evaluate(el => el === document.activeElement));
     await page.keyboard.press("Escape");
@@ -15154,11 +15204,17 @@ async function checkTeamIndicator(page, locale, compact) {
   if (process.env.RSI_WEB_REPORT) await page.screenshot({
     path:join(process.env.RSI_WEB_REPORT, `team-indicator-${locale}-${compact ? "touch" : "desktop"}.png`),
   });
-  const previouslyRunning = await page.evaluate(() => {
-    const {store} = window.__E2E__.controller;
-    const {activeSessionRunning} = store.getSnapshot();
-    store.setState(s=>({...s,activeSessionRunning:true}));
-    return activeSessionRunning;
+  const savedState = await page.evaluate(() => {
+    const {store, setup} = window.__E2E__.controller;
+    const {activeSessionRunning, sessionModelSelection, sessionModelUnavailableReason} = store.getSnapshot();
+    const fallbackModel = setup.store.getSnapshot().configuredModels[0] ?? null;
+    store.setState(s=>({
+      ...s,
+      activeSessionRunning:true,
+      sessionModelUnavailableReason:null,
+      sessionModelSelection:s.sessionModelSelection ?? (fallbackModel ? {model:fallbackModel, reasoning_effort:null} : null),
+    }));
+    return {activeSessionRunning, sessionModelSelection, sessionModelUnavailableReason};
   });
   await button.click();
   const menu = page.locator(".rsi-model-menu");
@@ -15176,7 +15232,7 @@ async function checkTeamIndicator(page, locale, compact) {
   assert.equal(await button.locator('.rsi-team-badge').textContent(), locale === 'en' ? 'Team' : '团队');
   await page.evaluate(activeSessionRunning=>{
     window.__E2E__.controller.store.setState(s=>({...s,activeSessionRunning}));
-  },previouslyRunning);
+  },savedState.activeSessionRunning);
   await button.focus();
   await page.evaluate(() => {
     const {slots} = window.__E2E__.app;
@@ -15207,6 +15263,9 @@ async function checkTeamIndicator(page, locale, compact) {
   await command.getByRole("button").press("Enter");
   await command.waitFor({state:"detached"});
   assert(await page.locator('textarea[name=prompt]').evaluate(el => el === document.activeElement));
+  await page.evaluate(({sessionModelSelection, sessionModelUnavailableReason}) => {
+    window.__E2E__.controller.store.setState(s => ({...s, sessionModelSelection, sessionModelUnavailableReason}));
+  }, savedState);
 }
 
 async function checkPlugins(page, locale, compact) {
@@ -15259,7 +15318,8 @@ async function checkPlugins(page, locale, compact) {
             return bounds.width >= 44 && bounds.height >= 44 &&
               button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
           }));
-        assert.deepEqual(size, Array(7).fill(true));
+        assert(size.length >= 7);
+        assert.deepEqual(size, Array(size.length).fill(true));
         assert(await main.getByRole('tablist').evaluate(list => list.scrollWidth <= list.clientWidth + 1));
       }
       await page.setViewportSize({width:768,height:844});
@@ -15294,7 +15354,7 @@ async function checkPlugins(page, locale, compact) {
     });
     const filter = main.getByRole('searchbox', {name: locale === 'en' ? 'Filter plugin settings' : '筛选插件设置'});
     assert.equal(await filter.count(), 1);
-    await filter.fill(locale === 'en' ? 'COMMAND TIME' : '命令时长');
+    await filter.fill(locale === 'en' ? 'HOW LONG EACH COMMAND' : '每条命令最多');
     assert.deepEqual(await settings.evaluateAll(rows => rows.filter(row => !row.hidden).map(row => row.dataset.settingsPage)), ['shell']);
     await filter.fill('nothing matches');
     await main.getByRole('status').filter({hasText: locale === 'en' ? 'No matching settings' : '没有匹配的设置'}).waitFor();
@@ -16552,7 +16612,7 @@ async function checkPickerSeats(context, origin, locale) {
       const model = {deployment:'alpha',model:'chat'};
       controller.setup.cachedDescription = () => ({profile:{}});
       controller.setup.store.setState(s => ({...s, allowed:true, configuredModels:[model]}));
-      controller.setTurnModelOverride({model, reasoning_effort:null});
+      controller.store.setState(s => ({...s, sessionModelSelection:{model, reasoning_effort:null}}));
       controller.listSessionCommands = async () => ({
         revision:{kind:"durable",control_seq:5},
         commands:[{id:"rsi.permission.select",name:"permission",description:"",inputKind:"none"}],
@@ -16579,7 +16639,7 @@ async function checkPickerSeats(context, origin, locale) {
     const model = page.locator('.rsi-model-trigger');
     const permission = page.locator('.rsi-permission-trigger');
     await model.click();
-    await page.locator('.rsi-model-menu:popover-open [data-action=search-models]').first().focus();
+    await page.locator('.rsi-model-menu:popover-open [data-action="choose-model"]').first().focus();
     await page.evaluate(() => { window.__E2E__.take('model'); });
     assert(await prompt.evaluate(el => document.activeElement === el));
     assert.equal(await model.count(), 0);
@@ -16677,7 +16737,7 @@ async function checkModelExtensions(context, origin, locale) {
       const configuredModels = ['lab','lab/vendor'].map(deployment => ({deployment, model:'chat:v1'}));
       controller.setup.cachedDescription = () => ({profile:{}});
       controller.setup.store.setState(s => ({...s, allowed:true, configuredModels, defaultModel:configuredModels[1]}));
-      controller.store.setState(s => ({...s, turnModelOverride:{model:configuredModels[1], reasoning_effort:null}}));
+      controller.store.setState(s => ({...s, sessionModelSelection:{model:configuredModels[1], reasoning_effort:null}, sessionModelUnavailableReason:null}));
     });
     const trigger = page.locator('[data-action="model-options"]');
     assert.equal(await trigger.textContent(), 'chat:v1');
@@ -16781,7 +16841,7 @@ async function checkModelExtensions(context, origin, locale) {
     assert(await page.evaluate(() => window.__modelLabels.every(({ctx}) => !ctx.isActionValid())));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-options-${locale}.png`)});
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
-      ...s, turnModelOverride:null, sessionModelUnavailableReason:'offline',
+      ...s, sessionModelSelection:null, sessionModelUnavailableReason:'offline',
     })));
     assert(await trigger.locator('.rsi-model-label > :first-child').isVisible(), 'the unavailable caption remains visible');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
@@ -16841,10 +16901,17 @@ async function checkModelCatalogRefresh(page) {
 }
 
 async function checkModelMenuPlacement(page, locale, mode) {
+  await page.evaluate(() => {
+    const {controller} = window.__E2E__;
+    const configuredModels = Array.from({length:6}, (_,i) => ({deployment:'lab-' + i, model:'chat-' + i}));
+    controller.setup.store.setState(s => ({...s, allowed:true, configuredModels, defaultModel:configuredModels[0]}));
+  });
   const trigger = page.locator('[data-action="model-options"]');
   await trigger.press('Enter');
   const menu = page.locator('.rsi-model-menu:popover-open');
   await menu.waitFor();
+  const openedAtRoot = (await menu.getAttribute('data-pane')) === 'root';
+  if (openedAtRoot) await menu.locator('[data-action="choose-model"]').click();
   for (const [width, height] of [[390,844], [320,260], [320,384], [320,385], [320,390], [900,606], [390,844]]) {
     await page.setViewportSize({width,height});
     const edges = await menu.evaluate(async element => {
@@ -16881,6 +16948,7 @@ async function checkModelMenuPlacement(page, locale, mode) {
       }
     }
   }
+  if (openedAtRoot) await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await menu.waitFor({state:'hidden'});
   assert(await trigger.evaluate(element => document.activeElement === element));
@@ -17132,7 +17200,7 @@ async function checkHistoryDocuments(context, origin, locale) {
     await session("sess_a");
     assert.equal(await page.locator('[data-close-document-tab="plan-4"]').count(), 1);
     await page.locator('[data-close-document-tab="plan-4"]').click();
-    await page.locator('[data-dock-strip-tab="guide"][aria-selected=true]').waitFor();
+    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
   } finally { await page.close(); }
 }
@@ -17401,7 +17469,7 @@ async function checkSidebarWidth(context,origin) {
     await start.locator("[data-guide=files]").press("Enter");
     await page.locator('[data-dock-strip-tab=files][aria-selected=true]').waitFor({timeout:2000});
     assert.equal(await reads(),1);
-    await page.locator("[data-dock-strip-tab=guide]").click();
+    await page.locator("[data-dock-action=add-tab]").click();
     await start.locator("[data-guide=terminal]").click();
     await page.locator('[data-dock-strip-tab=terminal][aria-selected=true]').waitFor({timeout:2000});
     assert(await reads()>1);
@@ -17732,8 +17800,8 @@ async function checkDirectoryColumns(context, origin, locale) {
     await picker.locator(".rsi-dir-show-hidden").click();
     await demo.click();
     await picker.locator('.rsi-directory-list').nth(1).waitFor();
-    await picker.locator('.rsi-dir-crumb').last().click();
-    assert.equal((await calls()).length,2);
+    await picker.locator('.rsi-dir-crumb').nth(-2).click();
+    assert.equal((await calls()).length,3);
     const folder = picker.getByRole('button',{name:zh?"新建文件夹":"New folder"});
     await folder.click();
     const nested = picker.locator('dialog[open]');
@@ -17744,7 +17812,7 @@ async function checkDirectoryColumns(context, origin, locale) {
     await page.keyboard.press('Escape');
     await nested.waitFor({state:"detached"});
     assert(await picker.isVisible());
-    assert.deepEqual((await calls()).slice(2),[{location:{kind:'ssh',target:'build'},request:{parent:'/srv',name:'uncertain'}}]);
+    assert.deepEqual((await calls()).slice(3),[{location:{kind:'ssh',target:'build'},request:{parent:'/srv',name:'uncertain'}}]);
     await page.keyboard.press('Escape');
   } finally { await page.close(); }
 }

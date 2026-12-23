@@ -11,7 +11,7 @@ use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 pub fn parse_decimal_u64(text: &str) -> Option<u64> {
     match text.as_bytes() {
         b"0" => Some(0),
-        [b'1'..=b'9', ..] if rsi_counters::observe!(Budgets, text.len() <= 20) => text.parse().ok(),
+        [b'1'..=b'9', ..] if text.len() <= 20 => text.parse().ok(),
         _ => None,
     }
 }

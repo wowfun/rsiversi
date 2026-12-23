@@ -20,7 +20,6 @@ impl ModelSelection {
 
     /// Revalidates the complete route; effort is constructor/decode validated.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.model
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))

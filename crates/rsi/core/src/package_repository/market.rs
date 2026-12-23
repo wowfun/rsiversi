@@ -89,7 +89,6 @@ type Reply = Result<Selection, Failure>;
 
 impl Owner {
     fn current(&self) -> Option<Arc<Active>> {
-        rsi_counters::observe!(Locking);
         self.selection
             .lock()
             .expect("package listing")
@@ -192,7 +191,6 @@ impl Owner {
             id: identity()?,
             catalog,
         });
-        rsi_counters::observe!(Locking);
         self.selection.lock().expect("package listing").active = Some(active);
         self.selection(resolution, None)
     }

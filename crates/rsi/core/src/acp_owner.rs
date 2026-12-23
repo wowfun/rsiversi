@@ -70,7 +70,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
         let id = SessionId::new(format!("acp-{}", hex::encode(entropy)))
             .map_err(|_| Failure::Backend)?;
         self.inputs.claim(&id, &self.attachment)?;
-        rsi_counters::observe!(Locking);
         self.attached
             .lock()
             .expect("ACP owned Sessions")
@@ -99,14 +98,12 @@ impl rsi_acp_agent::SessionOwner for Owner {
         .await;
         match result {
             Ok(handle) => {
-                rsi_counters::observe!(Locking);
                 self.attached.lock().expect("ACP owned Sessions").insert(id);
                 Ok(handle)
             }
             Err(error) => {
                 if self.inputs.close(&id).await.is_ok() {
                     self.inputs.release_claim(&id, &self.attachment);
-                    rsi_counters::observe!(Locking);
                     self.attached
                         .lock()
                         .expect("ACP owned Sessions")
@@ -156,7 +153,7 @@ impl rsi_acp_agent::SessionOwner for Owner {
                 Some(restore_seed(record)?)
             }
             Err(rsi_agent_store_protocol::StoreError::NotFound(_))
-                if rsi_counters::observe!(Locking, self.attached.lock())
+                if self.attached.lock()
                     .expect("ACP owned Sessions")
                     .contains(&id) =>
             {
@@ -165,7 +162,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
             Err(_) => return Err(Failure::Backend),
         };
         self.inputs.claim(&id, &self.attachment)?;
-        rsi_counters::observe!(Locking);
         let newly_attached = self
             .attached
             .lock()
@@ -183,7 +179,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
         if let Err(error) = result {
             if newly_attached && self.inputs.close(&id).await.is_ok() {
                 self.inputs.release_claim(&id, &self.attachment);
-                rsi_counters::observe!(Locking);
                 self.attached
                     .lock()
                     .expect("ACP owned Sessions")
@@ -201,7 +196,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
             .cursor
             .as_ref()
             .map(|cursor| {
-                rsi_counters::observe!(Budgets);
                 if cursor.len() > 2048 {
                     return Err(Failure::Parameters);
                 }
@@ -259,7 +253,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
         crate::acp_configuration::set(session, self.models.as_ref(), request).await
     }
     async fn close(&self, session: &SessionId) -> Result<(), Failure> {
-        rsi_counters::observe!(Locking);
         if !self
             .attached
             .lock()
@@ -273,7 +266,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
         }
         self.inputs.close(session).await?;
         self.inputs.release_claim(session, &self.attachment);
-        rsi_counters::observe!(Locking);
         self.attached
             .lock()
             .expect("ACP owned Sessions")
@@ -281,7 +273,6 @@ impl rsi_acp_agent::SessionOwner for Owner {
         Ok(())
     }
     async fn shutdown(&self) -> Result<(), Failure> {
-        rsi_counters::observe!(Locking);
         let sessions = self.attached.lock().expect("ACP owned Sessions").clone();
         close_all(
             sessions

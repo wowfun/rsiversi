@@ -140,7 +140,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       assert.equal(await pane.locator('textarea').count(), 0);
       assert.equal(await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id'), sessionId);
       if (index === 0) await page.screenshot({ path: join(folder, 'reopened-child-chat.png') });
-      await page.locator('#rsi-inspector .rsi-dock-header').getByRole('button', { name: 'Close', exact: true }).click();
+      await page.locator('#rsi-inspector .rsi-dock-header [data-action="close-inspector"]').click();
     }
     assert.deepEqual(childValues.toSorted((a, b) => a - b), [19, 23]);
     await chooseConversationAction(page, '[data-dock-tab="tasks"]');

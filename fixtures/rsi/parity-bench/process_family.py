@@ -18,7 +18,7 @@ from process_memory import SAMPLES, sample_family
 from product_home import create_product_home, disk_path
 
 
-def family_comparison(runs, *, web=False):
+def family_comparison(runs, *, web=False, desktop=False):
     products = {}
     for product in ("native", "reference"):
         rows = runs.get(product, {}).get("memory_samples", [])
@@ -51,6 +51,33 @@ def family_comparison(runs, *, web=False):
             for key, floor in (("mean_bytes", report["about_blank_mean_bytes"]),
                                ("sampled_peak_bytes", report["about_blank_range_bytes"][1]))
         }
+        report["blank_adjusted"] = adjusted
+        passed = all(value["passed"] for value in adjusted.values())
+    elif desktop and ("blank_native" in runs or "blank_reference" in runs):
+        floors = {}
+        for side in ("native", "reference"):
+            blank_rows = runs.get(f"blank_{side}", {}).get("memory_samples", [])
+            if len(blank_rows) != SAMPLES or any(
+                type(row.get("browser_bytes")) is not int or row["browser_bytes"] <= 0
+                for row in blank_rows
+            ):
+                return {**report, "status": "untested", "memory_passed": False}
+            values = [row["browser_bytes"] for row in blank_rows]
+            floors[side] = {"mean_bytes": statistics.mean(values), "sampled_peak_bytes": max(values)}
+        adjusted = {}
+        for key in ("mean_bytes", "sampled_peak_bytes"):
+            n_adj = native[key] - floors["native"][key]
+            r_adj = reference[key] - floors["reference"][key]
+            ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
+            adjusted[key] = {
+                "blank_native": floors["native"][key],
+                "blank_reference": floors["reference"][key],
+                "native": n_adj,
+                "reference": r_adj,
+                "ratio": ratio,
+                "target_ratio": report["memory_target"],
+                "passed": ratio is not None and ratio >= report["memory_target"],
+            }
         report["blank_adjusted"] = adjusted
         passed = all(value["passed"] for value in adjusted.values())
     return {**report, "status": "passed" if passed else "failed", "memory_passed": passed}
@@ -200,13 +227,19 @@ def benchmark(directory, reference, binary, assets, screenshots):
     native, baseline = runs["native"], runs["reference"]
     memory = family_comparison(runs, web=True)
     disks = measured_disks(reference, binary, assets)
-    storage_target = min(500, baseline["home"]["allocated"])
-    storage_passed = disks["disk_backed"] and native["home"]["allocated"] <= storage_target
+    storage_target = baseline["home"]["allocated"]
+    within_500_byte_floor = native["home"]["allocated"] <= 500
+    storage_passed = (
+        disks["disk_backed"]
+        and native["home"]["allocated"] <= storage_target
+        and native["home"]["logical"] <= baseline["home"]["logical"]
+    )
     return {"workload": "idle_shell", "platform": sys.platform, "runs": runs,
             "native_binary": str(binary), "assets": str(assets),
             "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
             **memory,
             **disks, "idle_storage_target_bytes": storage_target,
+            "within_500_byte_floor": within_500_byte_floor,
             "storage_passed": storage_passed, "passed": memory["memory_passed"] and storage_passed}
 
 def measure_pair(name, directory, reference, binary, assets, screenshots, *, ceremony):

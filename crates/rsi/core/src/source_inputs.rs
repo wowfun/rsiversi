@@ -32,8 +32,8 @@ fn invalid(message: &'static str) -> InputError {
 pub(crate) fn relative(path: &Path) -> Result<()> {
     let components: Vec<_> = path.components().collect();
     if components.is_empty()
-        || rsi_counters::observe!(Budgets, components.len() > 32)
-        || rsi_counters::observe!(Budgets, path.as_os_str().len() > 4096)
+        || components.len() > 32
+        || path.as_os_str().len() > 4096
         || components
             .iter()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -52,7 +52,7 @@ pub(crate) fn layout(output: &Path, inputs: &[PathBuf]) -> Result<()> {
         .filter(|path| !path.as_os_str().is_empty())
         .filter(|_| output.file_name() == Some(std::ffi::OsStr::new("package.json")))
         .ok_or_else(|| invalid("source output needs a dedicated package.json directory"))?;
-    if inputs.is_empty() || rsi_counters::observe!(Budgets, inputs.len() > 256) {
+    if inputs.is_empty() || inputs.len() > 256 {
         return Err(invalid("source inputs exceed bounds"));
     }
     for input in inputs {
@@ -87,7 +87,6 @@ pub(crate) fn metadata_fingerprint(root: &Directory, inputs: &[PathBuf]) -> Resu
     capture(root, inputs, false)
 }
 fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String> {
-    rsi_counters::observe!(Budgets);
     if inputs.len() > MAX_ENTRIES {
         return Err(InputError::Capacity("build input entries"));
     }
@@ -104,7 +103,6 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
         if !visited.insert(path.clone()) {
             continue;
         }
-        rsi_counters::observe!(Budgets);
         if visited.len() > MAX_ENTRIES {
             return Err(InputError::Capacity("build input entries"));
         }
@@ -120,7 +118,6 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
                 }
                 let mut children = Vec::new();
                 for child in directory.entries()? {
-                    rsi_counters::observe!(Budgets);
                     if visited.len() + pending.len() + children.len() >= MAX_ENTRIES {
                         return Err(InputError::Capacity("build input entries"));
                     }
@@ -134,7 +131,6 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
                     }
                     children.push(path.join(child.file_name()));
                 }
-                rsi_counters::observe!(Verification);
                 if directory_stamp(&directory)? != before {
                     return Err(InputError::Changed);
                 }
@@ -156,7 +152,6 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
             return Err(invalid("regular build inputs required"));
         }
         let maximum = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total);
-        rsi_counters::observe!(Budgets);
         if metadata.len() > maximum {
             return Err(InputError::Capacity("build input bytes"));
         }
@@ -186,7 +181,6 @@ fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String
             }
             content.update(&buffer[..length]);
         }
-        rsi_counters::observe!(Verification);
         if file_stamp(&file)? != before {
             return Err(InputError::Changed);
         }

@@ -41,12 +41,16 @@ async function selectCards(compact) {
     }
     if (path.includes('/profile-leaves/catalog/')) return {root:wsA,selected:target.profile,profiles:[target.profile],
       leaves:req.profile ? [{target,plugin,enabled:false,allowed:['enable','disable']}] : [],next:null};
-    if (path.includes('/profile-leaves/preview/')) return {target,plugin,previous_version:fixture.version,digest:fixture.version,
-      host_epoch:'epoch',previous_enabled:!req.change.enabled,enabled:req.change.enabled,effective_enabled:req.change.enabled};
+    const previewFor = (enabled, digest, hostEpoch = 'epoch') => ({
+      target, plugin, previous_version: digest, digest,
+      host_epoch: hostEpoch, previous_enabled: !enabled, enabled, effective_enabled: enabled,
+    });
+    if (path.includes('/profile-leaves/preview/')) return previewFor(req.change.enabled, fixture.version);
     if (path.includes('/profile-leaves/commit/')) {
       fixture.writes.push(req.change.enabled);
+      const preview = previewFor(req.change.enabled, req.digest, req.host_epoch);
       fixture.version = 'b'.repeat(64);
-      return {outcome:{state:'saved',application:'applied',version:fixture.version,directory_synced:true}};
+      return {preview, outcome:{state:'saved',application:'applied',version:fixture.version,directory_synced:true}};
     }
     return call(path,req,signal);
   };

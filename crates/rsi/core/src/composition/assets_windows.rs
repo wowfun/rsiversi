@@ -102,7 +102,6 @@ impl Drop for AssetStaging {
 }
 
 fn verify(root: &native::Directory) -> rsi_host::Result<()> {
-    rsi_counters::observe!(Verification);
     for preset in shipped_presets() {
         let directory =
             native::open_relative_directory_no_follow(root, Path::new(preset.id)).map_err(boot)?;

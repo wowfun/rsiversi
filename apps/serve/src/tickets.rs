@@ -36,7 +36,6 @@ impl Tickets {
             .map_err(|_| ApiError::Backend("launch ticket unavailable".into()))?;
         rsi_counters::observe!(Hashing);
         let digest = Sha256::digest(ticket.expose_secret().as_bytes()).into();
-        rsi_counters::observe!(Locking);
         let mut pending = self.pending.lock().expect("launch tickets");
         if pending.len() == MAX_TICKETS {
             pending.retain(|_, (expiry, _)| !expiry.has_elapsed());
@@ -51,7 +50,6 @@ impl Tickets {
         Ok(ticket)
     }
     pub fn clear(&self) {
-        rsi_counters::observe!(Locking);
         self.pending.lock().expect("launch tickets").clear();
     }
 }
@@ -59,7 +57,6 @@ impl rsi_api_http::BrowserBootstrap for Tickets {
     fn redeem(&self, ticket: &str) -> Result<Arc<SecretValue>> {
         rsi_counters::observe!(Hashing);
         let digest: [u8; 32] = Sha256::digest(ticket.as_bytes()).into();
-        rsi_counters::observe!(Locking);
         let entry = self.pending.lock().expect("launch tickets").remove(&digest);
         entry
             .filter(|(expiry, _)| !expiry.has_elapsed())

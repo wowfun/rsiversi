@@ -44,14 +44,17 @@ def benchmark(directory, reference, binary, assets, screenshots, active=False):
             subprocess.run([*prefix, *command], stdout=sys.stderr, check=True)
             receipt = report / f"{mode}-family.json"
             runs[product] = json.loads(receipt.read_text(encoding="utf-8"))
+            blank_receipt = report / "blank-family.json"
+            if blank_receipt.is_file():
+                runs[f"blank_{product}"] = json.loads(blank_receipt.read_text(encoding="utf-8"))
             if screenshots:
                 screenshots.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(receipt, screenshots / (product + ".json"))
                 shutil.copyfile(report / f"{mode}-desktop.png", screenshots / (product + ".png"))
         artifacts = json.loads((native_report / "native-artifacts.json").read_text(encoding="utf-8"))
 
-    memory = family_comparison(runs)
+    memory = family_comparison(runs, desktop=True)
     return {"workload": f"{mode}_desktop_memory", "platform": sys.platform,
             "reference_distribution": "Electron development project with prepared primary runtime",
             "native_desktop_sha256": artifacts["desktop"]["sha256"], "runs": runs,
-            **memory, "passed": memory["full_family_passed"]}
+            **memory, "passed": memory["memory_passed"]}

@@ -206,7 +206,6 @@ pub(super) fn prepare_cas_staging_directory(path: &Path) -> Result<()> {
             }
             continue;
         }
-        rsi_counters::observe!(Budgets);
         if orphaned >= MAXIMUM_ORPHANED_CAS_STAGING_FILES {
             return Err(StoreError::Corrupt(format!(
                 "CAS staging directory exceeds {MAXIMUM_ORPHANED_CAS_STAGING_FILES} orphaned files"
@@ -361,7 +360,6 @@ pub(super) fn private_file(path: &Path, create: bool) -> std::io::Result<File> {
 }
 
 pub(super) fn validate_open_file(path: &Path, file: &File, label: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
     if !path_metadata.is_file() || !file_metadata.is_file() {

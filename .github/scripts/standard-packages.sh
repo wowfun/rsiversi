@@ -16,9 +16,12 @@ RSI_STANDARD_PACKAGE_ARGS=(
   -p rsi-service-ui
   -p 'rsi-history*'
   -p rsi-service-host
+  -p rsi-service-lifecycle
   -p rsi-host-control
   -p rsi-desktop-bridge
   -p rsi-packages
+  -p rsi-plugin-host-api
+  -p rsi-plugin-receipts
   -p rsi-installation
   -p rsi-uninstall
   -p rsi-goal

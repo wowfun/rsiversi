@@ -29,7 +29,7 @@ impl Tasks {
         }))
     }
     pub async fn close(&self) {
-        rsi_counters::observe!(Locking, self.0.state.lock())
+        self.0.state.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .closed = true;
         self.0.stopped.cancel();
@@ -37,7 +37,7 @@ impl Tasks {
             let changed = self.0.drained.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if rsi_counters::observe!(Locking, self.0.state.lock())
+            if self.0.state.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .active
                 == 0
@@ -51,7 +51,7 @@ impl Tasks {
 struct Lease(Arc<Owner>);
 impl Drop for Lease {
     fn drop(&mut self) {
-        rsi_counters::observe!(Locking, self.0.state.lock())
+        self.0.state.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .active -= 1;
         self.0.drained.notify_waiters();
@@ -60,7 +60,6 @@ impl Drop for Lease {
 impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Tasks {
     fn execute(&self, future: F) {
         {
-            rsi_counters::observe!(Locking);
             let mut state = self
                 .0
                 .state

@@ -46,23 +46,23 @@ class VisualGateTest(unittest.TestCase):
     def test_one_channel_counts_and_overlapping_brand_masks_exclude_each_pixel_once(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            native = {"id": "test", "viewport": {"width": 23, "height": 1},
+            native = {"id": "test", "viewport": {"width": 37, "height": 1},
                       "density": 1, "masks": [[0, 0, 2, 1]], "dialogs": [], "workspace": "native workspace"}
             reference = {**native, "masks": [[1, 0, 3, 1]], "workspace": "reference workspace"}
             for product in ("native", "reference"):
                 (root / product).mkdir()
-            blank = Image.new("RGB", (23, 1))
+            blank = Image.new("RGB", (37, 1))
             blank.save(root / "native/test.png")
             sample = blank.copy()
             sample.paste((0, 1, 0), (0, 0, 4, 1))
             sample.save(root / "reference/test.png")
             result = compare(root, native, reference)
             self.assertEqual(result["workspace"], {"native": "native workspace", "reference": "reference workspace"})
-            self.assertEqual((result["compared"], result["masked"], result["changed"]), (20, 3, 1))
+            self.assertEqual((result["compared"], result["masked"], result["changed"]), (34, 3, 1))
             self.assertTrue(result["passed"])
             reference["dialogs"] = [[1, 0, 2, 1]]
             dialog = compare(root, native, reference)
-            self.assertEqual((dialog["compared"], dialog["masked"], dialog["changed"]), (21, 2, 2))
+            self.assertEqual((dialog["compared"], dialog["masked"], dialog["changed"]), (35, 2, 2))
             self.assertFalse(dialog["passed"])
             reference["dialogs"] = []
             sample.putpixel((4, 0), (0, 0, 1))

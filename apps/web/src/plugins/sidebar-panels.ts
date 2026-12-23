@@ -82,7 +82,6 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const choicesScroll = doc.createElement("div");
   choicesScroll.className = "rsi-panel-choices-scroll";
   choicesScroll.append(browse, create, contributions);
-  choices.append(choicesScroll);
   root.append(plugins, reminderRow, more, choices);
   function panel(command: string, id: string, iconName: WorkbenchIcon, open: () => void) {
     const fallback = icon(doc, iconName);
@@ -146,6 +145,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const anchored = CSS.supports("position-area", "bottom");
   choices.addEventListener("beforetoggle", e => {
     if (e.newState === "open") {
+      if (!choicesScroll.parentNode) choices.append(choicesScroll);
       if (reminderRow.parentElement !== root) taskMark(true);
       showActions(true);
       if (!anchored) {
@@ -158,6 +158,9 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       if (reminderRow.parentElement !== root) taskMark(undefined);
       showActions(undefined);
     }
+  });
+  choices.addEventListener("toggle", e => {
+    if (e.newState === "closed" && !choices.matches(":popover-open")) choicesScroll.remove();
   });
 
   function labelPin() {

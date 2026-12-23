@@ -210,7 +210,6 @@ fn subagent_settings() -> SettingsSpec {
 }
 
 fn validate_subagent_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct SubagentConfig {
@@ -287,7 +286,6 @@ fn metadata() -> rsi_settings_protocol::SettingsMetadata {
 }
 
 fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
-    rsi_counters::observe!(Verification);
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Configuration<'a> {

@@ -152,7 +152,6 @@ impl Owner {
             request: request.clone(),
             closure,
         };
-        rsi_counters::observe!(Locking);
         let old = self
             .selection
             .lock()
@@ -164,7 +163,6 @@ impl Owner {
     }
 
     pub(super) fn cancel(&self, id: &str) -> Option<Installation> {
-        rsi_counters::observe!(Locking);
         let discarded = self
             .selection
             .lock()
@@ -178,7 +176,6 @@ impl Owner {
     }
 
     fn take_review(&self, request: &Install) -> Result<Reviewed, Failure> {
-        rsi_counters::observe!(Locking);
         let mut state = self.selection.lock().expect("package listing");
         let reviewed = state
             .reviewed

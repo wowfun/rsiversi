@@ -86,7 +86,6 @@ impl WatchHub {
             root: root.into(),
             request,
         });
-        rsi_counters::observe!(Locking);
         self.roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -104,7 +103,6 @@ impl WatchHub {
     }
 
     pub(crate) fn notify_local(&self, root: &str, changes: &[LocalChange<'_>]) {
-        rsi_counters::observe!(Locking);
         let roots = self
             .roots
             .lock()
@@ -128,7 +126,7 @@ impl WatchHub {
                 }
                 if let Ok(slot) = sub.tx.try_reserve() {
                     slot.send(
-                        (rsi_counters::observe!(Budgets, sub.tx.capacity() > 0)).then(|| {
+                        (sub.tx.capacity() > 0).then(|| {
                             WatchFileEvent {
                                 path: path.to_owned(),
                                 kind,
@@ -142,7 +140,6 @@ impl WatchHub {
     }
 
     pub(crate) fn clear(&self) {
-        rsi_counters::observe!(Locking);
         self.roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -153,7 +150,6 @@ impl WatchHub {
 impl Drop for WatchRegistration {
     fn drop(&mut self) {
         self.rx.close();
-        rsi_counters::observe!(Locking);
         let mut roots = self
             .hub
             .roots
@@ -247,7 +243,6 @@ impl WatchRegistration {
             if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS {
                 return WatchFilesFrame::rescan();
             }
-            rsi_counters::observe!(Budgets);
             if change.path.len() >= self.target.request.path.len() {
                 baseline.apply(&change);
             } else if change.kind == WatchEventKind::Removed {
@@ -294,10 +289,9 @@ impl Observed {
     }
 
     fn matches(&self, previous: &Self) -> bool {
-        rsi_counters::observe!(Verification);
         match (self, previous) {
             (Self::File(stamp), Self::Published(token)) => {
-                rsi_counters::observe!(Verification, stamp_version(stamp) == *token)
+                stamp_version(stamp) == *token
             }
             _ => self == previous,
         }
@@ -325,7 +319,6 @@ impl WatchedSnapshot {
                     .clone()
                     .map_or(Observed::Directory, Observed::Published);
                 self.entries.insert(event.path.clone(), value);
-                rsi_counters::observe!(Budgets);
                 if self.entries.len() > MAXIMUM_WATCH_ENTRIES {
                     self.entries.clear();
                     self.truncated = true;

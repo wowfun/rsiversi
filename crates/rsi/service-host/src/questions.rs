@@ -44,7 +44,6 @@ impl Drop for Registration<'_> {
         if self.receiver.is_terminated() {
             return;
         }
-        rsi_counters::observe!(Locking);
         let mut state = self
             .broker
             .inner
@@ -65,7 +64,7 @@ impl QuestionBroker {
     /// Cancels pending waiters and rejects new operations.
     pub fn stop(&self) {
         self.stopped.cancel();
-        *rsi_counters::observe!(Locking, self.inner.lock())
+        *(self.inner.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = State::default();
         self.changes.notify_all();
     }
@@ -80,7 +79,6 @@ impl UserQuestions for QuestionBroker {
     ) -> Result<QuestionAnswer> {
         let key = (request.session_id().to_owned(), request.id().to_owned());
         let (receiver, deadline) = {
-            rsi_counters::observe!(Locking);
             let mut state = self
                 .inner
                 .lock()
@@ -91,7 +89,6 @@ impl UserQuestions for QuestionBroker {
             if state.pending.contains_key(&key) || state.receipts.contains_key(&key) {
                 return Err(QuestionError::Conflict);
             }
-            rsi_counters::observe!(Budgets);
             if state.pending.len() >= CAPACITY {
                 return Err(QuestionError::Capacity);
             }
@@ -118,7 +115,7 @@ impl UserQuestions for QuestionBroker {
             () = cancellation.cancelled() => Err(QuestionError::Cancelled),
             () = self.stopped.cancelled() => Err(QuestionError::Cancelled),
             answer = deadline.wait(&mut registration.receiver, || {
-                rsi_counters::observe!(Locking, self.inner.lock())
+                self.inner.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .pending.get(&registration.key).is_some_and(|p| p.deadline.expired())
             }) => answer.map_err(|_| QuestionError::Cancelled)?.ok_or(QuestionError::TimedOut),
@@ -141,7 +138,6 @@ impl UserQuestions for QuestionBroker {
         session_id: &str,
     ) -> Result<Vec<rsi_user_questions_protocol::PendingQuestion>> {
         validate_identity(session_id)?;
-        rsi_counters::observe!(Locking);
         let state = self
             .inner
             .lock()
@@ -160,7 +156,6 @@ impl UserQuestions for QuestionBroker {
         &self,
         sessions: &[&str],
     ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>> {
-        rsi_counters::observe!(Locking);
         let state = self
             .inner
             .lock()
@@ -180,7 +175,7 @@ impl UserQuestions for QuestionBroker {
         validate_identity(session_id)?;
         validate_identity(request_id)?;
         let key = (session_id.to_owned(), request_id.to_owned());
-        let mut state = rsi_counters::observe!(Locking, self.inner.lock())
+        let mut state = self.inner.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stopped.is_cancelled() {
             return Err(QuestionError::Cancelled);
@@ -200,7 +195,6 @@ impl UserQuestions for QuestionBroker {
         validate_identity(session_id)?;
         validate_identity(request_id)?;
         let key = (session_id.to_owned(), request_id.to_owned());
-        rsi_counters::observe!(Locking);
         let mut state = self
             .inner
             .lock()

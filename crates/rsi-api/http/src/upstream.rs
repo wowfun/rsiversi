@@ -335,7 +335,6 @@ impl ApplicationRoutes {
     }
 
     pub(crate) fn current(&self) -> Arc<ApplicationUpstream> {
-        rsi_counters::observe!(Locking);
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -344,7 +343,6 @@ impl ApplicationRoutes {
 
     /// Replaces the process and retires its outstanding request handles.
     pub fn replace(&self, next: Arc<ApplicationUpstream>) {
-        rsi_counters::observe!(Locking);
         let mut current = self
             .0
             .lock()
@@ -473,7 +471,6 @@ impl Drop for ApplicationCallback {
         if let Some(counter) = &self.active_http {
             counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         }
-        rsi_counters::observe!(Locking);
         self.requests
             .lock()
             .expect("application requests")
@@ -498,7 +495,7 @@ impl ApplicationUpstream {
     pub fn retire(&self) {
         self.retired.cancel();
         let resources = std::mem::take(
-            &mut *rsi_counters::observe!(Locking, self.requests.lock())
+            &mut *(self.requests.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         drop(resources);
@@ -526,7 +523,7 @@ impl ApplicationUpstream {
     }
     /// Allows declared application requests to wait while an in-process handler prepares.
     pub fn preparing_in_process(prefixes: Vec<String>, retired: CancellationToken) -> Result<Self> {
-        if rsi_counters::observe!(Budgets, prefixes.len() > 64)
+        if prefixes.len() > 64
             || prefixes.iter().any(|p| !valid_prefix(p))
         {
             return Err(ApiError::Invalid(
@@ -555,7 +552,7 @@ impl ApplicationUpstream {
                 .expose_secret()
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit())
-            || rsi_counters::observe!(Budgets, prefixes.len() > 64)
+            || prefixes.len() > 64
             || prefixes.iter().any(|p| !valid_prefix(p))
         {
             return Err(ApiError::Invalid(
@@ -585,7 +582,6 @@ impl ApplicationUpstream {
         if id.len() != 64 || self.retired.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        rsi_counters::observe!(Locking);
         self.requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -611,10 +607,9 @@ impl ApplicationUpstream {
         key: String,
         resource: Arc<T>,
     ) -> Result<()> {
-        if key.is_empty() || rsi_counters::observe!(Budgets, key.len() > 256) {
+        if key.is_empty() || key.len() > 256 {
             return Err(ApiError::Invalid("application resource key".into()));
         }
-        rsi_counters::observe!(Locking);
         let mut requests = self
             .requests
             .lock()
@@ -623,7 +618,7 @@ impl ApplicationUpstream {
             .get_mut(id)
             .filter(|r| !r.device.revoked.is_cancelled() && !self.retired.is_cancelled())
             .ok_or(ApiError::Unauthorized)?;
-        if rsi_counters::observe!(Budgets, request.resources.len() >= 64)
+        if request.resources.len() >= 64
             || request.resources.contains_key(&key)
         {
             return Err(ApiError::Capacity);
@@ -646,7 +641,6 @@ impl ApplicationUpstream {
         id: &str,
         key: &str,
     ) -> Result<(Arc<T>, CancellationToken)> {
-        rsi_counters::observe!(Locking);
         let requests = self
             .requests
             .lock()
@@ -666,7 +660,6 @@ impl ApplicationUpstream {
     }
     /// Idempotently releases only a resource held by this exact request.
     pub fn release_resource(&self, id: &str, key: &str) {
-        rsi_counters::observe!(Locking);
         let resource = self
             .requests
             .lock()
@@ -699,7 +692,6 @@ impl ApplicationUpstream {
         let mut random = [0; 32];
         getrandom::fill(&mut random).map_err(|_| ApiError::Unavailable)?;
         let id = hex::encode(random);
-        rsi_counters::observe!(Locking);
         self.requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -747,7 +739,7 @@ impl ApplicationUpstream {
     }
     fn valid_published_prefixes(&self, prefixes: &[String]) -> bool {
         !prefixes.is_empty()
-            && rsi_counters::observe!(Budgets, prefixes.len() <= 64)
+            && prefixes.len() <= 64
             && prefixes.iter().all(|p| valid_prefix(p))
             && self.prefixes.iter().all(|p| prefixes.contains(p))
     }
@@ -883,10 +875,7 @@ impl ApplicationUpstream {
         let upgrade = incoming.headers().contains_key("upgrade");
         if upgrade
             && (incoming.method() != Method::GET
-                || rsi_counters::observe!(
-                    Verification,
-                    incoming.version() != http::Version::HTTP_11
-                )
+                || incoming.version() != http::Version::HTTP_11
                 || crate::policy::one(incoming.headers(), "upgrade")?
                     .is_none_or(|v| !v.eq_ignore_ascii_case("websocket")))
         {
@@ -1229,7 +1218,7 @@ fn prepare_response<B>(response: &mut Response<B>, safe_read: bool) -> Result<()
 
 fn valid_prefix(path: &str) -> bool {
     path.len() > 1
-        && rsi_counters::observe!(Budgets, path.len() <= 128)
+        && path.len() <= 128
         && path.starts_with('/')
         && !path.ends_with('/')
         && !path.split('/').skip(1).any(|part| {

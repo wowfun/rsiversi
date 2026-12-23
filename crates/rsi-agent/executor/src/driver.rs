@@ -932,11 +932,13 @@ impl Driver {
             .turns
             .open_model_attempt(claim, effect_id.clone(), purpose.event_purpose())
             .map_err(|error| failed("model_output.admission", error.to_string()))?;
-        let mut evidence = capture.finish(&snapshot)?;
-        self.evidence
-            .lock()
-            .map_err(|_| fatal("evidence cache lock poisoned"))?
-            .deduplicate(claim.session_id(), &mut evidence);
+        let evidence = {
+            let mut cache = self
+                .evidence
+                .lock()
+                .map_err(|_| fatal("evidence cache lock poisoned"))?;
+            capture.finish_with_cache(&snapshot, claim.session_id(), &mut cache)?
+        };
         let intent = self
             .publish_durable(
                 claim,

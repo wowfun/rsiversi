@@ -57,7 +57,6 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_not_retired(&self, id: &SessionId) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self
             .inner
             .retirement_started
@@ -118,7 +117,7 @@ fn preview(
         };
         if fact_seq != target.fact_seq
             || control != target.control_seq
-            || rsi_counters::observe!(Verification, header.fingerprint() != target.header_sha256)
+            || header.fingerprint() != target.header_sha256
             || retired
         {
             blockers.push(PurgeBlocker::Changed {
@@ -214,7 +213,6 @@ pub(super) fn operation_locations(
 ) -> Result<Vec<ExecutionLocation>> {
     let record = read_purge_operation(connection, request.operation_id.as_str())?
         .ok_or_else(|| StoreError::NotFound(request.operation_id.to_string()))?;
-    rsi_counters::observe!(Verification);
     if location_digest(request, &record.loc)? != record.sha {
         return Err(StoreError::Corrupt(
             "purge location binding digest differs".into(),
@@ -324,10 +322,7 @@ impl StoreMaintenance for SqliteStore {
                 };
                 if target.fact_seq != 0
                     || target.control_seq != 0
-                    || rsi_counters::observe!(
-                        Verification,
-                        header.fingerprint() != target.header_sha256
-                    )
+                    || header.fingerprint() != target.header_sha256
                 {
                     blockers.push(PurgeBlocker::Changed {
                         session_id: target.session_id.clone(),
@@ -344,7 +339,6 @@ impl StoreMaintenance for SqliteStore {
         let request = request.clone();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection.transaction().map_err(sql_error)?;
             preview(&transaction, Some(&owner.blanks), &request).map(|(preview, _)| preview)
         })
@@ -384,7 +378,6 @@ impl StoreMaintenance for SqliteStore {
             .with_writer(move |connection| {
                 let audit = owner.track_references(connection)?;
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
-                rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -411,7 +404,7 @@ impl StoreMaintenance for SqliteStore {
                 }
                 #[cfg(feature = "test-support")]
                 if let Some((started, wait)) =
-                    rsi_counters::observe!(Locking, owner.purge_admission_pause.lock())
+                    owner.purge_admission_pause.lock()
                         .unwrap()
                         .take()
                 {
@@ -419,7 +412,7 @@ impl StoreMaintenance for SqliteStore {
                     let _ = wait.recv();
                 }
                 #[cfg(feature = "test-support")]
-                let fault = rsi_counters::observe!(Locking, owner.purge_admission_fault.lock())
+                let fault = owner.purge_admission_fault.lock()
                     .unwrap()
                     .take();
                 #[cfg(feature = "test-support")]
@@ -550,7 +543,6 @@ impl StoreMaintenance for SqliteStore {
         let phase1 = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
-                rsi_counters::observe!(Locking);
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -643,7 +635,6 @@ impl StoreMaintenance for SqliteStore {
 
             let phase3_op = operation.clone();
             self.with_writer(move |connection| {
-                rsi_counters::observe!(Locking);
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
@@ -830,7 +821,6 @@ fn drain_secondary_records(
                 "purge record exceeds stored payload bound".into(),
             ));
         }
-        rsi_counters::observe!(Budgets);
         if *bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
             full = true;
             break;
@@ -875,7 +865,6 @@ fn drain_index_pages(
                 "purge record exceeds stored payload bound".into(),
             ));
         }
-        rsi_counters::observe!(Budgets);
         if *bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
             full = true;
             break;
@@ -981,7 +970,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     "purge checkpoint exceeds stored payload bound".into(),
                 ));
             }
-            rsi_counters::observe!(Budgets);
             if bytes + ckpt_bytes > MAXIMUM_BATCH_PAYLOAD {
                 full = true;
             } else {
@@ -1019,7 +1007,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                             "purge Fact exceeds stored payload bound".into(),
                         ));
                     }
-                    rsi_counters::observe!(Budgets);
                     if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
                         full = true;
                         return Ok(ControlFlow::Break(()));
@@ -1073,7 +1060,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     "purge control exceeds stored payload bound".into(),
                 ));
             }
-            rsi_counters::observe!(Budgets);
             if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
                 full = true;
                 break;
@@ -1135,7 +1121,6 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                         "purge header exceeds stored payload bound".into(),
                     ));
                 }
-                rsi_counters::observe!(Budgets);
                 if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
                     full = true;
                 } else {

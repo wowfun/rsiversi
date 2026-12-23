@@ -112,7 +112,7 @@ async function showPanel(page, native) {
 
 async function verifyPreview(page, native) {
   if (native) {
-    const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
+    const preview = page.locator('.rsi-file-preview .rsi-inline-preview pre');
     await preview.waitFor();
     assert.equal(await preview.textContent(), contents);
   } else {
@@ -173,12 +173,11 @@ async function openSidebarBrowser(page, native, first) {
   const targetUrl = process.env.RSI_PARITY_BROWSER_URL;
   assert(targetUrl, 'RSI_PARITY_BROWSER_URL required for sidebar-browser surface');
   if (native) {
-    if (first || await page.locator('[data-action="new-browser-tab"]').count() === 0) {
-      await page.locator('[data-action="conversation-actions"]').click();
-      const enable = page.locator('.rsi-topbar :popover-open [data-action="toggle-web-browser"]');
-      const label = await enable.textContent();
-      if (/Enable|启用/.test(label ?? '')) await enable.click();
-      else await page.keyboard.press('Escape');
+    const browserEnabled = await page.evaluate(() => localStorage.getItem('rsi.sidebarBrowser.enabled.v1') === '1');
+    if (first || !browserEnabled) {
+      if (!browserEnabled) {
+        await chooseConversationAction(page, '[data-action="toggle-web-browser"]');
+      }
     }
     await chooseConversationAction(page, '[data-action="new-browser-tab"]');
     const address = page.locator('.rsi-browser-address').first();

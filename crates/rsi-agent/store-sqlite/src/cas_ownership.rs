@@ -14,7 +14,6 @@ pub(super) struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()
@@ -28,7 +27,6 @@ impl Drop for Lease {
 }
 impl Ownership {
     pub(super) fn acquire(&self, hash: &str, exclusive: bool) -> Result<Arc<Lease>> {
-        rsi_counters::observe!(Locking);
         let mut entries = self
             .0
             .lock()
@@ -37,7 +35,6 @@ impl Ownership {
             gate
         } else {
             entries.retain(|_, entry| entry.strong_count() != 0);
-            rsi_counters::observe!(Budgets);
             if entries.len() >= 1024 {
                 return Err(StoreError::ReadCapacity);
             }
@@ -45,7 +42,6 @@ impl Ownership {
             entries.insert(hash.into(), Arc::downgrade(&gate));
             gate
         };
-        rsi_counters::observe!(Locking);
         let mut state = gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

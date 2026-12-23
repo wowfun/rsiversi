@@ -8,8 +8,14 @@ from native_pointer import drag
 
 def verify(script, click, enter, chord, until, screenshot, workspace, report, session_id, resize_window):
     def open_terminal():
-        click('[data-action="conversation-actions"]')
-        click('.rsi-topbar :popover-open [data-dock-tab="terminal"]')
+        if not script("return Boolean(document.querySelector('#rsi-inspector:not([hidden])'))"):
+            click('[data-action="open-inspector"]')
+        if not script("return Boolean(document.querySelector('#rsi-inspector [data-dock-strip-tab=\"terminal\"]'))"):
+            if not script("return Boolean(document.querySelector('#rsi-inspector .rsi-inspector-start:not([hidden])'))"):
+                click('#rsi-inspector [data-dock-action="add-tab"]')
+            click('#rsi-inspector .rsi-inspector-start [data-guide="terminal"]')
+        else:
+            click('#rsi-inspector [data-dock-strip-tab="terminal"]')
         until(lambda: script('return !!document.querySelector(".rsi-terminal-tab.is-active")'))
         return script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab')
 

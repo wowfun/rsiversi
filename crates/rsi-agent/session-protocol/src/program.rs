@@ -86,7 +86,6 @@ impl<T> WorkflowInvocationResult<T> {
     }
     /// Rejects contradictory invocation lifecycle fields at a JSON boundary.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.detached {
             if self.status != Some(InvocationStatus::Running)
                 || self.outcome.is_some()
@@ -163,10 +162,9 @@ impl ExecutionOwner {
 
     /// Checks the durable creator identity.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::ProgramRun { ordinal, .. } = self
             && (*ordinal == 0
-                || rsi_counters::observe!(Budgets, *ordinal > MAXIMUM_PROGRAM_CHILDREN))
+                || *ordinal > MAXIMUM_PROGRAM_CHILDREN)
         {
             return Err(invalid("program execution owner ordinal is out of bounds"));
         }
@@ -191,7 +189,6 @@ pub struct ProgramForkBoundary {
 impl ProgramForkBoundary {
     /// Revalidates the same finite paired horizon used by ordinary forks.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.requested_turns.validate_interval(
             self.resolved_after_seq,
             self.resolved_terminal_seq,
@@ -212,7 +209,6 @@ pub struct ProgramBlob {
 impl ProgramBlob {
     /// Validates the digest and caller-selected content limit.
     pub fn validate(&self, maximum: u64) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_sha256("program blob", &self.sha256)?;
         if self.bytes == 0 || self.bytes > maximum {
             return Err(invalid("program blob exceeds its content bound"));
@@ -241,7 +237,6 @@ pub struct ProgramRunDescriptor {
 impl ProgramRunDescriptor {
     /// Rejects invalid parent bindings, horizons and script bounds.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_sha256("program parent Header", &self.parent_header_sha256)?;
         self.fork.validate()?;
         self.selection.validate()?;
@@ -253,7 +248,7 @@ impl ProgramRunDescriptor {
     }
     /// Stable child identity, independent of the retired creator Tool's call ID.
     pub fn child_session_id(&self, ordinal: u32) -> Result<SessionId> {
-        if ordinal == 0 || rsi_counters::observe!(Budgets, ordinal > MAXIMUM_PROGRAM_CHILDREN) {
+        if ordinal == 0 || ordinal > MAXIMUM_PROGRAM_CHILDREN {
             return Err(invalid("program child ordinal is out of bounds"));
         }
         rsi_counters::observe!(Serialization);
@@ -280,7 +275,6 @@ pub struct ProgramResultBinding {
 impl ProgramResultBinding {
     /// Verifies exact output coordinates and both authoritative digests.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.locator.fact_seq == 0 {
             return Err(invalid("program result has no exact Fact"));
         }
@@ -314,7 +308,6 @@ pub enum ProgramOutcome {
 impl ProgramOutcome {
     /// Revalidates bounded terminal diagnostics.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::Failed { code, message } = self {
             crate::validate_identifier("program failure", code)?;
             validate_safe_diagnostic("program failure", message)?;
@@ -325,9 +318,8 @@ impl ProgramOutcome {
 impl ProgramChildReceipt {
     /// Validates receipt identity independently of the owning run's admission ledger.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.ordinal == 0
-            || rsi_counters::observe!(Budgets, self.ordinal > MAXIMUM_PROGRAM_CHILDREN)
+            || self.ordinal > MAXIMUM_PROGRAM_CHILDREN
         {
             return Err(invalid("program receipt ordinal is out of bounds"));
         }
@@ -384,7 +376,6 @@ pub enum ProgramRunEvent {
 impl ProgramRunEvent {
     /// Revalidates event-local bounds without interpreting the run state machine.
     pub fn validate(&self, run_id: &ProgramRunId) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Accepted { descriptor } => {
                 descriptor.validate()?;
@@ -394,14 +385,14 @@ impl ProgramRunEvent {
             }
             Self::ChildAdmitted { ordinal, .. } | Self::ChildStarted { ordinal, .. } => {
                 if *ordinal == 0
-                    || rsi_counters::observe!(Budgets, *ordinal > MAXIMUM_PROGRAM_CHILDREN)
+                    || *ordinal > MAXIMUM_PROGRAM_CHILDREN
                 {
                     return Err(invalid("program child ordinal is out of bounds"));
                 }
             }
             Self::ChildSettled { receipt } => receipt.validate()?,
             Self::Progress { phase, message } => {
-                if rsi_counters::observe!(Budgets, message.len() > MAXIMUM_PROGRAM_PROGRESS_BYTES)
+                if message.len() > MAXIMUM_PROGRAM_PROGRESS_BYTES
                     || message.contains('\0')
                 {
                     return Err(invalid("program progress exceeds its bound"));
@@ -450,7 +441,6 @@ pub struct ProgramDomainGuard {
 impl ProgramDomainGuard {
     /// Requires one exact durable revision and a valid snapshot binding.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.revision.get() == 0 {
             return Err(invalid("program guard requires a durable domain revision"));
         }
@@ -470,7 +460,6 @@ pub struct ProgramCompletionSource {
 impl ProgramCompletionSource {
     /// Checks coordinates without granting scheduling authority.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_sha256("program notice generation", &self.generation)?;
         if self.terminal_control_seq == 0 {
             return Err(invalid("program notice has no terminal control"));

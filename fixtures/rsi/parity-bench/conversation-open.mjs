@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { fixtureReply } from '../web-product/service.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
@@ -271,6 +275,300 @@ export async function measureTrajectorySwitch(page, prompt, product, row) {
     await trajectory.click();
     samples.push(await page.evaluate(() => window.trajectorySwitchSample));
     await assertSelected(row);
+  }
+  return samples;
+}
+
+export async function measureConversationOpenFloor(page, answer) {
+  const entries = Array.from({ length: 32 }, (_, idx) =>
+    idx === 31 ? answer : `Floor message ${idx + 1}: saved turn body.`,
+  );
+  const payload = JSON.stringify({ entries });
+  const floorServer = createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body style="margin:0"></body></html>');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(payload);
+  });
+  floorServer.on('connection', sock => sock.setNoDelay(true));
+  floorServer.listen(0, '127.0.0.1');
+  await once(floorServer, 'listening');
+  const floorOrigin = `http://127.0.0.1:${floorServer.address().port}`;
+  const samples = [];
+  try {
+    await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => {
+      const wrap = document.createElement('div');
+      wrap.id = 'rsi-floor-open-host';
+      wrap.style.cssText = 'position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr;background:#fff;color:#111';
+      const btn = document.createElement('button');
+      btn.id = 'rsi-floor-open-row';
+      btn.type = 'button';
+      btn.setAttribute('data-session-id', 'floor-open-session');
+      btn.setAttribute('data-row-key', 'session:floor-open-session');
+      btn.textContent = 'Floor Conversation';
+      const pane = document.createElement('div');
+      pane.id = 'rsi-floor-open-pane';
+      pane.style.cssText = 'overflow-y:auto;height:100%;padding:24px';
+      btn.addEventListener('click', async () => {
+        pane.replaceChildren();
+        const res = await fetch('/history');
+        const data = await res.json();
+        for (const text of data.entries) {
+          const art = document.createElement('article');
+          art.style.cssText = 'padding:12px 0';
+          const p = document.createElement('p');
+          p.textContent = text;
+          art.append(p);
+          pane.append(art);
+        }
+        pane.scrollTop = pane.scrollHeight;
+      });
+      wrap.append(btn, pane);
+      document.body.append(wrap);
+    });
+    const floorRow = page.locator('#rsi-floor-open-row');
+    for (let i = 0; i < 7; i++) {
+      await page.evaluate(() => document.getElementById('rsi-floor-open-pane')?.replaceChildren());
+      await floorRow.evaluate(watchAnswer, answer);
+      await floorRow.click();
+      samples.push(await page.evaluate(() => window.conversationOpenSample));
+    }
+  } finally {
+    floorServer.closeAllConnections?.();
+    floorServer.close();
+  }
+  return samples;
+}
+
+export async function measureTrajectorySwitchFloor(page, prompt, assetsDir) {
+  let workbenchCss = null;
+  let font300 = null;
+  let font400 = null;
+  let font500 = null;
+  let iconsSvg = '';
+  if (assetsDir) {
+    try {
+      workbenchCss = readFileSync(join(assetsDir, 'assets/workbench.css'));
+      font300 = readFileSync(join(assetsDir, 'assets/montserrat-light.woff2'));
+      font400 = readFileSync(join(assetsDir, 'assets/montserrat-regular.woff2'));
+      font500 = readFileSync(join(assetsDir, 'assets/montserrat-medium.woff2'));
+      iconsSvg = readFileSync(join(assetsDir, 'assets/icons.svg'), 'utf8');
+    } catch {}
+  }
+  const fontCss = font400
+    ? '@font-face{font-family:"FloorSans";src:url("/f300.woff2") format("woff2");font-weight:300}' +
+      '@font-face{font-family:"FloorSans";src:url("/f400.woff2") format("woff2");font-weight:400}' +
+      '@font-face{font-family:"FloorSans";src:url("/f500.woff2") format("woff2");font-weight:500}'
+    : '';
+  const floorHtml =
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+    (workbenchCss ? '<link rel="stylesheet" href="/workbench.css">' : '') +
+    '<style>' +
+    fontCss +
+    '*{box-sizing:border-box}body{margin:0;font:14px/1.45 "FloorSans",system-ui,sans-serif;background:#fff;color:#111}' +
+    '#rsi-floor-shell{position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr}' +
+    '#rsi-floor-side{border-right:1px solid #e2e4e8;padding:8px;overflow:hidden}' +
+    '.srow{height:30px;padding:4px 8px;border-radius:6px;white-space:nowrap;overflow:hidden}' +
+    '#rsi-floor-main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}' +
+    '#rsi-floor-bar{display:flex;gap:8px;padding:8px 16px;border-bottom:1px solid #e2e4e8}' +
+    '#rsi-floor-tools{padding:6px 16px;border-bottom:1px solid #e2e4e8}' +
+    '#rsi-floor-traj-pane{flex:1;overflow-y:auto;padding:16px;container-type:inline-size}' +
+    '#rsi-floor-traj-pane[data-mode="trajectory"]{padding:0 0 16px}' +
+    '#rsi-floor-outline{position:absolute;right:8px;top:52px;display:flex;flex-direction:column;gap:2px;max-height:80%;overflow:hidden}' +
+    '.chat-card{padding:10px 16px;margin:6px 0;border-radius:16px;background:#f5f6f8}' +
+    '.chat-act{display:flex;gap:8px;margin-top:6px;font-size:12px;color:#666}' +
+    '.traj-row{display:grid;grid-template-columns:44px minmax(0,1fr) 74px 30px;align-items:center;height:30px;border-bottom:1px solid #eceef2;padding:0 8px}' +
+    '</style></head><body></body></html>';
+  const floorServer = createServer((req, res) => {
+    if (req.url === '/workbench.css' && workbenchCss) {
+      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' }).end(workbenchCss);
+      return;
+    }
+    if (req.url === '/f300.woff2' && font300) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font300); return; }
+    if (req.url === '/f400.woff2' && font400) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font400); return; }
+    if (req.url === '/f500.woff2' && font500) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font500); return; }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(floorHtml);
+  });
+  floorServer.on('connection', sock => sock.setNoDelay(true));
+  floorServer.listen(0, '127.0.0.1');
+  await once(floorServer, 'listening');
+  const floorOrigin = `http://127.0.0.1:${floorServer.address().port}`;
+  const samples = [];
+  try {
+    await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(async ({ text, iconsSvg }) => {
+      if (iconsSvg) {
+        const sprite = document.createElement('div');
+        sprite.hidden = true;
+        sprite.innerHTML = iconsSvg;
+        document.body.append(sprite);
+      }
+      const shell = document.createElement('div');
+      shell.id = 'rsi-floor-shell';
+      shell.className = 'rsi-shell';
+      const side = document.createElement('aside');
+      side.id = 'rsi-floor-side';
+      for (let s = 0; s < 28; s++) {
+        const d = document.createElement('div');
+        d.className = 'srow';
+        d.textContent = `Session ${s + 1}`;
+        side.append(d);
+      }
+      const main = document.createElement('main');
+      main.id = 'rsi-floor-main';
+      const bar = document.createElement('div');
+      bar.id = 'rsi-floor-bar';
+      bar.setAttribute('role', 'tablist');
+      const chatTab = document.createElement('button');
+      chatTab.id = 'rsi-floor-tab-chat';
+      chatTab.type = 'button';
+      chatTab.setAttribute('role', 'tab');
+      chatTab.setAttribute('aria-selected', 'true');
+      chatTab.textContent = 'Chat';
+      const trajTab = document.createElement('button');
+      trajTab.id = 'rsi-floor-tab-traj';
+      trajTab.type = 'button';
+      trajTab.setAttribute('role', 'tab');
+      trajTab.setAttribute('aria-selected', 'false');
+      trajTab.textContent = 'Trajectory';
+      const tools = document.createElement('div');
+      tools.id = 'rsi-floor-tools';
+      tools.hidden = true;
+      for (let t = 0; t < 5; t++) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.textContent = `Opt ${t}`;
+        tools.append(tb);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 44;
+      canvas.style.cssText = 'display:block;width:100%;height:44px';
+      tools.append(canvas);
+      const outline = document.createElement('nav');
+      outline.id = 'rsi-floor-outline';
+      for (let o = 0; o < 240; o++) {
+        const ob = document.createElement('button');
+        ob.type = 'button';
+        ob.textContent = String(o + 1);
+        outline.append(ob);
+      }
+      const pane = document.createElement('div');
+      pane.id = 'rsi-floor-traj-pane';
+      pane.className = 'rsi-transcript';
+      const renderChat = () => {
+        chatTab.setAttribute('aria-selected', 'true');
+        trajTab.setAttribute('aria-selected', 'false');
+        pane.setAttribute('aria-labelledby', 'rsi-tab-chat');
+        tools.hidden = true;
+        outline.hidden = false;
+        delete pane.dataset.mode;
+        const frag = document.createDocumentFragment();
+        const top = document.createElement('div');
+        top.style.height = '22000px';
+        frag.append(top);
+        for (let idx = 0; idx < 18; idx++) {
+          const art = document.createElement('article');
+          art.className = 'chat-card rsi-entry rsi-entry-assistant';
+          const p = document.createElement('div');
+          p.className = 'rsi-entry-body';
+          p.textContent = `Reviewed: ${text} (${idx})`;
+          const act = document.createElement('div');
+          act.className = 'chat-act rsi-entry-actions';
+          act.innerHTML = '<button type="button">Copy</button><button type="button">Up</button><button type="button">Down</button><button type="button">Fork</button><time>12:00</time>';
+          art.append(p, act);
+          frag.append(art);
+        }
+        pane.replaceChildren(frag);
+        pane.scrollTop = pane.scrollHeight;
+      };
+      chatTab.addEventListener('click', renderChat);
+      trajTab.addEventListener('click', () => {
+        chatTab.setAttribute('aria-selected', 'false');
+        trajTab.setAttribute('aria-selected', 'true');
+        pane.setAttribute('aria-labelledby', 'rsi-tab-trajectory');
+        tools.hidden = false;
+        outline.hidden = true;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let b = 0; b < 480; b++) {
+          ctx.fillStyle = b % 2 ? '#977dba' : '#6b93ec';
+          ctx.fillRect((b * 2) % 960, (b % 3) * 14, 3, 10);
+        }
+        pane.dataset.mode = 'trajectory';
+        const frag = document.createDocumentFragment();
+        const top = document.createElement('div');
+        top.style.height = '13500px';
+        frag.append(top);
+        for (let idx = 0; idx < 32; idx++) {
+          const art = document.createElement('article');
+          art.className = 'traj-row';
+          art.dataset.floorRow = String(idx);
+          const turnEl = document.createElement('span');
+          turnEl.textContent = `#${209 + idx}`;
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.style.cssText = 'text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+          toggle.textContent = `${text} · row ${idx}`;
+          const dur = document.createElement('span');
+          dur.textContent = '12ms';
+          const insp = document.createElement('button');
+          insp.type = 'button';
+          insp.textContent = '{}';
+          art.append(turnEl, toggle, dur, insp);
+          frag.append(art);
+        }
+        pane.replaceChildren(frag);
+        pane.scrollTop = pane.scrollHeight;
+      });
+      bar.append(chatTab, trajTab);
+      main.append(bar, tools, outline, pane);
+      shell.append(side, main);
+      document.body.append(shell);
+      renderChat();
+      await document.fonts?.ready;
+    }, { text: prompt, iconsSvg });
+    const chat = page.locator('#rsi-floor-tab-chat');
+    const traj = page.locator('#rsi-floor-tab-traj');
+    for (let i = 0; i < 7; i++) {
+      await chat.click();
+      await traj.click({ trial: true });
+      await traj.evaluate(tab => {
+        window.__floorTrajSample = new Promise((resolve, reject) => {
+          tab.addEventListener('click', () => {
+            const start = performance.now();
+            function measure() {
+              const pane = document.querySelector('#rsi-floor-traj-pane[data-mode="trajectory"]');
+              if (pane && document.getElementById('rsi-floor-tab-traj')?.getAttribute('aria-selected') === 'true') {
+                const rect = pane.getBoundingClientRect();
+                const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+                const top = Math.max(0, rect.top);
+                const height = Math.min(innerHeight, rect.bottom) - top;
+                for (let k = 1; k < 20; k++) {
+                  const hit = document.elementFromPoint(x, top + (height * k) / 20)?.closest('article[data-floor-row]');
+                  if (hit && pane.contains(hit) && hit.innerText.includes('Storage corpus turn ')) {
+                    resolve(performance.now() - start);
+                    return;
+                  }
+                }
+              }
+              if (performance.now() - start >= 10_000) reject(Error('Floor trajectory row not hit-testable'));
+              else requestAnimationFrame(measure);
+            }
+            requestAnimationFrame(measure);
+          }, { capture: true, once: true });
+        });
+      });
+      await traj.click();
+      samples.push(await page.evaluate(() => window.__floorTrajSample));
+    }
+  } finally {
+    floorServer.closeAllConnections?.();
+    floorServer.close();
   }
   return samples;
 }

@@ -23,21 +23,55 @@ use thiserror::Error;
 /// Computes a process-local comparison digest without encoding the value.
 /// Rust hash inputs are not stable across builds or architectures.
 pub fn transient_digest(value: &(impl std::hash::Hash + ?Sized)) -> [u8; 32] {
-    rsi_counters::observe!(Fingerprinting);
     use std::hash::Hasher;
-    struct Fingerprint(Sha256);
-    impl Hasher for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-        fn finish(&self) -> u64 {
-            let digest = self.0.clone().finalize();
-            u64::from_le_bytes(digest[..8].try_into().expect("eight digest bytes"))
+    struct Fingerprint([u64; 4]);
+    impl Fingerprint {
+        #[inline]
+        fn mix(mut x: u64) -> u64 {
+            x ^= x >> 30;
+            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x ^= x >> 27;
+            x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^ (x >> 31)
         }
     }
-    let mut state = Fingerprint(rsi_counters::observe!(Hashing, Sha256::new()));
+    impl Hasher for Fingerprint {
+        fn write(&mut self, bytes: &[u8]) {
+            let mut chunks = bytes.chunks_exact(8);
+            for chunk in &mut chunks {
+                let word = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
+                self.0[0] = Self::mix(self.0[0] ^ word);
+                self.0[1] = Self::mix(self.0[1].wrapping_add(word).rotate_left(17));
+                self.0[2] = Self::mix(self.0[2] ^ word.rotate_left(31));
+                self.0[3] = Self::mix(self.0[3].wrapping_add(word ^ 0x9e37_79b9_7f4a_7c15));
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                let mut tail = [0u8; 8];
+                tail[..rem.len()].copy_from_slice(rem);
+                let word = u64::from_le_bytes(tail) ^ ((rem.len() as u64) << 56);
+                self.0[0] = Self::mix(self.0[0] ^ word);
+                self.0[1] = Self::mix(self.0[1].wrapping_add(word).rotate_left(23));
+                self.0[2] = Self::mix(self.0[2] ^ word.rotate_left(41));
+                self.0[3] = Self::mix(self.0[3].wrapping_add(word ^ 0x517c_c1b7_2722_0a95));
+            }
+        }
+        fn finish(&self) -> u64 {
+            self.0[0] ^ self.0[1] ^ self.0[2] ^ self.0[3]
+        }
+    }
+    let mut state = Fingerprint([
+        0x243f_6a88_85a3_08d3,
+        0x1319_8a2e_0370_7344,
+        0xa409_3822_299f_31d0,
+        0x082e_fa98_ec4e_6c89,
+    ]);
     value.hash(&mut state);
-    state.0.finalize().into()
+    let mut out = [0u8; 32];
+    for (index, lane) in state.0.into_iter().enumerate() {
+        out[index * 8..(index + 1) * 8].copy_from_slice(&Fingerprint::mix(lane).to_le_bytes());
+    }
+    out
 }
 
 /// Maximum concurrent nonterminal Turns in one Session.
@@ -147,7 +181,7 @@ pub use domain::{
     DomainFactSpan, DomainFactSpanBuilder, DomainIdentity, DomainMutationSource, DomainRevision,
     DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateValue, DomainStateView,
     MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_DOMAIN_STATE_BYTES,
-    MAXIMUM_SESSION_DOMAINS,
+    MAXIMUM_SESSION_DOMAINS, with_trusted_durable_digest,
 };
 pub use projection::{
     MAXIMUM_PROJECTION_VALUE_BYTES, MAXIMUM_SESSION_PROJECTION_BYTES, MAXIMUM_SESSION_PROJECTIONS,
@@ -300,7 +334,7 @@ impl AgentPath {
 
     /// Creates a root or bounded descendant path.
     pub fn new(segments: Vec<u16>) -> Result<Self> {
-        if rsi_counters::observe!(Budgets, segments.len() > MAXIMUM_AGENT_TREE_DEPTH)
+        if segments.len() > MAXIMUM_AGENT_TREE_DEPTH
             || segments.contains(&0)
         {
             return Err(SessionError::Invalid(format!(
@@ -345,7 +379,7 @@ impl ForkTurnSelection {
         let count = match value {
             "none" => return Ok(Self::None),
             "all" => return Ok(Self::All),
-            _ if rsi_counters::observe!(Budgets, value.len() <= 20) && !value.starts_with('+') => {
+            _ if value.len() <= 20 && !value.starts_with('+') => {
                 value.parse().ok()
             }
             _ => None,
@@ -358,7 +392,6 @@ impl ForkTurnSelection {
     }
 
     fn validate_interval(&self, after: u64, terminal: u64, control: u64, turns: u64) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let valid = if turns == 0 {
             after == 0 && terminal == 0 && control == 0
         } else {
@@ -511,7 +544,6 @@ impl MessageDelivery {
         target: MessageTarget,
         bound_turn_id: Option<&TurnId>,
     ) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if matches!(message.source, AgentMessageSource::Continuation { .. })
             && self != Self::NextTurn
         {
@@ -627,7 +659,6 @@ impl AgentMessage {
 
     /// Revalidates content, route, and byte bounds at admission.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let AgentMessageSource::Human {
             attribution: Some(attribution),
         }
@@ -725,7 +756,6 @@ impl AgentMessage {
 }
 
 fn validate_message_content(content: &[AgentMessageContent], text_limit: usize) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_input_content(content, text_limit, false)
 }
 
@@ -734,12 +764,8 @@ fn validate_input_content(
     text_limit: usize,
     allow_empty: bool,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if (!allow_empty && content.is_empty())
-        || rsi_counters::observe!(
-            Budgets,
-            content.len() > MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS
-        )
+        || content.len() > MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS
     {
         return Err(SessionError::Invalid(format!(
             "Agent message must contain {}..={MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS} content blocks",
@@ -771,13 +797,11 @@ fn validate_input_content(
             }
         }
     }
-    rsi_counters::observe!(Budgets);
     if reference_count > MAXIMUM_MESSAGE_REFERENCES {
         return Err(SessionError::Invalid(
             "at most four references enter one message".into(),
         ));
     }
-    rsi_counters::observe!(Budgets);
     if text_bytes > text_limit {
         return Err(SessionError::TooLarge {
             kind: "Agent message text",
@@ -954,7 +978,6 @@ impl InputMessageSource {
     }
 
     fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Command { message_id, source } => {
                 if !source.matches_message_id(message_id)? {
@@ -1028,7 +1051,6 @@ pub enum StepOutcome {
 
 impl StepOutcome {
     fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Completed | Self::MaxTokens => Ok(()),
             Self::Stopped { reason } => validate_safe_diagnostic("Step stop reason", reason),
@@ -1190,7 +1212,6 @@ impl AgentControlRecordBody {
     /// Revalidates bounded values independent of Store state.
     #[allow(clippy::too_many_lines)] // One closed control enum validates each owning payload at this boundary.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::MessageSuccessor {
                 predecessor_id,
@@ -1208,7 +1229,7 @@ impl AgentControlRecordBody {
             Self::ProgramRun { run_id, event } => event.validate(run_id),
             Self::ProgramCompletionReserved { ordinal, .. } => {
                 if *ordinal == 0
-                    || rsi_counters::observe!(Budgets, *ordinal > MAXIMUM_PROGRAM_CHILDREN)
+                    || *ordinal > MAXIMUM_PROGRAM_CHILDREN
                 {
                     Err(SessionError::Invalid(
                         "program completion ordinal is out of bounds".into(),
@@ -1375,7 +1396,7 @@ impl AgentControlRecord {
         body: AgentControlRecordBody,
         indexed: Option<usize>,
     ) -> Result<Self> {
-        if seq == 0 || rsi_counters::observe!(Verification, timestamp_ms == 0) {
+        if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
                 "control sequence and timestamp must be nonzero".into(),
             ));
@@ -1473,7 +1494,7 @@ impl AgentPresetId {
         let valid_first = bytes
             .next()
             .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
-        if rsi_counters::observe!(Budgets, value.len() > MAXIMUM_AGENT_PRESET_ID_BYTES)
+        if value.len() > MAXIMUM_AGENT_PRESET_ID_BYTES
             || !valid_first
             || !bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         {
@@ -1604,7 +1625,6 @@ impl FrozenAgentSettings {
     /// Configuration owners may use this before selection; durable settings still
     /// require an explicit model through the constructor or deserializer.
     pub fn validate_metadata(settings_id: &str, system_prompt: &str) -> Result<()> {
-        rsi_counters::observe!(Verification);
         validate_identifier("Agent settings", settings_id)?;
         validate_safe_text(
             "system prompt",
@@ -1709,7 +1729,7 @@ impl SessionProtectionScope {
         };
         for (value, maximum) in [(&scope.namespace, 64), (&scope.key, 256)] {
             if value.is_empty()
-                || rsi_counters::observe!(Budgets, value.len() > maximum)
+                || value.len() > maximum
                 || !value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
@@ -1908,7 +1928,6 @@ impl HeaderData {
     }
 
     fn validate(&mut self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.created_at_ms == 0 {
             return Err(SessionError::Invalid(
                 "session creation timestamp must be nonzero".into(),
@@ -1989,7 +2008,6 @@ impl HeaderData {
     }
 
     fn set_encoded_len(&mut self, encoded_len: usize) -> Result<()> {
-        rsi_counters::observe!(Budgets);
         if encoded_len > MAXIMUM_SESSION_HEADER_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "session header",
@@ -2401,10 +2419,7 @@ impl SessionHeader {
         history: HistoryOrigin,
     ) -> Result<Self> {
         if history.parent_session_id != self.data.session_id
-            || rsi_counters::observe!(
-                Verification,
-                history.parent_header_fingerprint != self.fingerprint()
-            )
+            || history.parent_header_fingerprint != self.fingerprint()
         {
             return Err(SessionError::Invalid(
                 "independent history differs from its source Header".into(),
@@ -2428,8 +2443,8 @@ impl SessionHeader {
     /// If an admitted Header no longer serializes to the same JSON format.
     /// Admission already encoded the immutable fields and the digest sink is infallible.
     pub fn fingerprint(&self) -> &str {
-        rsi_counters::observe!(Fingerprinting);
         self.data.cached_fingerprint.0.get_or_init(|| {
+            rsi_counters::observe!(Fingerprinting);
             rsi_counters::observe!(Hashing);
             let mut hash = Sha256::new();
             rsi_counters::observe!(Serialization);
@@ -2485,7 +2500,6 @@ pub enum AgentCancelCause {
 impl CancelReason {
     /// Validates caller diagnostics. Structured causes use the containing Fact envelope.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::Diagnostic(text) = self {
             validate_safe_diagnostic("cancellation reason", text)?;
         }
@@ -2540,7 +2554,6 @@ pub enum TurnOutcome {
 impl TurnOutcome {
     /// Revalidates bounded terminal diagnostics.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Completed | Self::Blocked | Self::Cancelled | Self::MaxTokens => Ok(()),
             Self::Failed { code, message } => {
@@ -2558,7 +2571,7 @@ impl TurnOutcome {
                 message,
             } => {
                 if media.is_empty()
-                    || rsi_counters::observe!(Budgets, media.len() > usize::from(MAX_IMAGE_OUTPUTS))
+                    || media.len() > usize::from(MAX_IMAGE_OUTPUTS)
                 {
                     return Err(SessionError::Invalid(format!(
                         "partial image outcome must contain 1..={MAX_IMAGE_OUTPUTS} Media references"
@@ -2943,7 +2956,6 @@ pub enum SessionFactBody {
 impl SessionFactBody {
     /// Revalidates all bounded semantic fields.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Some(limit) = self.validate_at(None)? {
             bounded_compact_json_len(self, limit)?;
         }
@@ -2953,7 +2965,6 @@ impl SessionFactBody {
     /// Returns the separate body ceiling for settlement variants.
     #[allow(clippy::too_many_lines)] // One exhaustive owning boundary for each semantic Fact variant.
     fn validate_at(&self, coordinate: Option<(u64, u64)>) -> Result<Option<usize>> {
-        rsi_counters::observe!(Verification);
         let seq = coordinate.map(|(seq, _)| seq);
         match self {
             Self::ImportedExchange {
@@ -2970,10 +2981,7 @@ impl SessionFactBody {
                 if let Some(title) = title
                     && (seq.is_some_and(|n| n != 1)
                         || title.trim().is_empty()
-                        || rsi_counters::observe!(
-                            Budgets,
-                            title.len() > MAXIMUM_IMPORTED_TITLE_BYTES
-                        )
+                        || title.len() > MAXIMUM_IMPORTED_TITLE_BYTES
                         || title.chars().any(char::is_control))
                 {
                     return Err(SessionError::Invalid("invalid imported title".into()));
@@ -3044,10 +3052,7 @@ impl SessionFactBody {
                 if let Some(prompt) = prompt {
                     prompt.validate()?;
                 }
-                if rsi_counters::observe!(
-                    Budgets,
-                    names.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS
-                ) || names.windows(2).any(|pair| pair[0] >= pair[1])
+                if names.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS || names.windows(2).any(|pair| pair[0] >= pair[1])
                 {
                     return Err(SessionError::Invalid(
                         "Step Tool names must be bounded, sorted and unique".into(),
@@ -3135,7 +3140,6 @@ impl SessionFactBody {
                 "Agent image intent must target the Image capability",
             ),
             Self::ImageOutput { index, media, .. } => {
-                rsi_counters::observe!(Budgets);
                 if *index >= u32::from(MAX_IMAGE_OUTPUTS) {
                     return Err(SessionError::Invalid(
                         "image output index exceeds the protocol bound".into(),
@@ -3295,7 +3299,6 @@ impl SessionFactBody {
 }
 
 fn validate_turn_acceptance(text: &str, model: Option<&ModelRef>) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_turn_text(text)?;
     validate_turn_model(model)
 }
@@ -3304,9 +3307,8 @@ fn validate_message_turn_acceptance(
     message_ids: &[MessageId],
     model: Option<&ModelRef>,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if message_ids.is_empty()
-        || rsi_counters::observe!(Budgets, message_ids.len() > MAXIMUM_PENDING_AGENT_MESSAGES)
+        || message_ids.len() > MAXIMUM_PENDING_AGENT_MESSAGES
         || message_ids
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -3321,7 +3323,6 @@ fn validate_message_turn_acceptance(
 }
 
 fn validate_turn_model(model: Option<&ModelRef>) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if let Some(model) = model {
         model
             .validate()
@@ -3331,9 +3332,8 @@ fn validate_turn_model(model: Option<&ModelRef>) -> Result<()> {
 }
 
 fn validate_workspace_touch(paths: &[String]) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if paths.is_empty()
-        || rsi_counters::observe!(Budgets, paths.len() > MAXIMUM_WORKSPACE_TOUCH_PATHS)
+        || paths.len() > MAXIMUM_WORKSPACE_TOUCH_PATHS
     {
         return Err(SessionError::Invalid(format!(
             "workspace touch must contain 1..={MAXIMUM_WORKSPACE_TOUCH_PATHS} paths"
@@ -3346,7 +3346,6 @@ fn validate_workspace_touch(paths: &[String]) -> Result<()> {
 }
 
 fn validate_price_route(quote: Option<&PriceQuote>, snapshot: &PreparedCallSnapshot) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if quote.is_some_and(|quote| !quote.matches(snapshot)) {
         return Err(SessionError::Invalid(
             "price quote differs from prepared route".into(),
@@ -3360,7 +3359,6 @@ fn validate_snapshot_capability(
     expected: AiCapability,
     mismatch: &'static str,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     snapshot
         .validate()
         .map_err(|error| SessionError::Invalid(error.to_string()))?;
@@ -3374,7 +3372,6 @@ fn validate_claimed_message(
     source: &InputMessageSource,
     content: &[AgentMessageContent],
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     source.validate()?;
     if let InputMessageSource::Program { message_id, source } = source {
         // Bound the copy before rebuilding the exact mailbox envelope so both
@@ -3439,7 +3436,6 @@ fn validate_tool_intent(
     arguments: &serde_json::Value,
     approval: Option<&ApprovalOutcome>,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     ToolCall::validate_fields(identity.call_id(), name, arguments)
         .map_err(|error| SessionError::Invalid(error.to_string()))?;
     if let Some(approval) = approval {
@@ -3508,7 +3504,7 @@ impl<'de> Deserialize<'de> for SessionFact {
 impl SessionFact {
     /// Creates and validates one exact sequenced Fact.
     pub fn new(seq: u64, timestamp_ms: u64, body: SessionFactBody) -> Result<Self> {
-        if seq == 0 || rsi_counters::observe!(Verification, timestamp_ms == 0) {
+        if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
@@ -3545,7 +3541,7 @@ impl SessionFact {
         body: SessionFactBody,
         encoded_len: usize,
     ) -> Result<Self> {
-        if seq == 0 || rsi_counters::observe!(Verification, timestamp_ms == 0) {
+        if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
@@ -3615,9 +3611,7 @@ where
     I: IntoIterator<Item = &'a SessionFact>,
     I::IntoIter: ExactSizeIterator,
 {
-    rsi_counters::observe!(Verification);
     let facts = facts.into_iter();
-    rsi_counters::observe!(Budgets);
     if facts.len() > MAXIMUM_FACTS_PER_READ {
         return Err(SessionError::TooLarge {
             kind: "Fact page",
@@ -3644,8 +3638,7 @@ where
 
 /// Validates one contiguous Agent-control sequence after an explicit cursor.
 pub fn validate_control_sequence(after_seq: u64, records: &[AgentControlRecord]) -> Result<()> {
-    rsi_counters::observe!(Verification);
-    rsi_counters::observe!(Budgets);
+    
     if records.len() > MAXIMUM_FACTS_PER_READ {
         return Err(SessionError::TooLarge {
             kind: "Agent control page",
@@ -3699,9 +3692,8 @@ pub type Result<T> = std::result::Result<T, SessionError>;
 
 /// Validates one durable identity grammar.
 pub fn validate_identifier(kind: &str, value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if value.is_empty()
-        || rsi_counters::observe!(Budgets, value.len() > MAXIMUM_AGENT_IDENTIFIER_BYTES)
+        || value.len() > MAXIMUM_AGENT_IDENTIFIER_BYTES
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
@@ -3714,7 +3706,6 @@ pub fn validate_identifier(kind: &str, value: &str) -> Result<()> {
 }
 
 fn validate_sha256(kind: &str, value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if value.len() != 64
         || !value
             .bytes()
@@ -3729,19 +3720,16 @@ fn validate_sha256(kind: &str, value: &str) -> Result<()> {
 
 /// Validates one nonempty bounded diagnostic using the durable safety rules.
 pub fn validate_safe_diagnostic(kind: &str, value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_safe_text(kind, value, MAXIMUM_AGENT_DIAGNOSTIC_BYTES, false)
 }
 
 /// Validates one user turn text using the durable Fact contract.
 pub fn validate_turn_text(value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_safe_text("turn text", value, MAXIMUM_TURN_TEXT_BYTES, false)
 }
 
 /// Validates one plain-text task or reply in an agent mailbox.
 pub fn validate_agent_message_text(value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_safe_text(
         "Agent message text",
         value,
@@ -3751,9 +3739,8 @@ pub fn validate_agent_message_text(value: &str) -> Result<()> {
 }
 
 fn validate_plugin_name(plugin: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if plugin.is_empty()
-        || rsi_counters::observe!(Budgets, plugin.len() > 256)
+        || plugin.len() > 256
         || !plugin.bytes().all(|byte| byte.is_ascii_graphic())
     {
         return Err(SessionError::Invalid(
@@ -3764,9 +3751,8 @@ fn validate_plugin_name(plugin: &str) -> Result<()> {
 }
 
 fn validate_safe_text(kind: &str, value: &str, maximum: usize, allow_empty: bool) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if (!allow_empty && value.is_empty())
-        || rsi_counters::observe!(Budgets, value.len() > maximum)
+        || value.len() > maximum
         || value
             .chars()
             .any(|character| character == '\0' || character == '\u{7f}')
@@ -3780,7 +3766,6 @@ fn validate_safe_text(kind: &str, value: &str, maximum: usize, allow_empty: bool
 }
 
 fn validate_canonical_path(value: &str) -> Result<()> {
-    rsi_counters::observe!(Verification);
     validate_safe_text(
         "canonical workspace path",
         value,
@@ -3802,7 +3787,6 @@ fn validate_effort_override(
     model: Option<&ModelRef>,
     effort: Option<&rsi_ai_protocol::ReasoningEffortId>,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if effort.is_some() && model.is_none() {
         return Err(SessionError::Invalid(
             "effort override requires an explicit model".into(),
@@ -3817,7 +3801,6 @@ impl ToolOrigin {
         effect_id: &EffectId,
         role: rsi_tools_protocol::ToolProgramRole,
     ) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::Program {
             parent_effect_id,
             ordinal,

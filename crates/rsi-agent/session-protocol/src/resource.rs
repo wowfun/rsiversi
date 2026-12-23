@@ -39,7 +39,6 @@ impl SessionResourceRequest {
 
     /// Validates external resource coordinates before work is admitted.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if let Self::Read { id, .. } = self {
             text(id, 4096, false)?;
         }
@@ -68,7 +67,6 @@ pub struct SessionResourceDescriptor {
 impl SessionResourceDescriptor {
     /// Checks metadata before it is retained or sent to an application.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         text(&self.id, 4096, false)?;
         text(&self.name, 256, false)?;
         text(&self.description, 4096, true)?;
@@ -97,22 +95,19 @@ pub enum SessionResourceValue {
 impl SessionResourceValue {
     /// Validates counts, identities, text and the complete encoded result.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.validate_fields()?;
         bounded(self).map(|_| ())
     }
     fn validate_fields(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         match self {
             Self::Sources { sources } => {
-                if rsi_counters::observe!(Budgets, sources.len() > 64)
+                if sources.len() > 64
                     || sources.iter().collect::<BTreeSet<_>>().len() != sources.len()
                 {
                     return Err(SessionError::Invalid("invalid resource sources".into()));
                 }
             }
             Self::List { entries } => {
-                rsi_counters::observe!(Budgets);
                 if entries.len() > MAXIMUM_RESOURCE_ENTRIES {
                     return Err(SessionError::Invalid(
                         "resource catalog exceeds limit".into(),
@@ -183,15 +178,13 @@ impl SessionResourceResponse {
 
     /// Verifies response shape, correlation and complete wire size.
     pub fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.validate_fields()?;
         bounded(self).map(|_| ())
     }
     fn validate_fields(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         self.request.validate()?;
         for digest in [&self.header_sha256, &self.composition_sha256] {
-            if rsi_counters::observe!(Verification, digest.len() != 64)
+            if digest.len() != 64
                 || !digest
                     .bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -221,7 +214,7 @@ impl SessionResourceResponse {
 
 fn text(value: &str, maximum: usize, empty: bool) -> Result<()> {
     if (!empty && value.is_empty())
-        || rsi_counters::observe!(Budgets, value.len() > maximum)
+        || value.len() > maximum
         || value.contains(['\0', '\u{7f}'])
     {
         return Err(SessionError::Invalid("invalid resource text".into()));
@@ -231,7 +224,6 @@ fn text(value: &str, maximum: usize, empty: bool) -> Result<()> {
 
 fn bounded(value: &impl Serialize) -> Result<usize> {
     let bytes = crate::compact_json_len(value)?;
-    rsi_counters::observe!(Budgets);
     if bytes > MAXIMUM_SESSION_RESOURCE_BYTES {
         return Err(SessionError::Invalid(
             "resource response exceeds byte limit".into(),

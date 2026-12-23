@@ -112,7 +112,7 @@ impl DocumentPolicy {
     pub fn content_security_policy(&self, origin: &str) -> Result<String> {
         let url = url::Url::parse(origin)
             .map_err(|_| ApiError::Invalid("invalid document origin".into()))?;
-        if rsi_counters::observe!(Budgets, origin.len() > 2048)
+        if origin.len() > 2048
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -140,7 +140,7 @@ impl DocumentPolicy {
                 remote_images,
                 remote_frames,
             } => {
-                if rsi_counters::observe!(Budgets, frame_paths.len() > 32)
+                if frame_paths.len() > 32
                     || frame_paths.iter().any(|path| {
                         let name = path
                             .strip_prefix('/')
@@ -150,7 +150,7 @@ impl DocumentPolicy {
                         !path.starts_with('/')
                             || name.is_empty()
                             || matches!(name, "." | "..")
-                            || rsi_counters::observe!(Budgets, path.len() > 256)
+                            || path.len() > 256
                             || !name.bytes().all(|b| {
                                 b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
                             })

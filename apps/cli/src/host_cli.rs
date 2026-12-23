@@ -30,7 +30,6 @@ fn validate_launcher_homes(
     selected: &rsi_host::HostPaths,
     paths: &rsi_host::HostPaths,
 ) -> rsi::Result<()> {
-    rsi_counters::observe!(Verification);
     if selected.config() != paths.config()
         || selected.data() != paths.data()
         || selected.state() != paths.state()
@@ -153,6 +152,8 @@ pub(super) async fn serve_host_daemon(
             return Err(error);
         }
     };
+    #[cfg(target_os = "linux")]
+    super::host_runtime::schedule_post_startup_memory_trim();
     #[cfg(target_os = "linux")]
     let running = daemon.running();
     let diagnostics = daemon.diagnostics();
@@ -367,7 +368,7 @@ async fn start_host_daemon_inner(
             Err(rsi_service_host::ServiceHostError::OwnerActive)
                 if attach && tokio::time::Instant::now() < deadline =>
             {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(error) => return Err(boot(error)),
         }
@@ -522,6 +523,7 @@ where
         .spawn()
         .map_err(host_spawn_error)?;
     let mut child = DaemonChildGuard::new(child);
+    let mut poll_step: u32 = 0;
     loop {
         if let Some(status) = child
             .child_mut()
@@ -544,7 +546,15 @@ where
                 host_paths.owner_log().display()
             )));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let delay_ms = if poll_step < 40 {
+            1
+        } else if poll_step < 90 {
+            5
+        } else {
+            25
+        };
+        poll_step = poll_step.saturating_add(1);
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
 }
 

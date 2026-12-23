@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, open as openFile, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
@@ -157,9 +157,82 @@ try {
       assert(ok, `reference schedule round ${round} was not deleted cleanly`);
     }
   }
+  const floorRoute = '**/__bench_floor_schedule';
+  await page.route(floorRoute, async route => {
+    const tmp = join(home, 'floor-schedule.tmp');
+    const fh = await openFile(tmp, 'w');
+    try {
+      await fh.writeFile('{"op":"commit"}\n');
+      await fh.datasync();
+    } finally {
+      await fh.close();
+      await unlink(tmp).catch(() => {});
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+  });
+  const floorSamples = [];
+  try {
+    await page.evaluate(() => {
+      const dlg = document.createElement('dialog');
+      dlg.id = 'rsi-floor-sched-dlg';
+      dlg.textContent = 'Schedule floor dialog';
+      const list = document.createElement('ul');
+      list.id = 'rsi-floor-sched-list';
+      list.style.cssText = 'position:fixed;left:12px;top:0;margin:0;padding:0;opacity:0.01;pointer-events:none';
+      const btn = document.createElement('button');
+      btn.id = 'rsi-floor-sched-btn';
+      btn.type = 'button';
+      btn.style.cssText = 'position:fixed;left:0;top:0;width:8px;height:8px;opacity:0.01;z-index:2147483647';
+      btn.addEventListener('click', () => {
+        const stepNum = Number(btn.dataset.step || '0') + 1;
+        const next = String(stepNum);
+        if (stepNum % 2 === 1 && !dlg.open) dlg.showModal?.();
+        void fetch('/__bench_floor_schedule', { method: 'POST', body: next }).then(() => {
+          if (stepNum % 2 === 1) {
+            if (dlg.open) dlg.close();
+            const li = document.createElement('li');
+            li.textContent = `Schedule floor row ${next}`;
+            list.append(li);
+          } else {
+            list.replaceChildren();
+          }
+          btn.dataset.step = next;
+        });
+      });
+      document.body.append(dlg, list, btn);
+    });
+    for (let round = 0; round < ROUNDS; round++) {
+      const s1 = String(round * 2 + 1);
+      const s2 = String(round * 2 + 2);
+      await armClickToState(page, expected => document.getElementById('rsi-floor-sched-btn')?.dataset.step === expected, s1);
+      await page.locator('#rsi-floor-sched-btn').click();
+      const m1 = await page.evaluate(() => window.__scheduleSample);
+      await armClickToState(page, expected => document.getElementById('rsi-floor-sched-btn')?.dataset.step === expected, s2);
+      await page.locator('#rsi-floor-sched-btn').click();
+      const m2 = await page.evaluate(() => window.__scheduleSample);
+      if (round >= WARMUP) floorSamples.push(m1 + m2);
+    }
+    await page.evaluate(() => {
+      document.getElementById('rsi-floor-sched-btn')?.remove();
+      document.getElementById('rsi-floor-sched-dlg')?.remove();
+      document.getElementById('rsi-floor-sched-list')?.remove();
+    });
+  } finally {
+    await page.unroute(floorRoute).catch(() => {});
+  }
   await writeFile(
     join(report, 'result.json'),
-    JSON.stringify({ product, browser: browser.version(), samples_ms: samples, work_equivalent: equivalent }, null, 2),
+    JSON.stringify(
+      {
+        product,
+        browser: browser.version(),
+        samples_ms: samples,
+        floor_samples_ms: floorSamples,
+        work_equivalent: equivalent,
+      },
+      null,
+      2,
+    ),
   );
 } catch (error) {
   failure = error;

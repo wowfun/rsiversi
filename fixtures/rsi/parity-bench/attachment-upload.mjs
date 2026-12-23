@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { link, mkdir, open as openFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { finishFixture } from '../web-product/cleanup.mjs';
@@ -36,33 +39,30 @@ function armUploadTimer(page, isNative, filename) {
     window.__uploadSample = new Promise((resolve, reject) => {
       const onChange = () => {
         const start = performance.now();
-        let raf;
+        let resolved = false;
         const settled = () => {
           if (isNative) {
-            return Boolean(document.querySelector('.rsi-file-card.rsi-chip[data-file-id]'))
-              && !document.querySelector('.rsi-file-card progress');
+            const card = document.querySelector('.rsi-file-card.rsi-chip[data-file-id]');
+            return Boolean(card && !document.querySelector('.rsi-file-card progress') && card.getBoundingClientRect().width > 0);
           }
           const remove = [...document.querySelectorAll('button')].find(
             b => /remove/i.test(b.getAttribute('aria-label') ?? '') && (b.getAttribute('aria-label') ?? '').includes(filename),
           );
-          if (!remove) return false;
+          if (!remove || remove.getBoundingClientRect().width <= 0) return false;
           const busy = document.querySelector('[aria-busy="true"], [role="progressbar"]');
           const send = [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Send message');
           return !busy && (!send || !send.disabled);
         };
         const check = () => {
-          if (!settled()) return;
-          if (!raf) raf = requestAnimationFrame(() => {
-            if (!settled()) { raf = undefined; return; }
-            clearTimeout(timer);
-            observer.disconnect();
-            resolve(performance.now() - start);
-          });
+          if (resolved || !settled()) return;
+          resolved = true;
+          clearTimeout(timer);
+          observer.disconnect();
+          resolve(performance.now() - start);
         };
         const observer = new MutationObserver(check);
         const timer = setTimeout(() => {
           observer.disconnect();
-          cancelAnimationFrame(raf);
           reject(Error(`attachment upload timed out for ${filename}`));
         }, 30_000);
         observer.observe(document.body, { subtree: true, childList: true, attributes: true });
@@ -142,9 +142,122 @@ try {
       await removeBtn.waitFor({ state: 'detached' });
     }
   }
+  const floorCasRoot = join(home, 'floor-cas');
+  await mkdir(floorCasRoot, { recursive: true });
+  let floorSeq = 0;
+  const floorServer = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body></body></html>');
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const seq = ++floorSeq;
+    const digestHex = createHash('sha256').update(body).update(String(seq)).digest('hex');
+    const shardDir = join(floorCasRoot, digestHex.slice(0, 2));
+    const digestDir = join(shardDir, digestHex);
+    const tmp = join(floorCasRoot, `staging-${seq}.tmp`);
+    const dest = join(digestDir, `upload-${seq}.png`);
+    const fh = await openFile(tmp, 'w');
+    try {
+      await fh.writeFile(body);
+      await fh.datasync();
+    } finally {
+      await fh.close();
+    }
+    await mkdir(digestDir, { recursive: true });
+    await link(tmp, dest);
+    for (const dirPath of [digestDir, shardDir, floorCasRoot]) {
+      const dirFh = await openFile(dirPath, 'r');
+      try {
+        await dirFh.sync();
+      } finally {
+        await dirFh.close();
+      }
+    }
+    await unlink(tmp).catch(() => {});
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  floorServer.on('connection', sock => sock.setNoDelay(true));
+  floorServer.listen(0, '127.0.0.1');
+  await once(floorServer, 'listening');
+  const floorOrigin = `http://127.0.0.1:${floorServer.address().port}`;
+  const floorSamples = [];
+  try {
+    await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'rsi-floor-file-input';
+      const chipHost = document.createElement('div');
+      chipHost.id = 'rsi-floor-chip-host';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        await fetch('/__bench_floor_upload', { method: 'POST', body: file });
+        const url = URL.createObjectURL(file);
+        const chip = document.createElement('span');
+        chip.id = 'rsi-floor-chip';
+        const img = document.createElement('img');
+        img.src = url;
+        chip.append(img, file.name);
+        chipHost.replaceChildren(chip);
+        input.dataset.settled = String(Number(input.dataset.settled || '0') + 1);
+      });
+      document.body.append(input, chipHost);
+    });
+    for (let round = 0; round < ROUNDS; round++) {
+      const { filePath } = stagedFiles[round];
+      await page.evaluate(expected => {
+        window.__floorUploadSample = new Promise((resolve, reject) => {
+          window.addEventListener('change', () => {
+            const start = performance.now();
+            let resolved = false;
+            const timer = setTimeout(() => {
+              observer.disconnect();
+              reject(Error(`floor upload timed out at round ${expected}`));
+            }, 15_000);
+            const check = () => {
+              if (resolved) return;
+              const chip = document.getElementById('rsi-floor-chip');
+              if (document.getElementById('rsi-floor-file-input')?.dataset.settled !== expected) return;
+              if (!chip || chip.getBoundingClientRect().width <= 0) return;
+              resolved = true;
+              clearTimeout(timer);
+              observer.disconnect();
+              resolve(performance.now() - start);
+            };
+            const observer = new MutationObserver(check);
+            observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+            check();
+          }, { capture: true, once: true });
+        });
+      }, String(round + 1));
+      await page.locator('#rsi-floor-file-input').setInputFiles(filePath);
+      const ms = await page.evaluate(() => window.__floorUploadSample);
+      if (round >= WARMUP) floorSamples.push(ms);
+    }
+  } finally {
+    floorServer.closeAllConnections?.();
+    floorServer.close();
+    await rm(floorCasRoot, { recursive: true, force: true }).catch(() => {});
+  }
   await writeFile(
     join(report, 'result.json'),
-    JSON.stringify({ product, browser: browser.version(), samples_ms: samples, work_equivalent: equivalent }, null, 2),
+    JSON.stringify(
+      {
+        product,
+        browser: browser.version(),
+        samples_ms: samples,
+        floor_samples_ms: floorSamples,
+        work_equivalent: equivalent,
+      },
+      null,
+      2,
+    ),
   );
 } catch (error) {
   failure = error;

@@ -97,7 +97,6 @@ impl Source {
             let after = request.after.as_deref().unwrap_or_default();
             let mut rows = vec![];
             leaves(snapshot.nodes(), true, after, &mut rows);
-            rsi_counters::observe!(Budgets);
             let more = rows.len() > wire::Catalog::LIMIT;
             if more {
                 rows.select_nth_unstable_by_key(wire::Catalog::LIMIT, |(node, _)| node.id());
@@ -133,7 +132,6 @@ impl Source {
                 .take(wire::Catalog::LIMIT + 1)
                 .map(|row| row.id.as_str().to_owned())
                 .collect();
-            rsi_counters::observe!(Budgets);
             if result.profiles.len() > wire::Catalog::LIMIT {
                 result.profiles.truncate(wire::Catalog::LIMIT);
                 result.next = result.profiles.last().cloned();
@@ -254,7 +252,6 @@ impl Manager {
             self.domain
                 .ensure_available()
                 .map_err(rsi_storage_domain::storage_error)?;
-            rsi_counters::observe!(Locking);
             self.state
                 .lock()
                 .expect("Profile grant observation")
@@ -332,7 +329,6 @@ impl Manager {
                     }
                     #[cfg(windows)]
                     let _ = composition;
-                    rsi_counters::observe!(Verification);
                     if preview.digest != request.digest {
                         return Err(Failure::Conflict);
                     }
@@ -375,8 +371,8 @@ impl Manager {
             return A::Unknown;
         };
         let status = control.status();
-        if rsi_counters::observe!(Verification, status.source_digest() != proposed)
-            && rsi_counters::observe!(Verification, status.source_digest() != previous)
+        if status.source_digest() != proposed
+            && status.source_digest() != previous
         {
             return A::NotSelected;
         }
@@ -386,7 +382,7 @@ impl Manager {
             ProfileHealth::Stopped => A::Unknown,
             ProfileHealth::Converged if status.diagnostic().is_some() => A::Failed,
             ProfileHealth::Converged
-                if rsi_counters::observe!(Verification, status.source_digest() == proposed)
+                if status.source_digest() == proposed
                     && status.target().iter().all(|target| {
                         status.observed().iter().any(|observed| {
                             observed.id() == target.id()

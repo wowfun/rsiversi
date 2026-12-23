@@ -1,4 +1,3 @@
-import { encode } from "uqr";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
@@ -26,21 +25,25 @@ interface Snapshot { listeners: Listener[]; devices: Device[] }
 const path = `/api/v2/${DEVICE_API}/browser-pairing/`;
 
 function drawCode(doc: Document, link: string, invitation: Invitation & { status: "waiting" }) {
-  const { data, size } = encode(link, { border: 4 });
   const canvas = doc.createElement("canvas");
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", t("remote.qr", { label: invitation.label }));
-  const scale = Math.max(1, Math.floor(168 / size));
-  canvas.width = canvas.height = size * scale;
-  const context = canvas.getContext("2d")!;
-  context.fillStyle = "white";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = "black";
-  for (const [y, row] of data.entries()) {
-    for (const [x, black] of row.entries()) {
-      if (black) context.fillRect(x * scale, y * scale, scale, scale);
+  canvas.width = canvas.height = 168;
+  void import("uqr").then(({ encode }) => {
+    const { data, size } = encode(link, { border: 4 });
+    const scale = Math.max(1, Math.floor(168 / size));
+    canvas.width = canvas.height = size * scale;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.fillStyle = "white";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "black";
+    for (const [y, row] of data.entries()) {
+      for (const [x, black] of row.entries()) {
+        if (black) context.fillRect(x * scale, y * scale, scale, scale);
+      }
     }
-  }
+  });
   return canvas;
 }
 

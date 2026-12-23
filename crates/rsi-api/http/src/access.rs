@@ -77,7 +77,7 @@ impl Access {
             }
             #[cfg(any(unix, windows))]
             Self::Local(key) => {
-                if rsi_counters::observe!(Verification, request.version() != http::Version::HTTP_11)
+                if request.version() != http::Version::HTTP_11
                     || request.uri().authority().is_some()
                     || one(headers, "host")? != Some("rsi.local")
                     || one(headers, "x-rsi-local-key")? != Some(key.as_str())
@@ -92,7 +92,6 @@ impl Access {
         }
     }
     pub fn authenticate(&self, headers: &http::HeaderMap) -> Result<Caller> {
-        rsi_counters::observe!(Verification);
         let caller = match self {
             Self::Remote { .. } => {
                 let device = self.authenticate_device(headers)?;
@@ -145,7 +144,6 @@ impl Access {
         Ok(device)
     }
     fn authenticate_device(&self, headers: &http::HeaderMap) -> Result<AuthenticatedDevice> {
-        rsi_counters::observe!(Verification);
         let (policy, authentication) = self.remote()?;
         let bearer = one(headers, "authorization")?;
         let cookie = device_cookie(headers, policy)?;
@@ -167,7 +165,6 @@ impl Access {
         headers: &http::HeaderMap,
         expected: &DeviceId,
     ) -> Result<Caller> {
-        rsi_counters::observe!(Verification);
         let (policy, _) = self.remote()?;
         if policy.secure {
             return Err(ApiError::Unauthorized);
@@ -180,7 +177,6 @@ impl Access {
         headers: &http::HeaderMap,
         expected: &DeviceId,
     ) -> Result<Caller> {
-        rsi_counters::observe!(Verification);
         let (policy, authentication) = self.remote()?;
         if one(headers, "origin")? != Some(policy.origin.as_str())
             || one(headers, "authorization")?.is_some()
@@ -379,7 +375,6 @@ fn authenticate_token(
     authentication: &dyn DeviceAuthentication,
     token: &str,
 ) -> Result<AuthenticatedDevice> {
-    rsi_counters::observe!(Verification);
     if token.len() != 64 {
         return Err(ApiError::Unauthorized);
     }

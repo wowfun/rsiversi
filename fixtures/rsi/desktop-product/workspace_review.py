@@ -14,8 +14,15 @@ def reply(body):
 def verify(script, click, until, screenshot, workspace, report):
     until(lambda: (workspace / 'card.txt').read_text(encoding='utf-8') == 'after · 界\n', 45)
     until(lambda: script("return !!document.querySelector('[data-action=fork-turn]')"), 45)
-    click('[data-action="conversation-actions"]')
-    click('[data-dock-tab="review"]')
+    if not script("return Boolean(document.querySelector('#rsi-inspector:not([hidden])'))"):
+        click('[data-action="open-inspector"]')
+    if not script("return Boolean(document.querySelector('#rsi-inspector [data-dock-strip-tab=\"review\"]'))"):
+        if not script("return Boolean(document.querySelector('#rsi-inspector .rsi-inspector-start:not([hidden])'))"):
+            click('#rsi-inspector [data-dock-action="add-tab"]')
+        click('#rsi-inspector .rsi-inspector-start [data-guide="more"]')
+        click('.rsi-context-menu:popover-open [data-menu-action="review"]')
+    else:
+        click('#rsi-inspector [data-dock-strip-tab="review"]')
 
     result = until(lambda: script("""
         const file = document.querySelector('[data-review-control="file"]')?.value;

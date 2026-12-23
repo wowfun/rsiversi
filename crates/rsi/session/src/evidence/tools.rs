@@ -27,7 +27,6 @@ impl<'a> ToolCatalog<'a> {
         let corrupt = |_| SessionError::Backend("invalid recorded tool catalog".into());
         rsi_counters::observe!(Serialization);
         let tools: Tools<'_> = serde_json::from_str(text).map_err(corrupt)?;
-        rsi_counters::observe!(Budgets);
         if tools.definitions.len() > rsi_ai_protocol::MAX_TOOLS {
             return Err(SessionError::Backend(
                 "too many recorded tool definitions".into(),

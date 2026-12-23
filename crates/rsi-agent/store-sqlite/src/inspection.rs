@@ -324,7 +324,6 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
         length: u64,
         hash: bool,
     ) -> Result<Option<CasInspectionIssue>> {
-        rsi_counters::observe!(Verification);
         let (mut file, metadata) = match cas::open_cas_file(&self.cas.join(digest)) {
             Ok(opened) => opened,
             Err(error) => return Ok(Some(file_issue(&error))),
@@ -381,7 +380,6 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
             }
             Err(error) => return Ok(Some(unreadable(&error))),
         }
-        rsi_counters::observe!(Verification);
         if hex::encode(hasher.finalize()) != digest {
             return Ok(Some(CasInspectionIssue::DigestMismatch));
         }
@@ -540,7 +538,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> validation::CanonicalObser
 }
 fn valid_length(value: i64) -> Option<u64> {
     u64::try_from(value).ok().filter(|value| {
-        *value > 0 && rsi_counters::observe!(Budgets, *value <= MAXIMUM_STORE_CAS_BYTES as u64)
+        *value > 0 && *value <= MAXIMUM_STORE_CAS_BYTES as u64
     })
 }
 fn add(count: &mut u64, value: u64) -> Result<()> {
@@ -556,7 +554,6 @@ pub(crate) fn file_name_preview(name: &std::ffi::OsStr) -> String {
     // preview again because replacement characters can expand invalid bytes.
     rsi_counters::observe!(Encoding);
     let mut preview = String::from_utf8_lossy(&raw[..raw.len().min(128)]).into_owned();
-    rsi_counters::observe!(Budgets);
     if preview.len() > 128 {
         preview.truncate(preview.floor_char_boundary(128));
     }

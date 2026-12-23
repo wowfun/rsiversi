@@ -1,41 +1,5 @@
-import {mountSource} from "./source-view.js";
 import DOMPurify from "dompurify";
-import { readOpenXml } from "./openxml-sheet.js";
-import { readDelimited } from "./delimited-sheet.js";
-import { readDocx, readPptx } from "./openxml-doc.js";
-import { readPdf } from "./pdf-parser.js";
-import { MAX_SHEET_CELLS } from "./workbook-layout.js";
-
-let sourceView, revealLine;
-let docAbort = new AbortController();
-let activeCleanups = [];
-let pooledPdfCanvas = null;
-const frameByteCache = new Map();
-
-function resetPreviewState() {
-  sourceView?.dispose();
-  sourceView = revealLine = undefined;
-  docAbort.abort();
-  docAbort = new AbortController();
-  const cleanups = activeCleanups;
-  activeCleanups = [];
-  for (const fn of cleanups) {
-    try { fn(); } catch {}
-  }
-  revokeManagedBlobUrls();
-  if (typeof CSS !== "undefined" && CSS.highlights) {
-    CSS.highlights.clear();
-  }
-  document.body.className = "";
-  document.body.replaceChildren();
-}
-
-function mountErrorNotice(error, strings) {
-  const reason = ["large", "encoding"].includes(error?.message) ? error.message : "invalid";
-  const notice = node("p", "notice", strings[reason] ?? strings.invalid);
-  notice.setAttribute("role", "status");
-  document.body.replaceChildren(notice);
-}
+import {mountSource} from "./source-view.js";
 
 const labels = {
   en: {
@@ -94,39 +58,15 @@ const labels = {
   },
 };
 
-const activeBlobUrls = new Set();
-function createManagedBlobUrl(bytes, mime) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
-  activeBlobUrls.add(url);
-  return url;
-}
-function revokeManagedBlobUrls() {
-  for (const url of activeBlobUrls) URL.revokeObjectURL(url);
-  activeBlobUrls.clear();
-}
-window.addEventListener("pagehide", revokeManagedBlobUrls);
-
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
-
-function makeButton(label, onClick, pressed) {
-  const btn = node("button", "", label);
-  btn.type = "button";
-  if (pressed !== undefined) btn.setAttribute("aria-pressed", String(pressed));
-  btn.addEventListener("click", onClick);
-  return btn;
-}
-
-function iconButton(glyph, name, onClick) {
-  const button = makeButton(glyph, onClick);
-  button.title = name;
-  button.setAttribute("aria-label", name);
-  return button;
-}
+const PREVIEW_HIGHLIGHT_KEYS = [
+  "source-match",
+  "rsi-tok-kw",
+  "rsi-tok-str",
+  "rsi-tok-cmt",
+  "rsi-tok-num",
+  "rsi-tok-typ",
+  "rsi-tok-tag",
+];
 
 /* ---------- Single-Pass Syntax Highlighting via CSS Custom Highlight API ---------- */
 const KW_SET = new Set([
@@ -252,29 +192,118 @@ function tokenizeLine(line, lang) {
   return toks;
 }
 
-function applyTokenHighlights(targets, lang, append = false, start = 0, end = targets.length) {
-  if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined" || typeof StaticRange === "undefined") {
-    return 0;
+let cachedPdfParser;
+let cachedOpenXmlDoc;
+let cachedOpenXmlSheet;
+let cachedDelimitedSheet;
+let cachedWorkbookLayout;
+
+export function createLocalPreviewRenderer(hostElement) {
+  const doc = hostElement.ownerDocument;
+  const win = doc.defaultView || window;
+  const isDocumentBody = hostElement === doc.body;
+  let sourceView, revealLine;
+  let docAbort = new AbortController();
+  let activeCleanups = [];
+  let pooledPdfCanvas = null;
+  const frameByteCache = new Map();
+  const activeBlobUrls = new Set();
+
+  function clearTokenHighlights() {
+    const highlights = win.CSS?.highlights;
+    if (!highlights) return;
+    for (const key of PREVIEW_HIGHLIGHT_KEYS) highlights.delete(key);
   }
-  const buckets = {};
-  if (!append) CSS.highlights.clear();
-  let total = 0;
-  for (let i = start; i < end; i++) {
-    const {node,text,offset} = targets[i];
-    for (const [kind,s,e] of tokenizeLine(text,lang)) {
-      let bucket = buckets[kind];
-      if (!bucket) {
-        const key = "rsi-tok-" + kind;
-        bucket = CSS.highlights.get(key);
-        if (!bucket) CSS.highlights.set(key, bucket = new Highlight());
-        buckets[kind] = bucket;
-      }
-      bucket.add(new StaticRange({startContainer:node,startOffset:offset+s,endContainer:node,endOffset:offset+e}));
-      total++;
+
+  function createManagedBlobUrl(bytes, mime) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
+    activeBlobUrls.add(url);
+    return url;
+  }
+
+  function revokeManagedBlobUrls() {
+    for (const url of activeBlobUrls) URL.revokeObjectURL(url);
+    activeBlobUrls.clear();
+  }
+  win.addEventListener("pagehide", revokeManagedBlobUrls);
+
+  function node(tag, className, text) {
+    const element = doc.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
+  function makeButton(label, onClick, pressed) {
+    const btn = node("button", "", label);
+    btn.type = "button";
+    if (pressed !== undefined) btn.setAttribute("aria-pressed", String(pressed));
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function iconButton(glyph, name, onClick) {
+    const button = makeButton(glyph, onClick);
+    button.title = name;
+    button.setAttribute("aria-label", name);
+    return button;
+  }
+
+  function setSheetHostClass(isSheet) {
+    if (isDocumentBody) hostElement.className = isSheet ? "sheet" : "";
+    else hostElement.classList.toggle("sheet", isSheet);
+  }
+
+  let renderGeneration = 0;
+
+  function resetPreviewState() {
+    renderGeneration++;
+    sourceView?.dispose();
+    sourceView = revealLine = undefined;
+    docAbort.abort();
+    docAbort = new AbortController();
+    const cleanups = activeCleanups;
+    activeCleanups = [];
+    for (const fn of cleanups) {
+      try { fn(); } catch {}
     }
+    revokeManagedBlobUrls();
+    clearTokenHighlights();
+    setSheetHostClass(false);
+    hostElement.replaceChildren();
   }
-  return total;
-}
+
+  function mountErrorNotice(error, strings) {
+    const reason = ["large", "encoding"].includes(error?.message) ? error.message : "invalid";
+    const notice = node("p", "notice", strings[reason] ?? strings.invalid);
+    notice.setAttribute("role", "status");
+    hostElement.replaceChildren(notice);
+  }
+
+  function applyTokenHighlights(targets, lang, append = false, start = 0, end = targets.length) {
+    const highlights = win.CSS?.highlights;
+    if (!highlights || typeof win.Highlight !== "function" || typeof win.StaticRange !== "function") {
+      return 0;
+    }
+    const buckets = {};
+    if (!append) clearTokenHighlights();
+    let total = 0;
+    for (let i = start; i < end; i++) {
+      const {node,text,offset} = targets[i];
+      for (const [kind,s,e] of tokenizeLine(text,lang)) {
+        let bucket = buckets[kind];
+        if (!bucket) {
+          const key = "rsi-tok-" + kind;
+          bucket = highlights.get(key);
+          if (!bucket) highlights.set(key, bucket = new win.Highlight());
+          buckets[kind] = bucket;
+        }
+        bucket.add(new win.StaticRange({startContainer:node,startOffset:offset+s,endContainer:node,endOffset:offset+e}));
+        total++;
+      }
+    }
+    return total;
+  }
 
 /* ---------- Code & Diff Preview ---------- */
 function mountCode(text, name, strings) {
@@ -294,7 +323,7 @@ function mountCode(text, name, strings) {
   if (lang !== "text") bar.append(node("span", "meta-pill", lang.toUpperCase()));
   bar.append(node("span", "spacer"), wrapBtn);
   shell.append(bar, stage);
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
 }
 
 function mountDiff(text, name, strings) {
@@ -324,7 +353,7 @@ function mountDiff(text, name, strings) {
   }
 
   function render() {
-    const frag = document.createDocumentFragment();
+    const frag = doc.createDocumentFragment();
     const hlTargets = [];
     const pre = node("pre", "diff-pre");
     pre.dataset.diffMode = mode;
@@ -337,7 +366,7 @@ function mountDiff(text, name, strings) {
         const el = node("div", `diff-line diff-${row.kind}`);
         const ln = row.newLn ?? row.oldLn;
         if (ln !== null) el.dataset.ln = String(ln);
-        const tn = document.createTextNode(row.text);
+        const tn = doc.createTextNode(row.text);
         el.append(tn);
         hlTargets.push({ node: tn, text: row.text.slice(1), offset: 1 });
         frag.append(el);
@@ -362,14 +391,14 @@ function mountDiff(text, name, strings) {
             const lc = node("div", l ? "diff-split-cell diff-line diff-del" : "diff-split-cell diff-split-empty");
             if (l) {
               lc.dataset.ln = String(l.oldLn);
-              const tn = document.createTextNode(l.text);
+              const tn = doc.createTextNode(l.text);
               lc.append(tn);
               hlTargets.push({ node: tn, text: l.text.slice(1), offset: 1 });
             }
             const rc = node("div", r ? "diff-split-cell diff-line diff-add" : "diff-split-cell diff-split-empty");
             if (r) {
               rc.dataset.ln = String(r.newLn);
-              const tn = document.createTextNode(r.text);
+              const tn = doc.createTextNode(r.text);
               rc.append(tn);
               hlTargets.push({ node: tn, text: r.text.slice(1), offset: 1 });
             }
@@ -381,7 +410,7 @@ function mountDiff(text, name, strings) {
           const lc = node("div", "diff-split-cell diff-split-empty");
           const rc = node("div", "diff-split-cell diff-line diff-add");
           rc.dataset.ln = String(cur.newLn);
-          const tn = document.createTextNode(cur.text);
+          const tn = doc.createTextNode(cur.text);
           rc.append(tn);
           hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
           pair.append(lc, rc);
@@ -392,7 +421,7 @@ function mountDiff(text, name, strings) {
           for (const side of ["l", "r"]) {
             const cell = node("div", "diff-split-cell diff-line");
             cell.dataset.ln = String(side === "l" ? cur.oldLn : cur.newLn);
-            const tn = document.createTextNode(cur.text);
+            const tn = doc.createTextNode(cur.text);
             cell.append(tn);
             hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
             pair.append(cell);
@@ -421,7 +450,7 @@ function mountDiff(text, name, strings) {
   }, false);
   bar.append(uBtn, sBtn);
   shell.append(bar, stage);
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
   render();
 }
 
@@ -448,7 +477,7 @@ function appendInline(parent, text, assets) {
   INLINE_MD_RE.lastIndex = 0;
   let last = 0, m;
   while ((m = INLINE_MD_RE.exec(text)) !== null) {
-    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    if (m.index > last) parent.append(doc.createTextNode(text.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("**")) parent.append(node("strong", "", tok.slice(2, -2)));
     else if (tok.startsWith("`")) parent.append(node("code", "", tok.slice(1, -1)));
@@ -476,12 +505,12 @@ function appendInline(parent, text, assets) {
         a.rel = "noopener noreferrer";
         parent.append(a);
       } else {
-        parent.append(document.createTextNode(m[2]));
+        parent.append(doc.createTextNode(m[2]));
       }
     }
     last = m.index + tok.length;
   }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  if (last < text.length) parent.append(doc.createTextNode(text.slice(last)));
 }
 
 function renderMarkdownDom(source, strings, assets) {
@@ -533,7 +562,7 @@ function renderMarkdownDom(source, strings, assets) {
         const pre = node("pre");
         const code = node("code");
         const text = codeLines.join("\n");
-        const tn = document.createTextNode(text);
+        const tn = doc.createTextNode(text);
         code.append(tn);
         if (codeLang !== "text") hlTargets.push({ node: tn, text, offset: 0 });
         pre.append(code);
@@ -599,7 +628,7 @@ function renderMarkdownDom(source, strings, assets) {
   parseBlocks(article, eagerBlocks);
   const appendTail = i < lines.length
     ? () => {
-        const frag = document.createDocumentFragment();
+        const frag = doc.createDocumentFragment();
         chunkEl = null;
         parseBlocks(frag, Infinity);
         article.append(frag);
@@ -623,7 +652,7 @@ function mountMarkdown(text, strings, assets) {
     sourceView?.dispose();
     sourceView = undefined;
     if (view === "source") {
-      CSS.highlights?.clear();
+      clearTokenHighlights();
       sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
     } else {
       const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings, assets);
@@ -659,12 +688,12 @@ function mountMarkdown(text, strings, assets) {
   };
   bar.append(rBtn, sBtn);
   shell.append(bar, stage);
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
   render();
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function packedHtml(text, assets, preview) {
+function packedHtml(DOMPurify, text, assets, preview) {
   const fragment = DOMPurify.sanitize(text, {
     RETURN_DOM_FRAGMENT:true,
     FORCE_BODY:true,
@@ -685,7 +714,7 @@ function packedHtml(text, assets, preview) {
   return fragment;
 }
 
-function mountHtml(text, strings, name, assets) {
+function mountHtml(DOMPurify, text, strings, name, assets) {
   const shell = node("div","preview-shell");
   const bar = node("div","preview-bar");
   const stage = node("div","preview-stage");
@@ -711,7 +740,7 @@ function mountHtml(text, strings, name, assets) {
       return;
     }
     const host = node("div","html-sandbox-host");
-    host.attachShadow({mode:"open"}).append(packedHtml(text,assets,mode === "preview"));
+    host.attachShadow({mode:"open"}).append(packedHtml(DOMPurify,text,assets,mode === "preview"));
     stage.replaceChildren(host);
   }
 
@@ -735,12 +764,12 @@ function mountHtml(text, strings, name, assets) {
   }
   shell.prepend(bar);
   shell.append(stage);
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
   render();
 }
 
 /* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
-function mountImage(bytes, mime, name, strings) {
+function mountImage(bytes, mime, name, strings, decodedImageUrl) {
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
   const stage = node("div", "img-stage");
@@ -748,6 +777,23 @@ function mountImage(bytes, mime, name, strings) {
   img.alt = name;
   img.draggable = false;
   img.decoding = "sync";
+  const srcUrl =
+    typeof decodedImageUrl === "string" && decodedImageUrl.startsWith("blob:")
+      ? decodedImageUrl
+      : createManagedBlobUrl(bytes, mime);
+  const {signal} = docAbort;
+  img.addEventListener("load", () => {
+    fit.disabled = actual.disabled = false;
+    const resize = new ResizeObserver(refresh);
+    resize.observe(stage);
+    activeCleanups.push(() => resize.disconnect());
+    refresh();
+  }, {once: true, signal});
+  img.addEventListener("error", () => {
+    resetPreviewState();
+    mountErrorNotice(null, strings);
+  }, {once: true, signal});
+  img.src = srcUrl;
   stage.append(img);
 
   const fit = makeButton(strings.fit, () => setZoom(null), true);
@@ -791,19 +837,8 @@ function mountImage(bytes, mime, name, strings) {
     refresh();
   }
 
-  const {signal} = docAbort;
-  img.addEventListener("load", () => {
-    fit.disabled = actual.disabled = false;
-    const resize = new ResizeObserver(refresh);
-    resize.observe(stage);
-    activeCleanups.push(() => resize.disconnect());
-    refresh();
-  }, {once: true, signal});
-  img.addEventListener("error", () => {
-    resetPreviewState();
-    mountErrorNotice(null, strings);
-  }, {once: true, signal});
-  img.src = createManagedBlobUrl(bytes, mime);
+  shell.append(bar, stage);
+  hostElement.replaceChildren(shell);
 
   stage.addEventListener("wheel", event => {
     if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
@@ -834,9 +869,6 @@ function mountImage(bytes, mime, name, strings) {
   }
   stage.addEventListener("lostpointercapture", endPan);
   stage.addEventListener("pointercancel", endPan);
-
-  shell.append(bar, stage);
-  document.body.replaceChildren(shell);
 }
 
 /* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
@@ -976,7 +1008,7 @@ function mountPdf(docData, strings) {
       pageBox.append(textLayer);
     }
     if (textLayer.childElementCount === 0) {
-      const tFrag = document.createDocumentFragment();
+      const tFrag = doc.createDocumentFragment();
       const texts = pg.texts || [];
       if (deg === 0 && texts.length > 0) {
         // Coalesce runs sharing the same horizontal baseline into row spans to avoid fragmented DOM bloat.
@@ -1114,7 +1146,7 @@ function mountPdf(docData, strings) {
     mountedPages.clear();
     stage.replaceChildren();
     stage.dataset.totalPages = String(totalPages);
-    renderDpr = Math.min(2, window.devicePixelRatio || 1);
+    renderDpr = Math.min(2, win.devicePixelRatio || 1);
     renderScale = zoom / 100;
     const first = docData.pages[0];
     baseDeg = ((first?.rotate ?? 0) + rotation + 360) % 360;
@@ -1159,7 +1191,7 @@ function mountPdf(docData, strings) {
 
   shell.append(bar, stage);
   renderPages();
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
 }
 
 /* ---------- Direct OOXML (.docx / .pptx) Paginated Renderer ---------- */
@@ -1195,7 +1227,7 @@ function mountOoxmlDoc(docData, strings) {
   const pageLabel = node("span", "meta-pill", `${current} / ${total}`);
   const zoomLabel = node("span", "meta-pill", `${zoom}%`);
 
-  const frag = document.createDocumentFragment();
+  const frag = doc.createDocumentFragment();
   if (docData.kind === "docx") {
     docData.pages.forEach((blocks, idx) => {
       const page = node("section", "ooxml-page");
@@ -1288,7 +1320,7 @@ function mountOoxmlDoc(docData, strings) {
   );
 
   shell.append(bar, stage);
-  document.body.replaceChildren(shell);
+  hostElement.replaceChildren(shell);
 }
 
 /* ---------- Spreadsheet ---------- */
@@ -1312,7 +1344,7 @@ function worksheetIndex(index, jumps) {
 }
 
 function mountSheet(sheets, strings) {
-  document.body.className = "sheet";
+  setSheetHostClass(true);
   const toolbar = node("div", "sheet-toolbar");
   const address = node("b"), value = node("output");
   const notice = node("div", "sheet-formula-notice", strings.formulaWarn);
@@ -1347,7 +1379,9 @@ function mountSheet(sheets, strings) {
     toolbar.append(tabs);
   }
   toolbar.append(address, value, zoomWrap);
-  document.body.replaceChildren(toolbar, notice, grid);
+  const initialHostWidth = hostElement.clientWidth || 720;
+  const initialHostHeight = Math.max(240, (hostElement.clientHeight || 560) - 42);
+  let mountedToHost = false;
   const rowHeight = 28, gutter = 52;
   let columnWidth, firstColumn, lastColumn, firstRow, lastRow;
   let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
@@ -1389,12 +1423,14 @@ function mountSheet(sheets, strings) {
 
   function draw() {
     scheduled = 0;
-    const space = grid.clientWidth - gutter;
+    const gridW = mountedToHost ? grid.clientWidth : initialHostWidth;
+    const gridH = mountedToHost ? grid.clientHeight : initialHostHeight;
+    const space = Math.max(96, gridW - gutter);
     const width = Math.max(96, space / Math.max(1, Math.round(space / 112)));
     const startCol = Math.max(0, Math.floor(grid.scrollLeft / width));
     const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + space) / width));
     const startRow = Math.max(1, 1 + Math.floor(grid.scrollTop / rowHeight));
-    const endRow = Math.min(height, Math.ceil((grid.scrollTop + grid.clientHeight) / rowHeight) - 1);
+    const endRow = Math.min(height, Math.ceil((grid.scrollTop + gridH) / rowHeight) - 1);
     if (columnWidth === width && firstColumn === startCol && lastColumn === endCol &&
         firstRow === startRow && lastRow === endRow) return;
     if (columnWidth !== width) {
@@ -1407,7 +1443,20 @@ function mountSheet(sheets, strings) {
     firstRow = startRow;
     lastRow = endRow;
     activeCellEl = null;
-    const visible = document.createDocumentFragment();
+    const colSources = new Array(endCol - startCol);
+    const colNames = new Array(endCol - startCol);
+    const colAria = new Array(endCol - startCol);
+    const colLefts = new Array(endCol - startCol);
+    for (let c = startCol; c < endCol; c++) {
+      const k = c - startCol;
+      const sourceCol = worksheetIndex(c, sheet.columnJumps);
+      colSources[k] = sourceCol;
+      colNames[k] = columnName(sourceCol);
+      colAria[k] = String(sourceCol + 2);
+      colLefts[k] = gutter + c * columnWidth + "px";
+    }
+    const styles = sheet.styles;
+    const visible = doc.createDocumentFragment();
     function drawRow(r) {
       const header = r === -1;
       const sourceRow = header ? -1 : worksheetIndex(r, sheet.rowJumps);
@@ -1418,17 +1467,20 @@ function mountSheet(sheets, strings) {
       const index = node("span", "cell index", header ? "" : sourceRow + 1);
       index.setAttribute("role", header ? "columnheader" : "rowheader");
       line.append(index);
+      const cellRole = header ? "columnheader" : "gridcell";
+      const rowStr = header ? "" : String(r);
       for (let c = startCol; c < endCol; c++) {
-        const sourceCol = worksheetIndex(c, sheet.columnJumps);
-        const cell = node("span", "cell", header ? columnName(sourceCol) : gridText(sourceRow, sourceCol));
-        cell.setAttribute("role", header ? "columnheader" : "gridcell");
-        cell.setAttribute("aria-colindex", String(sourceCol + 2));
-        cell.style.left = gutter + c * columnWidth + "px";
+        const k = c - startCol;
+        const sourceCol = colSources[k];
+        const cell = node("span", "cell", header ? colNames[k] : gridText(sourceRow, sourceCol));
+        cell.setAttribute("role", cellRole);
+        cell.setAttribute("aria-colindex", colAria[k]);
+        cell.style.left = colLefts[k];
         if (!header) {
-          cell.dataset.row = r;
-          cell.dataset.col = c;
+          cell.dataset.row = rowStr;
+          cell.dataset.col = String(c);
           if (r === row && c === col) activeCellEl = cell;
-          const st = sheet.styles?.[`${sourceRow}:${sourceCol}`];
+          const st = styles?.[`${sourceRow}:${sourceCol}`];
           if (st) {
             if (st.b) cell.style.fontWeight = "700";
             if (st.i) cell.style.fontStyle = "italic";
@@ -1524,10 +1576,10 @@ function mountSheet(sheets, strings) {
     event.preventDefault();
     select(r, c, event.shiftKey);
   });
-  document.addEventListener(
+  doc.addEventListener(
     "copy",
     event => {
-      if (!height || !columns || document.activeElement !== grid || !event.clipboardData) return;
+      if (!height || !columns || doc.activeElement !== grid || !event.clipboardData) return;
       const lines = [];
       const range = row !== anchorRow || col !== anchorCol;
       for (let r = Math.min(row, anchorRow); r <= Math.max(row, anchorRow); r++) {
@@ -1545,12 +1597,14 @@ function mountSheet(sheets, strings) {
     { signal: docAbort.signal },
   );
   display(0);
+  hostElement.replaceChildren(toolbar, notice, grid);
+  mountedToHost = true;
 }
 
 function openWorkerSheet(bytes, parser, format, strings) {
   const notice = node("p", "notice", strings.loading);
   notice.setAttribute("role", "status");
-  document.body.append(notice);
+  hostElement.append(notice);
   const url = URL.createObjectURL(parser);
   let worker, timer;
   let closed = false;
@@ -1560,7 +1614,7 @@ function openWorkerSheet(bytes, parser, format, strings) {
     clearTimeout(timer);
     worker?.terminate();
     URL.revokeObjectURL(url);
-    window.removeEventListener("pagehide", close);
+    win.removeEventListener("pagehide", close);
   }
   activeCleanups.push(close);
   function fail(reason) {
@@ -1578,58 +1632,134 @@ function openWorkerSheet(bytes, parser, format, strings) {
     };
     worker.onerror = worker.onmessageerror = () => fail("invalid");
     timer = setTimeout(() => fail("timeout"), 15_000);
-    window.addEventListener("pagehide", close, { once: true });
+    win.addEventListener("pagehide", close, { once: true });
     worker.postMessage({ bytes, format }, [bytes.buffer]);
   } catch { fail("invalid"); }
 }
 
-if (window !== window.top) {
-  window.addEventListener("message", function receive(event) {
-    if (event.source !== parent) return;
-    if (event.data?.type === "reset") {
-      resetPreviewState();
-      return;
+  function setTheme(theme) {
+    if (isDocumentBody) {
+      if (theme === "light" || theme === "dark") doc.documentElement.style.colorScheme = theme;
+    } else {
+      hostElement.style.colorScheme = theme === "light" || theme === "dark" ? theme : "";
     }
-    const {type, theme, pathKey, bytes: received} = event.data ?? {};
-    if (theme === "light" || theme === "dark") document.documentElement.style.colorScheme = theme;
-    if (type === "theme") return;
-    if (type === "line") return revealLine?.(event.data.line);
-    if (type === "forget") {
-      frameByteCache.delete(pathKey);
-      return;
-    }
+  }
+
+  function render(payload) {
+    const { theme, pathKey, bytes: received, decodedImageUrl, mime, name, locale, parser, format, assets, line } = payload ?? {};
+    if (theme === "light" || theme === "dark") setTheme(theme);
     const bytes = received ?? frameByteCache.get(pathKey);
     if (!(bytes instanceof Uint8Array)) return;
     if (pathKey !== undefined && received) frameByteCache.set(pathKey, received);
     resetPreviewState();
-    const { mime, name, locale, parser, format } = event.data;
-    document.documentElement.lang = locale === "zh-CN" ? locale : "en";
-    const strings = labels[document.documentElement.lang];
+    const resolvedLang = locale === "zh-CN" ? "zh-CN" : "en";
+    if (isDocumentBody) doc.documentElement.lang = resolvedLang;
+    else hostElement.lang = resolvedLang;
+    const strings = labels[resolvedLang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
 
+    const gen = renderGeneration;
     if (format === "pdf") {
-      try { mountPdf(readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (format === "docx") {
-      try { mountOoxmlDoc(readDocx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (format === "pptx") {
-      try { mountOoxmlDoc(readPptx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+      if (cachedPdfParser) {
+        try { mountPdf(cachedPdfParser.readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+        return;
+      }
+      void import("./pdf-parser.js").then(mod => {
+        cachedPdfParser = mod;
+        if (gen !== renderGeneration) return;
+        try { mountPdf(mod.readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
+      return;
+    } else if (format === "docx" || format === "pptx") {
+      if (cachedOpenXmlDoc) {
+        try { mountOoxmlDoc((format === "docx" ? cachedOpenXmlDoc.readDocx : cachedOpenXmlDoc.readPptx)(bytes), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+        return;
+      }
+      void import("./openxml-doc.js").then(mod => {
+        cachedOpenXmlDoc = mod;
+        if (gen !== renderGeneration) return;
+        try { mountOoxmlDoc((format === "docx" ? mod.readDocx : mod.readPptx)(bytes), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
+      return;
     } else if (format === "xlsx") {
-      try { mountSheet(readOpenXml(bytes, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
+      if (cachedOpenXmlSheet && cachedWorkbookLayout) {
+        try { mountSheet(cachedOpenXmlSheet.readOpenXml(bytes, cachedWorkbookLayout.MAX_SHEET_CELLS), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+        return;
+      }
+      void Promise.all([import("./openxml-sheet.js"), import("./workbook-layout.js")]).then(([sheetMod, layoutMod]) => {
+        cachedOpenXmlSheet = sheetMod;
+        cachedWorkbookLayout = layoutMod;
+        if (gen !== renderGeneration) return;
+        try { mountSheet(sheetMod.readOpenXml(bytes, layoutMod.MAX_SHEET_CELLS), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
+      return;
     } else if (format === "csv" || format === "tsv") {
-      try { mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
+      if (cachedDelimitedSheet && cachedWorkbookLayout) {
+        try { mountSheet(cachedDelimitedSheet.readDelimited(bytes, format, cachedWorkbookLayout.MAX_SHEET_CELLS), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+        return;
+      }
+      void Promise.all([import("./delimited-sheet.js"), import("./workbook-layout.js")]).then(([sheetMod, layoutMod]) => {
+        cachedDelimitedSheet = sheetMod;
+        cachedWorkbookLayout = layoutMod;
+        if (gen !== renderGeneration) return;
+        try { mountSheet(sheetMod.readDelimited(bytes, format, layoutMod.MAX_SHEET_CELLS), strings); }
+        catch (error) { mountErrorNotice(error, strings); }
+      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
+      return;
     } else if (parser instanceof Blob) {
       openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
-      mountImage(bytes, mime, name, strings);
+      mountImage(bytes, mime, name, strings, decodedImageUrl);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-      mountMarkdown(new TextDecoder().decode(bytes), strings, event.data.assets);
+      mountMarkdown(new TextDecoder().decode(bytes), strings, assets);
     } else if (ext === "html" || ext === "htm") {
-      mountHtml(new TextDecoder().decode(bytes), strings, name, event.data.assets);
+      const decodedHtml = new TextDecoder().decode(bytes);
+      mountHtml(DOMPurify, decodedHtml, strings, name, assets);
+      if (line) revealLine?.(line);
+      return;
     } else if (ext === "diff" || ext === "patch") {
       mountDiff(new TextDecoder().decode(bytes), name, strings);
     } else if (mime === "text/plain" || typeof mime === "string") {
       mountCode(new TextDecoder().decode(bytes), name, strings);
     }
-    if (event.data.line) revealLine?.(event.data.line);
+    if (line) revealLine?.(line);
+  }
+
+  return {
+    render,
+    reset: resetPreviewState,
+    setTheme,
+    revealLine(line) { revealLine?.(line); },
+    forget(pathKey) { frameByteCache.delete(pathKey); },
+    dispose() {
+      resetPreviewState();
+      frameByteCache.clear();
+      win.removeEventListener("pagehide", revokeManagedBlobUrls);
+    },
+  };
+}
+
+if (typeof window !== "undefined" && window !== window.top && location.pathname === "/preview-local.html") {
+  const renderer = createLocalPreviewRenderer(document.body);
+  window.addEventListener("message", function receive(event) {
+    if (event.source !== parent) return;
+    const data = event.data ?? {};
+    if (data.type === "reset") {
+      renderer.reset();
+      return;
+    }
+    if (data.theme === "light" || data.theme === "dark") renderer.setTheme(data.theme);
+    if (data.type === "theme") return;
+    if (data.type === "line") return renderer.revealLine(data.line);
+    if (data.type === "forget") {
+      renderer.forget(data.pathKey);
+      return;
+    }
+    renderer.render(data);
   });
 }

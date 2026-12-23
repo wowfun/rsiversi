@@ -51,7 +51,6 @@ struct ScopeLease<'a> {
 }
 impl Drop for ScopeLease<'_> {
     fn drop(&mut self) {
-        rsi_counters::observe!(Locking);
         let mut state = self
             .owner
             .state
@@ -70,7 +69,6 @@ impl Drop for ScopeLease<'_> {
 }
 impl Terminals {
     fn running(&self) -> Result<std::sync::MutexGuard<'_, Registry>> {
-        rsi_counters::observe!(Locking);
         let state = self
             .state
             .lock()
@@ -114,7 +112,6 @@ impl Terminals {
             if !create {
                 return Ok(None);
             }
-            rsi_counters::observe!(Budgets);
             if state.scopes.len() >= 256 {
                 return Err(SessionError::Capacity);
             }
@@ -153,7 +150,7 @@ impl Terminals {
         };
         let closing = matches!(operation, Operation::Close { .. } | Operation::CloseAll);
         let _mutation = if closing {
-            Some(rsi_counters::observe!(Locking, scope.entry.mutation.lock()).await)
+            Some((scope.entry.mutation.lock()).await)
         } else {
             None
         };
@@ -167,10 +164,8 @@ impl Terminals {
         Ok(result?)
     }
     pub(super) async fn stop(&self) -> Result<()> {
-        rsi_counters::observe!(Locking);
         let _stopping = self.stopping.lock().await;
         let scopes = {
-            rsi_counters::observe!(Locking);
             let mut state = self
                 .state
                 .lock()
@@ -196,7 +191,6 @@ impl Terminals {
                 failure.get_or_insert(error);
             }
         }
-        rsi_counters::observe!(Locking);
         let mut state = self
             .state
             .lock()

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from process_family import allocation, measured_disks, prepare_home, temporary_home
-from paired_evidence import paired_timing
+from paired_evidence import blank_adjusted, paired_timing, sample_median
 from storage_fields import field_costs, stopped_fields
 
 
@@ -70,9 +70,18 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None,
         metric = "switch_ms" if timing == "trajectory_switch" else "open_ms"
         measurement = paired_timing({name: run.get(metric) for name, run in runs.items()}, 7, 10)
         equivalent = all(run.get("verified_turns") == run.get("turns") == 240 for run in runs.values())
-        return {"workload": timing, "turns": runs["native"].get("turns"),
-                "platform": sys.platform, "runs": runs, **measurement, "work_equivalent": equivalent,
-                "passed": equivalent and measurement["passed"]}
+        report = {"workload": timing, "turns": runs["native"].get("turns"),
+                  "platform": sys.platform, "runs": runs, **measurement, "work_equivalent": equivalent,
+                  "passed": equivalent and measurement["passed"]}
+        if all("floor_samples_ms" in runs[product] for product in ("native", "reference")):
+            floors = [sample_median(runs[product].get("floor_samples_ms"), 7)
+                      for product in ("native", "reference")]
+            floor = min(floors) if all(value is not None for value in floors) else None
+            adjusted = blank_adjusted(measurement["median_ms"]["native"],
+                                      measurement["median_ms"]["reference"], floor, 10)
+            report["blank_adjusted"] = adjusted
+            report["passed"] = equivalent and adjusted["passed"]
+        return report
 
     blanks = run_pair(directory, reference, binary, assets, screenshots / "shared-blank" if screenshots else None,
                      "shared_blank")

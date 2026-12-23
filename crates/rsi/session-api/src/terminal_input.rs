@@ -35,7 +35,7 @@ pub(super) fn decode(input: &[u8]) -> Result<HandleRequest<Request>> {
     let (attachment, bytes) = ids
         .split_at_checked(usize::from(prefix[3]))
         .ok_or_else(invalid)?;
-    if rsi_counters::observe!(Budgets, bytes.len() > MAXIMUM_INPUT_BYTES) {
+    if bytes.len() > MAXIMUM_INPUT_BYTES {
         return Err(invalid());
     }
     let operation = Operation::Input {

@@ -83,10 +83,10 @@ async function heldPreview(page, corpus, stop) {
   await sendText(page,corpus.prompt);
   await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
   await stop.waitFor();
-  await page.locator('[data-action="conversation-actions"]').click();
-  await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
+  await page.locator('[data-action="open-inspector"]').click();
+  await page.locator('#rsi-inspector .rsi-inspector-start [data-guide="files"]').click();
   await page.getByRole('button',{name:corpus.file,exact:true}).click();
-  const text = await page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre').textContent();
+  const text = await page.locator('.rsi-file-preview .rsi-inline-preview pre').textContent();
   if (text !== corpus.contents) throw Error('Opened preview differs from corpus');
 }
 
@@ -555,17 +555,32 @@ async function verifySession(page) {
       if (!probeReport.refused || Object.values(probeReport.raw).includes('accepted')) {
         throw new Error('Workspace plugin gained native access');
       }
-      await page.locator('[data-action="conversation-actions"]').click();
-      await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
+      if (!(await page.locator('#rsi-inspector').isVisible())) {
+        await page.locator('[data-action="open-inspector"]').click();
+      }
+      const filesTab = page.locator('#rsi-inspector [data-dock-strip-tab="files"]');
+      if ((await filesTab.count()) > 0) {
+        await filesTab.click();
+      } else {
+        if (!(await page.locator('#rsi-inspector .rsi-inspector-start').isVisible())) {
+          await page.locator('#rsi-inspector [data-dock-action="add-tab"]').click();
+        }
+        await page.locator('#rsi-inspector .rsi-inspector-start [data-guide="files"]').click();
+      }
       const previewBtn = page.locator('.rsi-file-preview button[value]').filter({ hasText: 'preview-slice.txt' });
       await previewBtn.waitFor({ timeout: 20000 });
       await previewBtn.click();
-      const previewText = await page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre').textContent({ timeout: 20000 });
+      const previewText = await page.locator('.rsi-file-preview .rsi-inline-preview pre').textContent({ timeout: 20000 });
       if (previewText !== 'Lazy preview slice verified.\n') {
         throw new Error(`Unexpected lazy preview content: ${JSON.stringify(previewText)}`);
       }
-      const preview = await page.locator('.rsi-file-preview iframe').elementHandle();
       const colors = await checkPreviewThemes(page, reportDir, !process.env.SSH_CONNECTION && !process.env.SSH_TTY);
+      await writeFile(join(workspace, 'preview-probe.html'), '<!doctype html><h1>Probe</h1>\n', 'utf8');
+      await page.locator('.rsi-file-preview > header > button:last-child').click();
+      const htmlBtn = page.locator('.rsi-file-preview button[value]').filter({ hasText: 'preview-probe.html' });
+      await htmlBtn.waitFor({ timeout: 20000 });
+      await htmlBtn.click();
+      const preview = await page.locator('.rsi-file-preview iframe:visible').elementHandle();
       const previewReport = await (await preview.contentFrame()).evaluate(probe, helloProbe);
       if (!previewReport.refused || previewReport.raw.hello === 'accepted') {
         throw new Error('Lazy preview iframe exposed native bridge');

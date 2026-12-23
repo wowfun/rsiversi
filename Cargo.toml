@@ -124,9 +124,9 @@ must_use_candidate = { level = "allow", priority = 0 }
 opt-level = 2
 
 [profile.release]
-opt-level = "s"
-lto = "off"
-codegen-units = 16
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
 strip = "symbols"
 
 [profile.dist]

@@ -293,17 +293,7 @@ async function runNative(page) {
   try {
     await stageWorkspaceFixtures(service.workspace);
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await fixtureDefaultWorkspace(page, service.home);
-    const sessionId = 'sess_term_bench';
-    const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
-      workspace_id: workspace.id,
-      fresh: sessionId,
-      agent_preset_id: null,
-    });
-    assert.equal(opened.status, 200);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    await fixtureDefaultWorkspace(page, service.home);
     // Publish session with 1 seed turn so terminal creation is authorized.
     const editor = page.locator('textarea[name="prompt"]');
     const seedPrompt = 'Storage corpus turn 01';

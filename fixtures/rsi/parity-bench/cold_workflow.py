@@ -84,3 +84,35 @@ def evaluate_cold(runs):
             "blank_adjusted": adjusted,
             "passed": (report["ordered"] and report["reopened"] and report["acknowledged"]
                        and all(timing["passed"] for timing in adjusted.values()))}
+
+
+def evaluate_desktop_cold(runs):
+    report = evaluate_milestones(runs)
+    drivers = {
+        side: sample_median([sample["times"].get("driver") for sample in runs[side]], 3)
+        for side in ("native", "reference")
+    }
+    if all(value is not None for value in drivers.values()):
+        adjusted = {}
+        for name, timing in report["milestones"].items():
+            n_adj = timing["median_ms"]["native"] - drivers["native"]
+            r_adj = timing["median_ms"]["reference"] - drivers["reference"]
+            ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
+            adjusted[name] = {
+                "blank_native": drivers["native"],
+                "blank_reference": drivers["reference"],
+                "native": n_adj,
+                "reference": r_adj,
+                "ratio": ratio,
+                "target_ratio": timing["target_ratio"],
+                "passed": ratio is not None and ratio >= timing["target_ratio"],
+            }
+        report["driver_median_ms"] = drivers
+        report["blank_adjusted"] = adjusted
+        report["passed"] = (
+            report["ordered"]
+            and report["reopened"]
+            and report["acknowledged"]
+            and all(item["passed"] for item in adjusted.values())
+        )
+    return report

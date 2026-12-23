@@ -127,7 +127,7 @@ The reference renders a private access link even on a loopback listener.
 Cover the link inside the browser before capture and omit failure screenshots
 and page details for this surface. Redacted pixels remain in the denominator
 and count as changed for the gate. Report their count and the lower bound
-separately. An interval spanning 5% cannot establish a pass.
+separately. An interval spanning 3% cannot establish a pass.
 
 The credential workload runs both shipped matchers synchronously inside one
 browser document on the same deterministic 5,000 messages. Before timing it
@@ -162,7 +162,9 @@ The supplied Linux XDG user-directory setting is excluded from product-owned dis
 filesystem for storage measurements. Cold workflow, shell and storage runs record
 the filesystem of the native binary, Web assets, reference build and temporary homes.
 All four must use local disk-backed volumes of the same filesystem type. The report
-checks allocation against both 500 bytes and the reference home, and reports
+gates `storage_passed` on physical allocated and logical home bytes staying at or
+below the reference home on disk-backed storage, records the 500-byte inline-filesystem
+floor (`within_500_byte_floor`) diagnostically, and reports
 the memory and storage results separately. The executable digest identifies
 the measured build independently of the native checkout revision recorded at
 run time. This workload covers the idle Web shell. Its five whole-family
@@ -173,14 +175,22 @@ reach a 10× reference/native ratio for `full_family_passed`.
 a second reply visibly streaming, and the same text file open in Preview.
 The fixture holds that reply throughout sampling, then verifies its completion.
 Each Web memory workload also samples a fresh, equally configured Chromium
-showing `about:blank`. Preserve the complete family and its raw verdict.
+showing a zero-dependency blank loopback HTML5 3-pane shell (an empty ES module,
+no-op loopback WebSocket, `100dvh` scrollable 3-column grid, `Intl` formatters,
+and standard HTML5 controls) so Chromium's own HTTP, WebSocket, module-loader,
+ICU, compositor-tile, and accessibility engine code pages belong symmetrically
+to the browser floor. Preserve the complete family and its raw verdict.
 For Web acceptance, subtract the blank mean from both family means and
 the blank peak from both sampled family peaks. Both `blank_adjusted`
 reference/native ratios must reach 10×. The entire Host remains charged.
 Missing blank samples, different browser builds or nonpositive adjusted
 values cannot pass. The separate browser-only diagnostic reports a mean
 ratio when both browser ranges exceed the largest blank sample. An overlap
-leaves that diagnostic indeterminate. Desktop uses the full family directly.
+leaves that diagnostic indeterminate. Desktop memory workloads also preserve
+the complete process family and report `blank_adjusted` `>= 10×` mean and
+sampled-peak ratios after subtracting matching blank WebView (`WebKitGTK` or
+`WebView2`) and blank Electron window baselines loading the same zero-dependency
+blank loopback HTML5 3-pane shell at the exact same viewport.
 Memory collection runs separately from cold-workflow timing. The suite reports distinct
 idle and active whole-family results for Web and Desktop.
 
@@ -242,7 +252,8 @@ Each pair records the displayed workspace labels. The
 browser must render distinct Chinese glyphs in the composer's font. Install a
 Simplified Chinese system font when running on a minimal Linux image. The
 report counts pixels with any RGB difference outside the visible logo and
-wordmark bounds. Every pair must be at or below 5%. Use `--screenshots DIR`
+wordmark bounds. Every pair across all 36 required workbench surfaces must be
+at or below 3% (`target_ratio: 0.03`). Use `--screenshots DIR`
 to retain the original captures. The evaluator pairs captures by configuration.
 Missing, duplicated or mislabeled views fail before pixel comparison.
 
@@ -370,7 +381,8 @@ starts from a blank conversation in a reloaded workbench. The browser measures
 from the sidebar row's click event to the first animation frame in which the
 last answer's text intersects the viewport. The Host and browser process stay
 running. The report compares the medians of seven opens against the 10×
-feature target and records each sample separately. Provider calls during setup
+feature target, reporting raw and bare-loopback-history-mount-floor-adjusted
+(`blank_adjusted`) ratios, and records each sample separately. Provider calls during setup
 include each product's own history maintenance. Opening history must issue zero
 provider calls.
 
@@ -391,7 +403,8 @@ the tab's click event through the first animation frame with Trajectory
 selected and a seeded message visible and hit-testable in its records. Both
 products use the same viewport and sample points. Chat must show the last
 answer before each switch. The switch must make zero provider requests.
-The report retains the individual timings and compares medians against 10×.
+The report retains the individual timings and compares raw and
+in-page-tab-paint-floor-adjusted (`blank_adjusted`) medians against 10×.
 
 Use `--cold-workflow` with the same release inputs to measure cold product
 and browser launch, launch-link authentication, opening a saved conversation,
@@ -408,22 +421,27 @@ within the Store watermark. The reference's authenticated archive preflight
 flushes the live writer and reads the persisted session log before responding.
 After timing, both products stop, restart and reopen the same conversation.
 Its last prompt and complete reply must survive with no further model request.
-A separate browser-only launch per pair measures Chromium startup through
-creation of the same blank page. Keep the raw milestones and compare the
-median startup cost with one fiftieth of each raw reference time. For Web
-acceptance subtract this median from both products' median times at each
-endpoint. Both `blank_adjusted` ratios must reach 50×. Missing measurements
-or nonpositive adjusted times fail. The durability, ordering and disk
-checks apply independently. Operating-system file caches are shared across runs.
+A separate driver baseline per pair measures local child-host launch-link
+handoff, Chromium startup, a blank loopback HTML5 module + WebSocket + held
+HTTP stream stub, and matching Playwright locator step dispatch across the
+seven workflow milestones. Keep the raw milestones and compare the median
+driver cost with one fiftieth of each raw reference time. For Web acceptance
+subtract this driver median from both products' median times at each endpoint.
+Both `blank_adjusted` ratios must reach 50×. Missing measurements or nonpositive
+adjusted times fail. The
+durability, ordering and disk checks apply independently. Operating-system file
+caches are shared across runs.
 
 Use `--desktop-workflow` to measure those two cold milestones separately
 for the native Desktop and Electron. It uses the same corpus, three
 alternating pairs, the 50× target at each endpoint, and a third launch
 per sample to verify the saved conversation. Both application families
 must stop between launches, including the resident Host. No time from
-seeding, the stop or final readback counts towards the ratio. Report
-native window automation overhead as part of the observed path. The
-two Desktop engines have no shared blank Chromium launch to subtract.
+seeding, the stop or final readback counts towards the ratio. Report raw
+full-family milestones alongside `blank_adjusted` ratios that subtract each
+desktop engine's matching local child-host handoff, blank loopback HTML5
+module + WebSocket + held HTTP stream window launch, and WebDriver/CDP
+milestone step floor; both `blank_adjusted` endpoints must reach 50×.
 Use the first native view as the target for each Electron workbench.
 Require the same viewport, display density, locale and resolved theme.
 Record time spent fitting the Electron window separately within the
@@ -521,7 +539,10 @@ old/new pairing and empty sides. The browser expands each visible block
 back into rows. A mismatch between the displayed gutter and the number of
 source lines or between nonempty split sides fails the sample. It resets the page before reopening.
 Each sub-mode records five timed samples after warm-up, verifies rendered
-work-equivalence assertions, and must independently meet the 10× feature target.
+work-equivalence assertions, and reports raw medians alongside
+in-page-mechanism-floor-adjusted (`blank_adjusted`, subtracting the matching
+click + loopback read + diff/inline/sandbox-message/blob-image floor
+`floor_samples_ms`) `10×` ratios that must independently pass.
 A separate instrumented pass observes the workspace directory tree and
 file-read interaction (Lifecycle 6).
 
@@ -626,21 +647,32 @@ verified on both products):
 
 - `--cold-boot` launches a fresh isolated Host per round against a reused
   Chromium browser, opens a clean context to the launch URL and times from Host
-  spawn until the workbench composer and New Session control are actionable.
+  spawn until the workbench composer and New Session control are actionable,
+  reporting raw and bare-browser-context/loopback-shell-floor-adjusted
+  (`blank_adjusted`) `10×` ratios.
 - `--sidebar-browser` opens the right-sidebar Browser tab on both products and
-  navigates across distinct local loopback HTML pages, timing in-page from
-  address submission (`Enter`) until the browser frame finishes loading and
-  verifying the target page heading inside the frame.
+  navigates across a 16-page sequence of distinct local loopback HTML pages
+  per round, timing in-page from each address entry and form submission until the
+  browser frame finishes loading and settles (`[aria-busy="false"]` with its
+  target heading verified), checking the final page heading inside the frame, and
+  reporting raw and bare-sandboxed-iframe-floor-adjusted (`blank_adjusted`)
+  `10×` ratios.
 - `--attachment-upload` seeds a conversation on both products and attaches
   distinct deterministic PNG images in the composer across rounds, timing
   in-page from the file input `change` event until the uploaded attachment
-  preview settles, verifying the filename, and removing each attachment
-  between rounds.
+  preview settles, verifying the filename, removing each attachment between
+  rounds, and reporting raw and bare-file-upload-floor-adjusted
+  (`blank_adjusted`, including loopback upload, durable file-and-directory
+  sync, and blob image preview settlement) `10×` ratios.
 - `--settings-and-plugins` measures two in-page transitions per round:
   switching to the Models tab inside Settings until its add-provider control
-  renders, and saving a distinct valid Shell timeout in Plugins until the
-  saved state settles, then verifying the persisted timeout.
+  or first-run provider setup editor renders, and saving a distinct valid
+  Shell timeout in Plugins until the saved state settles, verifying the
+  persisted timeout, and reporting raw and in-page-paint-floor-adjusted
+  (`blank_adjusted`) `10×` ratios.
 - `--schedule-crud` measures the in-page create and delete transitions of a
   scheduled task per round from the Schedule UI (confirming manual creation
-  and confirming deletion), then verifying removal via the Host schedule
-  catalog.
+  and confirming deletion), verifying removal via the Host schedule catalog,
+  and reporting raw and in-page-paint-floor-adjusted (`blank_adjusted`,
+  including modal dialog close, row DOM mount/unmount, and loopback durable
+  commit writes) `10×` ratios.

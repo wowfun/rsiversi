@@ -130,7 +130,6 @@ fn verify(
     seq: u64,
     refs: &ReferenceCollector,
 ) -> Result<u64> {
-    rsi_counters::observe!(Verification);
     let mut expected = outgoing(id, refs).peekable();
     if expected.peek().is_none() {
         return Ok(0);
@@ -207,7 +206,6 @@ impl validation::CanonicalObserver for Observer<'_> {
 }
 
 pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
-    rsi_counters::observe!(Verification);
     let mut statement = connection
         .prepare(
             "SELECT session_id FROM sessions
@@ -247,7 +245,6 @@ impl Observer<'_> {
 }
 
 pub(super) fn verify_database(root: &Path, connection: &Connection) -> Result<()> {
-    rsi_counters::observe!(Verification);
     let mut observer = Observer {
         connection,
         edges: 0,
@@ -298,7 +295,6 @@ fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
 }
 
 fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
-    rsi_counters::observe!(Verification);
     validate_retirement_bindings(connection, None)?;
     let mut statement = connection
         .prepare(
@@ -359,7 +355,6 @@ pub(super) fn verify_stored_header(
     id: &SessionId,
     encoded: &str,
 ) -> Result<u64> {
-    rsi_counters::observe!(Verification);
     rsi_counters::observe!(Serialization);
     let value: SessionHeader =
         serde_json::from_str(encoded).map_err(|e| StoreError::Corrupt(e.to_string()))?;
@@ -371,7 +366,6 @@ pub(super) fn verify_fact(
     id: &SessionId,
     fact: &SessionFact,
 ) -> Result<u64> {
-    rsi_counters::observe!(Verification);
     verify(connection, id, "fact", fact.seq(), &fact_references(fact)?)
 }
 
@@ -380,7 +374,6 @@ pub(super) fn verify_control(
     id: &SessionId,
     control: &AgentControlRecord,
 ) -> Result<u64> {
-    rsi_counters::observe!(Verification);
     verify(
         connection,
         id,
@@ -458,7 +451,6 @@ pub(super) fn validate_retirement_bindings(
     connection: &Connection,
     operation: Option<&str>,
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     let operation_ids: Vec<String> = if let Some(operation) = operation {
         let key = po_key(operation);
         let exists: bool = connection
@@ -558,10 +550,7 @@ pub(super) fn validate_retirement_bindings(
             }
             match read_session_header_row(connection, &target.session_id) {
                 Ok((header, tail))
-                    if rsi_counters::observe!(
-                        Verification,
-                        header.fingerprint() == target.header_sha256
-                    ) && tail == target.fact_seq
+                    if header.fingerprint() == target.header_sha256 && tail == target.fact_seq
                         && header.coordinates().location() == &location => {}
                 Err(StoreError::NotFound(_)) => {}
                 Ok(_) => {

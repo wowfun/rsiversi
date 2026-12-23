@@ -346,7 +346,6 @@ pub(super) struct Catalog {
 #[cfg(any(unix, windows))]
 impl Catalog {
     fn entries(&self) -> std::sync::MutexGuard<'_, Apps> {
-        rsi_counters::observe!(Locking);
         self.apps
             .get_or_init(|| Mutex::new(Arc::new(discover_apps(None))))
             .lock()
@@ -420,7 +419,6 @@ impl Catalog {
 
     fn cached_icon(&self, app_id: &str) -> Option<Option<AppIcon>> {
         let cache = self.icons.get()?;
-        rsi_counters::observe!(Locking);
         cache
             .lock()
             .expect("local app icon cache poisoned")
@@ -430,7 +428,6 @@ impl Catalog {
 
     fn resolve_icon(&self, app_id: &str) -> Option<AppIcon> {
         let icon = load_platform_icon(app_id);
-        rsi_counters::observe!(Locking);
         let mut cache = self
             .icons
             .get_or_init(|| Mutex::new(HashMap::new()))

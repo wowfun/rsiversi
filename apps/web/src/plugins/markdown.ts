@@ -7,7 +7,6 @@ import { copyButton, type CopyText } from "../features/conversation/copy-button.
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { t } from "../kernel/i18n.ts";
 import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highlight.ts";
-import { createSiteGlyph } from "../primitives/site-glyph.ts";
 
 /**
  * Safe DOM-constructed Markdown renderer for assistant & user messages.
@@ -166,8 +165,10 @@ function link(doc: Document, token: Tokens.Link, view: Rendering) {
       a.rel = "noopener noreferrer";
     }
     if (!token.tokens.some(part => part.type === "image")) {
-      const glyph = createSiteGlyph(doc, {href, size:14});
-      if (glyph) a.append(glyph);
+      void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
+        const glyph = createSiteGlyph(doc, { href, size: 14 });
+        if (glyph) a.prepend(glyph);
+      }).catch(() => {});
     }
     node = a;
   } else {

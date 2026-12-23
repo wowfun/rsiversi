@@ -230,14 +230,14 @@ try {
   const fileButton = page.getByRole('button', {name:'milestone.txt',exact:true});
   await fileButton.click({timeout:10000});
   const preview = page.locator('.rsi-file-preview');
-  const filePreview = await preview.frameLocator('iframe').locator('pre').textContent({timeout:10000});
+  const filePreview = await preview.locator('.rsi-inline-preview pre').textContent({timeout:10000});
   assert.equal(filePreview, bytes.toString());
   const divider = page.getByRole('separator', {name:'Resize inspector'});
   await divider.press('End');
   await preview.getByRole('button', {name:'File navigator'}).click();
   assert.equal(await fileButton.getAttribute('aria-current'), 'true');
   const navigatorBounds = await preview.getByRole('navigation').boundingBox();
-  const viewerBounds = await preview.locator('iframe').boundingBox();
+  const viewerBounds = await preview.locator('.rsi-inline-preview').boundingBox();
   assert(viewerBounds && navigatorBounds && viewerBounds.x + viewerBounds.width <= navigatorBounds.x);
   await page.screenshot({path:join(report,'live-file.png'),fullPage:true});
   await preview.getByRole('button', {name:'Close file preview'}).click();
@@ -246,9 +246,9 @@ try {
     file:'milestone.txt', viewer:viewerBounds, navigator:navigatorBounds, focus_restored:true,
   }, null, 2));
   await page.getByRole('button', {name:'milestone.csv', exact:true}).click();
-  const grid = preview.frameLocator('iframe').getByRole('grid', {name:'CSV'});
+  const grid = preview.locator('.rsi-inline-preview').getByRole('grid', {name:'CSV'});
   await grid.getByRole('gridcell', {name:'rsi-live-ok', exact:true}).click();
-  const spreadsheetCell = await preview.frameLocator('iframe').locator('output').innerText();
+  const spreadsheetCell = await preview.locator('.rsi-inline-preview output').innerText();
   assert.equal(spreadsheetCell, 'rsi-live-ok');
   await page.screenshot({path:join(report,'live-sheet.png'),fullPage:true});
   await preview.getByRole('button', {name:'Close file preview'}).click();
@@ -333,7 +333,7 @@ try {
   }));
   await page.screenshot({path:join(report,'live-conversation-actions-mobile.png')});
   await compactFiles.click();
-  const compactClose = page.locator('#rsi-inspector').getByRole('button', {name:'Close', exact:true});
+  const compactClose = page.locator('#rsi-inspector [data-action="close-inspector"]');
   assert(await compactClose.evaluate(button => button === document.activeElement));
   await compactClose.press('Enter');
   assert(await conversationActions.evaluate(button => button === document.activeElement));

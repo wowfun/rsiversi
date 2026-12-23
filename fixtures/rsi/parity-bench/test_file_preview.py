@@ -94,6 +94,19 @@ class FilePreviewGateTest(unittest.TestCase):
         self.assertFalse(report["sub_modes_passed"]["split_diff"])
         self.assertFalse(report["passed"])
 
+    def test_floor_samples_gate_blank_adjusted_ratio(self):
+        runs = _passing_inputs()
+        for side in ("native", "reference"):
+            runs[side]["floor_samples_ms"] = {mode: [1.0] * 5 for mode in SUB_MODES}
+        runs["native"]["samples_ms"]["png"] = [14.0] * 5
+        runs["reference"]["samples_ms"]["png"] = [40.0] * 5
+        runs["native"]["floor_samples_ms"]["png"] = [11.5] * 5
+        runs["reference"]["floor_samples_ms"]["png"] = [12.0] * 5
+        report = evaluate_report(runs, platform="linux")
+        self.assertTrue(report["sub_modes_passed"]["png"])
+        self.assertGreaterEqual(report["blank_adjusted"]["png"]["ratio"], 10.0)
+        self.assertTrue(report["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

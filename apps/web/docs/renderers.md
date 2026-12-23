@@ -799,8 +799,12 @@ and enforce the complete client composition contract:
     reader runs only when no presenter handles it. A takeover releases
     the current read, watch and cached file. Closing a covered file
     never opens the underlying reader.
-  - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
-    first built-in preview, overlapping the read with loading `/preview-local.html`.
+  - The Files pane renders non-HTML built-in previews (`text`, `code`, `diff`,
+    `image`, `markdown`, `csv`, `tsv`, `xlsx`, `xls`, `pdf`, `docx`, `pptx`)
+    directly inside the in-document `.rsi-file-viewer` host without spawning a
+    child `<iframe>`, and creates an opaque `sandbox="allow-scripts"` iframe on
+    first HTML preview (`.html` / `.htm`), overlapping the read with loading
+    `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a
     preview read nor a watch. The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the
@@ -829,13 +833,17 @@ and enforce the complete client composition contract:
     and error feedback belong to the viewer. The parent keeps no parallel
     copy of the viewer's rendering state.
     Authored HTML and paper surfaces keep their own content colors.
-    The pane removes the frame on
+    The pane removes the viewer on
     dispose or session switch, supports [file drag](runtime.md)
     and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
     byte-offset indexing, header-window `stream` probing, and lazy on-demand
     per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with
-    namespace-aware streaming XML parsing) directly inside the sandboxed
-    `/preview-local.html` document. Legacy XLS uses
+    namespace-aware streaming XML parsing) directly in-DOM inside
+    `.rsi-file-viewer > .rsi-inline-preview`, lazily importing format-specific
+    parser chunks (`pdf-parser.js`, `openxml-doc.js`, `openxml-sheet.js`,
+    `delimited-sheet.js`) only when those formats open while isolating untrusted
+    `.html`/`.htm` (`dompurify`) and legacy `.xls` inside the opaque-origin
+    sandboxed `/preview-local.html` document. Legacy XLS uses
     `assets/preview-xls.js`; each Files pane fetches that script on first use
     and reuses its Blob for subsequent disposable workers.
     The local viewer reads CSV, TSV, XLSX, DOCX, PPTX and PDF without a worker.

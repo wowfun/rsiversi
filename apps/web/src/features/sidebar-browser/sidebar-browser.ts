@@ -33,12 +33,7 @@ export interface SidebarBrowserPaneHandle {
 }
 
 function isLoopbackUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname;
-    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
-  } catch {
-    return false;
-  }
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url);
 }
 
 export function mountSidebarBrowserPane(
@@ -180,7 +175,7 @@ export function mountSidebarBrowserPane(
   function mountFrame(target: BrowserTarget, revision: number) {
     activeRevision = revision;
     if (currentFrame && currentFrame.parentNode === viewport && currentFrameSandboxed === sandboxed) {
-      currentFrame.title = target.title;
+      if (currentFrame.title !== target.title) currentFrame.title = target.title;
       currentFrame.src = target.url;
       return;
     }
@@ -214,49 +209,60 @@ export function mountSidebarBrowserPane(
     const status = snap.navigation.status;
     const unknown = status === "unknown";
     const target = page ?? BrowserNavigation.current(snap);
-    backBtn.disabled = !(native ? canBack : nav.canGoBack);
-    forwardBtn.disabled = !(native ? canForward : nav.canGoForward);
-    reloadBtn.disabled = !target && !restoreTarget;
-    externalBtn.disabled = unknown || reloadBtn.disabled;
+    const nextBackDisabled = !(native ? canBack : nav.canGoBack);
+    if (backBtn.disabled !== nextBackDisabled) backBtn.disabled = nextBackDisabled;
+    const nextForwardDisabled = !(native ? canForward : nav.canGoForward);
+    if (forwardBtn.disabled !== nextForwardDisabled) forwardBtn.disabled = nextForwardDisabled;
+    const nextReloadDisabled = !target && !restoreTarget;
+    if (reloadBtn.disabled !== nextReloadDisabled) reloadBtn.disabled = nextReloadDisabled;
+    const nextExternalDisabled = unknown || nextReloadDisabled;
+    if (externalBtn.disabled !== nextExternalDisabled) externalBtn.disabled = nextExternalDisabled;
 
-    addressInput.classList.toggle("is-unknown", unknown);
-    changedBadge.hidden = !unknown;
-
-    sandboxBtn.setAttribute("aria-pressed", String(!sandboxed));
-    const sandboxLabel = t(sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
-    sandboxBtn.title = sandboxLabel;
-    sandboxBtn.setAttribute("aria-label", sandboxLabel);
-    sandboxBtn.classList.toggle("is-sandbox-off", !sandboxed);
-    sandboxWarning.hidden = sandboxed;
-
-    if (addressFailure) {
-      failureBanner.hidden = false;
-      failureBanner.textContent = t(`browser.error.${addressFailure}`);
-    } else if (loadFailed) {
-      failureBanner.hidden = false;
-      failureBanner.textContent = t("browser.loadFailed");
-    } else {
-      failureBanner.hidden = true;
-      failureBanner.textContent = "";
+    if (addressInput.classList.contains("is-unknown") !== unknown) {
+      addressInput.classList.toggle("is-unknown", unknown);
     }
+    if (changedBadge.hidden !== !unknown) changedBadge.hidden = !unknown;
 
-    content.setAttribute("aria-busy", String((busy || status === "loading") && !loadFailed));
+    const nextPressed = String(!sandboxed);
+    if (sandboxBtn.getAttribute("aria-pressed") !== nextPressed) {
+      sandboxBtn.setAttribute("aria-pressed", nextPressed);
+      const sandboxLabel = t(sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
+      sandboxBtn.title = sandboxLabel;
+      sandboxBtn.setAttribute("aria-label", sandboxLabel);
+      sandboxBtn.classList.toggle("is-sandbox-off", !sandboxed);
+    }
+    if (sandboxWarning.hidden !== sandboxed) sandboxWarning.hidden = sandboxed;
+
+    const nextFailure = addressFailure
+      ? t(`browser.error.${addressFailure}`)
+      : loadFailed
+        ? t("browser.loadFailed")
+        : "";
+    const hideFailure = !nextFailure;
+    if (failureBanner.hidden !== hideFailure) failureBanner.hidden = hideFailure;
+    if (failureBanner.textContent !== nextFailure) failureBanner.textContent = nextFailure;
+
+    const nextBusy = String((busy || status === "loading") && !loadFailed);
+    if (content.getAttribute("aria-busy") !== nextBusy) content.setAttribute("aria-busy", nextBusy);
 
     const showGuidance = !native && Boolean(target) && (unknown || loadFailed || !isLoopbackUrl(target!.url));
-    guidanceBar.hidden = !showGuidance;
-    guidanceBar.textContent = unknown ? t("browser.addressUnknownHint") : t("browser.embedHint");
+    if (guidanceBar.hidden !== !showGuidance) guidanceBar.hidden = !showGuidance;
+    if (showGuidance) {
+      const nextGuidance = unknown ? t("browser.addressUnknownHint") : t("browser.embedHint");
+      if (guidanceBar.textContent !== nextGuidance) guidanceBar.textContent = nextGuidance;
+    }
   }
 
   function executeRequest(request: ReturnType<BrowserNavigation["navigate"]> | undefined) {
     if (!request) return;
-    overlay.remove();
+    if (overlay.parentNode) overlay.remove();
     restoreTarget = undefined;
     addressFailure = undefined;
     loadFailed = false;
-    addressInput.value = request.target.url;
-    onNavigate(request.target);
+    if (addressInput.value !== request.target.url) addressInput.value = request.target.url;
     mountFrame(request.target, request.revision);
     syncUi();
+    queueMicrotask(() => onNavigate(request.target));
   }
 
   function loadUrl(value: string) {
@@ -294,6 +300,11 @@ export function mountSidebarBrowserPane(
     executeRequest(restoreTarget ? nav.navigate(restoreTarget) : nav.reload());
   }
 
+  addressInput.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    loadUrl(addressInput.value);
+  });
   toolbar.addEventListener("submit", event => {
     event.preventDefault();
     loadUrl(addressInput.value);

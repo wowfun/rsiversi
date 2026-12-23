@@ -50,8 +50,23 @@ impl Capture {
         })
     }
     pub(super) fn finish(
+        self,
+        snapshot: &PreparedCallSnapshot,
+    ) -> std::result::Result<RequestEvidence, DriveFailure> {
+        self.finish_inner(snapshot, None)
+    }
+    pub(super) fn finish_with_cache(
+        self,
+        snapshot: &PreparedCallSnapshot,
+        session: &SessionId,
+        cache: &mut EvidenceCache,
+    ) -> std::result::Result<RequestEvidence, DriveFailure> {
+        self.finish_inner(snapshot, Some((session, cache)))
+    }
+    fn finish_inner(
         mut self,
         snapshot: &PreparedCallSnapshot,
+        cache: Option<(&SessionId, &mut EvidenceCache)>,
     ) -> std::result::Result<RequestEvidence, DriveFailure> {
         self.configuration["prepared"] = serde_json::json!({
             "deployment":snapshot.deployment_id,"model":snapshot.model,"endpoint_fingerprint":snapshot.endpoint_fingerprint,
@@ -64,6 +79,14 @@ impl Capture {
         {
             return Ok(RequestEvidence::Unavailable {
                 reason: EvidenceUnavailable::Budget,
+            });
+        }
+        if let Some((session, cache)) = cache {
+            return Ok(RequestEvidence::Available {
+                configuration: cache.resolve_text(session, EvidenceSection::Configuration, configuration),
+                system: cache.resolve_text(session, EvidenceSection::System, self.system),
+                tools: cache.resolve_text(session, EvidenceSection::Tools, self.tools),
+                manifest: self.manifest,
             });
         }
         Ok(RequestEvidence::Available {
@@ -100,6 +123,8 @@ fn count(content: &MessageContent, counts: &mut BTreeMap<EvidenceContentKind, (u
     entry.1 += bytes;
 }
 
+const MAXIMUM_CACHED_SECTION_TEXT_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Default)]
 pub(super) struct EvidenceCache(VecDeque<Metadata>);
 #[derive(Debug)]
@@ -109,8 +134,57 @@ struct Metadata {
     seq: u64,
     digest: String,
     bytes: u32,
+    text: Option<Box<str>>,
 }
 impl EvidenceCache {
+    pub(super) fn resolve_text(
+        &mut self,
+        session: &SessionId,
+        section: EvidenceSection,
+        text: String,
+    ) -> EvidencePart {
+        if let Some(index) = self.0.iter().position(|entry| {
+            &entry.session == session
+                && entry.section == section
+                && entry.bytes as usize == text.len()
+                && entry.text.as_deref() == Some(text.as_str())
+        }) {
+            let entry = self.0.remove(index).expect("matched metadata");
+            let part = EvidencePart::Reference {
+                seq: entry.seq,
+                section,
+                sha256: entry.digest.clone(),
+                bytes: entry.bytes,
+            };
+            self.0.push_back(entry);
+            return part;
+        }
+        let part = EvidencePart::inline(text);
+        if let Some(index) = self.0.iter().position(|entry| {
+            &entry.session == session
+                && entry.section == section
+                && entry.digest == part.sha256()
+                && entry.bytes as usize == part.bytes()
+        }) {
+            let mut entry = self.0.remove(index).expect("matched metadata");
+            if entry.text.is_none()
+                && let EvidencePart::Inline(inline) = &part
+                && inline.text().len() <= MAXIMUM_CACHED_SECTION_TEXT_BYTES
+            {
+                entry.text = Some(inline.text().into());
+            }
+            let reference = EvidencePart::Reference {
+                seq: entry.seq,
+                section,
+                sha256: entry.digest.clone(),
+                bytes: entry.bytes,
+            };
+            self.0.push_back(entry);
+            return reference;
+        }
+        part
+    }
+    #[cfg(test)]
     pub(super) fn deduplicate(&mut self, session: &SessionId, evidence: &mut RequestEvidence) {
         for section in [
             EvidenceSection::Configuration,
@@ -144,14 +218,23 @@ impl EvidenceCache {
         };
         for (section, part) in evidence.parts() {
             {
-                let seq = match part {
-                    EvidencePart::Inline(_) => fact.seq(),
-                    EvidencePart::Reference { seq, .. } => *seq,
+                let (seq, inline_text) = match part {
+                    EvidencePart::Inline(inline) => (
+                        fact.seq(),
+                        (inline.text().len() <= MAXIMUM_CACHED_SECTION_TEXT_BYTES)
+                            .then(|| Box::<str>::from(inline.text())),
+                    ),
+                    EvidencePart::Reference { seq, .. } => (*seq, None),
                 };
+                let mut previous_text = None;
                 self.0.retain(|entry| {
-                    !(&entry.session == session
+                    let matched = &entry.session == session
                         && entry.section == section
-                        && entry.digest == part.sha256())
+                        && entry.digest == part.sha256();
+                    if matched && previous_text.is_none() {
+                        previous_text = entry.text.clone();
+                    }
+                    !matched
                 });
                 if self.0.len() == 64 {
                     self.0.pop_front();
@@ -162,6 +245,7 @@ impl EvidenceCache {
                     seq,
                     digest: part.sha256().into(),
                     bytes: u32::try_from(part.bytes()).expect("validated evidence fits 16 MiB"),
+                    text: inline_text.or(previous_text),
                 });
             }
         }

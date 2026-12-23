@@ -108,6 +108,8 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
         let started =
             rsi::start_application(application, invocation.arguments.clone(), program).await;
         let running = started?;
+        #[cfg(target_os = "linux")]
+        super::host_runtime::schedule_post_startup_memory_trim();
         let lifetime = rsi_application::ApplicationLifetime::default().retain_background(watch);
         #[cfg(any(target_os = "linux", windows))]
         let observation = if watch {

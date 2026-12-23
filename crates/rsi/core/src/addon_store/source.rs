@@ -73,7 +73,6 @@ const fn build_timeout() -> u64 {
 }
 impl Manifest {
     fn validate(mut self) -> Result<Self> {
-        rsi_counters::observe!(Verification);
         if self.format != 2 {
             return Err(NativeAddonError::Invalid("manifest format"));
         }
@@ -83,7 +82,7 @@ impl Manifest {
         relative(&self.artifact)?;
         if let Some(root) = &self.source_root
             && (!root.is_absolute()
-                || rsi_counters::observe!(Budgets, root.as_os_str().len() > 4096)
+                || root.as_os_str().len() > 4096
                 || rsi_counters::observe!(Counting, root.components().count()) > 64
                 || root.components().any(|part| part == Component::ParentDir))
         {
@@ -93,14 +92,14 @@ impl Manifest {
         validate_scope_services(self.scope, &self.portable_services)?;
         if let Some(build) = &self.build {
             if build.command.is_empty()
-                || rsi_counters::observe!(Budgets, build.command.len() > 64)
+                || build.command.len() > 64
                 || build.command[0].is_empty()
                 || build.command.iter().any(|argument| {
-                    rsi_counters::observe!(Budgets, argument.len() > 4096)
+                    argument.len() > 4096
                         || argument.contains('\0')
                 })
                 || build.command.iter().map(String::len).sum::<usize>() > 16 * 1024
-                || rsi_counters::observe!(Budgets, build.watch.len() > 256)
+                || build.watch.len() > 256
                 || !(1..=600).contains(&build.timeout_seconds)
             {
                 return Err(NativeAddonError::Invalid("build bounds"));
@@ -145,7 +144,7 @@ pub(super) fn read(path: &Path) -> Result<(Manifest, File)> {
 }
 
 pub(super) fn open_manifest(path: &Path) -> Result<ManifestSource> {
-    if rsi_counters::observe!(Budgets, path.as_os_str().len() > 4096)
+    if path.as_os_str().len() > 4096
         || rsi_counters::observe!(Counting, path.components().count()) > 64
     {
         return Err(NativeAddonError::Invalid("manifest path bounds"));
@@ -182,7 +181,6 @@ pub(super) fn open_manifest(path: &Path) -> Result<ManifestSource> {
 }
 
 fn validate_scope_services(scope: crate::AddonScope, services: &[String]) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if scope != crate::AddonScope::Agent && !services.is_empty() {
         return Err(NativeAddonError::Invalid(
             "Portable isolation requires Agent scope",
@@ -196,13 +194,11 @@ pub(super) fn bounded_read(file: File, maximum: usize) -> Result<Vec<u8>> {
     if !metadata.is_file() {
         return Err(NativeAddonError::Invalid("regular file required"));
     }
-    rsi_counters::observe!(Budgets);
     if metadata.len() > maximum as u64 {
         return Err(NativeAddonError::Capacity("encoded bytes"));
     }
     let mut bytes = Vec::new();
     file.take(maximum as u64 + 1).read_to_end(&mut bytes)?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() > maximum {
         return Err(NativeAddonError::Capacity("encoded bytes"));
     }
@@ -210,7 +206,7 @@ pub(super) fn bounded_read(file: File, maximum: usize) -> Result<Vec<u8>> {
 }
 pub(super) fn identifier(value: &str, maximum: usize) -> Result<()> {
     if value.is_empty()
-        || rsi_counters::observe!(Budgets, value.len() > maximum)
+        || value.len() > maximum
         || !value.as_bytes()[0].is_ascii_alphanumeric()
         || !value
             .bytes()
@@ -231,7 +227,7 @@ pub(super) fn relative(path: &Path) -> Result<()> {
         return Err(NativeAddonError::Invalid("relative path encoding"));
     };
     if text.is_empty()
-        || rsi_counters::observe!(Budgets, text.len() > 4096)
+        || text.len() > 4096
         || text.contains('\0')
         || rsi_counters::observe!(Counting, path.components().count()) > 32
         || path
@@ -245,7 +241,6 @@ pub(super) fn relative(path: &Path) -> Result<()> {
     Ok(())
 }
 fn services(keys: Vec<String>) -> Result<Vec<String>> {
-    rsi_counters::observe!(Budgets);
     if keys.len() > MAXIMUM_NATIVE_ADDON_SERVICES {
         return Err(NativeAddonError::Capacity("Portable keys"));
     }
@@ -281,7 +276,7 @@ pub(super) fn records<'de, D: Deserializer<'de>>(
             let mut records = BTreeMap::new();
             while let Some(key) = map.next_key::<String>()? {
                 identifier(&key, 64).map_err(M::Error::custom)?;
-                if rsi_counters::observe!(Budgets, records.len() >= MAXIMUM_NATIVE_ADDONS)
+                if records.len() >= MAXIMUM_NATIVE_ADDONS
                     || records.contains_key(&key)
                 {
                     return Err(M::Error::custom("duplicate or excessive addon records"));

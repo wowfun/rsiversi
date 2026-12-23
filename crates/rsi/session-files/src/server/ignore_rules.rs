@@ -181,7 +181,6 @@ async fn read_confined_ignore_file(
 fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {
     let mut out = Vec::new();
     for raw_line in text.lines() {
-        rsi_counters::observe!(Budgets);
         if out.len() >= MAX_RULES_PER_FILE {
             break;
         }
@@ -214,12 +213,11 @@ fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {
             Some(without_leading) => (true, without_leading),
             None => (false, rest),
         };
-        if rest.is_empty() || rsi_counters::observe!(Budgets, rest.len() > MAX_PATTERN_BYTES) {
+        if rest.is_empty() || rest.len() > MAX_PATTERN_BYTES {
             continue;
         }
         let anchored = leading_slash || rest.contains('/');
         let tokens = compile_glob(rest.as_bytes());
-        rsi_counters::observe!(Budgets);
         if tokens.len() <= MAX_PATTERN_BYTES {
             out.push(IgnoreRule {
                 negated,
@@ -485,7 +483,6 @@ fn glob_match_tokens(mut tokens: &[GlobToken], mut text: &[u8]) -> bool {
 
 impl IgnoreRule {
     fn matches(&self, scoped_rel_path: &str, is_dir: bool) -> bool {
-        rsi_counters::observe!(Verification);
         if self.dir_only && !is_dir {
             return false;
         }

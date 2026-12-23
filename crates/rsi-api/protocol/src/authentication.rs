@@ -19,9 +19,8 @@ pub struct DeviceRecord {
 impl DeviceRecord {
     /// Validates an external or durable label at the registration boundary.
     pub fn validate_label(label: &str) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if label.trim().is_empty()
-            || rsi_counters::observe!(Budgets, label.len() > 128)
+            || label.len() > 128
             || label.chars().any(char::is_control)
         {
             return Err(ApiError::Invalid(

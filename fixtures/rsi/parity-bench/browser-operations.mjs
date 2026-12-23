@@ -82,6 +82,13 @@ function instrumentBrowserOperations() {
   count(globalThis.IDBDatabase?.prototype, 'transaction', 'IDBDatabase.transaction');
   count(WebSocket.prototype, 'send', 'WebSocket.send');
   count(globalThis, 'fetch');
+  for (const appCounter of ['Application.fingerprint', 'Application.verify', 'Application.count', 'Application.budget']) {
+    calls[appCounter] = 0;
+  }
+  Object.defineProperty(globalThis, '__rsiObserveCeremony', {value(category) {
+    const key = 'Application.' + category;
+    if (typeof calls[key] === 'number') calls[key]++;
+  }});
   Object.defineProperty(globalThis, '__rsiBenchmarkReadCalls', {value() {
     const interval = {...calls};
     for (const key of Object.keys(calls)) if (calls[key] !== null) calls[key] = 0;

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from cold_workflow import evaluate_milestones
+from cold_workflow import evaluate_desktop_cold
 from desktop_memory import desktop_command
 from process_family import measured_disks, temporary_home
 
@@ -35,7 +35,7 @@ def benchmark(directory, reference, binary, assets, screenshots):
                         shutil.copyfile(report / view, capture / view)
         artifacts = json.loads((root / "native-0/native-artifacts.json").read_text(encoding="utf-8"))
 
-    result = evaluate_milestones(runs)
+    result = evaluate_desktop_cold(runs)
     views_match = all(run["view"] == runs["native"][0]["view"] for samples in runs.values() for run in samples)
     disks = measured_disks(reference, binary, assets)
     return {"workload": "desktop_workflow", "native_desktop_sha256": artifacts["desktop"]["sha256"],

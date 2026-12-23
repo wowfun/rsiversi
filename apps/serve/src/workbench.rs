@@ -369,16 +369,15 @@ impl WorkbenchDocumentHandler {
         &self,
         updated_lease: Option<Arc<PackageLease>>,
     ) -> std::result::Result<PublishAttempt, String> {
-        rsi_counters::observe!(Locking);
         let _staging_guard = self.staging_lock.lock().await;
         let candidate_input = match updated_lease {
             Some(lease) => {
                 let next = RetainedWorkbenchInput::Package(lease);
-                *rsi_counters::observe!(Locking, self.input.lock())
+                *(self.input.lock())
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
                 next
             }
-            None => rsi_counters::observe!(Locking, self.input.lock())
+            None => self.input.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };

@@ -30,19 +30,7 @@ impl Handle {
             self.call(Operation::GoalControl, &request).await;
         match result {
             Ok(receipt)
-                if rsi_counters::observe!(
-                    Verification,
-                    receipt.command.request_id() == &request.request_id
-                ) && rsi_counters::observe!(
-                    Verification,
-                    receipt.command.command() == &invocation.command
-                ) && rsi_counters::observe!(
-                    Verification,
-                    receipt.command.invocation_sha256() == digest
-                ) && rsi_counters::observe!(
-                    Verification,
-                    receipt.command.revision() == successor
-                ) && receipt.live.validate().is_ok() =>
+                if receipt.command.request_id() == &request.request_id && receipt.command.command() == &invocation.command && receipt.command.invocation_sha256() == digest && receipt.command.revision() == successor && receipt.live.validate().is_ok() =>
             {
                 Ok(receipt)
             }
@@ -103,21 +91,9 @@ impl Handle {
             self.call(operation, input).await;
         match result {
             Ok(receipt)
-                if rsi_counters::observe!(
-                    Verification,
-                    receipt.request_id() == &invocation.request_id
-                ) && rsi_counters::observe!(
-                    Verification,
-                    receipt.command() == &invocation.command
-                ) && rsi_counters::observe!(
-                    Verification,
-                    receipt.invocation_sha256() == digest
-                ) && (rsi_counters::observe!(Verification, receipt.revision() == successor)
+                if receipt.request_id() == &invocation.request_id && receipt.command() == &invocation.command && receipt.invocation_sha256() == digest && (receipt.revision() == successor
                     || (can_publish_draft
-                        && rsi_counters::observe!(
-                            Verification,
-                            receipt.revision() == (CommandRevision::Durable { control_seq: 1 })
-                        ))) =>
+                        && receipt.revision() == (CommandRevision::Durable { control_seq: 1 }))) =>
             {
                 Ok(receipt)
             }
@@ -159,7 +135,7 @@ impl Handle {
             self.call(Operation::CommandStatus, request_id).await;
         match result {
             Ok(Some(receipt))
-                if rsi_counters::observe!(Verification, receipt.request_id() != request_id) =>
+                if receipt.request_id() != request_id =>
             {
                 Err(malformed(Operation::CommandStatus))
             }

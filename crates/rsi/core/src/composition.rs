@@ -529,7 +529,6 @@ fn verify_standard_agent_preset_directory_unix(
     root: &File,
     diagnostic_root: &Path,
 ) -> rsi_host::Result<()> {
-    rsi_counters::observe!(Verification);
     use rustix::fs::{FileType, Mode, OFlags};
 
     for preset in manifest::shipped_presets() {
@@ -2271,7 +2270,6 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
 }
 
 pub(crate) fn admit_base_storage(paths: &HostPaths) -> rsi_host::Result<()> {
-    rsi_counters::observe!(Verification);
     match std::fs::symlink_metadata(paths.state().join("base.sqlite3")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(rsi_host::HostError::Bootstrap(format!(
@@ -2554,7 +2552,6 @@ impl TurnFinalizer for SessionJobsFinalizer {
             .map(|job| job.id.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        rsi_counters::observe!(Budgets);
         if finalization.unreported.len() > 16 {
             write!(
                 &mut identities,

@@ -43,8 +43,7 @@ impl MuxPreface {
 
     /// Parses the closed subprotocol token; malformed or legacy `rsi-mux-v1` inputs uniformly fail as unauthorized.
     pub fn parse(value: &str) -> Result<Self> {
-        rsi_counters::observe!(Verification);
-        rsi_counters::observe!(Budgets);
+        
         if value.len() > MUX_PREFACE_BYTES {
             return Err(ApiError::Unauthorized);
         }
@@ -279,7 +278,6 @@ pub enum MuxServerTextFrame<'a> {
 }
 
 fn parse_mux_id(raw: &str) -> Result<u32> {
-    rsi_counters::observe!(Verification);
     let mux_id = raw
         .parse::<u32>()
         .map_err(|_| ApiError::Invalid("invalid mux_id in text frame".into()))?;
@@ -291,7 +289,6 @@ fn parse_mux_id(raw: &str) -> Result<u32> {
 
 /// Parses one `rsi-mux-v2` client-to-server WebSocket Text frame without copying payloads.
 pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>> {
-    rsi_counters::observe!(Verification);
     let (head, body) = text
         .split_once('\n')
         .ok_or_else(|| ApiError::Invalid("missing newline in mux text frame".into()))?;
@@ -500,7 +497,6 @@ pub fn decode_mux_server_text_frame(text: &str) -> Result<MuxServerTextFrame<'_>
 /// Decodes one `rsi-mux-v2` outbound raw binary attachment chunk without copying.
 pub fn decode_mux_binary_chunk(bytes: &[u8]) -> Result<(u32, &[u8])> {
     rsi_counters::observe!(Verification);
-    rsi_counters::observe!(Budgets);
     if bytes.len() < MUX_BINARY_CHUNK_HEADER_BYTES {
         return Err(ApiError::Invalid(
             "truncated mux binary chunk header".into(),
@@ -546,8 +542,7 @@ pub fn encode_mux_frame(
 
 /// Decodes and bounds-checks one `/api/v2/mux` 13-byte binary frame without copying payloads.
 pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
-    rsi_counters::observe!(Verification);
-    rsi_counters::observe!(Budgets);
+    
     if bytes.len() < MUX_HEADER_BYTES {
         return Err(ApiError::Invalid("truncated mux frame header".into()));
     }

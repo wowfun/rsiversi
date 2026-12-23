@@ -44,7 +44,6 @@ fn media_type(bytes: &[u8]) -> rsi_files_protocol::Result<&'static str> {
             .then_some(mime)
             .ok_or(FilesError::Capacity);
     }
-    rsi_counters::observe!(Budgets);
     if bytes.len() > 256 * 1024 {
         return Err(FilesError::Invalid);
     }

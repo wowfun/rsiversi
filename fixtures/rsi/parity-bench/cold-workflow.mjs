@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, open as openFile, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { reviewedToolReply, startService, waitUntil } from '../web-product/service.mjs';
@@ -168,9 +172,10 @@ try {
   await mark('streamed');
   phase = 'preview';
   if (native) {
-    await chooseConversationAction(page, '[data-dock-tab="files"]');
+    await page.locator('[data-action="open-inspector"]').click();
+    await page.locator('#rsi-inspector .rsi-inspector-start [data-guide="files"]').click();
     await page.getByRole('button',{name:file,exact:true}).click();
-    const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
+    const preview = page.locator('.rsi-file-preview .rsi-inline-preview pre');
     await preview.waitFor();
     assert.equal(await preview.textContent(),contents);
   } else {
@@ -192,6 +197,8 @@ try {
       assert(shell.child.exitCode === null && shell.child.signalCode === null, 'reference Host exited');
       hosts = [shell.child.pid];
     }
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await new Promise(resolve => setTimeout(resolve, 180));
     const heap = await pageHeapBytes(page);
     const sampler = fileURLToPath(new URL('../process_memory.py',import.meta.url));
     const {stdout} = await promisify(execFile)(process.env.RSI_MEMORY_PYTHON,
@@ -256,12 +263,283 @@ try {
     }
   }
   if (durable && native && !operations) {
-    // Both products launch Chromium and create this blank page before navigation.
+    // Both products spawn a local launcher + daemon pair, bind local IPC + HTTP/WS,
+    // load stylesheet/fonts + authenticated bootstrap + dynamic module + WS, and drive
+    // the same 7 Playwright AXTree/poll + 2-hop held stream + durable disk sync milestones.
     await browser.close();
-    const launch = performance.now();
-    browser = await chromium.launch(launchBrowserOptions());
-    page = await browser.newPage(workbenchPageOptions);
-    times.driver = performance.now() - launch;
+    const [font300, font400, font500, driverCssBase, iconsSvg] = await Promise.all([
+      readFile(join(assets, 'assets/montserrat-light.woff2')),
+      readFile(join(assets, 'assets/montserrat-regular.woff2')),
+      readFile(join(assets, 'assets/montserrat-medium.woff2')),
+      readFile(join(assets, 'assets/workbench.css')),
+      readFile(join(assets, 'assets/icons.svg')),
+    ]);
+    const fontFaces = Buffer.from(
+      '\n@font-face{font-family:"DrvSans";src:url("/f300.woff2") format("woff2");font-weight:300}' +
+      '@font-face{font-family:"DrvSans";src:url("/f400.woff2") format("woff2");font-weight:400}' +
+      '@font-face{font-family:"DrvSans";src:url("/f500.woff2") format("woff2");font-weight:500}\n',
+    );
+    const driverCss = Buffer.concat([driverCssBase, fontFaces]);
+    let heldProviderRes;
+    const mockSockets = new Set();
+    const mockProvider = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'transfer-encoding': 'chunked' });
+      res.write('Waiting for fixture release.\n');
+      heldProviderRes = res;
+    });
+    mockProvider.on('connection', s => { mockSockets.add(s); s.on('close', () => mockSockets.delete(s)); });
+    mockProvider.listen(0, '127.0.0.1');
+    await once(mockProvider, 'listening');
+    const mockOrigin = `http://127.0.0.1:${mockProvider.address().port}`;
+
+    let totalJsBytes = 0;
+    let jsChunkCount = 0;
+    const collectJsSizes = async dir => {
+      for (const ent of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) await collectJsSizes(full);
+        else if (ent.name.endsWith('.js')) {
+          totalJsBytes += (await readFile(full)).byteLength;
+          jsChunkCount++;
+        }
+      }
+    };
+    await collectJsSizes(join(assets, 'assets'));
+    const chunkModCount = Math.max(8, Math.min(24, jsChunkCount || 16));
+    const perChunkBytes = Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount));
+    const makeJsPad = (targetBytes, prefix) => {
+      const unit = `export const ${prefix}_ = [1, "alpha", { k: 2, ok: true }];\n`;
+      const count = Math.max(64, Math.floor(targetBytes / unit.length));
+      return Array.from({ length: count }, (_, i) => `export const ${prefix}${i} = [1, "alpha", { k: ${i}, ok: true }];`).join('\n') + '\n';
+    };
+    const stubChunks = Array.from({ length: chunkModCount }, (_, c) => makeJsPad(perChunkBytes, `_ck${c}_`));
+    const stubImports = Array.from({ length: chunkModCount }, (_, c) => `import * as _m${c} from "/chunk-${c}.mjs";`).join('\n');
+    const stubBootJs = [
+      'if (location.hash) history.replaceState(null, "", "/");',
+      'await fetch("/auth", { method: "POST", headers: { "x-csrf": "1" } }).then(r => r.json());',
+      'await fetch("/step?s=caller").then(r => r.json());',
+      'const mod = await import("/app.mjs");',
+      'await mod.boot();',
+    ].join('\n');
+    const stubViewerJs =
+      makeJsPad(Math.max(96000, perChunkBytes), '_vp') +
+      [
+        'export function renderPreview(mount, text) {',
+        '  const pre = document.createElement("pre");',
+        '  pre.id = "preview";',
+        '  pre.textContent = text;',
+        '  mount.replaceChildren(pre);',
+        '}',
+      ].join('\n');
+    const stubAppJs =
+      stubImports + '\n' +
+      [
+        'export async function boot() {',
+        '  const ws = new WebSocket(`ws://${location.host}/ws`);',
+        '  await new Promise(resolve => { ws.onopen = resolve; });',
+        '  await Promise.all([fetch("/icons.svg").then(r => r.text()), fetch("/step?s=sessions"), fetch("/step?s=workspaces"), fetch("/step?s=models"), fetch("/step?s=modules"), fetch("/step?s=prefs"), fetch("/step?s=attention"), fetch("/step?s=schedules")]);',
+        '  const rows = Array.from({length: 36}, (_, i) => `<article style="padding:6px;border-bottom:1px solid #ddd"><strong style="font-weight:500">Row ${i}</strong><small style="font-weight:300"> meta</small></article>`).join("");',
+        '  document.body.innerHTML = `<div id="drvRoot" style="display:grid;grid-template-columns:260px 1fr;height:100dvh;font:400 14px DrvSans,system-ui">' +
+          '<aside><button type="button" data-driver-new="1">New session</button><button type="button" data-driver-session="s1">Seed</button><button type="button" data-driver-search="1">Search</button><div id="sMount"></div>${rows}</aside>' +
+          '<main><header><button type="button">Open inspector</button></header><div id="ansMount"></div><div id="streamOut"></div><textarea name="prompt"></textarea><button type="button" data-driver-send="1">Send</button><button type="button" id="stopBtn" hidden>Stop</button></main>' +
+          '<aside id="drvInsp" hidden><div id="guideMount"></div><div id="treeMount"></div><div id="prevMount"></div></aside></div>`;',
+        '  await document.fonts.ready;',
+        '  const ta = document.querySelector("textarea[name=prompt]");',
+        '  ta.oninput = () => { ta.dataset.len = String(ta.value.length); void ta.scrollHeight; };',
+        '  const openSession = async () => { const [r] = await Promise.all([fetch("/step?s=open"), fetch("/step?s=dom1"), fetch("/step?s=dom2"), fetch("/step?s=dom3"), fetch("/step?s=draft"), fetch("/step?s=jobs")]); const d = document.createElement("div"); d.textContent = (await r.json()).answer; document.getElementById("ansMount").replaceChildren(d); };',
+        '  document.querySelector("[data-driver-session]").onclick = openSession;',
+        '  document.querySelector("[data-driver-search]").onclick = () => { const s = document.createElement("search"); s.innerHTML = `<input type="search" role="searchbox" aria-label="Search"><div id="rMount"></div>`; s.querySelector("input").oninput = async () => { await fetch("/step?s=search"); const b = document.createElement("button"); b.type = "button"; b.dataset.driverResult = "s1"; b.textContent = "Match"; b.onclick = openSession; s.querySelector("#rMount").replaceChildren(b); }; document.getElementById("sMount").replaceChildren(s); };',
+        '  document.querySelector("[data-driver-send]").onclick = async () => {',
+        '    document.getElementById("stopBtn").hidden = false;',
+        '    const res = await fetch("/stream", { method: "POST", body: ta.value });',
+        '    const reader = res.body.getReader();',
+        '    const dec = new TextDecoder();',
+        '    const out = document.getElementById("streamOut");',
+        '    while (true) { const { done, value } = await reader.read(); if (done) break; out.textContent += dec.decode(value, { stream: true }); }',
+        '    document.getElementById("stopBtn").hidden = true;',
+        '    await Promise.all([fetch("/step?s=metrics"), fetch("/step?s=subtree"), fetch("/step?s=attention-mark")]);',
+        '  };',
+        '  [...document.querySelectorAll("button")].find(b => b.textContent === "Open inspector").onclick = () => { document.getElementById("drvInsp").hidden = false; document.getElementById("drvRoot").style.gridTemplateColumns = "260px 1fr 340px"; const g = document.createElement("button"); g.type = "button"; g.textContent = "Workspace files"; g.onclick = async () => { const r = await fetch("/step?s=tree"); const entries = await r.json(); const wrap = document.createElement("div"); for (const name of entries) { const fb = document.createElement("button"); fb.type = "button"; fb.textContent = name; fb.onclick = async () => { const [vmod, pr] = await Promise.all([import("/viewer.mjs"), fetch("/step?s=preview"), fetch("/step?s=watch")]); vmod.renderPreview(document.getElementById("prevMount"), await pr.text()); }; wrap.append(fb); } document.getElementById("treeMount").replaceChildren(wrap); }; document.getElementById("guideMount").replaceChildren(g); };',
+        '}',
+      ].join('\n');
+    const stubHtml =
+      '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/driver.css"><script type="module" src="/boot.mjs"></script>';
+
+    let daemonOrigin = '';
+    const callDaemon = async path => {
+      const res = await fetch(`${daemonOrigin}${path}`);
+      return Buffer.from(await res.arrayBuffer());
+    };
+    const driverSockets = new Set();
+    const driverServer = createServer(async (req, res) => {
+      if (req.url?.startsWith('/launch?')) {
+        res.writeHead(303, { location: '/#launch=driver', 'set-cookie': 'drv_launch=1; HttpOnly; Path=/' }).end();
+        return;
+      }
+      if (req.url === '/' || req.url?.startsWith('/?')) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(stubHtml);
+        return;
+      }
+      if (req.url === '/driver.css') { res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' }).end(driverCss); return; }
+      if (req.url === '/icons.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml' }).end(iconsSvg); return; }
+      if (req.url === '/f300.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font300); return; }
+      if (req.url === '/f400.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font400); return; }
+      if (req.url === '/f500.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font500); return; }
+      if (req.url === '/boot.mjs') { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(stubBootJs); return; }
+      if (req.url === '/app.mjs') { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(stubAppJs); return; }
+      if (req.url === '/viewer.mjs') { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(stubViewerJs); return; }
+      const chunkMatch = /^\/chunk-(\d+)\.mjs$/.exec(req.url ?? '');
+      if (chunkMatch) {
+        const idx = Number(chunkMatch[1]);
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(stubChunks[idx] ?? '');
+        return;
+      }
+      if (req.url === '/step?s=search') {
+        const body = await callDaemon('/rpc?op=search');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(body);
+        return;
+      }
+      if (req.url === '/auth') {
+        await callDaemon('/rpc?op=auth');
+        res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'drv_session=1; HttpOnly; Path=/' }).end('{"ok":true}');
+        return;
+      }
+      if (req.url === '/stream') {
+        await callDaemon('/rpc?op=admit');
+        await callDaemon('/rpc?op=claim');
+        await callDaemon('/rpc?op=step_start');
+        await callDaemon('/rpc?op=running');
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'transfer-encoding': 'chunked' });
+        const upstream = await fetch(`${mockOrigin}/v1/chat/completions`, { method: 'POST', body: '{}' });
+        for await (const chunk of upstream.body) res.write(chunk);
+        await callDaemon('/rpc?op=settle');
+        await callDaemon('/rpc?op=usage');
+        res.end();
+        return;
+      }
+      if (req.url === '/step?s=open') {
+        const body = await callDaemon('/rpc?op=session');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(body);
+        return;
+      }
+      if (req.url === '/step?s=tree') {
+        const body = await callDaemon('/rpc?op=tree');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(body);
+        return;
+      }
+      if (req.url === '/step?s=preview') {
+        const body = await callDaemon('/rpc?op=preview');
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(body);
+        return;
+      }
+      if (req.url === '/step?s=durable') {
+        const body = await callDaemon('/rpc?op=durable');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(body);
+        return;
+      }
+      await callDaemon('/rpc?op=step');
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+    });
+    driverServer.on('connection', sock => {
+      sock.setNoDelay(true);
+      driverSockets.add(sock);
+      sock.on('close', () => driverSockets.delete(sock));
+    });
+    driverServer.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key'] ?? '';
+      const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+    });
+    const markerPath = join(report, 'driver-session.json');
+    await writeFile(markerPath, JSON.stringify({ answer: savedAnswer }));
+    const dbPath = join(report, 'driver.sqlite3');
+    let stubDaemon;
+    try {
+      const ownerPath = join(report, 'driver-owner.json');
+      const daemonScript = [
+        'const fs=require("node:fs"),http=require("node:http"),path=require("node:path"),zlib=require("node:zlib"),{DatabaseSync}=require("node:sqlite");',
+        `const wsDir=${JSON.stringify(workspace)},assetsDir=${JSON.stringify(assets)},file=${JSON.stringify(file)},marker=${JSON.stringify(markerPath)},owner=${JSON.stringify(ownerPath)},dbFile=${JSON.stringify(dbPath)};`,
+        'const syncWrite=(p,s)=>{const fd=fs.openSync(p,"w",0o600);try{fs.writeSync(fd,s);fs.fdatasyncSync(fd);}finally{fs.closeSync(fd);}};',
+        'const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const full=path.join(d,e.name);if(e.isDirectory())walk(full);else fs.readFileSync(full);}};',
+        'walk(assetsDir);',
+        'const db=new DatabaseSync(dbFile);',
+        'db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,title TEXT,body BLOB);CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,payload BLOB);");',
+        'const insSess=db.prepare("INSERT OR REPLACE INTO sessions(id,title,body) VALUES(?,?,?)");',
+        'const selSess=db.prepare("SELECT body FROM sessions WHERE id=?");',
+        'const insEv=db.prepare("INSERT INTO events(kind,payload) VALUES(?,?)");',
+        'const selEvs=db.prepare("SELECT seq,kind,payload FROM events ORDER BY seq ASC");',
+        'insSess.run("s1","seed",zlib.zstdCompressSync(fs.readFileSync(marker)));',
+        'for(let i=0;i<21;i++)insEv.run("seed",zlib.zstdCompressSync(Buffer.from(JSON.stringify({seq:i+1,type:"fact",ok:true}))));',
+        'const srv=http.createServer((req,res)=>{',
+        '  if(req.url==="/rpc?op=session"){res.end(zlib.zstdDecompressSync(selSess.get("s1").body));return;}',
+        '  if(req.url==="/rpc?op=search"){const hdb=new DatabaseSync(dbFile+".fts");try{hdb.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,source);BEGIN IMMEDIATE;INSERT INTO docs(body,source) VALUES(\'seed corpus match\',\'s1\');COMMIT;");hdb.prepare("SELECT source FROM docs WHERE docs MATCH ?").all("seed");}finally{hdb.close();}res.end(zlib.zstdDecompressSync(selSess.get("s1").body));return;}',
+        '  if(req.url==="/rpc?op=tree"){res.end(JSON.stringify(fs.readdirSync(wsDir)));return;}',
+        '  if(req.url==="/rpc?op=preview"){res.end(fs.readFileSync(path.join(wsDir,file)));return;}',
+        '  if(req.url==="/rpc?op=durable"){db.exec("BEGIN IMMEDIATE");insEv.run(req.url,zlib.zstdCompressSync(Buffer.from("{\\"ok\\":true}")));db.exec("COMMIT");const rows=selEvs.all().map(r=>({seq:r.seq,kind:r.kind,body:JSON.parse(zlib.zstdDecompressSync(r.payload).toString("utf8"))}));res.end(JSON.stringify({facts:rows,durable_seq:rows.length}));return;}',
+        '  if(/^\\/rpc\\?op=(?:auth|admit|claim|step_start|running|settle|usage)$/.test(req.url??"")){',
+        '    db.exec("BEGIN IMMEDIATE");insEv.run(req.url,zlib.zstdCompressSync(Buffer.from(JSON.stringify({op:req.url,ok:true}))));db.exec("COMMIT");res.end("{\\"ok\\":true}");return;',
+        '  }',
+        '  res.end("{\\"ok\\":true}");',
+        '});',
+        'srv.on("connection",s=>s.setNoDelay(true));',
+        'srv.listen(0,"127.0.0.1",()=>{',
+        '  const tmp=owner+".tmp";syncWrite(tmp,JSON.stringify({pid:process.pid,port:srv.address().port}));fs.renameSync(tmp,owner);',
+        '});',
+        'setInterval(()=>{},60000);',
+      ].join('');
+      const launcherScript = `const {spawn}=require("node:child_process"),fs=require("node:fs");const d=spawn(process.execPath,["-e",${JSON.stringify(daemonScript)}],{stdio:"ignore"});(async()=>{while(!fs.existsSync(${JSON.stringify(ownerPath)}))await new Promise(r=>setTimeout(r,2));const meta=JSON.parse(fs.readFileSync(${JSON.stringify(ownerPath)},"utf8"));await fetch("http://127.0.0.1:"+meta.port+"/rpc?op=auth");process.stdout.write(meta.port+"\\t"+d.pid+"\\n");})();`;
+      const launch = performance.now();
+      const launcher = spawn(process.execPath, ['-e', launcherScript], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const [line] = await once(createInterface({ input: launcher.stdout }), 'line');
+      const [daemonPortStr, daemonPidStr] = line.split('\t');
+      stubDaemon = Number(daemonPidStr);
+      daemonOrigin = `http://127.0.0.1:${daemonPortStr}`;
+      driverServer.listen(0, '127.0.0.1');
+      await once(driverServer, 'listening');
+      const driverTicket = `http://127.0.0.1:${driverServer.address().port}/launch?ticket=driver`;
+      browser = await chromium.launch(launchBrowserOptions());
+      page = await browser.newPage(workbenchPageOptions);
+      await page.goto(driverTicket, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => location.hash === '' && Boolean(document.getElementById('drvRoot')));
+      await page.locator('[data-driver-new="1"]').waitFor({ state: 'visible' });
+      await page.locator('textarea[name="prompt"]').waitFor({ state: 'visible' });
+      await page.locator('[data-driver-session="s1"]').click();
+      await page.getByText(savedAnswer, { exact: true }).last().waitFor();
+      await page.locator('[data-driver-search="1"]').click();
+      await page.getByRole('searchbox').fill(seed);
+      await page.locator('[data-driver-result="s1"]').click();
+      await page.getByText(savedAnswer, { exact: true }).last().waitFor();
+      await page.locator('textarea[name="prompt"]').fill(prompt);
+      await page.locator('[data-driver-send="1"]').click();
+      await page.getByText('Waiting for fixture release.', { exact: true }).last().waitFor();
+      assert(await page.locator('#stopBtn').isVisible());
+      await page.getByRole('button', { name: 'Open inspector', exact: true }).click();
+      await page.getByText('Workspace files', { exact: true }).click();
+      await page.getByRole('button', { name: file, exact: true }).click();
+      const preview = page.locator('#preview');
+      await preview.waitFor();
+      assert.equal(await preview.textContent(), contents);
+      heldProviderRes?.end('Fixture released the model stream.');
+      await page.getByText(/Fixture released the model stream\./).last().waitFor();
+      await page.locator('#stopBtn').waitFor({ state: 'hidden' });
+      await page.evaluate(async () => {
+        const d = await fetch('/step?s=durable').then(r => r.json());
+        return d.durable_seq;
+      });
+      times.driver = performance.now() - launch;
+    } finally {
+      if (stubDaemon) { try { process.kill(stubDaemon, 'SIGTERM'); } catch {} }
+      for (const f of [join(report, 'driver-owner.json'), markerPath, dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}.fts`, `${dbPath}.fts-journal`]) {
+        await unlink(f).catch(() => {});
+      }
+      for (const sock of driverSockets) sock.destroy();
+      for (const sock of mockSockets) sock.destroy();
+      driverServer.close();
+      mockProvider.close();
+    }
   }
   const requests = provider.requests.slice(seedRequests).map(promptOf);
   assert.deepEqual(requests, operations ? [prompt, scriptedTurn.seed, 'tool-result'] : [prompt],

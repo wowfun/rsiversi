@@ -65,27 +65,39 @@ export interface InspectorStartOptions {
   readonly plugins: ReadonlyMap<string, RegisteredSlotContribution>;
   readonly handles?: InstalledWorkbenchComposition["handles"];
   readonly select: (tab: RightDockTab) => void;
+  readonly dismiss?: () => void;
   readonly browserEnabled: () => boolean;
   readonly addBrowser: () => void;
   readonly toggleWebBrowser?: () => void;
 }
 
 export function mountInspectorStart(options: InspectorStartOptions) {
-  const { host, plugins, handles, select, browserEnabled, addBrowser, toggleWebBrowser } = options;
+  const { host, plugins, handles, select, dismiss, browserEnabled, addBrowser, toggleWebBrowser } = options;
   const doc = host.ownerDocument;
   host.classList.add("rsi-inspector-start");
 
   let moreMenu: ReturnType<typeof createContextMenu> | undefined;
   let guideOutlet: SlotOutletController | undefined;
 
-  function renderDefaultGuide(container: HTMLElement) {
+  function renderDefaultGuide(
+    container: HTMLElement,
+    rowOwner?: NonNullable<InstalledWorkbenchComposition["handles"]>["sidebar.right.tab.guide.entry"],
+    focusTarget?: () => void,
+  ) {
+    const entryOutlets: SlotOutletController[] = [];
     const hero = doc.createElement("span");
     hero.className = "rsi-guide-hero";
     hero.setAttribute("aria-hidden", "true");
     hero.append(icon(doc, "compass"));
     container.append(hero);
 
-    function card(glyph: WorkbenchIcon, id: string, titleKey: string, hintKey?: string) {
+    function card(
+      glyph: WorkbenchIcon,
+      id: string,
+      titleKey: string,
+      hintKey?: string,
+      entry?: { tabId: string; title: string; onOpen: () => void },
+    ) {
       const button = doc.createElement("button");
       button.type = "button";
       button.className = "rsi-guide-card";
@@ -109,15 +121,45 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         textWrap.append(desc);
       }
       button.append(iconWrap, textWrap);
-      container.append(button);
+      if (rowOwner && entry) {
+        const slotRow = doc.createElement("div");
+        container.append(slotRow);
+        entryOutlets.push(
+          rowOwner.mountOutlet(slotRow, {
+            entryKey: id,
+            fallback: button,
+            focusOnRemoval: focusTarget,
+            props: valid => ({
+              tabId: entry.tabId,
+              title: entry.title,
+              selected: false,
+              open() {
+                if (valid()) entry.onOpen();
+              },
+            }),
+          }),
+        );
+      } else {
+        container.append(button);
+      }
       return button;
     }
 
-    const files = card("guide-files", "files", "guide.files", "guide.filesHint");
-    files.onclick = () => select({ kind: "builtin", tab: "files" });
+    const openFiles = () => select({ kind: "builtin", tab: "files" });
+    const files = card("guide-files", "files", "guide.files", "guide.filesHint", {
+      tabId: "files",
+      title: t("dock.files"),
+      onOpen: openFiles,
+    });
+    files.onclick = openFiles;
 
-    const terminal = card("guide-terminal", "terminal", "guide.terminal", "guide.terminalHint");
-    terminal.onclick = () => select({ kind: "builtin", tab: "terminal" });
+    const openTerminal = () => select({ kind: "builtin", tab: "terminal" });
+    const terminal = card("guide-terminal", "terminal", "guide.terminal", "guide.terminalHint", {
+      tabId: "terminal",
+      title: t("dock.terminal"),
+      onOpen: openTerminal,
+    });
+    terminal.onclick = openTerminal;
 
     if (browserEnabled()) {
       const browser = card("guide-browser", "browser", "guide.browser", "guide.browserHint");
@@ -152,12 +194,18 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       }
       (moreMenu ??= createContextMenu(doc)).open(more, actions);
     };
+    return () => {
+      for (const outlet of entryOutlets) outlet.dispose();
+    };
   }
 
   const owner = handles?.["sidebar.right.tab.guide"];
   if (!owner) {
-    renderDefaultGuide(host);
-    return () => { moreMenu?.dispose(); };
+    const disposeEntries = renderDefaultGuide(host);
+    return () => {
+      disposeEntries();
+      moreMenu?.dispose();
+    };
   }
 
   const builtinTabs: readonly Extract<RightDockTab, { kind: "builtin" }>[] = [
@@ -187,7 +235,9 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       const found = destinations.find(item => item.tabId === tabId);
       if (found) select(found.tab);
     },
-    dismiss() {},
+    dismiss() {
+      if (valid()) dismiss?.();
+    },
   });
   const focusOnRemoval = () => {
     doc.getElementById("rsi-inspector-selected")?.focus();
@@ -199,13 +249,20 @@ export function mountInspectorStart(options: InspectorStartOptions) {
     props,
     focusOnRemoval,
     mountFallback(fallbackHost) {
-      renderDefaultGuide(fallbackHost);
+      const disposeEntries = renderDefaultGuide(
+        fallbackHost,
+        handles?.["sidebar.right.tab.guide.entry"],
+        focusOnRemoval,
+      );
       const actionsOwner = handles?.["sidebar.right.tab.guide.actions"];
-      if (!actionsOwner) return undefined;
+      if (!actionsOwner) return disposeEntries;
       const extra = doc.createElement("div");
       fallbackHost.append(extra);
       const actionsOutlet = actionsOwner.mountOutlet(extra, { props, focusOnRemoval });
-      return () => { actionsOutlet.dispose(); };
+      return () => {
+        actionsOutlet.dispose();
+        disposeEntries();
+      };
     },
   });
 
@@ -436,22 +493,25 @@ export function createInspectorTabs(
           menu.close();
           row.chip.focus();
         }
+        const currentChanged = row.current !== current;
         row.titleText = title;
         row.current = current;
         row.quiet = quiet;
-        row.chip.setAttribute("aria-selected", String(current));
-        row.chip.tabIndex = current ? 0 : -1;
-        row.chip.classList.toggle("is-active", current);
+        if (currentChanged) {
+          row.chip.setAttribute("aria-selected", String(current));
+          row.chip.tabIndex = current ? 0 : -1;
+          row.chip.classList.toggle("is-active", current);
+          if (current) {
+            row.chip.id = "rsi-inspector-selected";
+            row.chip.setAttribute("aria-controls", "rsi-inspector-content");
+          } else {
+            row.chip.removeAttribute("id");
+            row.chip.removeAttribute("aria-controls");
+          }
+        }
         row.chip.classList.toggle("is-quiet", quiet);
         if (quiet) row.chip.dataset.dockTabQuiet = "true";
         else delete row.chip.dataset.dockTabQuiet;
-        if (current) {
-          row.chip.id = "rsi-inspector-selected";
-          row.chip.setAttribute("aria-controls", "rsi-inspector-content");
-        } else {
-          row.chip.removeAttribute("id");
-          row.chip.removeAttribute("aria-controls");
-        }
         row.chip.title = title;
         row.chip.setAttribute("aria-label", title);
         renderChipTitle(row, tabId, title, current);

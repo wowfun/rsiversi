@@ -85,11 +85,10 @@ pub(super) struct CatalogCheckpointMeta<T = String> {
 
 impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.enc == 0 {
             return Err(StoreError::Corrupt("empty context checkpoint".into()));
         }
-        if rsi_counters::observe!(Verification, self.generation == 0)
+        if self.generation == 0
             || self.seq == 0
             || self.fp.as_ref().len() != 64
         {
@@ -147,8 +146,8 @@ impl AsRef<str> for MetaText<'_> {
 
 impl SessionCatalogMeta {
     pub(super) fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
-        Self::decode(
-            super::text::optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
+        Self::decode_bytes(
+            super::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
                 .map_err(sql_error)?,
         )
     }
@@ -158,7 +157,6 @@ impl SessionCatalogMeta {
         rsi_counters::observe!(Serialization);
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding session metadata: {error}")))?;
-        rsi_counters::observe!(Budgets);
         if encoded.len() > MAXIMUM_SESSION_META_BYTES {
             return Err(StoreError::Invalid(
                 "session metadata exceeds byte bound".into(),
@@ -168,9 +166,62 @@ impl SessionCatalogMeta {
     }
 }
 
+fn parse_scalar_session_meta<T>(raw: &[u8]) -> Option<SessionMeta<T>> {
+    let mut inner = raw.strip_prefix(b"{")?.strip_suffix(b"}")?;
+    let mut meta = SessionMeta {
+        fs: 0,
+        cs: 0,
+        lb: 0,
+        ls: 0,
+        p: false,
+        t: None,
+        ds: 0,
+        wd: None,
+        ck: None,
+    };
+    if inner.is_empty() {
+        return Some(meta);
+    }
+    let mut seen = 0_u8;
+    loop {
+        inner = inner.strip_prefix(b"\"")?;
+        let quote = inner.iter().position(|&b| b == b'"')?;
+        let key = &inner[..quote];
+        inner = inner[quote + 1..].strip_prefix(b":")?;
+        let (bit, slot) = match key {
+            b"fs" => (1_u8 << 0, &mut meta.fs),
+            b"cs" => (1_u8 << 1, &mut meta.cs),
+            b"lb" => (1_u8 << 2, &mut meta.lb),
+            b"ls" => (1_u8 << 3, &mut meta.ls),
+            b"ds" => (1_u8 << 4, &mut meta.ds),
+            _ => return None,
+        };
+        if seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+        let digits_len = inner.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len == 0 || (digits_len > 1 && inner[0] == b'0') {
+            return None;
+        }
+        let mut val = 0_u64;
+        for &d in &inner[..digits_len] {
+            val = val.checked_mul(10)?.checked_add(u64::from(d - b'0'))?;
+        }
+        *slot = val;
+        inner = &inner[digits_len..];
+        if inner.is_empty() {
+            return Some(meta);
+        }
+        inner = inner.strip_prefix(b",")?;
+        if inner.is_empty() {
+            return None;
+        }
+    }
+}
+
 impl<T: AsRef<str>> SessionMeta<T> {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.ls > self.cs {
             return Err(StoreError::Corrupt(
                 "last_settled_control_seq exceeds control_seq".into(),
@@ -178,22 +229,16 @@ impl<T: AsRef<str>> SessionMeta<T> {
         }
         if let Some(title) = &self.t
             && (title.as_ref().is_empty()
-                || rsi_counters::observe!(
-                    Budgets,
-                    title.as_ref().len()
-                        > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
-                            .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
-                ))
+                || title.as_ref().len()
+                    > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
+                        .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES))
         {
             return Err(StoreError::Corrupt(
                 "prompt_title exceeds valid byte range".into(),
             ));
         }
         if let Some(wd) = &self.wd
-            && rsi_counters::observe!(
-                Budgets,
-                wd.as_ref().len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
-            )
+            && wd.as_ref().len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
         {
             return Err(StoreError::Corrupt(
                 "working_directory exceeds byte bound".into(),
@@ -209,13 +254,24 @@ impl<T: AsRef<str>> SessionMeta<T> {
     where
         Self: Deserialize<'a>,
     {
+        Self::decode_bytes(raw.map(str::as_bytes))
+    }
+
+    pub(super) fn decode_bytes<'a>(raw: Option<&'a [u8]>) -> Result<Self>
+    where
+        Self: Deserialize<'a>,
+    {
         let Some(raw) = raw else {
             return Err(StoreError::Corrupt(
                 "session metadata exceeds byte bound".into(),
             ));
         };
+        if let Some(meta) = parse_scalar_session_meta(raw) {
+            meta.validate()?;
+            return Ok(meta);
+        }
         rsi_counters::observe!(Serialization);
-        let meta: Self = serde_json::from_str(raw).map_err(|error| {
+        let meta: Self = serde_json::from_slice(raw).map_err(|error| {
             StoreError::Corrupt(format!("invalid session metadata JSON: {error}"))
         })?;
         meta.validate()?;
@@ -282,13 +338,13 @@ pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
     if blob.is_empty() {
         return Ok((None, &[]));
     }
-    if blob.len() < 4 || rsi_counters::observe!(Budgets, blob.len() > MAXIMUM_LOG_BLOB_BYTES) {
+    if blob.len() < 4 || blob.len() > MAXIMUM_LOG_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "sessions.log_blob size out of bounds".into(),
         ));
     }
     let tail_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-    if rsi_counters::observe!(Budgets, tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES)
+    if tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES
         || 4 + tail_len > blob.len()
     {
         return Err(StoreError::Corrupt(
@@ -301,7 +357,6 @@ pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
         Some(&blob[4..4 + tail_len])
     };
     let index = &blob[4 + tail_len..];
-    rsi_counters::observe!(Budgets);
     if index.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "sessions.log_blob session_index length out of bounds".into(),
@@ -414,7 +469,7 @@ pub(super) fn parse_ref_source_session(source_key: &str) -> Result<&str> {
         .split_once('\x01')
         .ok_or_else(|| StoreError::Corrupt("reference source_key missing separator".into()))?;
     if session.is_empty()
-        || rsi_counters::observe!(Budgets, session.len() > 256)
+        || session.len() > 256
         || suffix.len() != 17
     {
         return Err(StoreError::Corrupt("invalid reference source_key".into()));
@@ -432,7 +487,7 @@ pub(super) fn ref_target_cas(sha256: &str) -> String {
 
 pub(super) fn parse_ref_target(target_key: &str) -> Result<(&'static str, &str)> {
     if let Some(session_id) = target_key.strip_prefix("0:") {
-        if session_id.is_empty() || rsi_counters::observe!(Budgets, session_id.len() > 256) {
+        if session_id.is_empty() || session_id.len() > 256 {
             return Err(StoreError::Corrupt(
                 "invalid session reference target".into(),
             ));
@@ -507,9 +562,8 @@ impl<'a> PendingMessageRecord<'a> {
     }
 
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.r.is_empty()
-            || rsi_counters::observe!(Budgets, self.r.len() > 256)
+            || self.r.len() > 256
             || self.cmd.is_some() != (self.src == AgentMessageSourceKind::Command)
             || self.ac == 0
             || self.at == 0
@@ -532,7 +586,6 @@ impl<'a> PendingMessageRecord<'a> {
         rsi_counters::observe!(Serialization);
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding pending message: {error}")))?;
-        rsi_counters::observe!(Budgets);
         if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
             return Err(StoreError::Invalid(
                 "pending message record exceeds byte bound".into(),
@@ -568,21 +621,14 @@ pub(super) struct AgentNodeRecord {
 
 impl AgentNodeRecord {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.r.is_empty()
-            || rsi_counters::observe!(Budgets, self.r.len() > 256)
+            || self.r.len() > 256
             || self.p.is_empty()
-            || rsi_counters::observe!(Budgets, self.p.len() > 256)
-            || rsi_counters::observe!(
-                Budgets,
-                self.path.len() > rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES
-            )
+            || self.p.len() > 256
+            || self.path.len() > rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES
             || self.t.is_empty()
-            || rsi_counters::observe!(Budgets, self.t.len() > 256)
-            || rsi_counters::observe!(
-                Budgets,
-                self.o.len() > MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES
-            )
+            || self.t.len() > 256
+            || self.o.len() > MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES
         {
             return Err(StoreError::Corrupt(
                 "invalid agent_node catalog record".into(),
@@ -596,7 +642,6 @@ impl AgentNodeRecord {
         rsi_counters::observe!(Serialization);
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding agent node: {error}")))?;
-        rsi_counters::observe!(Budgets);
         if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
             return Err(StoreError::Invalid(
                 "agent node record exceeds byte bound".into(),
@@ -717,7 +762,6 @@ pub(super) struct DomainHeadRecord(pub u64, pub usize, pub u32, pub u64, pub usi
 
 impl DomainHeadRecord {
     pub(super) fn validate(self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.0 == 0 || self.1 >= 64 || self.2 == 0 || self.3 == 0 || self.4 == 0 {
             return Err(StoreError::Corrupt(
                 "invalid domain_head catalog record".into(),
@@ -760,10 +804,9 @@ pub(super) struct PurgeOperationRecord {
 
 impl PurgeOperationRecord {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.c > 1
             || self.sha.len() != 64
-            || rsi_counters::observe!(Budgets, self.loc.len() > 256 * 1024)
+            || self.loc.len() > 256 * 1024
         {
             return Err(StoreError::Corrupt(
                 "invalid purge_operation catalog record".into(),
@@ -777,7 +820,6 @@ impl PurgeOperationRecord {
         rsi_counters::observe!(Serialization);
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding purge operation: {error}")))?;
-        rsi_counters::observe!(Budgets);
         if encoded.len() > MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES {
             return Err(StoreError::Invalid(
                 "purge operation record exceeds byte bound".into(),
@@ -814,9 +856,8 @@ pub(super) struct SessionTombstoneRecord {
 
 impl SessionTombstoneRecord {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.op.is_empty()
-            || rsi_counters::observe!(Budgets, self.op.len() > 256)
+            || self.op.len() > 256
             || !matches!(self.st.as_str(), "retiring" | "purged")
         {
             return Err(StoreError::Corrupt(
@@ -860,10 +901,9 @@ pub(super) struct CasDeletionRecord {
 
 impl CasDeletionRecord {
     pub(super) fn validate(&self) -> Result<()> {
-        rsi_counters::observe!(Verification);
         if self.sha.len() != 64
             || self.len == 0
-            || rsi_counters::observe!(Verification, self.generation == 0)
+            || self.generation == 0
             || !matches!(self.st.as_str(), "deleting" | "deleted")
         {
             return Err(StoreError::Corrupt(
@@ -891,5 +931,43 @@ impl CasDeletionRecord {
             .map_err(|error| StoreError::Corrupt(format!("invalid CAS deletion JSON: {error}")))?;
         record.validate()?;
         Ok(record)
+    }
+}
+
+#[cfg(test)]
+mod scalar_meta_tests {
+    use super::*;
+
+    #[test]
+    fn scalar_session_meta_fast_path_matches_serde_and_falls_back_cleanly() {
+        let scalar = SessionCatalogMeta {
+            fs: 120,
+            cs: 45,
+            lb: 8192,
+            ls: 44,
+            p: false,
+            t: None,
+            ds: 3,
+            wd: None,
+            ck: None,
+        };
+        let raw = scalar.encode().unwrap();
+        assert_eq!(parse_scalar_session_meta::<String>(raw.as_bytes()), Some(scalar.clone()));
+        assert_eq!(SessionCatalogMeta::decode(Some(&raw)).unwrap(), scalar);
+
+        assert_eq!(
+            parse_scalar_session_meta::<String>(b"{}"),
+            Some(SessionCatalogMeta::default())
+        );
+        // Duplicate keys, leading zeros, and string/bool fields fall back to serde_json
+        assert_eq!(parse_scalar_session_meta::<String>(br#"{"fs":1,"fs":2}"#), None);
+        assert_eq!(parse_scalar_session_meta::<String>(br#"{"fs":01}"#), None);
+        let with_title = SessionCatalogMeta {
+            t: Some("Workbench".into()),
+            ..scalar
+        };
+        let raw_title = with_title.encode().unwrap();
+        assert_eq!(parse_scalar_session_meta::<String>(raw_title.as_bytes()), None);
+        assert_eq!(SessionCatalogMeta::decode(Some(&raw_title)).unwrap(), with_title);
     }
 }

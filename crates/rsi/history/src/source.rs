@@ -76,7 +76,6 @@ impl Source {
 }
 
 pub(super) fn check_protection(protection: Option<&CancellationToken>) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if protection.is_some_and(CancellationToken::is_cancelled) {
         return Err(super::ApiError::Unauthorized);
     }
@@ -114,14 +113,16 @@ impl Batch {
                 break;
             }
         }
-        self.omissions += rsi_counters::observe!(
-            Counting,
-            window
-                .omitted
-                .iter()
-                .filter(|record| record.seq <= self.through)
-                .count()
-        ) as u64;
+        if !window.omitted.is_empty() {
+            self.omissions += rsi_counters::observe!(
+                Counting,
+                window
+                    .omitted
+                    .iter()
+                    .filter(|record| record.seq <= self.through)
+                    .count()
+            ) as u64;
+        }
         Ok(())
     }
 
@@ -138,7 +139,7 @@ impl Batch {
             if text.as_ref().is_empty() {
                 continue;
             }
-            if rsi_counters::observe!(Budgets, text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES)
+            if text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES
                 || record.validate().is_err()
             {
                 omissions += 1;
@@ -149,7 +150,7 @@ impl Batch {
             self.documents.push(document);
         }
         if self.retained + bytes > 64 * 1024 * 1024
-            || rsi_counters::observe!(Budgets, self.documents.len() > 8192)
+            || self.documents.len() > 8192
         {
             let fields = self.documents.len() - start;
             self.documents.truncate(start);
@@ -172,6 +173,23 @@ fn text_digest(text: &str) -> String {
     ))
 }
 
+fn encode_kind(kind: ReferenceContentKind) -> &'static str {
+    match kind {
+        ReferenceContentKind::Human => "h",
+        ReferenceContentKind::Assistant => "a",
+        ReferenceContentKind::ToolEvidence => "t",
+    }
+}
+
+fn decode_kind(tag: &str) -> Result<ReferenceContentKind> {
+    match tag {
+        "h" => Ok(ReferenceContentKind::Human),
+        "a" => Ok(ReferenceContentKind::Assistant),
+        "t" => Ok(ReferenceContentKind::ToolEvidence),
+        _ => Err(invalid("invalid cached reference kind")),
+    }
+}
+
 pub(super) fn document(
     source: &ReferenceSource,
     record: ReferenceRecord,
@@ -180,12 +198,36 @@ pub(super) fn document(
     encoded: usize,
 ) -> Result<Document> {
     let text = text.into();
-    rsi_counters::observe!(Budgets);
     let digest = (text.len() > 4096).then(|| text_digest(&text));
-    rsi_counters::observe!(Serialization);
-    let metadata_json =
-        serde_json::to_string(&(source, record, through, text.len(), encoded, digest))
-            .map_err(invalid)?;
+    let digest_str = digest.as_deref().unwrap_or("");
+    let kind_str = encode_kind(record.kind);
+    let metadata_json = match source {
+        ReferenceSource::Native { binding } => format!(
+            "v1\nn\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            binding.session_id.as_str(),
+            binding.header_sha256,
+            record.sequence,
+            kind_str,
+            record.content_index,
+            through,
+            text.len(),
+            encoded,
+            digest_str,
+        ),
+        ReferenceSource::Observed { owner, id, epoch } => format!(
+            "v1\no\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            owner,
+            id,
+            epoch,
+            record.sequence,
+            kind_str,
+            record.content_index,
+            through,
+            text.len(),
+            encoded,
+            digest_str,
+        ),
+    };
     Ok(Document {
         metadata_json,
         text,
@@ -197,17 +239,86 @@ pub(super) fn indexed_selection(
     text: &str,
     expected: &ReferenceSource,
 ) -> Result<(ReferenceSource, ReferenceSelection)> {
-    type Coordinate = (
-        ReferenceSource,
-        ReferenceRecord,
-        u64,
-        usize,
-        usize,
-        Option<String>,
-    );
-    rsi_counters::observe!(Serialization);
-    let (source, record, through_seq, end, scanned_bytes, digest): Coordinate =
-        serde_json::from_slice(metadata).map_err(invalid)?;
+    let (source, record, through_seq, end, scanned_bytes, digest) =
+        if let Some(rest) = metadata.strip_prefix(b"v1\n") {
+            let raw = std::str::from_utf8(rest).map_err(invalid)?;
+            let mut parts = raw.split('\n');
+            let source = match parts.next().ok_or_else(|| invalid("truncated metadata"))? {
+                "n" => {
+                    let sid = parts.next().ok_or_else(|| invalid("missing session_id"))?;
+                    let sha = parts.next().ok_or_else(|| invalid("missing header_sha256"))?;
+                    let binding = ReferenceBinding {
+                        session_id: rsi_agent_session_protocol::SessionId::new(sid)
+                            .map_err(invalid)?,
+                        header_sha256: sha.to_owned(),
+                    };
+                    binding.validate().map_err(invalid)?;
+                    ReferenceSource::Native { binding }
+                }
+                "o" => {
+                    let owner = parts.next().ok_or_else(|| invalid("missing owner"))?.to_owned();
+                    let id = parts.next().ok_or_else(|| invalid("missing id"))?.to_owned();
+                    let epoch: u64 = parts
+                        .next()
+                        .ok_or_else(|| invalid("missing epoch"))?
+                        .parse()
+                        .map_err(invalid)?;
+                    let src = ReferenceSource::Observed { owner, id, epoch };
+                    src.validate().map_err(invalid)?;
+                    src
+                }
+                _ => return Err(invalid("unknown metadata source tag")),
+            };
+            let sequence: u64 = parts
+                .next()
+                .ok_or_else(|| invalid("missing sequence"))?
+                .parse()
+                .map_err(invalid)?;
+            let kind = decode_kind(parts.next().ok_or_else(|| invalid("missing kind"))?)?;
+            let content_index: usize = parts
+                .next()
+                .ok_or_else(|| invalid("missing content_index"))?
+                .parse()
+                .map_err(invalid)?;
+            let record = ReferenceRecord {
+                sequence,
+                kind,
+                content_index,
+            };
+            record.validate().map_err(invalid)?;
+            let through_seq: u64 = parts
+                .next()
+                .ok_or_else(|| invalid("missing through_seq"))?
+                .parse()
+                .map_err(invalid)?;
+            let end: usize = parts
+                .next()
+                .ok_or_else(|| invalid("missing length"))?
+                .parse()
+                .map_err(invalid)?;
+            let scanned_bytes: usize = parts
+                .next()
+                .ok_or_else(|| invalid("missing scanned_bytes"))?
+                .parse()
+                .map_err(invalid)?;
+            let digest_raw = parts.next().ok_or_else(|| invalid("missing digest"))?;
+            if parts.next().is_some() {
+                return Err(invalid("trailing metadata fields"));
+            }
+            let digest = (!digest_raw.is_empty()).then(|| digest_raw.to_owned());
+            (source, record, through_seq, end, scanned_bytes, digest)
+        } else {
+            type Coordinate = (
+                ReferenceSource,
+                ReferenceRecord,
+                u64,
+                usize,
+                usize,
+                Option<String>,
+            );
+            rsi_counters::observe!(Serialization);
+            serde_json::from_slice::<Coordinate>(metadata).map_err(invalid)?
+        };
     if &source != expected {
         return Err(invalid("cached source identity mismatch"));
     }
@@ -282,7 +393,6 @@ impl ProductHistorySearch {
     ) {
         let mut missing = Vec::new();
         {
-            rsi_counters::observe!(Locking);
             let mut cache = self.native_meta.lock().expect("native history metadata");
             for entry in entries {
                 if !entry.header.is_before_first_turn(entry.durable_fact_seq)
@@ -321,9 +431,7 @@ impl ProductHistorySearch {
             }
             output.insert(header.session_id().clone(), meta);
         }
-        rsi_counters::observe!(Locking);
         let mut cache = self.native_meta.lock().expect("native history metadata");
-        rsi_counters::observe!(Budgets);
         if cache.len() + additions.len() > 8192 {
             cache.clear();
         }
@@ -335,7 +443,6 @@ impl ProductHistorySearch {
         access: &mut Admissions<'_>,
         coordinates: &rsi_execution::ExecutionCoordinates,
     ) -> Result<()> {
-        rsi_counters::observe!(Verification);
         let location = coordinates.location();
         if access.held.contains_key(location) {
             return access
@@ -356,7 +463,6 @@ impl ProductHistorySearch {
         authority: &super::HistoryAuthority,
         protection: Option<&rsi_agent_session_protocol::SessionProtectionScope>,
     ) -> Result<Option<CancellationToken>> {
-        rsi_counters::observe!(Verification);
         match (protection, authority) {
             (None, _) => Ok(None),
             (Some(scope), super::HistoryAuthority::Caller(origin)) => self
@@ -377,7 +483,6 @@ impl ProductHistorySearch {
         session_id: &rsi_agent_session_protocol::SessionId,
         meta: &CachedNativeMeta,
     ) -> Result<Source> {
-        rsi_counters::observe!(Verification);
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
@@ -402,7 +507,6 @@ impl ProductHistorySearch {
         scope: &Scope,
         stop: &CancellationToken,
     ) -> Result<Source> {
-        rsi_counters::observe!(Verification);
         let workspace = self
             .workspaces
             .find(&scope.workspace)
@@ -570,7 +674,6 @@ impl ProductHistorySearch {
                 std::borrow::Cow::Owned(self.observed_original(&hit.source, selected, stop).await?)
             }
         };
-        rsi_counters::observe!(Verification);
         if text_digest(&text) != selected.text_sha256 {
             return Err(invalid("indexed candidate does not match the original"));
         }

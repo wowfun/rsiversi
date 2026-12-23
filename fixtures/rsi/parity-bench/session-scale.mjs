@@ -960,7 +960,7 @@ async function runReferenceFts1000(ftsRows) {
 
 const native = product === 'native';
 const list = await (native ? runNativeList3000() : runReferenceList3000());
-collector?.launched();
+if (native) collector?.launched();
 const ftsRows = buildFtsBodyMap();
 const search = await (native ? runNativeFts1000(ftsRows) : runReferenceFts1000(ftsRows));
 const output = ceremonyOnly ? {

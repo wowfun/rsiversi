@@ -32,7 +32,6 @@ impl Handle {
         if view.validate().is_err() {
             return Err(malformed(operation));
         }
-        rsi_counters::observe!(Locking);
         let mut binding = self.binding.write().expect("Session binding poisoned");
         let expected = binding
             .header
@@ -80,7 +79,6 @@ impl Handle {
         {
             return Err(malformed(Operation::SelectPreset));
         }
-        rsi_counters::observe!(Locking);
         let mut binding = self.binding.write().expect("Session binding poisoned");
         if binding
             .draft_revision

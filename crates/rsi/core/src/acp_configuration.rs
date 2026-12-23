@@ -63,7 +63,6 @@ async fn directory(
                 ),
             ));
             after = Some(model.clone());
-            rsi_counters::observe!(Budgets);
             if choices.len() > MAX_MODEL_CHOICES {
                 return Err(Failure::Busy);
             }
@@ -111,7 +110,6 @@ fn configuration(
             .description("Current model is unavailable"),
         );
     }
-    rsi_counters::observe!(Budgets);
     if choices.len() > MAX_MODEL_CHOICES {
         return Err(Failure::Busy);
     }

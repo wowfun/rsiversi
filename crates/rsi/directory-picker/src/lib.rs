@@ -67,7 +67,6 @@ impl Work {
         work: F,
     ) -> rsi_api_protocol::Result<rsi_directory_picker_api::Result<T>> {
         let (task, cancel) = {
-            rsi_counters::observe!(Locking);
             let closed = self.closed.lock().expect("directory admission poisoned");
             if *closed {
                 return Err(ApiError::ShuttingDown);
@@ -110,7 +109,6 @@ impl Work {
     }
     async fn close(&self) {
         {
-            rsi_counters::observe!(Locking);
             let mut closed = self.closed.lock().expect("directory admission poisoned");
             *closed = true;
             self.stop.cancel();
@@ -141,7 +139,6 @@ impl Work {
         Fut: std::future::Future<Output = rsi_directory_picker_api::Result<T>> + Send + 'static,
     {
         let (task, cancel) = {
-            rsi_counters::observe!(Locking);
             let closed = self.closed.lock().expect("directory admission poisoned");
             if *closed {
                 return Err(ApiError::ShuttingDown);

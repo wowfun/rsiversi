@@ -6,16 +6,20 @@ import { readSessionHistory } from '../web-product/workbench-browser.mjs';
 export async function acknowledgeDurableTurn(page,native,session,prompt) {
   if (native) {
     let sequence;
-    await waitUntil(async () => {
+    const expires = Date.now() + 30_000;
+    while (true) {
       const history = await readSessionHistory(page, session);
       const facts = history.facts.map(fact => ({...(fact.body ?? fact), seq:fact.seq}));
       const terminal = liveTurnTerminal(facts, prompt, 0);
-      if (!terminal) return false;
-      assert.equal(terminal.outcome.status, 'completed');
-      assert(terminal.seq <= history.durable_seq);
-      sequence = terminal.seq;
-      return true;
-    }, 'durable terminal for the submitted turn');
+      if (terminal) {
+        assert.equal(terminal.outcome.status, 'completed');
+        assert(terminal.seq <= history.durable_seq);
+        sequence = terminal.seq;
+        break;
+      }
+      if (Date.now() >= expires) throw new Error('durable terminal for the submitted turn timeout');
+      await new Promise(resolve => setTimeout(resolve, 4));
+    }
     return {source:'session/history', terminal_seq:sequence};
   }
   assert(session.startsWith('session:'));

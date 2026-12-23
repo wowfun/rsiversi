@@ -210,7 +210,6 @@ async fn watch_or_build(
             ));
         }
         last_error = None;
-        rsi_counters::observe!(Verification);
         if previous.as_ref() == Some(&observed.fingerprint) {
             continue;
         }

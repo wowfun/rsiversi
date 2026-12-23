@@ -134,14 +134,12 @@ mod native {
             )]))
             .await
             .map_err(|error| {
-                rsi_counters::observe!(Locking);
                 diagnostic
                     .lock()
                     .expect("bootstrap diagnostic poisoned")
                     .take()
                     .unwrap_or_else(|| boot(error))
             })?;
-        rsi_counters::observe!(Locking);
         let failure = diagnostic
             .lock()
             .expect("bootstrap diagnostic poisoned")
@@ -166,7 +164,6 @@ mod native {
                     end -= 1;
                 }
                 message.truncate(end);
-                rsi_counters::observe!(Locking);
                 self.diagnostic
                     .lock()
                     .expect("bootstrap diagnostic poisoned")
@@ -214,7 +211,7 @@ mod native {
             .map_err(|error| {
                 let diagnostic = diagnostics.take().unwrap_or_else(|| boot(error));
                 let failure = activation(&diagnostic);
-                *rsi_counters::observe!(Locking, self.diagnostic.lock())
+                *(self.diagnostic.lock())
                     .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
                 failure
             })?;
@@ -240,7 +237,7 @@ mod native {
                         boot("Application Profile did not publish an entry point")
                     });
                     let failure = activation(&diagnostic);
-                    *rsi_counters::observe!(Locking, self.diagnostic.lock())
+                    *(self.diagnostic.lock())
                         .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
                     failure
                 })?;

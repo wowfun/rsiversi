@@ -75,8 +75,9 @@ must not be reported as successful cleanup. Publication occurs only after the
 complete bundle validates. Withdrawal fences escaped lookups; outstanding asset
 bytes retain their leases until delivery ends. The plugin remains RestartRequired.
 
-Workbench source maps, spreadsheet and delimited previews, math and optional
-import scripts defer byte retention until first use. Admission streams a bounded
+Workbench source maps, sandboxed HTML preview and plugin frames, fonts,
+plain-text notices, lazy code-split chunks, spreadsheet and delimited previews,
+math and optional import scripts defer byte retention until first use. Admission streams a bounded
 digest for directory sources and validates archive entries against their header.
 Leased `web_assets` workbenches use the package's declared paths, lengths and
 digests directly. They skip directory discovery and opening cold files during
@@ -86,7 +87,7 @@ request. Off the async executor, the provider rechecks size and digest before
 returning any bytes. Missing or changed data fails that request. Concurrent
 lookups share a successful load within the generation and every retained copy
 consumes the same pool budget as startup assets. No publication lock spans I/O.
-The HTML, renderer catalog, entry scripts and enabled modules remain resident.
+The root index HTML, renderer catalog, entry scripts, primary stylesheet and enabled modules remain resident.
 When an `EnabledWebModuleSpec` supplies `pinned_digest`, `WebModuleGraph` verifies
 `lease.digest() == pinned_digest` fail-closed before loading or reusing module assets,
 and validates any public module `config` (`web_public_config`) against strict depth

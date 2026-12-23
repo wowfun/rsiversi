@@ -46,6 +46,9 @@ export function parseBrowserAddress(
   }
   if (url.protocol === "https:" || url.protocol === "http:") {
     if (applicationOrigin !== undefined && applicationOrigin !== "null") {
+      if (url.origin === applicationOrigin) {
+        return { ok: false, reason: "application-origin" };
+      }
       try {
         if (url.origin === new URL(applicationOrigin).origin) {
           return { ok: false, reason: "application-origin" };

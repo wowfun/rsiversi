@@ -73,11 +73,12 @@ try {
   await page.screenshot({path:join(report,'reopened-deliveries.png')});
   await cards.getByRole('button', {name:/Handoff notes/}).press('Enter');
   const viewer = page.locator('.rsi-file-viewer');
-  await viewer.frameLocator('iframe').getByText('Edited after shutdown.', {exact:true}).waitFor();
+  const inline = viewer.locator('.rsi-inline-preview');
+  await inline.getByText('Edited after shutdown.', {exact:true}).waitFor();
   await writeFile(notes, 'Updated while open.');
-  await viewer.frameLocator('iframe').getByText('Updated while open.', {exact:true}).waitFor();
+  await inline.getByText('Updated while open.', {exact:true}).waitFor();
   await cards.getByRole('button', {name:/Review diagram/}).click();
-  const image = viewer.frameLocator('iframe').locator('img').first();
+  const image = inline.locator('img').first();
   await image.waitFor();
   await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'current workspace SVG');
   await page.screenshot({path:join(report,'workspace-image.png')});
@@ -92,7 +93,7 @@ try {
   await unlink(diagram);
   await cards.getByRole('button', {name:/Review diagram/}).click();
   await viewer.getByRole('status').filter({hasText:'Could not preview this file.'}).waitFor();
-  assert.equal(await viewer.locator('iframe:visible').count(),0);
+  assert.equal(await viewer.locator(':is(iframe, .rsi-inline-preview):visible').count(),0);
   assert.equal(await cards.locator('.rsi-delivery-card').count(),paths.length);
   if (live) assert.equal(service.provider.requests.length,0);
   await writeBrowserResult(join(report,'result.json'), browser, {ok:true,declared,

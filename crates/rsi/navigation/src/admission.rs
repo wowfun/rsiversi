@@ -29,7 +29,6 @@ impl Admission {
         &self,
         work: impl FnOnce() -> BoxFuture<'static, Result<T>>,
     ) -> Result<BoxFuture<'static, Result<T>>> {
-        rsi_counters::observe!(Locking);
         let closed = self.closed.lock().expect("request admission poisoned");
         if *closed {
             return Err(ApiError::ShuttingDown);
@@ -54,7 +53,6 @@ impl Admission {
         self: &Arc<Self>,
         work: impl FnOnce() -> BoxFuture<'static, Result<T>> + Send + 'static,
     ) -> Result<BoxFuture<'static, Result<T>>> {
-        rsi_counters::observe!(Locking);
         let closed = self.closed.lock().expect("request admission poisoned");
         if *closed {
             return Err(ApiError::ShuttingDown);
@@ -63,7 +61,6 @@ impl Admission {
         drop(closed);
         Ok(Box::pin(async move {
             let (task, abandon) = {
-                rsi_counters::observe!(Locking);
                 let closed = admission.closed.lock().expect("request admission poisoned");
                 if *closed {
                     return Err(ApiError::ShuttingDown);
@@ -90,7 +87,6 @@ impl Admission {
 
     pub(super) async fn close(&self) {
         {
-            rsi_counters::observe!(Locking);
             let mut closed = self.closed.lock().expect("request admission poisoned");
             *closed = true;
             self.read_stop.cancel();

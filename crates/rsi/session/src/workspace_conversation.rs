@@ -36,7 +36,7 @@ impl LocalSessionService {
             .await?
             .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
         if chat.exchanges.is_empty()
-            || rsi_counters::observe!(Budgets, chat.exchanges.len() > limits.max_exchanges)
+            || chat.exchanges.len() > limits.max_exchanges
         {
             return Err(SessionError::Invalid(
                 "invalid imported conversation length".into(),
@@ -193,7 +193,6 @@ impl LocalSessionService {
             Err(error) => return Err(error),
         };
         {
-            rsi_counters::observe!(Locking);
             let state = handle.state.lock().await;
             let header = state.header()?;
             if header.history_origin().is_some()

@@ -28,7 +28,6 @@ impl WatchSources {
         if !enabled || configuration.sources.is_empty() {
             return Ok(owner);
         }
-        rsi_counters::observe!(Budgets);
         if configuration.sources.len() > 8 {
             return Err(boot(
                 "at most eight simultaneous source recipes are supported",

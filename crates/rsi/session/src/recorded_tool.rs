@@ -124,7 +124,7 @@ where
                     .iter()
                     .map(rsi_agent_session_protocol::DomainStateUpdate::snapshot)
                     .find(|state| {
-                        rsi_counters::observe!(Verification, state.identity().id() == identity.id())
+                        state.identity().id() == identity.id()
                     });
                 if saved.is_some()
                     || initial

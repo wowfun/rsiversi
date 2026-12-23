@@ -60,7 +60,6 @@ async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
         }
         .map_err(boot)?;
         if command.operation == ProfileOperationKind::CommitEdit {
-            rsi_counters::observe!(Verification);
             if command.ids[2] != edit.review_digest() {
                 return Err(RsiError::Boot(
                     "Profile edit differs from the reviewed digest; preview again".into(),
@@ -113,7 +112,7 @@ fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
         .open(path)
         .map_err(boot)?;
     let metadata = file.metadata().map_err(boot)?;
-    if !metadata.is_file() || rsi_counters::observe!(Budgets, metadata.len() > maximum as u64) {
+    if !metadata.is_file() || metadata.len() > maximum as u64 {
         return Err(RsiError::Boot(
             "Profile edit input must be a bounded regular file".into(),
         ));
@@ -122,7 +121,6 @@ fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(boot)?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() > maximum {
         return Err(RsiError::Boot(
             "Profile edit input exceeds the document byte limit".into(),

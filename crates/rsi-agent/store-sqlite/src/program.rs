@@ -34,7 +34,6 @@ fn verify_active_program(
     session: &SessionId,
     runs: &[IndexedProgramRun],
 ) -> Result<()> {
-    rsi_counters::observe!(Verification);
     let active = unfinished(runs).map(|head| head.run_id.as_str());
     let matches: bool = connection
         .query_row(
@@ -50,11 +49,10 @@ fn verify_active_program(
 }
 
 fn validate_head(head: &StoreProgramHead) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if head.record_count == 0
-        || rsi_counters::observe!(Budgets, head.record_count > MAXIMUM_PROGRAM_RECORDS)
+        || head.record_count > MAXIMUM_PROGRAM_RECORDS
         || head.encoded_bytes == 0
-        || rsi_counters::observe!(Budgets, head.encoded_bytes > MAXIMUM_PROGRAM_RECORD_BYTES)
+        || head.encoded_bytes > MAXIMUM_PROGRAM_RECORD_BYTES
         || head.first_control_seq == 0
         || head.last_control_seq < head.first_control_seq
     {
@@ -156,7 +154,6 @@ impl SqliteStore {
         let run = run.clone();
         let root = self.inner.root.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -180,7 +177,6 @@ impl SqliteStore {
                 bytes = bytes
                     .checked_add(indexed_len)
                     .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
-                rsi_counters::observe!(Budgets);
                 if bytes > MAXIMUM_PROGRAM_RECORD_BYTES {
                     return Err(StoreError::Corrupt("program records exceed bounds".into()));
                 }
@@ -252,7 +248,6 @@ impl SqliteStore {
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 });
             }
-            rsi_counters::observe!(Budgets);
             let has_more = runs.len() > limit;
             runs.truncate(limit);
             Ok(StoreProgramPage { runs, has_more })
@@ -268,10 +263,7 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreProgramHistoryPage> {
         if limit == 0
-            || rsi_counters::observe!(
-                Budgets,
-                limit > rsi_agent_store_protocol::MAXIMUM_PROGRAM_HISTORY_ROWS
-            )
+            || limit > rsi_agent_store_protocol::MAXIMUM_PROGRAM_HISTORY_ROWS
             || before.is_some_and(|n| n == 0 || n > seed.saturating_add(1))
         {
             return Err(StoreError::Invalid(
@@ -287,7 +279,6 @@ impl SqliteStore {
         self.ensure_catalog_validated(session).await?;
         let session = session.clone();
         self.with_reader(move |connection| {
-            rsi_counters::observe!(Locking);
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;

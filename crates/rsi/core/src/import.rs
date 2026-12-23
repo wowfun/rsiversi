@@ -253,7 +253,6 @@ fn preview(destination: &HostPaths, source: &HostPaths) -> Result<ImportReceipt>
 fn encode_journal(journal: &Journal) -> Result<Vec<u8>> {
     rsi_counters::observe!(Serialization);
     let bytes = serde_json::to_vec(journal).map_err(error)?;
-    rsi_counters::observe!(Budgets);
     if bytes.len() > 64 * 1024 {
         return Err(error("import journal exceeds its bound"));
     }
@@ -274,10 +273,7 @@ fn prepare(journal: &mut Journal, source_homes: &Homes, homes: &Homes) -> Result
             0,
         )?;
         if copied != entry.new
-            || rsi_counters::observe!(
-                Verification,
-                fingerprint(from, &entry.name)?.as_ref() != Some(&entry.new)
-            )
+            || fingerprint(from, &entry.name)?.as_ref() != Some(&entry.new)
         {
             return Err(error(
                 "source changed while staging; original and destination payloads are retained",
@@ -418,16 +414,12 @@ fn remove_staging(
 }
 
 fn validate(journal: &Journal, paths: &HostPaths) -> Result<()> {
-    rsi_counters::observe!(Verification);
     if journal.format != 2
         || !hexadecimal(&journal.id, 32)
         || journal.config != canonical(paths.config())?
         || journal.data != canonical(paths.data())?
         || journal.state != canonical(paths.state())?
-        || rsi_counters::observe!(
-            Budgets,
-            journal.entries.len() > CONFIG.len() + DATA.len() + STATE.len()
-        )
+        || journal.entries.len() > CONFIG.len() + DATA.len() + STATE.len()
     {
         return Err(error(
             "invalid import journal or different home authorities",
@@ -562,7 +554,6 @@ fn receipt(journal: &Journal, homes: &Homes) -> ImportReceipt {
 }
 
 fn validate_configuration(home: &Home, stage: Option<&str>) -> Result<()> {
-    rsi_counters::observe!(Verification);
     for name in ["rsi.toml", "settings.json"] {
         let selected = stage.map_or_else(
             || name.to_owned(),
@@ -578,7 +569,6 @@ fn validate_configuration(home: &Home, stage: Option<&str>) -> Result<()> {
             .take(32 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(error)?;
-        rsi_counters::observe!(Budgets);
         if bytes.len() > 32 * 1024 * 1024 {
             return Err(error("configuration exceeds its owner's bound"));
         }
@@ -653,7 +643,7 @@ fn tree_kind(
     depth: usize,
 ) -> Result<String> {
     budget.entries += 1;
-    if rsi_counters::observe!(Budgets, budget.entries > MAX_ENTRIES) || depth > 64 {
+    if budget.entries > MAX_ENTRIES || depth > 64 {
         return Err(error("import tree exceeds entry or depth bound"));
     }
     rsi_counters::observe!(Hashing);
@@ -665,7 +655,7 @@ fn tree_kind(
                 fs::open_relative_file_no_follow(parent, Path::new(name)).map_err(error)?;
             let metadata = source.metadata().map_err(error)?;
             if !metadata.is_file()
-                || rsi_counters::observe!(Budgets, metadata.len() > rsi_packages::MAX_FILE_BYTES)
+                || metadata.len() > rsi_packages::MAX_FILE_BYTES
             {
                 return Err(error("import file exceeds bound"));
             }
@@ -689,8 +679,8 @@ fn tree_kind(
                 }
                 size += count as u64;
                 budget.bytes += count as u64;
-                if rsi_counters::observe!(Budgets, size > rsi_packages::MAX_FILE_BYTES)
-                    || rsi_counters::observe!(Budgets, budget.bytes > MAX_BYTES)
+                if size > rsi_packages::MAX_FILE_BYTES
+                    || budget.bytes > MAX_BYTES
                 {
                     return Err(error("import byte budget exceeded"));
                 }
@@ -727,7 +717,6 @@ fn tree_kind(
                 .map_err(error)?;
             let mut children = Vec::new();
             for child in source.entries().map_err(error)? {
-                rsi_counters::observe!(Budgets);
                 if children.len() + budget.entries >= MAX_ENTRIES {
                     return Err(error("import entry budget exceeded"));
                 }
