@@ -245,6 +245,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('button[data-action="send-prompt"]').click();
     await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
     await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
+    await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
     await page.locator('.rsi-interaction-card[data-question-id] input.rsi-input').nth(1).fill('High contrast clarity');
     await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
 

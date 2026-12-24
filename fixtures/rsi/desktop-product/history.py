@@ -4,7 +4,7 @@ import json
 
 def verify(script, click, enter, chord, until, screenshot, report, source, query):
     prompt = 'textarea[name="prompt"]'
-    search = '.rsi-history-field [role="searchbox"]'
+    search = '.rsi-history-search [role="searchbox"]'
     opener = '[data-action="search-history"]'
     draft = 'HISTORY_DRAFT_KEEP'
 
@@ -42,7 +42,8 @@ def verify(script, click, enter, chord, until, screenshot, report, source, query
     """, [query]))
     assert not in_draft()
     screenshot('history-conversation.png')
-    click(f'.rsi-session-item[data-session-id="{other}"]')
+    assert script('return !document.querySelector(arguments[0])', [f'.rsi-session-item[data-session-id="{other}"]'])
+    click('[data-action="new-session"]')
     until(lambda: active() == other and in_draft())
     click(f'.rsi-session-item[data-session-id="{source}"]')
     until(lambda: active() == source)

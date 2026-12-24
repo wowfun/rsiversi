@@ -48,17 +48,25 @@ try {
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
   await fixtureDefaultWorkspace(page, service.home);
-  const workspaceTools = page.getByRole('button', {name:'Workspace tools', exact:true});
+  async function pickWorkspaceDirectory(picker, targetDir) {
+    await picker.waitFor({state:'visible'});
+    await picker.locator('.rsi-dir-edit-zone:not([disabled])').click();
+    const pathInput = picker.locator('input[name="directory"]');
+    await pathInput.fill(targetDir);
+    await pathInput.press('Enter');
+    await pathInput.waitFor({state:'detached'});
+    await picker.locator('.rsi-dir-footer-action.rsi-btn-primary:not([disabled])').click();
+    await picker.waitFor({state:'detached'});
+  }
+  const workspaceTools = page.getByRole('button', {name:'Workspace Inspector', exact:true});
   await workspaceTools.click();
-  await page.getByRole('button', {name:'Files', exact:true}).waitFor();
+  await page.locator('#rsi-inspector .rsi-inspector-start [data-guide="files"]').waitFor();
   await page.screenshot({path:join(report,'live-workspace-tools.png')});
-  await page.keyboard.press('Escape');
+  await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
   assert.equal(await workspaceTools.evaluate(button => button === document.activeElement), true);
   await page.locator('[data-action="add-workspace"]').click();
   const picker = page.locator('dialog.rsi-workspace-picker');
-  await picker.locator('input[name="directory"]').fill(service.workspace);
-  await picker.locator('button[type="submit"]').click();
-  await picker.waitFor({state:'detached'});
+  await pickWorkspaceDirectory(picker, service.workspace);
   settingsOpened = true;
   assert(startup.calls > 0);
   assert.equal(startup.settings_detail_reads, 0);
@@ -70,9 +78,7 @@ try {
   await mkdir(secondDirectory);
   await blankWorkspace.click();
   await page.locator('.rsi-workspace-menu').getByRole('button', {name:'Add workspace'}).click();
-  await picker.locator('input[name="directory"]').fill(secondDirectory);
-  await picker.locator('button[type="submit"]').click();
-  await picker.waitFor({state:'detached'});
+  await pickWorkspaceDirectory(picker, secondDirectory);
   assert.notEqual(await blankWorkspace.getAttribute('value'), firstWorkspace);
   assert.equal(await input.inputValue(), '');
   await selectBlankWorkspace(page, firstWorkspace);
@@ -81,13 +87,23 @@ try {
   await input.fill('');
   await openSidebarSettings(page);
   await page.locator('[data-settings-tab="models"]').click();
+  const advancedToggle = page.locator('section[aria-label="Advanced settings"] button.rsi-models-fold-toggle');
+  if ((await advancedToggle.getAttribute('aria-expanded')) === 'false') {
+    await advancedToggle.click();
+  }
   await page.locator('#rsi-prov-family').selectOption('deepseek');
   await page.locator('#rsi-prov-deployment').fill('live-deepseek');
   await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com');
   await page.locator('#rsi-prov-protocol').selectOption('chat-completions');
+  const removeExtraRow = page.locator('[data-action="remove-model-row-1"]');
+  if (await removeExtraRow.count()) await removeExtraRow.click();
+  const toggleRow0 = page.locator('[data-action="toggle-model-row-0"]');
+  if ((await toggleRow0.getAttribute('aria-expanded')) === 'false') {
+    await toggleRow0.click();
+  }
   await page.locator('#rsi-model-id-0').fill(process.env.RSI_LIVE_MODEL);
   await page.locator('#rsi-model-ctx-0').fill(String(limits.context_window_tokens));
-  await page.getByLabel('Max Output 1', {exact:true}).fill(String(limits.max_output_reserve_tokens));
+  await page.locator('#rsi-model-out-0').fill(String(limits.max_output_reserve_tokens));
   await page.locator('[data-action="save-provider"]').click();
   await page.waitForFunction(model => {
     const select = document.querySelector('select[data-setting="default-model"]');
@@ -259,7 +275,7 @@ try {
   await jobs.waitFor({state:'attached'});
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});
-  await chooseConversationAction(page, '[data-dock-tab="tasks"]');
+  await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
   await page.getByRole('button', {name:'Automation tasks', exact:true}).click();
   await page.getByRole('main',{name:'Automation tasks'}).getByText('No active automation tasks').waitFor();
   await page.screenshot({path:join(report,'live-schedule-workspace.png')});
@@ -325,18 +341,21 @@ try {
   const conversationActions = page.getByRole('button', {name:'More conversation actions', exact:true});
   await conversationActions.click();
   const actionList = page.locator('.rsi-topbar :popover-open');
-  const compactFiles = actionList.getByRole('button', {name:'Files', exact:true});
-  assert(await actionList.locator('[data-action="export-json"]').isVisible());
-  assert(await compactFiles.evaluate(button => {
+  const exportJson = actionList.locator('[data-action="export-json"]');
+  assert(await exportJson.isVisible());
+  assert(await exportJson.evaluate(button => {
     const box = button.getBoundingClientRect();
     return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
   }));
   await page.screenshot({path:join(report,'live-conversation-actions-mobile.png')});
-  await compactFiles.click();
+  await page.keyboard.press('Escape');
+  assert(await conversationActions.evaluate(button => button === document.activeElement));
+  const compactInspector = page.getByRole('button', {name:'Workspace Inspector', exact:true});
+  await compactInspector.click();
   const compactClose = page.locator('#rsi-inspector [data-action="close-inspector"]');
   assert(await compactClose.evaluate(button => button === document.activeElement));
   await compactClose.press('Enter');
-  assert(await conversationActions.evaluate(button => button === document.activeElement));
+  assert(await compactInspector.evaluate(button => button === document.activeElement));
   await page.setViewportSize(originalViewport);
   await page.locator('[data-action="open-plugins"]').click();
   await page.locator('#rsi-plugins-installed summary').filter({hasText:'Host plugin status'}).click();

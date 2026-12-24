@@ -44,11 +44,17 @@ def verify(script, click, enter, chord, until, screenshot, report, workspace, re
     child = workspace / 'native-folder'
     child.mkdir()
     chord('\ue009', 'o')
-    path = '.rsi-workspace-picker input[name="directory"]'
-    enter(path, str(workspace.resolve()))
-    click('[data-action="pick-native-directory"] + button')
-    click('.rsi-directory-list button')
-    until(lambda: script('return document.querySelector(arguments[0]).value === arguments[1]', [path, str(child.resolve())]))
+    click('.rsi-workspace-picker .rsi-dir-edit-zone:not([disabled])')
+    until(lambda: script("return Boolean(document.querySelector('.rsi-workspace-picker input[name=\"directory\"]'))"))
+    script("const el = document.querySelector('.rsi-workspace-picker input[name=\"directory\"]'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true}));")
+    enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
+    chord('\ue007')
+    until(lambda: script("return !document.querySelector('.rsi-workspace-picker input[name=\"directory\"]')"))
+    click('.rsi-directory-list button.rsi-dir-row', 'native-folder')
+    until(lambda: script(
+        'return document.querySelector(\'.rsi-workspace-picker .rsi-dir-crumb[aria-current="location"]\')?.title === arguments[0]',
+        [str(child.resolve())],
+    ))
     screenshot('directory.png')
     chord('\ue00c')
     until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))

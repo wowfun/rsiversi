@@ -1374,8 +1374,13 @@ while True:
     phase = 'workspace-registration'
     click('textarea[name="prompt"]')
     chord('\ue009', 'o')
+    click('.rsi-workspace-picker .rsi-dir-edit-zone:not([disabled])')
+    element('.rsi-workspace-picker input[name="directory"]')
+    script("const el = document.querySelector('.rsi-workspace-picker input[name=\"directory\"]'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true}));")
     enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
-    click('.rsi-workspace-picker button[type="submit"]')
+    chord('\ue007')
+    until(lambda: script("return !document.querySelector('.rsi-workspace-picker input[name=\"directory\"]')"))
+    click('.rsi-workspace-picker .rsi-dir-footer-action.rsi-btn-primary:not([disabled])')
     until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))
     if args.chat_import:
         from chat_archive import archive
@@ -1514,7 +1519,16 @@ while True:
     def reopen_conversation():
         wait_workbench()
         assert script('return location.origin') == geometry['origin'], 'Desktop changed the storage Origin'
-        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
+        def find_session():
+            if script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]):
+                return True
+            script("""
+                for (const group of document.querySelectorAll('[data-action="toggle-workspace"][aria-expanded="false"]')) {
+                  group.click();
+                }
+            """)
+            return False
+        until(find_session)
         click(f'.rsi-session-item[data-session-id="{session_id}"]')
         until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
         if submitted_text:

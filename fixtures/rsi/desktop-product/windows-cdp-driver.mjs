@@ -459,9 +459,14 @@ async function verifySession(page) {
   let clipboard = null;
   if (mode === 'first') {
     await page.locator('[data-action="add-workspace"]').click();
-    await page.locator('.rsi-workspace-picker input[name="directory"]').fill(workspace);
-    await page.locator('.rsi-workspace-picker button[type="submit"]').click();
-    await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 20000 });
+    const firstPicker = page.locator('.rsi-workspace-picker');
+    await firstPicker.locator('.rsi-dir-edit-zone:not([disabled])').click();
+    const firstPathInput = firstPicker.locator('input[name="directory"]');
+    await firstPathInput.fill(workspace);
+    await firstPathInput.press('Enter');
+    await firstPathInput.waitFor({ state: 'detached', timeout: 20000 });
+    await firstPicker.locator('.rsi-dir-footer-action.rsi-btn-primary:not([disabled])').click();
+    await firstPicker.waitFor({ state: 'detached', timeout: 20000 });
 
     if (opts.chatImport) {
       await openSidebarSettings(page);
@@ -618,8 +623,11 @@ async function verifySession(page) {
 
       await page.locator('[data-action="add-workspace"]').click();
       const picker = page.locator('.rsi-workspace-picker');
-      await picker.locator('[name="directory"]').fill(workspace);
-      await picker.locator('[data-action="pick-native-directory"] + button').click();
+      await picker.locator('.rsi-dir-edit-zone:not([disabled])').click();
+      const pathInput = picker.locator('input[name="directory"]');
+      await pathInput.fill(workspace);
+      await pathInput.press('Enter');
+      await pathInput.waitFor({ state: 'detached', timeout: 15000 });
       await picker.getByRole('button', { name: 'picked-dir', exact:true }).waitFor({ timeout:15000 });
       await Promise.all([
         dialog('folder', pickedDir),
@@ -627,14 +635,14 @@ async function verifySession(page) {
       ]);
       await page.waitForFunction(
         (expected) => {
-          const val = document.querySelector('.rsi-workspace-picker input[name="directory"]')?.value || '';
+          const val = document.querySelector('.rsi-workspace-picker .rsi-dir-crumb[aria-current="location"]')?.title || '';
           return val.replace(/\\/g, '/').toLowerCase() === expected.replace(/\\/g, '/').toLowerCase();
         },
         pickedDir,
         { timeout: 25000 },
       );
-      const pickedActual = await picker.locator('input[name="directory"]').inputValue();
-      assert.equal(await picker.locator('.rsi-directory-list button').count(), 0);
+      const pickedActual = await picker.locator('.rsi-dir-crumb[aria-current="location"]').getAttribute('title');
+      assert.equal(await picker.locator(`.rsi-directory-list[aria-label=${JSON.stringify(pickedActual)}] button.rsi-dir-row`).count(), 0);
       await page.keyboard.press('Escape');
       await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 10000 });
 

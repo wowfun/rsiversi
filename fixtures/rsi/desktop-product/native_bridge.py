@@ -88,11 +88,15 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         # 2. Native pick_directory selection via Workspace Picker UI button -> selected directory
         click('[data-action="add-workspace"]')
         until(lambda: script('return Boolean(document.querySelector(\'[data-action="pick-native-directory"]:not([hidden])\'))'), 15)
+        click('.rsi-workspace-picker .rsi-dir-edit-zone:not([disabled])')
+        until(lambda: script('return Boolean(document.querySelector(\'.rsi-workspace-picker input[name="directory"]\'))'), 15)
+        script("const el = document.querySelector('.rsi-workspace-picker input[name=\"directory\"]'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true}));")
         enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
-        click('[data-action="pick-native-directory"] + button')
+        chord('\ue007')
         until(lambda: script(
-            'return [...document.querySelectorAll(".rsi-directory-list button")]'
-            '.some(el => el.textContent === "picked-dir")'
+            'return !document.querySelector(\'.rsi-workspace-picker input[name="directory"]\') && '
+            '[...document.querySelectorAll(".rsi-directory-list button.rsi-dir-row")]'
+            '.some(el => el.textContent.trim() === "picked-dir")'
         ), 15)
         click('[data-action="pick-native-directory"]')
         until(lambda: keys.focus(b'Select workspace folder'), 20)
@@ -105,14 +109,17 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         keys.chord('Return')
         picked_value = until(
             lambda: script(
-                'const v = document.querySelector(\'.rsi-workspace-picker input[name="directory"]\')?.value || "";'
+                'const v = document.querySelector(\'.rsi-workspace-picker .rsi-dir-crumb[aria-current="location"]\')?.title || "";'
                 'return v === arguments[0] ? v : "";',
                 [str(picked_target)],
             ),
             15,
         )
         assert picked_value == str(picked_target), picked_value
-        assert script('return !document.querySelector(".rsi-directory-list button")')
+        assert script(
+            'return !document.querySelector(`.rsi-directory-list[aria-label=${JSON.stringify(arguments[0])}] button.rsi-dir-row`)',
+            [str(picked_target)],
+        )
         chord('\ue00c')
         until(lambda: script('return !document.querySelector(\'.rsi-workspace-picker\')'), 10)
 
