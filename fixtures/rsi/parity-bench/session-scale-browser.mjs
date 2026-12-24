@@ -10,10 +10,23 @@ export async function seedNativeSessions(page, specs, workspace, concurrency = 1
     const headers = {
       'content-type': 'application/json', 'x-rsi-wire-version': '2', 'x-rsi-csrf': '1', 'x-rsi-host-epoch': epoch,
     };
-    const call = async (route, payload) => {
-      const response = await fetch(url + route, { method: 'POST', headers, body: JSON.stringify(payload) });
-      if (response.status !== 200) throw Error(`session/${route} failed (${response.status})`);
-      return response;
+    const call = async (route, payload, parseJson = false) => {
+      const body = JSON.stringify(payload);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const response = await fetch(url + route, { method: 'POST', headers, body });
+          if (response.status !== 200) {
+            await response.arrayBuffer().catch(() => {});
+            throw Error(`session/${route} failed (${response.status})`);
+          }
+          if (parseJson) return await response.json();
+          await response.arrayBuffer();
+          return null;
+        } catch (err) {
+          if (!(err instanceof TypeError) || attempt >= 2) throw err;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
     };
     const entries = specs.entries();
     async function seed() {
@@ -27,8 +40,8 @@ export async function seedNativeSessions(page, specs, workspace, concurrency = 1
           content: [{ kind: 'text', text: prompt }], model: null, reasoning_effort: null, sandbox: null,
         } });
         await call('wait-idle/1/read', { target, input: null });
-        const response = await call('history/11/read', { target, input: { before: null, limit: 1 } });
-        const last = (await response.json()).body.facts.at(-1);
+        const history = await call('history/11/read', { target, input: { before: null, limit: 1 } }, true);
+        const last = history.body.facts.at(-1);
         if (last?.type !== 'turn_terminal' || last.outcome.status !== 'completed') {
           throw Error('Seed did not complete: ' + message_id);
         }

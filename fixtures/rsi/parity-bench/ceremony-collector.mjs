@@ -64,18 +64,28 @@ function tree(pid, {nodeOnly = false} = {}) {
     }
   } else {
     for (const parent of pids) {
+      let tids;
       try {
-        for (const tid of readdirSync('/proc/' + parent + '/task')) {
-          const path = '/proc/' + parent + '/task/' + tid + '/children';
-          for (const child of readFileSync(path, 'utf8').trim().split(/\s+/)) {
-            if (!child) continue;
-            const childPid = Number(child);
-            if (nodeOnly && !isNodeRuntimeProcess(childPid, parent)) continue;
-            pids.add(childPid);
-          }
-        }
+        tids = readdirSync('/proc/' + parent + '/task');
       } catch (error) {
-        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+        if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+        throw error;
+      }
+      for (const tid of tids) {
+        const path = '/proc/' + parent + '/task/' + tid + '/children';
+        let childrenText;
+        try {
+          childrenText = readFileSync(path, 'utf8');
+        } catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+          throw error;
+        }
+        for (const child of childrenText.trim().split(/\s+/)) {
+          if (!child) continue;
+          const childPid = Number(child);
+          if (nodeOnly && !isNodeRuntimeProcess(childPid, parent)) continue;
+          pids.add(childPid);
+        }
       }
     }
   }
