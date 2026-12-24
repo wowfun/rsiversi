@@ -41,8 +41,13 @@ function presetDialog(host: HTMLElement, name: string) {
   header.append(title, close);
   dialog.append(header);
   const opener = doc.activeElement?.id;
+  const parentModal = host.closest<HTMLElement>(".rsi-modal") ?? doc.querySelector<HTMLElement>(".rsi-modal[open]");
+  parentModal?.setAttribute("data-preset-open", "");
   dialog.addEventListener("close", () => {
     dialog.remove();
+    if (parentModal && !doc.querySelector(".rsi-preset-document[open]")) {
+      parentModal.removeAttribute("data-preset-open");
+    }
     // Conflict recovery can replace the original card while its reader is open.
     if (opener && doc.activeElement === doc.body) doc.getElementById(opener)?.focus();
   });

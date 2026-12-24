@@ -53,6 +53,57 @@ const displayKeys = {
 };
 
 const sidebarKey = "rsi.sidebar.width";
+const workspaceViewKey = "rsi.workspace.view";
+
+export type WorkspaceGroupBy = "workspace" | "workspace-tree" | "flat";
+export type WorkspaceOrderBy = "updated" | "manual";
+export type WorkspaceArchivedFilter = "default" | "show" | "only";
+export interface WorkspaceViewOptions {
+  groupBy: WorkspaceGroupBy;
+  orderBy: WorkspaceOrderBy;
+  archivedFilter: WorkspaceArchivedFilter;
+}
+
+const defaultWorkspaceView: Readonly<WorkspaceViewOptions> = {
+  groupBy: "workspace",
+  orderBy: "updated",
+  archivedFilter: "default",
+};
+
+export function readWorkspaceViewOptions(doc?: Document): WorkspaceViewOptions {
+  try {
+    const storage = doc?.defaultView?.localStorage ?? globalThis.localStorage;
+    const raw = storage?.getItem(workspaceViewKey);
+    if (!raw) return { ...defaultWorkspaceView };
+    const parsed = JSON.parse(raw) as Partial<WorkspaceViewOptions>;
+    const groupBy: WorkspaceGroupBy =
+      parsed.groupBy === "flat" || parsed.groupBy === "workspace-tree" || parsed.groupBy === "workspace"
+        ? parsed.groupBy
+        : "workspace";
+    const orderBy: WorkspaceOrderBy = parsed.orderBy === "manual" ? "manual" : "updated";
+    const archivedFilter: WorkspaceArchivedFilter =
+      parsed.archivedFilter === "show" || parsed.archivedFilter === "only" ? parsed.archivedFilter : "default";
+    return { groupBy, orderBy, archivedFilter };
+  } catch {
+    return { ...defaultWorkspaceView };
+  }
+}
+
+export function saveWorkspaceViewOptions(doc: Document | undefined, opts: WorkspaceViewOptions): void {
+  try {
+    const storage = doc?.defaultView?.localStorage ?? globalThis.localStorage;
+    if (!storage) return;
+    if (
+      opts.groupBy === defaultWorkspaceView.groupBy &&
+      opts.orderBy === defaultWorkspaceView.orderBy &&
+      opts.archivedFilter === defaultWorkspaceView.archivedFilter
+    ) {
+      if (storage.getItem(workspaceViewKey) !== null) storage.removeItem(workspaceViewKey);
+    } else {
+      storage.setItem(workspaceViewKey, JSON.stringify(opts));
+    }
+  } catch {}
+}
 
 export function readSidebarWidth(): number {
   try {

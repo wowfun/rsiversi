@@ -49,6 +49,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     card?.remove();
     card = undefined;
     doc.removeEventListener("keydown", escape);
+    doc.removeEventListener("focusin", onFocusIn);
     doc.removeEventListener("scroll", onScroll, true);
     doc.defaultView!.removeEventListener("resize", onResize);
     const release = hide;
@@ -64,9 +65,16 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     if (event.target !== card) close();
   }
 
+  function onFocusIn(event: FocusEvent) {
+    if (event.target instanceof Node && (active?.contains(event.target) || card?.contains(event.target))) return;
+    close();
+  }
+
   function escape(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-    event.preventDefault();
+    if (card && !doc.querySelector(":popover-open:not(#rsi-session-preview), dialog[open]")) {
+      event.preventDefault();
+    }
     close();
   }
 
@@ -199,6 +207,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     active = row;
     row.removeAttribute("title");
     doc.addEventListener("keydown", escape);
+    doc.addEventListener("focusin", onFocusIn);
     doc.addEventListener("scroll", onScroll, true);
     doc.defaultView!.addEventListener("resize", onResize);
     if (pointer && !warm) timer = setTimeout(() => show(row), 800);

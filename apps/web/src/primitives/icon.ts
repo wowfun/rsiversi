@@ -396,9 +396,7 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     viewBox: "0 0 24 24",
     fillOnly: true,
     nodes: [
-      ["circle", 5, 12, 1.8],
-      ["circle", 12, 12, 1.8],
-      ["circle", 19, 12, 1.8],
+      ["path", "M5 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6Zm7 0a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6Zm7 0a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6Z"],
     ],
   },
   "file-diff": {
@@ -990,7 +988,38 @@ export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "r
       el.setAttribute(k, uid ? v.replace("{{uid}}", uid) : v);
     }
   };
+  let mergedPath: SVGElement | null = null;
+  let mergedD = "";
   for (const spec of def.nodes) {
+    const strokeSubpath = !def.fillOnly
+      ? spec[0] === "path" && !spec[2]
+        ? spec[1]
+        : spec[0] === "circle" && !spec[4]
+          ? `M${spec[1] - spec[3]} ${spec[2]}a${spec[3]} ${spec[3]} 0 1 0 ${spec[3] * 2} 0a${spec[3]} ${spec[3]} 0 1 0 ${-spec[3] * 2} 0Z`
+        : spec[0] === "rect" && !spec[6]
+          ? (() => {
+              const [, x, y, w, h, rx] = spec;
+              if (!rx) return `M${x} ${y}h${w}v${h}h${-w}Z`;
+              const r = Math.min(rx, w / 2, h / 2);
+              return `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 0 1 ${r} ${-r}Z`;
+            })()
+          : null
+      : null;
+    if (strokeSubpath !== null) {
+      if (mergedPath && strokeSubpath.startsWith("M")) {
+        mergedD += " " + strokeSubpath;
+        mergedPath.setAttribute("d", mergedD);
+        continue;
+      }
+      const el = doc.createElementNS(NS, "path");
+      mergedD = strokeSubpath;
+      el.setAttribute("d", mergedD);
+      if (def.nonScaling) el.setAttribute("vector-effect", "non-scaling-stroke");
+      svg.append(el);
+      mergedPath = el;
+      continue;
+    }
+    mergedPath = null;
     let el: SVGElement;
     if (spec[0] === "path") {
       el = doc.createElementNS(NS, "path");

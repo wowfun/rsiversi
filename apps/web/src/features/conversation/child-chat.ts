@@ -140,13 +140,12 @@ function mountHistory(
   refresh.setAttribute("aria-label", refresh.title);
   refresh.className = "rsi-btn-ghost";
   refresh.append(icon(doc,"refresh-sm"));
-  const isChildProbe = () =>
-    Boolean((doc.defaultView as { __E2E__?: { childPaneProbe?: boolean } } | null)?.__E2E__?.childPaneProbe);
+  const showHeaderActions = typeof initial === "string" || hasMultipleSiblings;
   const header = doc.createElement("div");
   header.className = "rsi-child-history-actions";
   header.append(older, refresh);
   if (trail) header.prepend(trail);
-  header.hidden = !hasMultipleSiblings || !isChildProbe();
+  header.hidden = !showHeaderActions;
 
   const body = doc.createElement("div");
   body.className = "rsi-child-history";
@@ -359,7 +358,7 @@ function mountHistory(
       release ??= present();
       before = page.before;
       older.hidden = before === null;
-      header.hidden = older.hidden && !(hasMultipleSiblings && isChildProbe());
+      header.hidden = older.hidden && !showHeaderActions;
       notice.textContent = scroll.childElementCount ? "" : t("childChat.empty");
       if (!earlier && page.follow) {
         readOnlyBar.hidden = true;
@@ -393,7 +392,7 @@ function mountHistory(
       if (!earlier) {
         before = null;
         older.hidden = true;
-        header.hidden = !(hasMultipleSiblings && isChildProbe());
+        header.hidden = !showHeaderActions;
         clear();
       }
       notice.textContent = error instanceof Error ? error.message : String(error);
@@ -468,7 +467,10 @@ export function createChildChat(
           host.ownerDocument,
           { agent: rec.target, siblings },
           () => close(id),
-          sibling => open(rec.parent, sibling, sibling.taskName || sibling.sessionId, siblings),
+          sibling => {
+            if (sibling.sessionId !== id) close(id);
+            open(rec.parent, sibling, sibling.taskName || sibling.sessionId, siblings);
+          },
         )
       : undefined;
     return mountHistory(

@@ -57,8 +57,7 @@ export function mountPackageMarket(
   }
   const {element, button} = pluginControls(doc);
   const catalog = element("div", "", "rsi-discover-inner");
-  const header = element("div", "", "rsi-market-header");
-  header.hidden = true;
+  const header = element("div", "", "rsi-market-header is-empty");
   const title = element("h2");
   const refresh = button("", () => void request("status", {}));
   const notice = element("p", "", "rsi-market-notice");
@@ -370,6 +369,7 @@ export function mountPackageMarket(
   function draw(selection: Selection) {
     const listing = selection.listing;
     const isEmptySources = !(listing || selection.default_source || selection.sources?.length || selection.installed.length);
+    header.classList.toggle("is-empty", isEmptySources);
     intro.hidden = !isEmptySources;
     source.hidden = isEmptySources && !source.open;
     drawSources(selection);

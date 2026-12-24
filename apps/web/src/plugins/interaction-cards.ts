@@ -270,6 +270,7 @@ function questionCard(doc: Document, controller: WorkbenchController, session: s
   function syncMinimize() {
     form.classList.toggle("is-minimized", minimized);
     minimizedTitle.hidden = !minimized;
+    minimizedTitle.textContent = minimized ? (question.questions[page]?.prompt ?? t("question.title")) : "";
     body.hidden = minimized;
     footer.hidden = minimized;
     minimizeBtn.setAttribute("aria-expanded", String(!minimized));
@@ -291,7 +292,7 @@ function questionCard(doc: Document, controller: WorkbenchController, session: s
   });
 
   function label() {
-    minimizedTitle.textContent = question.questions[page]?.prompt ?? t("question.title");
+    if (minimized) minimizedTitle.textContent = question.questions[page]?.prompt ?? t("question.title");
     progress.textContent = `${page + 1} / ${inputs.length}`;
     submit.textContent = t(page === inputs.length - 1 ? "question.submit" : "question.next");
     skip.textContent = t("question.skip");

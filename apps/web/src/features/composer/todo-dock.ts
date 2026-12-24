@@ -30,7 +30,6 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
   summary.append(icon(doc, "list"), title, active, progress, icon(doc, "chevron-down"));
   const list = doc.createElement("ol");
   list.className = "rsi-todos";
-  element.append(summary, list);
   let current:readonly Todo[] | null = null;
   function expand() {
     list.replaceChildren();
@@ -45,8 +44,10 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
       element.open = false;
       active.textContent = progress.textContent = "";
       list.replaceChildren();
+      element.replaceChildren();
       return;
     }
+    if (!summary.parentNode) element.append(summary, list);
     element.hidden = false;
     title.textContent = t("todo.title");
     const counts = {completed:0, in_progress:0, pending:0};

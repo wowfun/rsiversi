@@ -185,7 +185,15 @@ export function createSettingsDialogController(
     navigation.append(tabsBarEl, navigationActions);
     const revealFocus = () => {
       const focused = doc.activeElement;
-      if (focused && navigation.contains(focused)) focused.scrollIntoView({block: "nearest", inline: "nearest"});
+      if (focused instanceof HTMLElement && navigation.contains(focused)) {
+        focused.scrollIntoView({block: "nearest", inline: "nearest"});
+        if (focused.closest('[data-slot="settings.navigation.action"]')) {
+          const rect = focused.getBoundingClientRect();
+          const area = navigation.getBoundingClientRect();
+          if (rect.right > area.right) navigation.scrollLeft += Math.ceil(rect.right - area.right);
+          else if (rect.left < area.left) navigation.scrollLeft -= Math.ceil(area.left - rect.left);
+        }
+      }
     };
     navigation.addEventListener("focusin", revealFocus);
     const rail = window.matchMedia("(min-width: 768px)");
@@ -195,7 +203,7 @@ export function createSettingsDialogController(
     const normal = {size:16, active:false};
     const syncMarks = createSlotRefresh(() => {
       if (!artwork) return;
-      const items = slots.contributionsFor(artwork.name);
+      const items = rail.matches ? slots.contributionsFor(artwork.name) : [];
       const matches = (tab: HTMLButtonElement) => items.some(item => item.id === tab.dataset.settingsTab);
       for (const [tab, outlet] of marks) {
         if (tab.parentElement === tabsBarEl && matches(tab)) continue;

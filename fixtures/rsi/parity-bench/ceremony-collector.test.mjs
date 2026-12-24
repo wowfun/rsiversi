@@ -56,10 +56,14 @@ test('Node preload observes main, explicitly configured worker and child, includ
         Buffer.from('hello','utf8').toString('base64');
         new TextDecoder().decode(new TextEncoder().encode('value'));
         console.log('observed');
-      } else {
+      } else if (data[0] === 50) {
         await worker.terminate();
         nested.stdin.end();
         console.log('stopped');
+      } else {
+        const gap = spawn('/bin/sh', ['-c', 'exec "' + process.execPath + '" -e "console.log(1);process.stdin.resume();process.stdin.on(\\"end\\",()=>process.exit(0))"'],
+                          {env:{}, stdio:['pipe','pipe','ignore']});
+        gap.stdout.once('data', () => console.log('gap'));
       }
     });
   `], {env:{...collector.environment}, stdio: ['pipe', 'pipe', 'inherit']});
@@ -87,5 +91,12 @@ test('Node preload observes main, explicitly configured worker and child, includ
   assert.deepEqual((await collector.hosts())[key], empty);
   child.stdin.write('2');
   assert.equal((await lines.next()).value, 'stopped');
-  assert(Object.values(await collector.hosts()).includes('unknown'));
+  const retired = await collector.hosts();
+  assert.equal(Object.keys(retired).length, 3);
+  assert(Object.values(retired).every(counts => Array.isArray(counts)));
+  if (process.platform !== 'win32') {
+    child.stdin.write('3');
+    assert.equal((await lines.next()).value, 'gap');
+    assert(Object.values(await collector.hosts()).includes('unknown'));
+  }
 });

@@ -75,6 +75,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, slots: Slot
     notice.textContent = message || statusNote();
     const actions = element("div", "", "rsi-inline-row");
     const add = button(t("mcp.add"), () => edit(), "rsi-btn-primary");
+    add.dataset.action = "add-http-server";
     const refresh = button("", async () => {
       controls.disabled = true;
       try {

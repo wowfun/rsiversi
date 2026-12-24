@@ -14,19 +14,19 @@ import {
   type WorkbenchController,
   type WorkspaceItem,
 } from "../models/session-store.ts";
+import {
+  readWorkspaceViewOptions,
+  saveWorkspaceViewOptions,
+  type WorkspaceArchivedFilter,
+  type WorkspaceGroupBy,
+  type WorkspaceOrderBy,
+  type WorkspaceViewOptions,
+} from "../models/client-preferences.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListAnchor, type VirtualListController } from "../primitives/virtual-list.ts";
 
-export type WorkspaceGroupBy = "workspace" | "workspace-tree" | "flat";
-export type WorkspaceOrderBy = "updated" | "manual";
-export type WorkspaceArchivedFilter = "default" | "show" | "only";
-
-export interface WorkspaceViewOptions {
-  groupBy: WorkspaceGroupBy;
-  orderBy: WorkspaceOrderBy;
-  archivedFilter: WorkspaceArchivedFilter;
-}
+export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
 export interface WorkspaceRowMenuCallbacks {
   renameWorkspace?(workspace: WorkspaceItem): void;
@@ -47,54 +47,6 @@ interface Group {
 
 const pageSize = 5;
 const attentionLimit = 50;
-const WORKSPACE_VIEW_STORAGE_KEY = "rsi.workspace.view";
-
-const DEFAULT_VIEW_OPTIONS: WorkspaceViewOptions = {
-  groupBy: "workspace",
-  orderBy: "updated",
-  archivedFilter: "default",
-};
-
-function isDefaultViewOptions(opts: WorkspaceViewOptions): boolean {
-  return opts.groupBy === DEFAULT_VIEW_OPTIONS.groupBy
-    && opts.orderBy === DEFAULT_VIEW_OPTIONS.orderBy
-    && opts.archivedFilter === DEFAULT_VIEW_OPTIONS.archivedFilter;
-}
-
-function loadPersistedViewOptions(doc: Document): WorkspaceViewOptions {
-  try {
-    const storage = doc.defaultView?.localStorage ?? globalThis.localStorage;
-    const raw = storage?.getItem(WORKSPACE_VIEW_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_VIEW_OPTIONS };
-    const parsed = JSON.parse(raw) as Partial<WorkspaceViewOptions>;
-    const groupBy: WorkspaceGroupBy =
-      parsed.groupBy === "flat" || parsed.groupBy === "workspace-tree" || parsed.groupBy === "workspace"
-        ? parsed.groupBy
-        : "workspace";
-    const orderBy: WorkspaceOrderBy = parsed.orderBy === "manual" ? "manual" : "updated";
-    const archivedFilter: WorkspaceArchivedFilter =
-      parsed.archivedFilter === "show" || parsed.archivedFilter === "only" ? parsed.archivedFilter : "default";
-    return { groupBy, orderBy, archivedFilter };
-  } catch {
-    return { ...DEFAULT_VIEW_OPTIONS };
-  }
-}
-
-function savePersistedViewOptions(doc: Document, opts: WorkspaceViewOptions): void {
-  try {
-    const storage = doc.defaultView?.localStorage ?? globalThis.localStorage;
-    if (!storage) return;
-    if (isDefaultViewOptions(opts)) {
-      if (storage.getItem(WORKSPACE_VIEW_STORAGE_KEY) !== null) {
-        storage.removeItem(WORKSPACE_VIEW_STORAGE_KEY);
-      }
-    } else {
-      storage.setItem(WORKSPACE_VIEW_STORAGE_KEY, JSON.stringify(opts));
-    }
-  } catch {
-    // Ignore storage access errors in restricted frames.
-  }
-}
 
 function computeWorkspaceTreeDepths(workspaces: readonly WorkspaceItem[]): Map<string, number> {
   const depths = new Map<string, number>();
@@ -152,7 +104,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
   const rowsShown = new Map<string, number>();
-  let viewOptions: WorkspaceViewOptions = loadPersistedViewOptions(doc);
+  let viewOptions: WorkspaceViewOptions = readWorkspaceViewOptions(doc);
   let archivedExtras: SessionSummaryItem[] = [];
   let archivedFetch: AbortController | undefined;
   let archivedEmptyBox: HTMLElement | undefined;
@@ -1205,7 +1157,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       return;
     }
     viewOptions = next;
-    savePersistedViewOptions(doc, viewOptions);
+    saveWorkspaceViewOptions(doc, viewOptions);
     if (viewOptions.archivedFilter === "default") {
       archivedFetch?.abort();
       archivedFetch = undefined;

@@ -29,6 +29,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     if (reminderRow.parentElement !== root) taskMark(undefined);
     showActions(undefined);
     choicesScroll.remove();
+    choices.remove();
     if (focusLauncher) more.focus({ preventScroll: true });
   }
 
@@ -164,7 +165,8 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   });
   const anchored = CSS.supports("position-area", "bottom");
   function openChoices() {
-    if (!choices.parentNode) doc.body.append(choices);
+    const host = root.closest("#rsi-navigation") ?? doc.body;
+    if (choices.parentNode !== host) host.append(choices);
     if (!choicesScroll.parentNode) choices.append(choicesScroll);
     if (reminderRow.parentElement !== root) taskMark(true);
     showActions(true);

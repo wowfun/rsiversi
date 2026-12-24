@@ -121,23 +121,20 @@ async function readConsistentSettings<T>(
   mux: MuxClient,
   namespace: string,
   signal: AbortSignal,
-): Promise<{ snapshot: Configuration<T>; description: SettingsDescription<T> }> {
+): Promise<{ snapshot: Configuration<T>; description?: SettingsDescription<T> }> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const [snapshot, description] = await Promise.all([
       readSettings<T>(mux, namespace, signal),
-      describeSettings<T>(mux, namespace, signal),
+      describeSettings<T>(mux, namespace, signal).catch(() => undefined),
     ]);
-    if (signal.aborted) return { snapshot, description };
+    if (signal.aborted || !description) return { snapshot, description };
     if (description.version.scope_id === snapshot.scope_id &&
         description.version.revision === snapshot.revision) {
       return { snapshot, description };
     }
   }
-  const [snapshot, description] = await Promise.all([
-    readSettings<T>(mux, namespace, signal),
-    describeSettings<T>(mux, namespace, signal),
-  ]);
-  return { snapshot, description };
+  const snapshot = await readSettings<T>(mux, namespace, signal);
+  return { snapshot, description: undefined };
 }
 
 function options(
@@ -638,6 +635,13 @@ function options(
     save.disabled = busy || !writable || !reload.hidden || invalid || !hasChanges;
   }
 
+  function setFieldsDisabled(disabled: boolean) {
+    controls.disabled = !isRetrieval && disabled;
+    for (const input of inputs) input.disabled = disabled;
+    if (defaultModelSelect) defaultModelSelect.disabled = disabled;
+    if (allowPolicySelect) allowPolicySelect.disabled = disabled;
+  }
+
   function syncSubagentDraftFromSnapshot(snapshot: Configuration<Fields>) {
     if (!isSubagent) return;
     draftDefaultModel = isModelRef(snapshot.value.default_model) ? snapshot.value.default_model : undefined;
@@ -666,7 +670,7 @@ function options(
     }
     syncSubagentDraftFromSnapshot(snapshot);
     controls.hidden = false;
-    controls.disabled = !writable || busy;
+    setFieldsDisabled(!writable || busy);
     save.hidden = false;
     reload.hidden = true;
     syncOverrideMeta();
@@ -679,7 +683,8 @@ function options(
   async function resetOneField(fieldName: string) {
     if (!accepted || busy || !writable) return;
     busy = true;
-    controls.disabled = save.disabled = true;
+    save.disabled = true;
+    setFieldsDisabled(true);
     syncOverrideMeta();
     notice.textContent = t("pluginSettings.saving");
     try {
@@ -707,7 +712,7 @@ function options(
       reload.hidden = false;
     } finally {
       busy = false;
-      controls.disabled = !writable;
+      setFieldsDisabled(!accepted || !writable);
       syncOverrideMeta();
       syncSaveState();
     }
@@ -715,12 +720,14 @@ function options(
 
   async function load(moveFocus = false) {
     busy = true;
-    reload.disabled = controls.disabled = save.disabled = true;
+    reload.disabled = save.disabled = true;
+    setFieldsDisabled(true);
     syncOverrideMeta();
     notice.textContent = t("plugin.state.loading");
     try {
       const { snapshot, description } = await readConsistentSettings<Fields>(mux, namespace, signal);
       if (signal.aborted) return;
+      if (!snapshot?.value) throw new Error("Missing settings snapshot");
       busy = false;
       notice.textContent = "";
       show(snapshot, description);
@@ -731,7 +738,7 @@ function options(
       reload.hidden = false;
     } finally {
       busy = false;
-      controls.disabled = !writable;
+      setFieldsDisabled(!accepted || !writable);
       reload.disabled = false;
       syncOverrideMeta();
       syncSaveState();
@@ -753,7 +760,8 @@ function options(
     const { setFields, resetFields, invalid } = pendingMutations();
     if (invalid) return;
     busy = true;
-    controls.disabled = save.disabled = true;
+    save.disabled = true;
+    setFieldsDisabled(true);
     syncOverrideMeta();
     notice.textContent = t("pluginSettings.saving");
     try {
@@ -781,12 +789,14 @@ function options(
       reload.hidden = false;
     } finally {
       busy = false;
-      controls.disabled = !writable;
+      setFieldsDisabled(!accepted || !writable);
       syncOverrideMeta();
       syncSaveState();
     }
   });
-  controls.hidden = reload.hidden = save.hidden = true;
+  controls.hidden = !isRetrieval;
+  reload.hidden = save.hidden = true;
+  setFieldsDisabled(true);
   void load();
   if (isSubagent) void loadSubagentCatalog();
   if (isRetrieval) void loadRetrievalProviders();

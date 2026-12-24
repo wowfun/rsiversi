@@ -1545,6 +1545,7 @@ export function mountWorkbenchApp(
       options.setAttribute("aria-expanded", "false");
       detachDismiss?.();
       detachDismiss = undefined;
+      menu.remove();
       if (restoreFocus) options.focus();
     }
     function positionMenu() {
@@ -2624,6 +2625,7 @@ export function mountWorkbenchApp(
           }
         : null);
     const unavailable = state.sessionModelUnavailableReason;
+    modelButton.classList.toggle("is-unavailable", unavailable !== null);
     const activeRouteKey = unavailable === null && effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
     const empty = configuredModels.length === 0;
     if (empty && unavailable === null && setupSnap.allowed) {

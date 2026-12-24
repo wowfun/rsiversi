@@ -162,7 +162,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         const title = conversationTitle(item.title, item.draftKind);
         const row = button(title, () => select(item));
         row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
-        row.setAttribute("role", "treeitem");
         row.dataset.sessionId = id;
         row.title = item.cwd;
         const wsId = (item as SessionSummaryItem).workspaceId;
