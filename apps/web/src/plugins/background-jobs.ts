@@ -3,68 +3,95 @@ import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../kernel/base64.ts";
 import { durationLabel } from "../primitives/duration.ts";
-import { appendAnsi } from "../primitives/ansi.ts";
+import { icon } from "../primitives/icon.ts";
+import { createTerminalBlock } from "../primitives/terminal-block.ts";
 import { SESSION_API } from "../models/session-store.ts";
 
-type Tail = {base64: string; truncated: boolean};
-type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
-type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; elapsed: HTMLElement; job: Job; stop?: HTMLButtonElement};
+type Tail = { base64: string; truncated: boolean };
+type Sample = { status: Job["status"]; stdout: Tail; stderr: Tail };
+type Row = {
+  node: HTMLLIElement;
+  heading: HTMLElement;
+  dot: HTMLElement;
+  name: HTMLElement;
+  state: HTMLElement;
+  elapsed: HTMLElement;
+  job: Job;
+  stop?: HTMLButtonElement;
+};
 
 function openOutput(row: Row, mux: MuxClient, target: string) {
   const doc = row.node.ownerDocument;
   const panel = doc.createElement("div");
-  const notice = doc.createElement("p");
-  notice.setAttribute("role", "status");
-  notice.textContent = t("tasks.waitingOutput");
-  const text = doc.createElement("pre");
   panel.className = "rsi-job-output";
-  panel.append(notice, text);
+  panel.dataset.jobOutputPanel = row.job.id;
+  const notice = doc.createElement("p");
+  notice.className = "rsi-job-notice";
+  notice.setAttribute("role", "status");
+  const terminal = createTerminalBlock(doc, {
+    command: row.job.name,
+    output: "",
+    running: isActiveJob(row.job.status),
+    copyText: row.job.name,
+    runStateDot: false,
+  });
+  panel.append(notice, terminal.element);
   row.node.append(panel);
   row.heading.setAttribute("aria-expanded", "true");
   const decoder = new TextDecoder();
   const renderTail = (tail: Tail) => decoder.decode(decodeBase64Strict(tail.base64));
-  let terminal = false;
+  let settled = false;
   let stop: (() => void) | undefined;
   try {
-    stop = mux.subscribe<{target: string; body: Sample}>(
+    stop = mux.subscribe<{ target: string; body: Sample }>(
       `/api/v2/${SESSION_API}/session/background-job-output/1/stream`,
-      {target, input:{id:row.job.id, origin:row.job.origin}},
+      { target, input: { id: row.job.id, origin: row.job.origin } },
       {
-        onItem: ({target: binding, body}) => {
+        onItem: ({ target: binding, body }) => {
           if (binding !== target) {
             throw new Error(t("tasks.outputStopped"));
           }
           const stdout = renderTail(body.stdout);
           const stderr = renderTail(body.stderr);
-          text.replaceChildren();
-          appendAnsi(text, stdout);
-          if (text.lastChild && stderr && !text.lastChild.textContent?.endsWith("\n")) text.append("\n");
-          appendAnsi(text, stderr);
-          terminal = !isActiveJob(body.status);
-          notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") :
-            text.hasChildNodes() ? "" : t(terminal ? "tasks.emptyOutput" : "tasks.waitingOutput");
+          let combined = stdout;
+          if (stdout && stderr && !stdout.endsWith("\n")) combined += "\n";
+          combined += stderr;
+          settled = !isActiveJob(body.status);
+          terminal.update({ output: combined, running: !settled });
+          notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") : "";
         },
-        onEnd: () => { if (!terminal) notice.textContent = t("tasks.outputStopped"); },
-        onError: error => { notice.textContent = error.message; },
+        onEnd: () => {
+          if (!settled) notice.textContent = t("tasks.outputStopped");
+        },
+        onError: error => {
+          notice.textContent = error.message;
+        },
       },
     );
-  } catch (error) { notice.textContent = error instanceof Error ? error.message : String(error); }
+  } catch (error) {
+    notice.textContent = error instanceof Error ? error.message : String(error);
+  }
   return () => {
     stop?.();
+    terminal.dispose();
     panel.remove();
     row.heading.setAttribute("aria-expanded", "false");
   };
 }
 
 export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations) {
-  const {target} = roster;
+  const { target } = roster;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
   region.dataset.section = "background-jobs";
   region.tabIndex = -1;
   const title = doc.createElement("h3");
-  title.textContent = t("tasks.jobs");
-  region.setAttribute("aria-label", title.textContent);
+  const titleText = doc.createTextNode(t("tasks.jobs"));
+  const countBadge = doc.createElement("span");
+  countBadge.className = "rsi-tasks-count";
+  countBadge.hidden = true;
+  title.append(titleText, countBadge);
+  region.setAttribute("aria-label", t("tasks.jobs"));
   const active = doc.createElement("div");
   const finished = doc.createElement("details");
   finished.hidden = true;
@@ -90,17 +117,25 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       node.className = "rsi-task-row";
       const heading = doc.createElement(observable ? "button" : "div");
       heading.className = "rsi-job-heading";
+      const dot = doc.createElement("span");
+      dot.className = "rsi-job-status-dot";
+      dot.setAttribute("aria-hidden", "true");
       const name = doc.createElement("span");
+      name.className = "rsi-job-name";
       const state = doc.createElement("small");
+      state.className = "rsi-sr-only";
       const elapsed = doc.createElement("time");
-      const meta = doc.createElement("div");
-      meta.append(state, elapsed);
-      heading.append(name, meta);
+      heading.append(dot, name, state, elapsed);
       node.append(heading);
-      const created = {node, heading, name, state, elapsed, job};
+      const created: Row = { node, heading, dot, name, state, elapsed, job };
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";
         heading.setAttribute("aria-expanded", "false");
+        const chevron = doc.createElement("span");
+        chevron.className = "rsi-job-chevron";
+        chevron.setAttribute("aria-hidden", "true");
+        chevron.append(icon(doc, "chevron-down"));
+        node.append(chevron);
         heading.onclick = () => {
           const closing = selected === created;
           collapse();
@@ -114,6 +149,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       row = created;
     }
     row.job = job;
+    row.dot.dataset.status = job.status;
     if (row.name.textContent !== job.name) row.name.textContent = row.heading.title = job.name;
     if (job.finished_ms !== null) showElapsed(row, job.finished_ms);
     const status = t(`tasks.${job.status}`);
@@ -123,13 +159,15 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         const button = doc.createElement("button");
         button.type = "button";
         button.className = "rsi-btn rsi-job-stop";
-        button.textContent = t("tasks.stopJob");
+        button.append(icon(doc, "stop"));
         button.onclick = async () => {
           button.disabled = true;
           notice.textContent = "";
           try {
-            await mux.call(`/api/v2/${SESSION_API}/session/stop-background-job/1/mutation`,
-              {target, input:{id:job.id, origin:job.origin}});
+            await mux.call(`/api/v2/${SESSION_API}/session/stop-background-job/1/mutation`, {
+              target,
+              input: { id: job.id, origin: job.origin },
+            });
           } catch (error) {
             if (!region.contains(button)) return;
             notice.textContent = error instanceof Error ? error.message : String(error);
@@ -139,8 +177,8 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         row.node.insertBefore(button, row.heading.nextSibling);
         row.stop = button;
       }
-      if (row.stop.textContent !== t("tasks.stopJob")) row.stop.textContent = t("tasks.stopJob");
-      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", {name:job.name}));
+      row.stop.title = t("tasks.stopJob");
+      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", { name: job.name }));
     } else if (row.stop) {
       const focused = doc.activeElement === row.stop;
       row.stop.remove();
@@ -170,13 +208,25 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       }
       while (list.children.length > end) list.lastElementChild!.remove();
       if (folds) {
-        more.textContent = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", {count: rows.length - 5});
+        more.textContent = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", { count: rows.length - 5 });
         more.setAttribute("aria-expanded", String(expanded));
       }
     }
-    more.onclick = () => { expanded = !expanded; render(); releaseHidden(); };
-    if (parent === finished) finished.addEventListener("toggle", () => { render(); releaseHidden(); });
-    return (next: Job[]) => { rows = next; render(); };
+    more.onclick = () => {
+      expanded = !expanded;
+      render();
+      releaseHidden();
+    };
+    if (parent === finished) {
+      finished.addEventListener("toggle", () => {
+        render();
+        releaseHidden();
+      });
+    }
+    return (next: Job[]) => {
+      rows = next;
+      render();
+    };
   }
   const setActive = group(active);
   const setFinished = group(finished);
@@ -188,7 +238,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
   retry.textContent = t("tasks.retry");
   region.append(title, active, finished, notice, retry);
   let timer: ReturnType<typeof setInterval> | undefined;
-  function showElapsed({job, elapsed}: Row, now: number) {
+  function showElapsed({ job, elapsed }: Row, now: number) {
     const seconds = Math.max(0, Math.floor((now - job.started_ms) / 1000));
     elapsed.textContent = durationLabel(seconds);
   }
@@ -218,16 +268,22 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
   function refresh() {
     const snapshot = roster.jobs.getSnapshot();
     const activeJobs = snapshot?.active ?? [];
-    if (title.textContent !== t("tasks.jobs")) {
-      title.textContent = t("tasks.jobs");
-      region.setAttribute("aria-label", title.textContent);
+    const jobsTitle = t("tasks.jobs");
+    if (titleText.data !== jobsTitle) {
+      titleText.data = jobsTitle;
+      region.setAttribute("aria-label", jobsTitle);
       retry.textContent = t("tasks.retry");
+    }
+    const countText = activeJobs.length ? String(activeJobs.length) : "";
+    if (countBadge.textContent !== countText) {
+      countBadge.textContent = countText;
+      countBadge.hidden = !countText;
     }
     const settled = snapshot?.finished ?? [];
     const firstFinished = finished.hidden;
     finished.hidden = !settled.length;
     if (firstFinished && settled.length) finished.open = !activeJobs.length;
-    summary.textContent = t("tasks.finishedJobs", {count: settled.length});
+    summary.textContent = t("tasks.finishedJobs", { count: settled.length });
     setActive(activeJobs);
     setFinished(settled);
     releaseHidden();
@@ -237,13 +293,21 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     if (snapshot?.error) notice.textContent = snapshot.error;
     if (activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
   }
-  retry.onclick = () => { notice.textContent = ""; roster.retry(); };
+  retry.onclick = () => {
+    notice.textContent = "";
+    roster.retry();
+  };
   const unsubscribeOwner = roster.owner.subscribe(refresh);
-  return {region, target, refresh, dispose() {
-    unsubscribeOwner();
-    collapse();
-    clearInterval(timer);
-    doc.removeEventListener("visibilitychange", syncClock);
-    region.remove();
-  }};
+  return {
+    region,
+    target,
+    refresh,
+    dispose() {
+      unsubscribeOwner();
+      collapse();
+      clearInterval(timer);
+      doc.removeEventListener("visibilitychange", syncClock);
+      region.remove();
+    },
+  };
 }

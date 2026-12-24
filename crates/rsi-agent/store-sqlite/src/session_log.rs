@@ -2663,8 +2663,16 @@ impl FactReadMode {
             | b"model_attempt_settled"
             | b"tool_result" => true,
             b"image_requested" => self == Self::HistoryReferenceOnly,
-            b"message_turn_accepted" | b"model_started" | b"tool_intent" | b"turn_terminal" => {
+            b"message_turn_accepted"
+            | b"model_started"
+            | b"tool_intent"
+            | b"turn_terminal"
+            | b"context_compaction_installed"
+            | b"plugin_context_compacted"
+            | b"manual_compaction" => self == Self::ConversationOnly,
+            b"step_prepared" => {
                 self == Self::ConversationOnly
+                    && !body.trim_ascii_end().ends_with(br#""prompt":null}"#)
             }
             _ => false,
         }

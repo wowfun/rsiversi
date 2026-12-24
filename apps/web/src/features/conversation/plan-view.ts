@@ -32,12 +32,13 @@ export function planCard(doc: Document, plan: {seq:number; title:string}, show: 
 }
 
 function contextSourceSlug(source: string): string {
+  if (source === "agent_instructions") return "AGENTS.md";
+  if (source === "plugin_context") return "skill-catalog";
   return source.replaceAll("_", "-");
 }
 
 function noticeIcon(type: NonNullable<ConversationEntry["notice"]>["kind"], isError?: boolean): WorkbenchIcon {
   if (isError || type === "max_tokens" || type === "retry") return "alert";
-  if (type === "system_prompt") return "browse-outline";
   return "context-injection-outline";
 }
 
@@ -78,14 +79,14 @@ export function renderNotice(container: HTMLElement, entry: ConversationEntry, s
 
   const title = doc.createElement("span");
   title.className = "rsi-process-title";
-  if (notice.kind === "context") {
+  if (notice.kind === "context" || notice.kind === "system_prompt") {
     title.textContent = t("history.contextInjection");
     const sep = doc.createElement("span");
     sep.className = "rsi-process-sep";
     sep.setAttribute("aria-hidden", "true");
     const source = doc.createElement("span");
     source.className = "rsi-process-source";
-    source.textContent = contextSourceSlug(notice.source);
+    source.textContent = notice.kind === "context" ? contextSourceSlug(notice.source) : "time-context";
     node.append(leading, title, sep, source);
   } else {
     title.textContent = label;

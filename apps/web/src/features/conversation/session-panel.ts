@@ -28,6 +28,7 @@ export interface SessionPanelViewData {
   location?: WorkspaceLocation;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
+  waitingForInput?: boolean;
   foldMode: TranscriptViewMode;
   telemetry: SessionMetrics | null;
   details?: SessionPanelDetails;
@@ -494,7 +495,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
 
   function updateIndicators(): number {
-    const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
+    const activeTurns = lastData.waitingForInput ? 0 : (lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0);
     const subagents = lastData.sessionId && lastData.viewMode === "chat"
       ? lastData.details?.subagents?.activeCount ?? 0 : 0;
     const summarized = layoutMode === "closed" && lastData.viewMode === "chat";
@@ -520,7 +521,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
 
   function renderPanelBody(): void {
-    const activeTurns = updateIndicators();
+    updateIndicators();
     if (!hasNativeBody()) return;
     const {cwd, location} = lastData;
     heading.title.textContent = t("sessionPanel.environment");
@@ -540,12 +541,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       folder.remove();
     }
     const agents = lastData.details?.subagents;
-    if (activeTurns || agents?.byParent.size) {
+    if (agents?.byParent.size) {
       if (!activity) {
         activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
         ordered.append(activity.element, t("sessionPanel.activity"));
       }
-      activity.update(lastData.sessionId, activeTurns, agents);
+      activity.update(lastData.sessionId, 0, agents);
     } else {
       releaseActivity();
     }
@@ -758,6 +759,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       }
       if (!remounted && (viewChanged || previous.cwd !== data.cwd || environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
+          previous.waitingForInput !== data.waitingForInput ||
           previous.details !== data.details)) renderPanelBody();
     },
     dispose() {

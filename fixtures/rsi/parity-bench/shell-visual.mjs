@@ -20,6 +20,7 @@ const conversation = [
   'conversation', 'session-panel', 'terminal', 'file-preview', 'diff-review',
   'sidebar-browser', 'approval-and-questions', 'history-search', 'session-hover-card',
   'agent-team', 'deliverables', 'todo-and-plan', 'trajectory', 'sidebar-guide', 'subagent-sidechat',
+  'command-execution-block', 'background-jobs-live',
 ].includes(surface);
 const viewports = surface === 'narrow-rail-1024'
   ? [{ width: 1024, height: 768 }, { width: 1023, height: 768 }]

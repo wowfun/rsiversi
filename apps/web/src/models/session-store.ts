@@ -360,6 +360,9 @@ export interface ToolIntentMeta {
   taskName?: string;
   target?: string;
   message?: string;
+  command?: string;
+  workdir?: string;
+  background?: boolean;
 }
 
 export interface ConversationEntry extends LiveCursors {
@@ -706,6 +709,14 @@ function extractAgentToolMeta(name: string, args: unknown): ToolIntentMeta | und
     case "read_agent_result": {
       const target = str("child_session_id");
       return target ? { target } : undefined;
+    }
+    case "bash":
+    case "pwsh": {
+      const rawCommand = obj.command;
+      const command = typeof rawCommand === "string" && rawCommand.trim() ? rawCommand : undefined;
+      const workdir = str("workdir");
+      const background = obj.run_in_background === true ? true : undefined;
+      return command || workdir || background ? { command, workdir, background } : undefined;
     }
     default:
       return undefined;

@@ -930,9 +930,10 @@ export function mountWorkbenchApp(
   const sharedReading = doc.createElement("section");
   const sessionReading = doc.createElement("section");
   sharedReading.hidden = sessionReading.hidden = true;
+  const composerSeat = doc.createElement("div");
+  composerSeat.className = "rsi-composer-seat";
   transcriptArea.append(sharedReading, sessionReading, transcript, sessionPanel.panel);
-  conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
-    interactionZone);
+  conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle, composerSeat);
   function syncStatistics() {
     if (composerCard.hidden) {
       statistics.dock.hidden = true;
@@ -956,13 +957,15 @@ export function mountWorkbenchApp(
   }
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
+    const waitingForInput = Boolean(state.approvals.length || state.questions.length);
     sessionPanel.update({
       sessionId: transcript.hidden ? null : state.activeSessionId,
       viewMode: state.viewMode,
       cwd: sessionCwd(state),
       location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
-      activeSessionRunning: state.activeSessionRunning,
+      activeSessionRunning: state.activeSessionRunning && !waitingForInput,
+      waitingForInput,
       foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
       telemetry: activeTelemetry,
       details: panelDetails,
@@ -2796,7 +2799,14 @@ export function mountWorkbenchApp(
           if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
           if (row.entry.files) durableRows.messages?.updateImages(row);
         });
-        toggle.append(doc.createElement("span"), doc.createElement("span"));
+        const badge = doc.createElement("span");
+        const glyph = doc.createElement("span");
+        glyph.className = "rsi-record-role-icon";
+        glyph.setAttribute("aria-hidden", "true");
+        const text = doc.createElement("span");
+        text.className = "rsi-record-role-label";
+        badge.append(glyph, text);
+        toggle.append(badge, doc.createElement("span"));
         row.recordToggle = toggle;
       }
     }
@@ -2805,7 +2815,7 @@ export function mountWorkbenchApp(
     if (row.recordSummary?.entry === entry && row.recordSummary.locale === localeKey) {
       summary = row.recordSummary.summary;
     } else {
-      const limit = 160;
+      const limit = 240;
       let prefix: string;
       let continued: boolean;
       if (entry.imported && entry.isError) {
@@ -2821,7 +2831,21 @@ export function mountWorkbenchApp(
           ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
         }
       } else if (!entry.text) {
-        const source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
+        let source: string;
+        if (entry.notice?.kind === "system_prompt") {
+          source = t("trajectory.initialSystemPrompt");
+        } else if (entry.notice?.kind === "context") {
+          const cwd = entry.notice.source === "runtime_context" ? sessionCwd(controller.store.getSnapshot()) : undefined;
+          if (cwd) {
+            source = `<system-reminder> The following information describes your current session: Current working directory: "${cwd}"`;
+          } else {
+            const key = "trajectory.context." + entry.notice.source;
+            const mapped = t(key);
+            source = mapped !== key ? mapped : noticeLabel(entry);
+          }
+        } else {
+          source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
+        }
         prefix = source.slice(0, limit);
         continued = source.length > limit;
       } else if (row.hydrated && !row.needsMarkdown && row.bodyEl?.firstChild) {
@@ -2841,9 +2865,19 @@ export function mountWorkbenchApp(
       summary = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
       row.recordSummary = { entry, locale: localeKey, summary };
     }
-    const role = t("trajectory." + (entry.notice?.kind === "context" ? "context" : entry.role));
-    (toggle.firstElementChild as HTMLElement).dataset.short = role[0];
-    toggle.firstElementChild!.textContent = entry.imported ? `${role} · ${t("history.imported")}` : role;
+    const roleKind = entry.notice?.kind === "context" ? "context" : entry.role;
+    const role = t("trajectory." + roleKind);
+    const badge = toggle.firstElementChild as HTMLElement;
+    const glyph = badge.firstElementChild as HTMLElement | null;
+    const labelEl = badge.lastElementChild as HTMLElement | null;
+    const glyphName = roleKind === "user" ? "role-user" : roleKind === "context" ? "role-info"
+      : roleKind === "assistant" ? "role-sparkle" : "settings";
+    if (glyph && glyph.dataset.iconName !== glyphName) {
+      glyph.dataset.iconName = glyphName;
+      glyph.replaceChildren(icon(doc, glyphName));
+    }
+    const labelText = entry.imported ? `${role} · ${t("history.imported")}` : role;
+    if (labelEl && labelEl.textContent !== labelText) labelEl.textContent = labelText;
     if (toggle.lastElementChild!.textContent !== summary) toggle.lastElementChild!.textContent = summary;
     article.prepend(toggle);
   };
@@ -3029,11 +3063,29 @@ export function mountWorkbenchApp(
             childChat.open(parentId, matched ?? sessionId, matched?.taskName || label, siblings);
           }
         : undefined;
+      const readShellIntent = !row.inherited && (entry.toolName === "bash" || entry.toolName === "pwsh") && entry.intentSeq !== undefined
+        ? async (signal: AbortSignal) => {
+            const fact = await controller.recordedFact(entry.intentSeq!, signal);
+            if (fact.type !== "tool_intent" || !fact.arguments || typeof fact.arguments !== "object") return undefined;
+            const args = fact.arguments as Record<string, unknown>;
+            return {
+              command: typeof args.command === "string" && args.command.trim() ? args.command : undefined,
+              workdir: typeof args.workdir === "string" && args.workdir.trim() ? args.workdir.trim() : undefined,
+              background: args.run_in_background === true ? true : undefined,
+            };
+          }
+        : undefined;
+      const inspectTool = codingTools && !row.inherited
+        ? () => {
+            controller.store.setState(s => ({ ...s, viewMode: "trajectory" }));
+            revealRecord({ entry, inherited: !!row.inherited }, true);
+          }
+        : undefined;
       row.tool = createToolDisclosure(doc, entry,
         composition.handles["tool.call.toolview"], row.inherited ? undefined : controller.recordedToolFor(entry),
         composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
-        openSubagent);
+        openSubagent, () => sessionCwd(controller.store.getSnapshot()), readShellIntent, inspectTool);
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
@@ -3334,7 +3386,41 @@ export function mountWorkbenchApp(
         btn.setAttribute("title", summary);
       }
 
-      let preview = el.children[1];
+      let activityEl = el.querySelector<HTMLElement>(":scope > .rsi-process-activity");
+      let activityText = "";
+      if (turn && item.expanded) {
+        const assembled = lastTurns?.[item.turnNumber - 1];
+        const tools = assembled?.body.filter(e => e.role === "tool" && e.toolName).map(e => e.toolName!) ?? [];
+        if (tools.length) {
+          const allShell = tools.every(n => n === "bash" || n === "pwsh");
+          const allRead = tools.every(n => n === "read" || n === "file_read");
+          const allSearch = tools.every(n => n === "grep" || n === "glob");
+          const allEdit = tools.every(n => n === "write" || n === "edit" || n === "apply_patch");
+          activityText = t(allShell ? "fold.activityRunCommands"
+            : allRead ? "fold.activityReadFiles"
+            : allSearch ? "fold.activitySearch"
+            : allEdit ? "fold.activityEditFiles"
+            : "fold.activityWork");
+        }
+      }
+      if (activityText) {
+        if (!activityEl) {
+          activityEl = doc.createElement("div");
+          activityEl.className = "rsi-process-activity";
+          activityEl.dataset.processActivity = "";
+          const chev = icon(doc, "chevron-down");
+          chev.classList.add("rsi-process-activity-chevron");
+          const txt = doc.createElement("span");
+          activityEl.append(chev, txt);
+          el.append(activityEl);
+        }
+        const txt = activityEl.lastElementChild!;
+        if (txt.textContent !== activityText) txt.textContent = activityText;
+      } else {
+        activityEl?.remove();
+      }
+
+      let preview = el.querySelector<HTMLElement>(":scope > .rsi-turn-fold-preview");
       if (turn?.reasoningPreview && !item.expanded) {
         if (!preview) {
           preview = doc.createElement("p");
@@ -3348,16 +3434,13 @@ export function mountWorkbenchApp(
       return el;
     };
 
-    const coarsePointer = window.matchMedia("(pointer: coarse)");
-    let isCoarse = coarsePointer.matches;
-    coarsePointer.addEventListener?.("change", e => { isCoarse = e.matches; });
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
       scrollPort: transcript,
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
-        if (mode === "trajectory" || !("kind" in item)) return isCoarse ? 45 : 30;
+        if (mode === "trajectory" || !("kind" in item)) return 30;
         if (item.kind === "action-card") return 150;
         if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
@@ -4781,7 +4864,7 @@ export function mountWorkbenchApp(
       syncReplacement(host, restore);
     },
   });
-  conversationBody.append(stackOutlet ? composerStack : nativeStack);
+  composerSeat.append(interactionZone, stackOutlet ? composerStack : nativeStack);
 
   const stopOwner = controller.hostOwner.subscribe(() => {
     if (controller.store.getSnapshot().approvals.length) interactions.render(true);
@@ -4948,6 +5031,8 @@ export function mountWorkbenchApp(
       sessionChanged || next.viewMode !== prevModel.viewMode ||
       next.activeWorkspace !== prevModel.activeWorkspace ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
+      next.approvals !== prevModel.approvals ||
+      next.questions !== prevModel.questions ||
       next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins;
     if (stagePanelsChanged) {

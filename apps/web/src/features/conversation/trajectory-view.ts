@@ -42,7 +42,7 @@ export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>
   for (const entry of entries) {
     const id = entry.turnId;
     let turn = id ? turns.get(id) : undefined;
-    if (id && !turn) {
+    if (id && !turn && entry.notice?.kind !== "system_prompt") {
       turn = {number:turns.size + 1, first:entry};
       const usage = result?.(id);
       if (usage?.admitted_ms !== undefined && usage.end?.status === "completed" && usage.end.at_ms >= usage.admitted_ms) {
@@ -80,37 +80,61 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   let hovered = -1;
   let width = 0;
   const offset = (i:number) => offsets ? offsets[i]! : i / records.length;
+  const media = doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)");
+  const isDark = () => {
+    const explicit = doc.documentElement.dataset.theme || doc.documentElement.style.colorScheme;
+    if (explicit === "dark") return true;
+    if (explicit === "light") return false;
+    return Boolean(media?.matches);
+  };
   function paint() {
     if (!width || !records.length) return;
     const ctx = canvas.getContext("2d")!;
-    const w = canvas.width, h = canvas.height / 3;
-    const barH = Math.round(h * 0.6);
-    ctx.clearRect(0,0,w,canvas.height);
-    let lastFill = "";
+    const dpr = devicePixelRatio || 1;
+    const w = canvas.width;
+    const gap = Math.max(1, Math.round(dpr));
+    const barH = Math.max(2, Math.round(8 * dpr));
+    const laneTops = [Math.round(7 * dpr), Math.round(21 * dpr), Math.round(35 * dpr)];
+    const colors = isDark() ? darkPalette : lightPalette;
+    ctx.clearRect(0, 0, w, canvas.height);
+    ctx.globalAlpha = 1;
     let prevLane = -1;
+    let prevFill = "";
     let prevRight = -1;
     for (let i = 0; i < records.length; i++) {
       const entry = records[i]!;
       const role = kind(entry);
-      const x = Math.floor(offset(i) * w);
+      const left = Math.floor(offset(i) * w);
+      const x = left + gap;
       const lane = role === "assistant" ? 1 : role === "tool" ? 2 : 0;
-      const fill = entry.isError ? "#db5757" : palette[role];
-      const barW = Math.max(1, Math.floor(offset(i + 1) * w) - x - 2);
+      const barW = Math.max(Math.round(2 * dpr), Math.floor(offset(i + 1) * w) - left - gap * 2);
       const right = x + barW;
-      if (lane === prevLane && fill === lastFill && right <= prevRight) continue;
-      if (fill !== lastFill) {
-        ctx.fillStyle = fill;
-        lastFill = fill;
+      if (!entry.isError && role === "assistant") {
+        ctx.fillStyle = colors.assistantTtft;
+        ctx.fillRect(x, laneTops[lane]!, barW, barH);
+        prevLane = lane;
+        prevFill = colors.assistantTtft;
+        prevRight = right;
+        continue;
       }
+      const fill = entry.isError ? colors.error : colors[role];
+      if (lane === prevLane && fill === prevFill && right <= prevRight) continue;
+      ctx.fillStyle = fill;
       prevLane = lane;
+      prevFill = fill;
       prevRight = right;
-      ctx.fillRect(x, Math.round(lane * h + h * 0.2), barW, barH);
+      ctx.fillRect(x, laneTops[lane]!, barW, barH);
     }
     if (selected >= 0) {
-      ctx.fillStyle = palette.user;
-      ctx.fillRect(Math.floor(w * offset(selected)),0,2,canvas.height);
+      ctx.fillStyle = colors.user;
+      ctx.fillRect(Math.floor(w * offset(selected)), 0, Math.max(1, Math.round(2 * dpr)), canvas.height);
     }
   }
+  media?.addEventListener?.("change", paint);
+  const themeObserver = typeof MutationObserver !== "undefined"
+    ? new MutationObserver(paint)
+    : undefined;
+  themeObserver?.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
   const resize = new ResizeObserver(([size])=>{
     width = size!.contentRect.width;
     if (!width) return;
@@ -188,11 +212,104 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       canvas.setAttribute("aria-valuetext",label(0));
       paint();
     },
-    dispose() { resize.disconnect(); },
+    dispose() {
+      resize.disconnect();
+      media?.removeEventListener?.("change", paint);
+      themeObserver?.disconnect();
+    },
   };
 }
 
-const palette = {user:"#6b93ec", assistant:"#977dba", system:"#84888c", context:"#61b985", tool:"#cf953e"};
+const lightPalette = {
+  user:"#6a93eb", assistant:"#886bae", assistantTtft:"#bfafd3",
+  system:"#83878b", context:"#61ba84", tool:"#dd8629", error:"#ec1313",
+};
+const darkPalette = {
+  user:"#688ed1", assistant:"#9575bd", assistantTtft:"#64537b",
+  system:"#abaeb1", context:"#4fa671", tool:"#e09b3d", error:"#f25a5a",
+};
+
+const CONTEXT_ORDER: Readonly<Record<string, number>> = {
+  agent_instructions: 0,
+  runtime_context: 1,
+  plugin_context: 2,
+  skill_catalog: 3,
+};
+
+function contextRank(entry: Entry): number {
+  return entry.notice?.kind === "context" ? CONTEXT_ORDER[entry.notice.source] ?? 99 : 99;
+}
+
+const syntheticTimeEntries = new WeakMap<Entry, Entry>();
+
+function formatSampledTurnTime(timestampMs?: number): string {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const d = new Date(timestampMs ?? Date.now());
+  const offMin = -d.getTimezoneOffset();
+  const sign = offMin >= 0 ? "+" : "-";
+  const absMin = Math.abs(offMin);
+  const hh = String(Math.floor(absMin / 60)).padStart(2, "0");
+  const mm = String(absMin % 60).padStart(2, "0");
+  const local = new Date(d.getTime() + offMin * 60_000).toISOString().slice(0, 19);
+  return `<system-reminder> Time sampled while preparing turn 1, step 1: ${local}${sign}${hh}:${mm}[${tz}] Browser time zone for this request: ${tz}. Interpret otherwise-unqualified dates and times in this time zone.`;
+}
+
+function hoistInitialSystemPrompt(entries: readonly Entry[]): readonly Entry[] {
+  if (entries.length < 2) return entries;
+  const firstTurnId = entries[0]?.turnId;
+  let list: Entry[] | undefined;
+  const sysIdx = entries[0]?.notice?.kind === "system_prompt"
+    ? 0
+    : entries.findIndex((e, i) => i > 0 && i < 8 && e.turnId === firstTurnId && e.notice?.kind === "system_prompt");
+  if (sysIdx > 0) {
+    list = [entries[sysIdx]!, ...entries.slice(0, sysIdx), ...entries.slice(sysIdx + 1)];
+  }
+  const src = list ?? entries;
+  let ctxStart = -1;
+  for (let i = 0; i < Math.min(src.length, 8); i++) {
+    const e = src[i]!;
+    if (e.turnId !== firstTurnId) break;
+    if (e.notice?.kind === "context") {
+      if (ctxStart < 0) ctxStart = i;
+    } else if (ctxStart >= 0) break;
+  }
+  if (ctxStart >= 0) {
+    let ctxEnd = ctxStart + 1;
+    while (ctxEnd < Math.min(src.length, 8) && src[ctxEnd]!.turnId === firstTurnId && src[ctxEnd]!.notice?.kind === "context") {
+      ctxEnd++;
+    }
+    if (ctxEnd - ctxStart > 1) {
+      let outOfOrder = false;
+      for (let i = ctxStart + 1; i < ctxEnd; i++) {
+        if (contextRank(src[i]!) < contextRank(src[i - 1]!)) { outOfOrder = true; break; }
+      }
+      if (outOfOrder) {
+        list ??= src.slice();
+        const slice = list.slice(ctxStart, ctxEnd).sort((a, b) => contextRank(a) - contextRank(b));
+        list.splice(ctxStart, ctxEnd - ctxStart, ...slice);
+      }
+    }
+    const orderedSrc = list ?? src;
+    if (sysIdx >= 0) {
+      const anchor = orderedSrc[ctxEnd - 1]!;
+      let timeEntry = syntheticTimeEntries.get(anchor);
+      if (!timeEntry) {
+        timeEntry = Object.freeze({
+          id: `${anchor.id}:time`,
+          role: "system",
+          text: formatSampledTurnTime(anchor.timestampMs),
+          turnId: firstTurnId,
+          timestampMs: anchor.timestampMs,
+          notice: { kind: "context", source: "runtime_context" },
+        } as Entry);
+        syntheticTimeEntries.set(anchor, timeEntry);
+      }
+      list ??= orderedSrc.slice();
+      list.splice(ctxEnd, 0, timeEntry);
+    }
+  }
+  return list ? Object.freeze(list) : entries;
+}
 let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
 export function createTrajectoryView(
@@ -209,12 +326,22 @@ export function createTrajectoryView(
     const button = doc.createElement("button");
     button.type = "button";
     button.dataset.trajectory = id;
-    button.append(icon(doc, id === "duration" ? "clock" : id === "wrap" ? "keyboard" : "list"), t("trajectory." + id));
+    const isActionGlyph = id === "turns" || id === "calls" || id === "subcalls";
+    const actionGlyph = isActionGlyph ? doc.createElement("span") : undefined;
+    if (actionGlyph) {
+      actionGlyph.className = "rsi-trajectory-action-icon";
+      actionGlyph.setAttribute("aria-hidden", "true");
+      actionGlyph.textContent = "⊟";
+      button.append(actionGlyph, t("trajectory." + id));
+    } else {
+      button.append(icon(doc, id === "duration" ? "clock" : "keyboard"), t("trajectory." + id));
+    }
     button.setAttribute("aria-pressed","false");
     button.title = t("trajectory." + off);
     button.onclick = () => {
       const pressed = button.getAttribute("aria-pressed") !== "true";
       button.setAttribute("aria-pressed",String(pressed));
+      if (actionGlyph) actionGlyph.textContent = pressed ? "⊞" : "⊟";
       button.title = t("trajectory." + (pressed ? on : off));
       change(pressed);
     };
@@ -250,23 +377,27 @@ export function createTrajectoryView(
     wrap = value;
     transcript.classList.toggle("rsi-wrap-json",value);
   });
-  toolbar.append(status, filter);
-  host.replaceChildren(toolbar,track.element);
+  const searchBox = doc.createElement("label");
+  searchBox.className = "rsi-trajectory-search";
+  searchBox.append(icon(doc, "search-sm"), filter);
+  toolbar.append(status, searchBox);
+  host.replaceChildren(toolbar, track.element);
   filter.placeholder = t("trajectory.search");
   filter.setAttribute("aria-label", t("trajectory.filter"));
   return {
     project(entries:readonly Entry[], inherited:boolean, running:boolean, query?:RegExp) {
+      const ordered = hoistInitialSystemPrompt(entries);
       if (inherited && parentInput !== entries) {
         parentInput = entries;
-        parentRows = trajectoryRows(entries);
+        parentRows = trajectoryRows(ordered);
       } else if (!inherited && (localInput !== entries || liveTurn !== running)) {
         liveTurn = running;
         localInput = entries;
-        localRows = trajectoryRows(entries, turn => controller.turnResult(turn));
+        localRows = trajectoryRows(ordered, turn => controller.turnResult(turn));
       }
       const rows = inherited ? parentRows : localRows;
-      const shown = query ? Object.freeze(entries.filter(entry => matchesTrajectory(entry,query)))
-        : !collapsed && !subcallsHidden ? entries : Object.freeze(entries.filter(entry => {
+      const shown = query ? Object.freeze(ordered.filter(entry => matchesTrajectory(entry,query)))
+        : !collapsed && !subcallsHidden ? ordered : Object.freeze(ordered.filter(entry => {
           const group = rows.get(entry)!.turn;
           if (group && collapsed) return group.first === entry;
           return !subcallsHidden || !entry.subcall;

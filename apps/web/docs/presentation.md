@@ -764,7 +764,11 @@ the arguments of a local program reads the original intent on demand. For
 `run_code`, show the highlighted JavaScript body and the original arguments
 as alternative views. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
-separate stdout and stderr and show the observed exit or signal. A collapsed
+render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
+directory prompt label and authored command lines (`[data-terminal-banner]`), a
+sticky Copy action, non-zero exit or signal status badge (omitting badges on clean
+zero exits), and scrollable ANSI-replayed output (`[data-terminal-output]`) or a
+localized no-output placeholder. A collapsed
 file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
@@ -940,6 +944,11 @@ leaves the request available to retry. An unavailable receipt dismisses the
 stale request and tells the operator it has ended. HTTP-only access reads the two lists independently.
 Pending questions, approvals and reviews share the active composer's width
 and placement when the Session panel is open or the reading width changes.
+Question cards render an elevated `R20` composer takeover (`--rsi-elevation-panel`
+on `--rsi-surface-layer-2`) with header eyebrow/title, minimize and close/cancel
+icon controls, `20x20` numbered or checkbox option rows (extracting `(Recommended)`
+badges) followed by an inline custom free-text answer row, and a footer with
+question pager (`1 / N`), Skip, and Submit/Next actions.
 Long documents scroll within the card. Answers and decision buttons wrap
 within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
@@ -1731,7 +1740,9 @@ job shows elapsed time up to now or settlement. Hover or focus reveals its
 bounded command label. The preview preserves ANSI color and emphasis. Each group initially shows five jobs
 when at least two additional rows would be hidden. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
-retained output opens a bounded preview. One row can be open at a time.
+retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
+duplicate card run-state dot while wrapping command and output lines inside a
+`288px`-capped output scroller with Copy). One row can be open at a time.
 The preview shows the latest standard output and error, marks omitted
 prefixes and releases its stream when the row or its group closes or the
 last presentation leaves the screen.
@@ -2480,12 +2491,14 @@ the same ID and order. Other contributions keep their own positions.
 An empty conversation has no statistics row. Its optional workspace
 cards share the centered width of the composer. Transcript cards follow
 the messages in the same scroll area. They leave the input and statistics
-controls reachable even in short windows. Chat and Trajectory reserve one row
-for readings so their arrival leaves the composer in place. The row aligns with the transcript's reading column,
-including the scrollbar gutter. Compact controls preserve a 44px touch
-target and keep the context percentage visible. In narrow touch Chat the
-editor, actions and readings use three adjacent rows of non-overlapping
-targets. The rounded surface stops before the readings.
+controls reachable even in short windows. Chat and Trajectory reserve one compact
+`22px` row (`4px` top and bottom clearance) for readings so their arrival leaves
+the docked composer in place across desktop and narrow viewports. The row aligns with the transcript's reading column,
+including the scrollbar gutter, and keeps the context percentage visible. In narrow touch Chat the
+editor and composer actions use adjacent rows of non-overlapping `44px`
+targets above the compact readings strip. The rounded surface stops before the readings.
+Trajectory floats the full-width composer seat gradient mask (`36px` fade into `--rsi-bg`)
+over the ledger's bottom clearance so ledger rows scroll cleanly beneath the docked composer.
 Tapping unused space between action groups or the padding of the composer
 focuses the prompt without opening an adjacent control. Attachment and
 Send show a smaller circle inside their full hit areas. The bottom edge

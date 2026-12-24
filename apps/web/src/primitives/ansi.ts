@@ -27,7 +27,7 @@ function cubeChannel(level: number): number {
 export class AnsiStyle {
   fgFlags = 0;
   bg = 0;
-  apply(params:Int32Array, count:number): void {
+  apply(params: Int32Array, count: number): void {
     if (count === 0) {
       this.fgFlags = 0;
       this.bg = 0;
@@ -122,6 +122,164 @@ export function classNamesFor(flags: number, bg: number, cursor: boolean): strin
 }
 
 const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+const NEEDS_REPLAY = /\r|\u0008|\u001b\[[\u0030-\u003f]*[\u0020-\u002f]*K/;
+const OSC_OR_STRING = /(?:\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[PX^_][^\u001b]*(?:\u001b\\)?|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?)/g;
+const NON_CSI_ESCAPE = /\u001b(?!\[)[\u0020-\u002f]*[\u0030-\u007e]?/g;
+const INERT_CONTROL = /[\u0000-\u0007\u000b\u000c\u000e-\u001a\u001c-\u001f\u007f-\x9a\x9c]/g;
+const CSI_SEQUENCE = /(?:\u001b\[|\x9b)([\u0030-\u003f]*)[\u0020-\u002f]*([\u0040-\u007e])/g;
+const TAB_WIDTH = 8;
+const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}\u200b-\u200f\u2060]$/u;
+const WIDE_CHAR = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|\p{Emoji_Presentation}|[\uff01-\uff60\u3000-\u303e]/u;
+
+function isWide(char: string): boolean {
+  const code = char.codePointAt(0);
+  return code !== undefined && code >= 0x1100 && WIDE_CHAR.test(char);
+}
+
+interface ReplayCell {
+  fgFlags: number;
+  bg: number;
+  char: string;
+  spacer?: boolean;
+}
+
+function applySgrParams(style: AnsiStyle, rawParams: string, scratch: Int32Array): void {
+  if (!rawParams) {
+    style.apply(scratch, 0);
+    return;
+  }
+  const parts = rawParams.split(";");
+  if (parts.length > MAX_CSI_PARAMS) return;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    let val = 0;
+    for (let j = 0; j < part.length; j++) {
+      const code = part.charCodeAt(j);
+      if (code < 48 || code > 57) {
+        return;
+      }
+      val = Math.min(65535, val * 10 + code - 48);
+    }
+    scratch[i] = val;
+  }
+  style.apply(scratch, parts.length);
+}
+
+function writeReplayed(input: string, emit: (text: string, classes: string) => void): void {
+  const cleaned = input
+    .replace(/\r\n/g, "\n")
+    .replace(OSC_OR_STRING, "")
+    .replace(NON_CSI_ESCAPE, "")
+    .replace(INERT_CONTROL, "");
+  const lines = cleaned.split("\n");
+  const style = new AnsiStyle();
+  const scratch = new Int32Array(MAX_CSI_PARAMS);
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!;
+    if (!NEEDS_REPLAY.test(line)) {
+      let at = 0;
+      CSI_SEQUENCE.lastIndex = 0;
+      for (let match = CSI_SEQUENCE.exec(line); match !== null; match = CSI_SEQUENCE.exec(line)) {
+        if (match.index > at) {
+          emit(line.slice(at, match.index), classNamesFor(style.fgFlags, style.bg, false));
+        }
+        at = match.index + match[0].length;
+        if (match[2] === "m") applySgrParams(style, match[1]!, scratch);
+      }
+      if (at < line.length) {
+        emit(line.slice(at), classNamesFor(style.fgFlags, style.bg, false));
+      }
+    } else {
+      const columns: (ReplayCell | undefined)[] = [];
+      let cursor = 0;
+      const clear = (index: number, fill: string) => {
+        const cell = columns[index];
+        if (cell?.spacer && index > 0) {
+          columns[index - 1] = { fgFlags: style.fgFlags, bg: style.bg, char: fill };
+        } else if (cell !== undefined && isWide(cell.char) && columns[index + 1]?.spacer) {
+          columns[index + 1] = { fgFlags: style.fgFlags, bg: style.bg, char: fill };
+        }
+        columns[index] = { fgFlags: style.fgFlags, bg: style.bg, char: fill };
+      };
+      const consume = (chunk: string) => {
+        for (const char of chunk) {
+          if (char === "\r") {
+            cursor = 0;
+            continue;
+          }
+          if (char === "\u0008") {
+            cursor = Math.max(0, cursor - 1);
+            continue;
+          }
+          if (char === "\t") {
+            const stop = cursor + TAB_WIDTH - (cursor % TAB_WIDTH);
+            for (; cursor < stop; cursor++) {
+              columns[cursor] ??= { fgFlags: style.fgFlags, bg: style.bg, char: " " };
+            }
+            continue;
+          }
+          if (ZERO_WIDTH.test(char)) {
+            const targetIdx = cursor > 0 && columns[cursor - 1]?.spacer && cursor > 1 ? cursor - 2 : cursor - 1;
+            const base = targetIdx >= 0 ? columns[targetIdx] : undefined;
+            if (base && !base.spacer) {
+              columns[targetIdx] = { fgFlags: base.fgFlags, bg: base.bg, char: base.char + char };
+            }
+            continue;
+          }
+          clear(cursor, " ");
+          if (isWide(char)) clear(cursor + 1, " ");
+          columns[cursor] = { fgFlags: style.fgFlags, bg: style.bg, char };
+          cursor += 1;
+          if (isWide(char)) {
+            columns[cursor] = { fgFlags: style.fgFlags, bg: style.bg, char: "", spacer: true };
+            cursor += 1;
+          }
+        }
+      };
+
+      let at = 0;
+      CSI_SEQUENCE.lastIndex = 0;
+      for (let match = CSI_SEQUENCE.exec(line); match !== null; match = CSI_SEQUENCE.exec(line)) {
+        if (match.index > at) consume(line.slice(at, match.index));
+        at = match.index + match[0].length;
+        const params = match[1]!;
+        const final = match[2]!;
+        if (final === "K") {
+          const mode = params.split(";")[0]!;
+          if (mode === "1") {
+            for (let idx = 0; idx <= cursor; idx++) clear(idx, " ");
+          } else {
+            columns.length = mode === "2" ? 0 : cursor;
+          }
+        } else if (final === "m") {
+          applySgrParams(style, params, scratch);
+        }
+      }
+      if (at < line.length) consume(line.slice(at));
+
+      let runText = "";
+      let runFg = -1;
+      let runBg = -1;
+      for (let idx = 0; idx < columns.length; idx++) {
+        const col = columns[idx] ?? { fgFlags: 0, bg: 0, char: " " };
+        const leadIntact = idx > 0 && isWide(columns[idx - 1]?.char ?? "");
+        const ch = col.spacer && !leadIntact ? " " : col.char;
+        if (!ch) continue;
+        if (col.fgFlags !== runFg || col.bg !== runBg) {
+          if (runText) emit(runText, classNamesFor(runFg, runBg, false));
+          runText = ch;
+          runFg = col.fgFlags;
+          runBg = col.bg;
+        } else {
+          runText += ch;
+        }
+      }
+      if (runText) emit(runText, classNamesFor(runFg, runBg, false));
+    }
+    if (lineIdx + 1 < lines.length) emit("\n", "");
+  }
+}
 
 /** Only rendition is meaningful in recorded output. Other sequences are consumed in constant space. */
 export class AnsiText {
@@ -131,7 +289,7 @@ export class AnsiText {
   #params = new Int32Array(MAX_CSI_PARAMS);
   #count = 0;
 
-  write(input:string, emit:(text:string, classes:string) => void) {
+  write(input: string, emit: (text: string, classes: string) => void) {
     let i = 0;
     while (i < input.length) {
       if (this.#mode === "text") {
@@ -174,16 +332,33 @@ export class AnsiText {
   }
 }
 
-export function appendAnsi(body:HTMLElement, text:string) {
-  if (!text) return;
+export function hasVisibleAnsiOutput(text: string): boolean {
+  if (!text) return false;
   controls.lastIndex = 0;
-  if (!controls.test(text)) return body.append(text);
+  if (!controls.test(text) && !NEEDS_REPLAY.test(text)) return text.trim().length > 0;
+  let visible = false;
+  const check = (run: string) => {
+    if (!visible && run.trim().length > 0) visible = true;
+  };
+  if (NEEDS_REPLAY.test(text)) writeReplayed(text, check);
+  else new AnsiText().write(text, check);
+  return visible;
+}
+
+export function appendAnsi(body: HTMLElement, text: string) {
+  if (!text) return;
+  const replay = NEEDS_REPLAY.test(text);
+  controls.lastIndex = 0;
+  if (!replay && !controls.test(text)) return body.append(text);
   body.classList.add("rsi-ansi");
-  new AnsiText().write(text, (run, classes) => {
+  const emit = (run: string, classes: string) => {
+    if (!run) return;
     if (!classes) return body.append(run);
     const span = body.ownerDocument.createElement("span");
     span.className = classes;
     span.textContent = run;
     body.append(span);
-  });
+  };
+  if (replay) writeReplayed(text, emit);
+  else new AnsiText().write(text, emit);
 }

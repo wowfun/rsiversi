@@ -242,12 +242,28 @@ export async function startConversation(options) {
   const native = product === 'native';
   const isDiff = surface === 'diff-review';
   const isQuestion = surface === 'approval-and-questions';
+  const isShellCommand = surface === 'command-execution-block';
+  const isBackgroundJob = surface === 'background-jobs-live';
+  const shellToolName = process.platform === 'win32' ? 'pwsh' : 'bash';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
     : surface === 'subagent-sidechat' ? native
       ? {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}}
       : {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}}
     : surface === 'deliverables' ? presentFile(file)
     : surface === 'todo-and-plan' ? {name:'todo_write', input:{todos}}
+    : isShellCommand ? {
+      name: shellToolName,
+      input: {
+        command: process.platform === 'win32' ? "Write-Output 'check-1'; Write-Output 'check-2'" : "printf 'check-1\\ncheck-2\\n'",
+      },
+    }
+    : isBackgroundJob ? {
+      name: shellToolName,
+      input: {
+        command: process.platform === 'win32' ? "Write-Output 'job-ready'; Start-Sleep -Seconds 120" : "printf 'job-ready\\n'; sleep 120",
+        run_in_background: true,
+      },
+    }
     : isQuestion ? native
       ? {name:'ask_user', input:{questions:[{id:'channel', prompt:'Choose release channel', options:['Stable','Canary']}]}}
       : {name:'ask_user_question', input:{questions:[{id:'channel', question:'Choose release channel', options:[{label:'Stable'},{label:'Canary'}]}]}}
@@ -290,6 +306,12 @@ export async function startConversation(options) {
           const consent = page.getByRole('button', {name:'Continue', exact:true});
           await page.addLocatorHandler(consent, button => button.click(), {times:1});
         }
+        if ((isShellCommand || isBackgroundJob) && !sessionRow) {
+          const approve = native
+            ? page.locator('[data-action="approve-tool"]')
+            : page.getByRole('button', {name:/^(Allow once|Allow|允许一次|允许)$/});
+          await page.addLocatorHandler(approve, button => button.click(), {times:2});
+        }
         const composer = page.locator(native ? '.rsi-composer-input' : '[data-composer-input][contenteditable="true"]');
         await composer.waitFor();
         return {composer, workspace:basename(workspace)};
@@ -308,8 +330,11 @@ export async function startConversation(options) {
               await approval.or(question).first().waitFor();
               if (await approval.isVisible()) await approval.locator('[data-action="approve-tool"]').click();
               await question.waitFor();
-              const hold = question.locator('[data-action="hold-interaction"]');
-              if (await hold.isVisible().catch(() => false)) await hold.click();
+              const hold = question.locator('[data-action="hold"]');
+              if (await hold.isVisible().catch(() => false)) {
+                await hold.click();
+                await question.getByRole('timer').waitFor({ state: 'detached' });
+              }
             } else {
               const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
               await selected.getByText('New Session', { exact: true }).waitFor();
@@ -351,6 +376,42 @@ export async function startConversation(options) {
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
+        if (isShellCommand) {
+          if (native) {
+            const turnFold = page.locator('[data-action="toggle-turn-fold"]').first();
+            await turnFold.waitFor();
+            if (await turnFold.getAttribute('aria-expanded') === 'false') await turnFold.click();
+            const details = page.locator('details.rsi-tool-result').first();
+            if (await details.count()) {
+              if (!await details.evaluate(el => el.open)) await details.locator('summary').first().click();
+            } else {
+              const row = page.getByRole('button', {name:/check-1/}).first();
+              if (await row.getAttribute('aria-expanded') === 'false') await row.click();
+            }
+            await page.locator('[data-terminal], .rsi-tool-output').filter({hasText:'check-1'}).first().waitFor();
+          } else {
+            const turnFold = page.locator('[data-turn-process]').first();
+            await turnFold.waitFor();
+            if (await turnFold.getAttribute('aria-expanded') === 'false') await turnFold.click();
+            const next = page.locator('[data-variant="bash"] [data-disclosure-row]:visible, button[data-process-activity][aria-expanded="false"]:visible').first();
+            await next.waitFor();
+            if (await next.getAttribute('data-process-activity') !== null) await next.click();
+            const row = page.locator('[data-variant="bash"] [data-disclosure-row]:visible').first();
+            await row.waitFor();
+            if (await row.getAttribute('aria-expanded') === 'false') await row.click();
+            await page.locator('[data-terminal]').filter({hasText:'check-1'}).first().waitFor();
+          }
+          return;
+        }
+        if (isBackgroundJob) {
+          await showPanel(page, native);
+          const panel = page.locator('[data-session-panel]');
+          const row = panel.locator('button.rsi-job-heading, button[aria-expanded]').filter({hasText:/job-ready/}).first();
+          await row.waitFor();
+          if (await row.getAttribute('aria-expanded') === 'false') await row.click();
+          await panel.locator('[data-terminal], .rsi-job-output pre').filter({hasText:'job-ready'}).first().waitFor();
+          return;
+        }
         if (surface === 'session-hover-card') return openSessionHoverCard(page, native, compact, sessionRow);
         if (surface === 'history-search') return openHistorySearch(page, native, compact);
         if (surface === 'diff-review') return showDiffReview(page, native);

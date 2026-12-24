@@ -219,6 +219,22 @@ export function assembleConversationTurns(
     const firstUser = current.userEntries[0];
     const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
+    let ctxEnd = 0;
+    while (ctxEnd < current.body.length && current.body[ctxEnd]!.notice?.kind === "context") ctxEnd++;
+    if (ctxEnd > 1) {
+      const rank = (e: ConversationEntry) => {
+        const s = e.notice?.kind === "context" ? e.notice.source : "";
+        return s === "agent_instructions" ? 0 : s === "runtime_context" ? 1 : s === "plugin_context" ? 2 : s === "skill_catalog" ? 3 : 99;
+      };
+      let outOfOrder = false;
+      for (let i = 1; i < ctxEnd; i++) {
+        if (rank(current.body[i]!) < rank(current.body[i - 1]!)) { outOfOrder = true; break; }
+      }
+      if (outOfOrder) {
+        const sorted = current.body.slice(0, ctxEnd).sort((a, b) => rank(a) - rank(b));
+        current.body.splice(0, ctxEnd, ...sorted);
+      }
+    }
 
     turns.push({
       turnNumber,

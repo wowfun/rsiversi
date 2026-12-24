@@ -267,9 +267,13 @@ documents retires the preceding viewer and cancels its current read.
 Window-level browser checkpoints convey no workspace or Session authority.
 
 Command cards and background output render recorded text through the
-terminal's rendition and palette rules. Consume ANSI parameters within
-the terminal's fixed parameter count. Discard non-rendition controls and
-application strings, retaining only decoder state between fragments.
+terminal's rendition and palette rules. Lines containing carriage returns,
+backspaces, or ANSI erase-in-line (`CSI K`) replay cursor movement against a
+line-local virtual column buffer supporting `8`-column tab stops, zero-width
+combining marks, and two-column wide glyphs before SGR emission; plain lines
+stream without column allocation. Consume ANSI parameters within the
+terminal's fixed parameter count, discarding non-rendition controls and
+application strings while retaining decoder state across fragments.
 
 The current checklist uses the existing Session projection stream. Compare
 a recorded list with the preceding successful list in the same loaded

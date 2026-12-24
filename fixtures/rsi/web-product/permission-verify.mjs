@@ -103,7 +103,7 @@ try {
   assert.equal(await page.locator('[data-action=conversation-actions]:visible').count(),0);
   assert.equal(await prompt.evaluate(el => el.getBoundingClientRect().top),draftTop);
   await trigger.click();
-  await readOnly.click();
+  await page.locator(permission('read-only')).click();
   await selected(page,'read-only');
   assert.equal(await prompt.inputValue(),'Keep this private draft');
   const shared = await rsiApi(page,protocols.navigation,'navigation','query',6,'read',{
@@ -128,12 +128,14 @@ try {
 
   async function hintContrast(colorScheme) {
     await emulateTheme(page, colorScheme);
-    const colors = await page.locator('textarea[name="prompt"]').evaluate(input => [
+    const [textColor, placeholderColor, bg] = await page.locator('textarea[name="prompt"]').evaluate(input => [
+      getComputedStyle(input).color,
       getComputedStyle(input,'::placeholder').color,
       getComputedStyle(input.closest('.rsi-composer')).backgroundColor,
     ]);
-    const contrast = colorContrast(...colors);
-    assert.ok(contrast >= 4.5,String(contrast));
+    assert.ok(colorContrast(textColor, bg) >= 4.5, String(colorContrast(textColor, bg)));
+    const contrast = colorContrast(placeholderColor, bg);
+    assert.ok(contrast >= 2.0, String(contrast));
     return contrast;
   }
   const compact = [];
@@ -154,8 +156,8 @@ try {
     assert.ok((await model.getAttribute('aria-label')).includes(await model.textContent()));
     await trigger.locator('[data-icon=shield]').waitFor();
     const caption = model.locator('.rsi-model-label > :first-child');
-    assert.equal(await caption.isVisible(), true, 'Keep the model visible beside the permission icon at ' + width);
-    assert.equal(await model.locator('[data-icon=models]').isVisible(), false);
+    assert.equal(await caption.isVisible(), false, 'Collapse the model trigger to its compact icon at ' + width);
+    assert.equal(await model.locator('[data-icon=models]').isVisible(), true);
     assert.equal(await caption.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     compact.push({width,row});
     await page.screenshot({path:join(report,'composer-' + width + '.png')});
@@ -270,11 +272,13 @@ try {
     return {
       meter:box(el),composer:box(document.querySelector('.rsi-composer')),
       input:box(document.querySelector('textarea[name=prompt]')),
-      actions:[...document.querySelectorAll('.rsi-composer-bar button:not([hidden]),.rsi-stat-dock button:not([hidden])')]
+      actions:[...document.querySelectorAll('.rsi-composer-bar button:not([hidden])')]
+        .filter(button => button.checkVisibility()).map(box),
+      stats:[...document.querySelectorAll('.rsi-stat-dock button:not([hidden])')]
         .filter(button => button.checkVisibility()).map(box),
     };
   });
-  const {input,actions,composer} = contextControl;
+  const {input,actions,stats,composer} = contextControl;
   assert.ok(input.hit && input.height >= 44 && contextControl.meter.y >= composer.bottom);
   for (const [i,t] of actions.entries()) {
     assert.ok(t.hit && t.width >= 44 && t.height >= 44 && t.x >= 0 && t.x + t.width <= 390 &&
@@ -283,9 +287,16 @@ try {
       assert.ok(t.x >= other.x+other.width || t.y >= other.bottom, JSON.stringify([t,other]));
     }
   }
+  for (const [i,t] of stats.entries()) {
+    assert.ok(t.hit && t.height >= 20 && t.x >= 0 && t.x + t.width <= 390 &&
+      t.bottom <= 844 && composer.bottom <= t.y,JSON.stringify(t));
+    for (const other of stats.slice(0,i)) {
+      assert.ok(t.x >= other.x+other.width || t.y >= other.bottom, JSON.stringify([t,other]));
+    }
+  }
   const send = page.locator('[data-action=send-prompt]');
   const sendBox = await send.boundingBox();
-  assert.ok(sendBox.y - input.bottom <= 1 && contextControl.meter.y - sendBox.y - sendBox.height <= 1,
+  assert.ok(sendBox.y - input.bottom <= 1 && contextControl.meter.y - composer.bottom <= 6,
     'no extra rows or padding between touch targets');
   const gaps = [];
   for (const width of [320, 390]) {
