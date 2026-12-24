@@ -85,8 +85,21 @@ async function startProvider(onRequest, scriptedTurn) {
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
-      if (scriptedTurn?.child && prompt.includes(scriptedTurn.child.prompt)) {
-        response.end(sse({content:scriptedTurn.child.answer}));
+      const scriptedChildren = scriptedTurn?.children ?? (scriptedTurn?.child ? [scriptedTurn.child] : []);
+      const matchedChild = scriptedChildren.find(item => prompt.includes(item.prompt));
+      if (matchedChild) {
+        if (scriptedChildren.length > 1) {
+          const deadline = Date.now() + 3_000;
+          while (!requests.some(item => item.completedTool) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          await new Promise(resolve => setTimeout(resolve, 35));
+        }
+        response.end(sse({content:matchedChild.answer}));
+        return;
+      }
+      if (scriptedChildren.length > 0 && prompt.startsWith("Subagent activation completed")) {
+        response.end(sse({content:fixtureReply("auxiliary")}));
         return;
       }
       if (prompt.includes("SETTLEMENT_OUTPUT_LIMIT") || prompt.includes("UI Goal hold") || (prompt.includes("observe background job") && completedTool)) {
@@ -139,6 +152,18 @@ async function startProvider(onRequest, scriptedTurn) {
       // Forked child prompts retain the parent marker; match their exact task first.
       if (!completedTool && scriptedTurn?.tool && prompt === scriptedTurn.seed) {
         const {tool} = scriptedTurn;
+        if (Array.isArray(tool.calls)) {
+          for (const item of tool.calls) assert(body.tools.some(t => t.function.name === item.name));
+          response.end(sse({
+            tool_calls: tool.calls.map((item, index) => ({
+              index,
+              id: `web-tool-${requests.length}-${index}`,
+              type: "function",
+              function: { name: item.name, arguments: JSON.stringify(item.input) },
+            })),
+          }, "tool_calls"));
+          return;
+        }
         assert(body.tools.some(item => item.function.name === tool.name));
         name = tool.name;
         argumentsValue = tool.input;

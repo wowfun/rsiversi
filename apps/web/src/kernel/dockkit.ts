@@ -50,10 +50,18 @@ export type InspectorDocument = {id:string} & (
   | {type:"plan" | "context" | "system_prompt" | "compaction" | "compact_command" | "plugin_compaction"; seq:number}
 );
 
+export type ChatDockTab = {
+  readonly id: string;
+  readonly parentId?: string;
+  readonly title: string;
+  readonly readOnly?: boolean;
+};
+
 export type RightDockTab =
   | { kind:"document"; id:string }
   | { kind: "builtin"; tab: BuiltinRightDockTab }
   | { kind: "browser"; id: string }
+  | { kind: "chat"; id: string }
   | { kind: "plugin"; key: string };
 
 export const BUILTIN_RIGHT_DOCK_TABS: readonly BuiltinRightDockTab[] = [
@@ -112,14 +120,15 @@ export function rightDockTabEquals(a: RightDockTab, b: RightDockTab): boolean {
   switch (a.kind) {
     case "builtin": return b.kind === "builtin" && a.tab === b.tab;
     case "document":
-    case "browser": return b.kind === a.kind && a.id === b.id;
+    case "browser":
+    case "chat": return b.kind === a.kind && a.id === b.id;
     case "plugin": return b.kind === "plugin" && a.key === b.key;
   }
 }
 
 export function rightDockTabDatasetValue(tab: RightDockTab): string {
   if (tab.kind === "builtin") return tab.tab;
-  if (tab.kind === "browser" || tab.kind === "document") return `${tab.kind}:${tab.id}`;
+  if (tab.kind === "browser" || tab.kind === "document" || tab.kind === "chat") return `${tab.kind}:${tab.id}`;
   return `plugin:${tab.key}`;
 }
 
@@ -136,8 +145,9 @@ export interface DockLayoutState {
   openTabs: readonly RightDockTab[];
   rightAutoOpenedByPlugin: boolean;
   browserTabs: readonly BrowserDockTab[];
+  chatTabs: readonly ChatDockTab[];
   documents: readonly InspectorDocument[];
-  secondaryTab: "files" | "review" | null;
+  secondaryTab: RightDockTab | null;
   splitRatio: number;
   floatMode: boolean;
   floatRect: DockFloatRect;
@@ -181,8 +191,8 @@ export function selectedDocument({rightTab, documents}: DockLayoutState) {
   if (rightTab.kind === "document") return documents.find(doc => doc.id === rightTab.id);
 }
 
-function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab) {
-  return primary.kind === "builtin" && primary.tab === secondaryTab ? null : secondaryTab;
+function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab): RightDockTab | null {
+  return secondaryTab && rightDockTabEquals(primary, secondaryTab) ? null : secondaryTab;
 }
 
 function showInspector(
@@ -215,16 +225,23 @@ function removeTabs(state: DockLayoutState, shouldRemove: (tab: RightDockTab) =>
   const removedDocumentIds = new Set(
     state.openTabs.filter(tab => tab.kind === "document" && shouldRemove(tab)).map(tab => (tab as { kind: "document"; id: string }).id),
   );
+  const removedChatIds = new Set(
+    state.openTabs.filter(tab => tab.kind === "chat" && shouldRemove(tab)).map(tab => (tab as { kind: "chat"; id: string }).id),
+  );
   const browserTabs = removedBrowserIds.size
     ? state.browserTabs.filter(item => !removedBrowserIds.has(item.id))
     : state.browserTabs;
   const documents = removedDocumentIds.size
     ? state.documents.filter(item => !removedDocumentIds.has(item.id))
     : state.documents;
+  const chatTabs = removedChatIds.size
+    ? state.chatTabs.filter(item => !removedChatIds.has(item.id))
+    : state.chatTabs;
   if (remaining.length === 0) {
     return {
       ...state,
       browserTabs,
+      chatTabs,
       documents,
       openTabs: [DEFAULT_RIGHT_DOCK_TAB],
       rightTab: DEFAULT_RIGHT_DOCK_TAB,
@@ -239,13 +256,15 @@ function removeTabs(state: DockLayoutState, shouldRemove: (tab: RightDockTab) =>
   const rightTab = activeRemoved
     ? (remaining[Math.min(Math.max(activeIndex, 0), remaining.length - 1)] ?? remaining[0]!)
     : state.rightTab;
+  const secondaryCleaned = state.secondaryTab && shouldRemove(state.secondaryTab) ? null : state.secondaryTab;
   return {
     ...state,
     browserTabs,
+    chatTabs,
     documents,
     openTabs: remaining,
     rightTab,
-    secondaryTab: secondaryBeside(state, rightTab),
+    secondaryTab: secondaryCleaned && rightDockTabEquals(rightTab, secondaryCleaned) ? null : secondaryCleaned,
   };
 }
 
@@ -261,7 +280,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   let wideLeftPref = true;
   let nextBrowserSeq = 1;
   let sessionId: string | null = null;
-  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "openTabs" | "documents" | "secondaryTab">>();
+  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "openTabs" | "chatTabs" | "documents" | "secondaryTab">>();
   const browserId = () => 'browser-' + nextBrowserSeq++;
   const defaultFloat = clampFloatRect(
     { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
@@ -275,6 +294,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     openTabs: [DEFAULT_RIGHT_DOCK_TAB],
     rightAutoOpenedByPlugin: false,
     browserTabs: [],
+    chatTabs: [],
     documents: [],
     secondaryTab: null,
     splitRatio: 0.5,
@@ -317,18 +337,20 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       if (next === sessionId) return;
       const s = store.getSnapshot();
       const nonDefaultTabs = s.openTabs.length !== 1 || !isGuideTab(s.openTabs[0]!);
-      if (sessionId && (s.documents.length || nonDefaultTabs || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
+      if (sessionId && (s.documents.length || s.chatTabs.length || nonDefaultTabs || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
         const savedTabs = s.openTabs.filter(tab => tab.kind !== "plugin");
         const openTabs = savedTabs.length ? savedTabs : [DEFAULT_RIGHT_DOCK_TAB];
         const rightTab = s.rightTab.kind === "plugin"
           ? (openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
           : s.rightTab;
+        const secondaryTab = s.secondaryTab?.kind === "plugin" ? null : s.secondaryTab;
         sessions.set(sessionId, {
           rightTab,
           openTabs,
+          chatTabs: s.chatTabs,
           documents: s.documents,
           rightOpen: s.rightOpen && !s.rightAutoOpenedByPlugin,
-          secondaryTab: s.secondaryTab,
+          secondaryTab,
         });
       }
       sessionId = next;
@@ -346,11 +368,12 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       const rightTab = openTabs.some(tab => rightDockTabEquals(tab, priorTab))
         ? priorTab
         : openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
-      if (!prior && !s.rightOpen && !s.documents.length && sameTabList(s.openTabs, openTabs) && rightDockTabEquals(s.rightTab, rightTab)) return;
+      if (!prior && !s.rightOpen && !s.documents.length && !s.chatTabs.length && sameTabList(s.openTabs, openTabs) && rightDockTabEquals(s.rightTab, rightTab)) return;
       store.setState({...s,
         rightOpen: !!prior?.rightOpen && !s.isCompactViewport,
         rightTab,
         openTabs,
+        chatTabs: prior?.chatTabs ?? [],
         documents: prior?.documents ?? [],
         secondaryTab: s.isCompactViewport ? null : prior?.secondaryTab ?? null,
         rightAutoOpenedByPlugin: false, fullscreen: false,
@@ -415,13 +438,68 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         if (!s.browserTabs.some(item => item.id === id)) return s;
         return removeTabs(s, tab => tab.kind === "browser" && tab.id === id);
       }),
+    openChatTab: (chat: ChatDockTab, options?: { split?: boolean; replaceGuide?: boolean }) => {
+      const tab: RightDockTab = { kind: "chat", id: chat.id };
+      store.setState(s => {
+        const idx = s.chatTabs.findIndex(item => item.id === chat.id);
+        const chatTabs = idx >= 0 ? s.chatTabs.with(idx, chat) : [...s.chatTabs, chat];
+        const openTabs = placeOpenTab(s, tab, options?.replaceGuide);
+        if ((options?.split || s.secondaryTab !== null) && !s.isCompactViewport && s.rightOpen && !rightDockTabEquals(s.rightTab, tab)) {
+          return {
+            ...s,
+            chatTabs,
+            openTabs,
+            rightOpen: true,
+            secondaryTab: tab,
+            leftOpen: s.leftOpen && s.sidebarMode === "wide",
+          };
+        }
+        return {
+          ...showInspector(s, tab, false, openTabs),
+          chatTabs,
+        };
+      });
+    },
+    closeChatTabs: (predicate?: (chat: ChatDockTab) => boolean) =>
+      store.setState(s => {
+        const targets = new Set(
+          s.chatTabs.filter(item => !predicate || predicate(item)).map(item => item.id),
+        );
+        if (!targets.size) return s;
+        return removeTabs(s, tab => tab.kind === "chat" && targets.has(tab.id));
+      }),
+    openInSplit: (tab: RightDockTab) =>
+      store.setState(s => {
+        if (s.isCompactViewport) return showInspector(s, tab);
+        const openTabs = placeOpenTab(s, tab);
+        if (!s.rightOpen) return showInspector(s, tab, false, openTabs);
+        if (rightDockTabEquals(s.rightTab, tab)) {
+          const fallback = openTabs.find(item => !rightDockTabEquals(item, tab));
+          if (!fallback) return { ...s, openTabs };
+          return { ...s, openTabs, rightTab: fallback, secondaryTab: tab };
+        }
+        return { ...s, rightOpen: true, openTabs, secondaryTab: tab };
+      }),
     toggleSplit: () =>
-      store.setState(s => ({
-        ...s,
-        rightOpen: true,
-        secondaryTab: s.secondaryTab ? null
-          : s.rightTab.kind === "builtin" && s.rightTab.tab === "review" ? "files" : "review",
-      })),
+      store.setState(s => {
+        if (s.secondaryTab) return { ...s, rightOpen: true, secondaryTab: null };
+        if (s.rightTab.kind === "chat") {
+          const peerChat = s.openTabs.find(tab => tab.kind === "chat" && !rightDockTabEquals(tab, s.rightTab));
+          return {
+            ...s,
+            rightOpen: true,
+            secondaryTab: peerChat ?? { kind: "builtin", tab: "guide" },
+          };
+        }
+        const nextSecondary: RightDockTab = s.rightTab.kind === "builtin" && s.rightTab.tab === "review"
+          ? { kind: "builtin", tab: "files" }
+          : { kind: "builtin", tab: "review" };
+        return {
+          ...s,
+          rightOpen: true,
+          secondaryTab: nextSecondary,
+        };
+      }),
     setSplitRatio: (ratio: number) =>
       store.setState(s => {
         const clamped = clampSplitRatio(ratio);

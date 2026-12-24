@@ -21,7 +21,7 @@ import { createReadingWidthController } from "../features/conversation/reading-w
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
-import { createChildChat } from "../features/conversation/child-chat.ts";
+import { createChildChat, renderTurnTrigger } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
@@ -3442,6 +3442,7 @@ export function mountWorkbenchApp(
       estimateHeight: (item, mode) => {
         if (mode === "trajectory" || !("kind" in item)) return 30;
         if (item.kind === "action-card") return 150;
+        if (item.kind === "turn-trigger") return 48;
         if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
@@ -3481,6 +3482,7 @@ export function mountWorkbenchApp(
         const projected = "kind" in source;
         if (projected) {
           if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
+          if (source.kind === "turn-trigger") return renderTurnTrigger(doc, source.entry, existingEl);
           if (source.kind === "turn-tail") {
             const row = existingEl ?? doc.createElement("div");
             if (!existingEl) {
@@ -3574,6 +3576,9 @@ export function mountWorkbenchApp(
           else delete el.dataset.turnNumber;
         }
         if (mode === "chat" && entry.role === "assistant") {
+          const isIntermediate = projected && !item?.tail && lastTurns[turnNumber - 1]?.finalAssistantEntry !== entry;
+          if (isIntermediate) el.dataset.intermediateReply = "";
+          else delete el.dataset.intermediateReply;
           const closing = ownHistory ? item?.closing : undefined;
           if (closing?.files !== row.closing?.files || closing?.edits !== row.closing?.edits) {
             row.closing = closing;
@@ -4071,7 +4076,7 @@ export function mountWorkbenchApp(
   }
 
   let readPane: {
-    tab: "guide" | "files" | "tasks" | "terminal" | "document";
+    tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat";
     closePreview?: () => void;
     layout?: (compact: boolean) => void;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
@@ -4150,6 +4155,10 @@ export function mountWorkbenchApp(
       closeAndForgetBrowserTab(tab.id);
       return;
     }
+    if (tab.kind === "chat") {
+      childChat.close(tab.id);
+      return;
+    }
     dock.closeTab(tab);
   }
 
@@ -4193,7 +4202,7 @@ export function mountWorkbenchApp(
       closeOthers: closeOtherInspectorTabs,
       closeRight: closeRightInspectorTabs,
     });
-    const addTabBtn = iconButton("plus", t("dock.addTab"), () => {
+    const addTabBtn = iconButton("add", t("dock.addTab"), () => {
       selectInspectorTab({ kind: "builtin", tab: "guide" }, false);
     });
     addTabBtn.className = "rsi-dock-add";
@@ -4454,14 +4463,122 @@ export function mountWorkbenchApp(
       slots, composition.handles, file, openPresentedFile);
   }
 
+  function parseDraggedDockTab(tabId: string, state: DockLayoutState): RightDockTab | undefined {
+    return state.openTabs.find(item => rightDockTabDatasetValue(item) === tabId);
+  }
+
+  rightAside.addEventListener("dragover", event => {
+    const types = event.dataTransfer?.types;
+    if (!types) return;
+    const hasSession = types.includes("application/x-rsi-session");
+    const hasTab = types.includes("application/x-rsi-dock-tab");
+    if (!hasSession && !hasTab) return;
+    event.preventDefault();
+    const rect = rightAside.getBoundingClientRect();
+    const onRightZone = rect.width > 0 && event.clientX >= rect.left + rect.width * 0.55;
+    rightAside.dataset.dropZone = onRightZone && !dock.store.getSnapshot().isCompactViewport ? "right" : "center";
+  });
+  rightAside.addEventListener("dragleave", event => {
+    if (!rightAside.contains(event.relatedTarget as Node | null)) delete rightAside.dataset.dropZone;
+  });
+  rightAside.addEventListener("drop", event => {
+    const dt = event.dataTransfer;
+    const zone = rightAside.dataset.dropZone;
+    delete rightAside.dataset.dropZone;
+    if (!dt) return;
+    const sessionPayload = dt.getData("application/x-rsi-session");
+    if (sessionPayload) {
+      event.preventDefault();
+      let draggedId = sessionPayload;
+      let draggedTitle = sessionPayload;
+      try {
+        const parsed = JSON.parse(sessionPayload) as { sessionId?: string; title?: string };
+        if (parsed?.sessionId) {
+          draggedId = parsed.sessionId;
+          draggedTitle = parsed.title || parsed.sessionId;
+        }
+      } catch {
+        const found = controller.store.getSnapshot().sessions.find(s => s.sessionId === sessionPayload);
+        if (found?.title) draggedTitle = found.title;
+      }
+      if (draggedId && draggedId !== controller.store.getSnapshot().activeSessionId) {
+        childChat.openSession(draggedId, draggedTitle, { split: zone === "right" });
+      }
+      return;
+    }
+    const tabId = dt.getData("application/x-rsi-dock-tab");
+    if (tabId) {
+      event.preventDefault();
+      const tab = parseDraggedDockTab(tabId, dock.store.getSnapshot());
+      if (tab && zone === "right") dock.openInSplit(tab);
+      else if (tab) selectInspectorTab(tab, false);
+    }
+  });
+
   function showSecondary(dockState: DockLayoutState) {
-    if (!dockState.secondaryTab || rightAside.hidden || rightbar?.covered) return;
+    const secTab = dockState.secondaryTab;
+    if (!secTab || rightAside.hidden || rightbar?.covered) return;
+    const primaryTabs = secTab.kind === "chat"
+      ? dockState.openTabs.filter(item => !rightDockTabEquals(item, secTab))
+      : dockState.openTabs;
+    if (primaryTabs.length !== dockState.openTabs.length) {
+      dockTabs?.update({ ...dockState, openTabs: primaryTabs });
+    }
     splitSize.sync(dockState.splitRatio);
     splitSize.divider.setAttribute("aria-label", t("dock.resizeSplit"));
     const secondary = doc.createElement("div");
     secondary.className = "rsi-dock-body rsi-dock-secondary";
     const state = controller.store.getSnapshot();
-    if (dockState.secondaryTab === "review") {
+    if (secTab.kind === "chat") {
+      secondary.id = "rsi-inspector-secondary";
+      secondary.classList.add("has-header");
+      const secHeader = doc.createElement("div");
+      secHeader.className = "rsi-dock-header";
+      const guideTab: RightDockTab = { kind: "builtin", tab: "guide" };
+      const secTabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
+        secondary: true,
+        select: tab => {
+          if (isGuideTab(tab)) dock.openInSplit(guideTab);
+        },
+        close: tab => {
+          if (isGuideTab(tab)) {
+            secTabs.update({ ...dockState, openTabs: [secTab], rightTab: secTab });
+            secAdd.hidden = false;
+            return;
+          }
+          dock.toggleSplit();
+          closeInspectorTab(tab);
+        },
+        closeOthers: closeOtherInspectorTabs,
+        closeRight: closeRightInspectorTabs,
+      });
+      secTabs.update({ ...dockState, openTabs: [guideTab, secTab], rightTab: secTab });
+      const secAdd = iconButton("add", t("dock.addTab"), () => {
+        dock.openInSplit(guideTab);
+      });
+      secAdd.className = "rsi-dock-add";
+      secAdd.hidden = true;
+      const secFill = doc.createElement("div");
+      secFill.className = "rsi-dock-fill";
+      const secFs = iconButton(dockState.fullscreen ? "exit-fullscreen" : "fullscreen",
+        t(dockState.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen"), dock.toggleFullscreen);
+      secFs.className = "rsi-dock-icon-btn";
+      const secClose = inspectorClose();
+      secClose.className = "rsi-dock-icon-btn";
+      const secChrome = doc.createElement("div");
+      secChrome.className = "rsi-dock-chrome";
+      secChrome.append(secFs, secClose);
+      secHeader.append(secTabs.strip, secAdd, secFill, secChrome);
+      const secBody = doc.createElement("div");
+      secBody.className = "rsi-dock-secondary-body";
+      const unmountChat = childChat.mountPane(secBody, secTab.id);
+      secondary.append(secHeader, secBody);
+      secondaryDispose = () => {
+        unmountChat();
+        secTabs.dispose();
+        dockTabs?.update(dock.store.getSnapshot());
+      };
+    } else if (secTab.kind === "builtin" && secTab.tab === "review") {
       renderReviewResult(secondary, state);
       secondaryDispose = releaseReview;
     } else if (state.activeSessionId) {
@@ -4543,7 +4660,7 @@ export function mountWorkbenchApp(
     }
     if (!rightbar?.covered) {
       activateInspectorTab(state.rightTab, false);
-      if (state.secondaryTab === "review") void controller.loadDiffReview();
+      if (state.secondaryTab?.kind === "builtin" && state.secondaryTab.tab === "review") void controller.loadDiffReview();
     }
   }
 
@@ -4667,6 +4784,15 @@ export function mountWorkbenchApp(
         mountedBrowsers.set(tabId, mounted);
       }
       content.append(mounted.host);
+      return content;
+    }
+
+    if (dockState.rightTab.kind === "chat") {
+      unmountRightPlugin();
+      readPane = {
+        tab: "chat",
+        dispose: childChat.mountPane(content, dockState.rightTab.id),
+      };
       return content;
     }
 
@@ -5105,7 +5231,7 @@ export function mountWorkbenchApp(
       }
     }
     const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
-    const splitReview = rightOpen && secondaryTab === "review";
+    const splitReview = rightOpen && secondaryTab?.kind === "builtin" && secondaryTab.tab === "review";
     const tab = rightOpen && !customPane && rightTab.kind === "builtin" ? rightTab.tab : null;
     if (historyOpened && (tab === "review" || splitReview)) {
       void controller.loadDiffReview();
@@ -5182,8 +5308,17 @@ export function mountWorkbenchApp(
     if (sidebarChanged) renderLeftSidebar();
     else if (compactChanged) renderDrawerScrim();
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
-    const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
+    const secondaryChanged = (next.secondaryTab === null) !== (prevDock.secondaryTab === null)
+      || (next.secondaryTab !== null && prevDock.secondaryTab !== null && !rightDockTabEquals(next.secondaryTab, prevDock.secondaryTab));
     const documentsChanged = next.documents !== prevDock.documents;
+    const chatTitlesChanged =
+      next.chatTabs !== prevDock.chatTabs &&
+      (next.chatTabs.length !== prevDock.chatTabs.length ||
+        next.chatTabs.some(
+          (tab, idx) =>
+            tab.id !== prevDock.chatTabs[idx]?.id ||
+            tab.title !== prevDock.chatTabs[idx]?.title,
+        ));
     const browserTitlesChanged =
       next.browserTabs !== prevDock.browserTabs &&
       (next.browserTabs.length !== prevDock.browserTabs.length ||
@@ -5192,7 +5327,7 @@ export function mountWorkbenchApp(
             tab.id !== prevDock.browserTabs[idx]?.id ||
             tab.target?.title !== prevDock.browserTabs[idx]?.target?.title,
         ));
-    const tabsChanged = next.openTabs !== prevDock.openTabs || browserTitlesChanged || documentsChanged;
+    const tabsChanged = next.openTabs !== prevDock.openTabs || browserTitlesChanged || chatTitlesChanged || documentsChanged;
     if (
       !compactChanged &&
       !sidebarChanged &&
@@ -5254,7 +5389,7 @@ export function mountWorkbenchApp(
         positionInspector(next);
       }
     }
-    if (secondaryChanged && next.secondaryTab === "review" && !rightbar?.covered) {
+    if (secondaryChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review" && !rightbar?.covered) {
       void controller.loadDiffReview();
     }
     prevDock = next;

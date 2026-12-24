@@ -20,6 +20,7 @@ export interface AssembledTurn {
   turnId?: string;
   anchorEntryId: string;
   userEntries: ConversationEntry[];
+  triggerEntry?: ConversationEntry;
   body: ConversationEntry[];
   subcallsByEffect?: ReadonlyMap<string, ConversationEntry[]>;
   finalAssistantEntry: ConversationEntry | null;
@@ -56,6 +57,7 @@ export interface TurnTail {
 
 export type FoldedChatItem =
   | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
+  | {kind: "turn-trigger"; key: string; turnNumber: number; entry: ConversationEntry}
   | {kind: "turn-tail"; key: string; tail: TurnTail}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number}
   | {
@@ -144,7 +146,12 @@ export function assembleConversationTurns(
     start = previous.length;
     while (keep) {
       const turn = prior[keep - 1]!;
-      if (start <= same && (start === entries.length || beginsTurn(turn, entries.at(start)!))) break;
+      const canCoalesceCompletion = start < entries.length
+        && !turn.userEntries.length
+        && turn.triggerEntry?.notice?.kind === "context"
+        && turn.triggerEntry.notice.source === "completion"
+        && entries.at(start)!.role !== "user";
+      if (!canCoalesceCompletion && start <= same && (start === entries.length || beginsTurn(turn, entries.at(start)!))) break;
       start -= turn.userEntries.length + turn.body.length;
       keep--;
     }
@@ -217,7 +224,14 @@ export function assembleConversationTurns(
       }
     }
     const firstUser = current.userEntries[0];
-    const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
+    const triggerEntry = !firstUser
+      ? current.body.find(item => {
+          const s = item.notice?.kind === "context" ? item.notice.source : undefined;
+          return s === "agent" || s === "completion" || s === "continuation"
+            || s === "program" || s === "application";
+        })
+      : undefined;
+    const anchorEntryId = firstUser?.id ?? triggerEntry?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
     let ctxEnd = 0;
     while (ctxEnd < current.body.length && current.body[ctxEnd]!.notice?.kind === "context") ctxEnd++;
@@ -236,12 +250,61 @@ export function assembleConversationTurns(
       }
     }
 
+    const prev = turns.at(-1);
+    const isCompletionTurn = !firstUser
+      && triggerEntry?.notice?.kind === "context"
+      && triggerEntry.notice.source === "completion";
+    const prevIsCompletionTurn = Boolean(
+      prev && !prev.userEntries.length
+      && prev.triggerEntry?.notice?.kind === "context"
+      && prev.triggerEntry.notice.source === "completion",
+    );
+    if (prev && isCompletionTurn && prevIsCompletionTurn) {
+      const nextIntermediate = prev.intermediateReplies ? [...prev.intermediateReplies] : [];
+      if (prev.finalAssistantEntry && (finalAssistantEntry || intermediateReplies?.length)) {
+        nextIntermediate.push(prev.finalAssistantEntry);
+      }
+      if (intermediateReplies?.length) nextIntermediate.push(...intermediateReplies);
+      const nextFinal = finalAssistantEntry ?? prev.finalAssistantEntry;
+      let mergedSubcalls = prev.subcallsByEffect;
+      if (subcallsByEffect) {
+        const map = new Map(prev.subcallsByEffect);
+        for (const [k, v] of subcallsByEffect) map.set(k, v);
+        mergedSubcalls = map;
+      }
+      const mergedFiles = prev.presentedFiles && presented
+        ? [...prev.presentedFiles, ...presented.values()]
+        : prev.presentedFiles ?? (presented && Array.from(presented.values()));
+      turns[turns.length - 1] = {
+        ...prev,
+        turnId: current.turnId ?? prev.turnId,
+        body: [...prev.body, ...current.body],
+        subcallsByEffect: mergedSubcalls,
+        finalAssistantEntry: nextFinal,
+        intermediateReplies: nextIntermediate.length ? nextIntermediate : undefined,
+        interleaved: prev.interleaved || interleaved,
+        compare: prev.compare || compare,
+        presentedFiles: mergedFiles,
+        plan: plan ?? prev.plan,
+        edits: edits ?? prev.edits,
+        hasNotice: Boolean(prev.hasNotice || hasNotice),
+        card: prev.card ?? card,
+        reasoningPreview: prev.reasoningPreview || preview,
+        stepCount: prev.stepCount + stepCount,
+        isStreaming,
+        hasError: prev.hasError || hasError,
+      };
+      current = null;
+      return;
+    }
+
     turns.push({
       turnNumber,
       turnKey,
       turnId: current.turnId,
       anchorEntryId,
       userEntries: current.userEntries,
+      ...(triggerEntry && { triggerEntry }),
       body: current.body,
       subcallsByEffect,
       finalAssistantEntry,
@@ -357,6 +420,14 @@ export function projectFoldedChatItems(
         showReasoning: false,
       });
     }
+    if (turn.triggerEntry) {
+      items.push({
+        kind: "turn-trigger",
+        key: `trigger:${turn.triggerEntry.id}`,
+        turnNumber: turn.turnNumber,
+        entry: turn.triggerEntry,
+      });
+    }
 
     const running = turn.isStreaming || (isLastTurn && lastTurnRunning);
     const historical = !running && idx < delayFrom;
@@ -384,6 +455,7 @@ export function projectFoldedChatItems(
     const bodyStart = items.length;
     if (expanded) {
       for (const entry of turn.body) {
+        if (entry === turn.triggerEntry) continue;
         if (entry.subcall && turn.subcallsByEffect?.has(entry.subcall.parent_effect_id)) continue;
         appendCall(entry, 0);
       }

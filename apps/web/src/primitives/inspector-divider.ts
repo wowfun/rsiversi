@@ -65,7 +65,7 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
   let ratio: number;
   function sync(next: number) {
     ratio = next;
-    inspector.style.gridTemplateColumns = `minmax(0, ${ratio}fr) 8px minmax(0, ${1 - ratio}fr)`;
+    inspector.style.gridTemplateColumns = `minmax(0, calc(${ratio * 100}% - 0.5px)) 0px minmax(0, 1fr)`;
     divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
   }
   divider.addEventListener("keydown", event => {
@@ -79,7 +79,7 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
     event.preventDefault();
   });
   bindDrag(divider, event => {
-    const width = inspector.clientWidth - divider.offsetWidth;
+    const width = inspector.clientWidth;
     const initial = ratio;
     return move => set(initial + (move.clientX - event.clientX) / width);
   });

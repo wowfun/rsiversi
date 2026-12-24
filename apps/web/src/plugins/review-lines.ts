@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { icon } from "../primitives/icon.ts";
 import {
   applyCssHighlights,
   languageFromPath,
@@ -24,6 +25,7 @@ interface Cursor extends Edit {
 
 export interface ReviewView {
   mode: "unified" | "split";
+  wrap?: boolean;
   page: number;
   pages?: {unified: Cursor[]; split: Cursor[]};
 }
@@ -166,12 +168,22 @@ export function renderReviewLines(
   toolbar.setAttribute("aria-label", t("review.viewMode"));
   const unifiedBtn = doc.createElement("button");
   const splitBtn = doc.createElement("button");
-  unifiedBtn.type = splitBtn.type = "button";
+  const wrapBtn = doc.createElement("button");
+  unifiedBtn.type = splitBtn.type = wrapBtn.type = "button";
   unifiedBtn.dataset.diffMode = "unified";
   splitBtn.dataset.diffMode = "split";
-  unifiedBtn.textContent = t("review.unified");
-  splitBtn.textContent = t("review.split");
-  toolbar.append(unifiedBtn, splitBtn);
+  splitBtn.dataset.reviewTool = "split";
+  wrapBtn.dataset.reviewTool = "wrap";
+  unifiedBtn.title = t("review.unified");
+  unifiedBtn.setAttribute("aria-label", unifiedBtn.title);
+  unifiedBtn.append(icon(doc, "code-outline"));
+  splitBtn.title = t("review.split");
+  splitBtn.setAttribute("aria-label", splitBtn.title);
+  splitBtn.append(icon(doc, "split"));
+  wrapBtn.title = t("review.wrap");
+  wrapBtn.setAttribute("aria-label", wrapBtn.title);
+  wrapBtn.append(icon(doc, "wrap"));
+  toolbar.append(unifiedBtn, splitBtn, wrapBtn);
   tools.append(toolbar);
 
   function syncMode() {
@@ -180,11 +192,14 @@ export function renderReviewLines(
     pages = layout.length;
     view.page = Math.min(view.page, pages);
     updatePager?.();
-    unifiedBtn.className = view.mode === "unified" ? "rsi-btn is-active" : "rsi-btn-ghost";
-    splitBtn.className = view.mode === "split" ? "rsi-btn is-active" : "rsi-btn-ghost";
+    unifiedBtn.className = view.mode === "unified" ? "rsi-diff-tool is-active" : "rsi-diff-tool";
+    splitBtn.className = view.mode === "split" ? "rsi-diff-tool is-active" : "rsi-diff-tool";
+    wrapBtn.className = view.wrap ? "rsi-diff-tool is-active" : "rsi-diff-tool";
     unifiedBtn.setAttribute("aria-pressed", String(view.mode === "unified"));
     splitBtn.setAttribute("aria-pressed", String(view.mode === "split"));
+    wrapBtn.setAttribute("aria-pressed", String(Boolean(view.wrap)));
     body.dataset.diffView = view.mode;
+    body.classList.toggle("is-wrapped", Boolean(view.wrap));
     if (split) {
       body.removeAttribute("tabindex");
       body.removeAttribute("role");
@@ -213,22 +228,30 @@ export function renderReviewLines(
       const prefix = kind === "add" ? "+" : kind === "del" ? "-" : kind === "context" ? " " : "";
       const textNode = doc.createTextNode("");
       let numbers = "";
+      let newNumbers = "";
       let text = "";
       for (let i = start; i < start + count; i++) {
         const line = lines[i]!;
         if (i !== start) {
           numbers += "\n";
+          if (!split) newNumbers += "\n";
           text += "\n";
         }
-        const number = !split ? line.newLine ?? line.oldLine : side === "old" ? line.oldLine : line.newLine;
-        numbers += number ?? "";
+        if (split) {
+          const number = side === "old" ? line.oldLine : line.newLine;
+          numbers += number ?? "";
+        } else {
+          numbers += line.oldLine ?? "";
+          newNumbers += line.newLine ?? "";
+        }
         text += prefix;
         if (lang !== "text" && kind !== "meta") {
           highlightTargets.push({textNode, text:line.text, offset:text.length});
         }
         text += line.text;
       }
-      if (numbers) el.dataset.ln = numbers;
+      if (split ? numbers : (numbers || newNumbers)) el.dataset.ln = numbers;
+      if (!split && (numbers || newNumbers)) el.dataset.lnNew = newNumbers;
       textNode.data = text;
       el.append(textNode);
       return el;
@@ -286,6 +309,10 @@ export function renderReviewLines(
   }
   unifiedBtn.onclick = () => choose("unified");
   splitBtn.onclick = () => choose("split");
+  wrapBtn.onclick = () => {
+    view.wrap = !view.wrap;
+    syncMode();
+  };
 
   if (index.unified.length > 1) {
     const pager = doc.createElement("div");

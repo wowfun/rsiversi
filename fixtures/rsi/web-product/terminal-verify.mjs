@@ -124,7 +124,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(opened.status, 200);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    await page.locator('[data-action="new-session"]').click();
+    await page.locator(`[data-session-id="${sessionId}"][aria-current="page"]`).waitFor();
 
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     const closeTerminal = page.locator('button[data-action="close-terminal"]');

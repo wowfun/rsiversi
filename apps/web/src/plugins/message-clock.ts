@@ -10,6 +10,13 @@ function formatClock(date: Date, today: Date): string {
   return `${t(sameYear ? "message.monthDay" : "message.yearMonthDay", { y, m, d })} ${clock}`;
 }
 
+export function formatTimestampClock(timestampMs?: number): { dateTime: string; label: string } | undefined {
+  if (timestampMs === undefined) return undefined;
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return { dateTime: date.toISOString(), label: formatClock(date, new Date()) };
+}
+
 export function transcriptClocks(transcript: HTMLElement) {
   let today: Date;
   let timer: ReturnType<typeof setTimeout> | undefined;

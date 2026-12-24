@@ -87,7 +87,8 @@ async function exercise(engine, name, locale) {
     assert.equal(opened.status, 200);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('[data-session-id="' + sessionId + '"]').click();
+    await page.locator('[data-action="new-session"]').click();
+    await page.locator(`[data-session-id="${sessionId}"][aria-current="page"]`).waitFor();
     const prompt = 'Open the stock workbook';
     await page.locator('textarea[name="prompt"]').fill(prompt);
     await page.locator('[data-action="send-prompt"]').click();

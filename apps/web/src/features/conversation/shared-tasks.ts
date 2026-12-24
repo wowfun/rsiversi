@@ -1,13 +1,23 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
-import type { SubagentCatalog, TeamSummary, TeamTask } from "../../models/session-observations.ts";
+import type { Subagent, SubagentCatalog, TeamSummary, TeamTask } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
 
-export function createSharedTasks(doc: Document, read: WorkbenchController["readTeamTask"]) {
+export function createSharedTasks(
+  doc: Document,
+  read: WorkbenchController["readTeamTask"],
+  onInspectSubagent?: (agent: Subagent) => void,
+) {
   const section = doc.createElement("section");
   section.dataset.panelSection = "shared-tasks";
   const heading = doc.createElement("h3");
-  heading.className = "rsi-session-panel-head";
+  heading.className = "rsi-session-panel-head rsi-shared-tasks-head";
+  const headingTitle = doc.createElement("span");
+  const headingCount = doc.createElement("span");
+  headingCount.className = "rsi-tasks-count";
+  const headingProgress = doc.createElement("span");
+  headingProgress.className = "rsi-sr-only";
+  heading.append(headingTitle, headingCount, headingProgress);
   const list = doc.createElement("ol");
   list.className = "rsi-shared-tasks";
   const expand = doc.createElement("button");
@@ -22,6 +32,7 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
   let board: TeamSummary | undefined;
   let roster: SubagentCatalog | undefined;
   let names: Map<string, string> | undefined;
+  let agentsById: Map<string, Subagent> | undefined;
   let expanded = false;
   let locale = localeStore.getSnapshot();
   let rows = new Map<number, ReturnType<typeof makeRow>>();
@@ -31,11 +42,18 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
   detail.className = "rsi-team-detail";
   const description = doc.createElement("p");
   description.setAttribute("role", "status");
+  const ownerRow = doc.createElement("p");
+  ownerRow.className = "rsi-team-owner";
+  const ownerLabel = doc.createElement("span");
+  ownerLabel.className = "rsi-team-owner-label";
+  const ownerValue = doc.createElement("span");
+  ownerValue.className = "rsi-team-owner-val";
+  ownerRow.append(ownerLabel, ownerValue);
   const retry = doc.createElement("button");
   retry.type = "button";
   retry.dataset.teamRetry = "";
   retry.className = "rsi-btn-ghost";
-  detail.append(description, retry);
+  detail.append(description, ownerRow, retry);
 
   function close() {
     request?.abort();
@@ -46,11 +64,43 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
     detail.remove();
   }
 
+  importSubagentType();
+  function importSubagentType() {}
+
+  function ensureRosterIndex() {
+    if (names || !roster) return;
+    names = new Map();
+    agentsById = new Map();
+    for (const agents of roster.byParent.values()) {
+      for (const agent of agents) {
+        names.set(agent.sessionId, agent.taskName);
+        agentsById.set(agent.sessionId, agent);
+      }
+    }
+  }
+
+  function renderOwnerRow(id?: string) {
+    ownerLabel.textContent = `${t("team.owner")}: `;
+    const resolved = ownerName(id);
+    const subagent = id && id !== session ? (ensureRosterIndex(), agentsById?.get(id)) : undefined;
+    if (subagent && onInspectSubagent) {
+      const link = doc.createElement("button");
+      link.type = "button";
+      link.className = "rsi-team-owner-link";
+      link.textContent = resolved;
+      link.onclick = () => onInspectSubagent(subagent);
+      ownerValue.replaceChildren(link);
+    } else {
+      ownerValue.textContent = resolved;
+    }
+  }
+
   async function show(row: ReturnType<typeof makeRow>) {
     selected = row;
     row.button.setAttribute("aria-expanded", "true");
     if (detail.parentNode !== row.element) row.element.append(detail);
     description.textContent = t("team.loading");
+    renderOwnerRow(row.task.owner);
     retry.hidden = true;
     request = new AbortController();
     const {signal} = request;
@@ -75,12 +125,7 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
   function ownerName(id?: string) {
     if (!id) return t("team.unassigned");
     if (id === session) return t("team.lead");
-    if (!names && roster) {
-      names = new Map();
-      for (const agents of roster.byParent.values()) {
-        for (const agent of agents) names.set(agent.sessionId, agent.taskName);
-      }
-    }
+    ensureRosterIndex();
     return names?.get(id) || id;
   }
 
@@ -104,7 +149,11 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
 
   function render(refreshLabels = false) {
     if (!board) return;
-    heading.textContent = t("team.shared") + " · " + t("team.progress", {completed:board.completed, total:board.total});
+    headingTitle.textContent = t("team.shared");
+    headingCount.textContent = String(board.total);
+    const progressText = t("team.progress", {completed:board.completed, total:board.total});
+    headingProgress.textContent = ` · ${progressText}`;
+    heading.title = progressText;
     const tasks = board.tasks;
     const fold = tasks.length > 10;
     const count = fold && !expanded ? 5 : tasks.length;
@@ -155,6 +204,7 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
     board = undefined;
     roster = undefined;
     names = undefined;
+    agentsById = undefined;
     rows.clear();
     list.replaceChildren();
     section.remove();
@@ -169,7 +219,10 @@ export function createSharedTasks(doc: Document, read: WorkbenchController["read
       }
       const language = localeStore.getSnapshot();
       const refreshLabels = roster !== agents || locale !== language;
-      if (roster !== agents) names = undefined;
+      if (roster !== agents) {
+        names = undefined;
+        agentsById = undefined;
+      }
       if (board !== tasks || refreshLabels) {
         locale = language;
         board = tasks;

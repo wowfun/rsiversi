@@ -65,11 +65,14 @@ narrow viewports with accessible contrast tokens in both light and dark themes,
 keyed transcript DOM reconciliation during streaming model updates, and sanitized
 GFM Markdown / code-block rendering. The right dock opens dynamically on a
 single Start tab and adds Files, Diff Review, Terminal, Tasks, documents,
-browser tabs, and `sidebar.right.tab` plugin contributions as open tabs when
+browser tabs, multi-instance subagent or Session side-chat tabs, and
+`sidebar.right.tab` plugin contributions as open tabs when
 chosen. Plugin tabs follow built-ins in `(order, pluginId, id)` order when
 listed in Start. Truncate labels at 24 characters and keep the full title in
 the tooltip. Unmounting the selected plugin returns to Start or closes a panel
-opened by that plugin. The right dock has one borderless tab strip header. A
+opened by that plugin. The right dock has one 38-pixel borderless tab strip
+header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
+icon controls with 44-pixel touch targets). A
 replacement for the whole inspector keeps Collapse available. Returning from
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
@@ -105,8 +108,11 @@ control back to the selected tab's native view. If replacement removes
 the focused control, focus returns to the selected tab. Standard action
 buttons in the replacement have a 44 pixel minimum on touch devices.
 
-At 560 pixels of available panel width the split action opens Diff Review
-beside the current view, or Files beside Diff Review. The action to close
+At 560 pixels of available panel width the split action opens another open side
+chat beside an active side chat when available, Diff Review beside other views,
+or Files beside Diff Review; tab drags to the trailing split zone and Session
+row drops onto an open dock can also place any `RightDockTab` into the secondary
+split pane with its own tab strip header. The action to close
 an existing split stays available as the panel narrows. Opening or closing
 the secondary pane keeps the primary view mounted. Resizing to a phone
 viewport keeps an open Tasks view and expanded job output visible. The
@@ -1702,34 +1708,43 @@ Sessions preserves the saved mode.
 A draft model selection alone needs no confirmation. The switch uses the displayed revision
 and reflects the saved projection. It never clears tasks or interrupts Agents.
 
-Session activity shows Shared tasks below Subagents when the board is enabled
-and nonempty. Tasks identify state in text, including pending work blocked by
-dependencies. Each row toggles its description and owner by pointer, Enter
-or Space. One row expands at a time, keeping its control and the start of the
-description in view. The focus ring stays clear of adjacent text. Unassigned
+Session activity shows Shared tasks with a task-count pill below Subagents when
+the board is enabled and nonempty. Tasks identify state in text, including
+pending work blocked by dependencies. Each row toggles its description and owner
+attribution by pointer, Enter or Space; when the owner is a live subagent, its
+owner control opens that subagent's side chat. One row expands at a time,
+keeping its control and the start of the description in view. The focus ring
+stays clear of adjacent text. Unassigned
 work has an explicit label. A partial projection shows the remaining count. Large groups fold after five rows. Closing the panel
 keeps the current Session's group expansion choice in memory.
 The model menu and activity section share the existing projection stream.
 Neither task state nor open controls go to browser storage.
 
-An admitted workflow child or a subagent in Session activity can open its
-conversation beside the parent. The right pane shows the child's own recorded
-messages, including masked user text and disclosed tool results. Model input
+An admitted workflow child, a subagent in Session activity, or a Session dragged
+from primary navigation can open its conversation beside the parent as an
+independent side-chat tab, including two side-chat tabs split side by side. The
+right pane shows the child's own recorded messages—waking non-human turn
+triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
+disclosed tool results, and assistant replies with message actions. Model input
 sources such as system prompts stay in the full conversation's work details
-and Trajectory. The side pane offers earlier messages and an explicit refresh. If refresh cannot reopen the child,
+and Trajectory. The side pane offers earlier messages and an explicit refresh
+when paginated or inspecting multiple siblings. If refresh cannot reopen the child,
 the pane clears its previous rows and cursor. Replacing a child presentation
 keeps loaded pages. If the outgoing presentation had focus, it returns
 to Refresh. On touch screens the actions within this pane have a 44 pixel
 minimum target. A breadcrumb lets the user return to the parent or switch
-to a sibling in the inspected tree. Following an ordinary delegated Agent
+to a sibling in the inspected tree when multiple siblings are present.
+Following an ordinary delegated Agent
 from the activity list also exposes the sibling switcher in its main header.
-A side answer offers Quote in main chat. This appends a removable quote
-without overwriting or sending the parent's draft.
+A side answer offers Quote in main chat in its action bar. This appends a
+removable quote without overwriting or sending the parent's draft.
 
 An activation-owned subagent supports follow-up messages. Its side composer
-offers an optional model for that message only. Stop addresses the displayed
-running Turn, keeping queued inputs intact. Program and plugin records and
-children with unknown ownership have no side composer. The parent keeps its
+matches the main input card chrome and offers an optional model for that message
+only. Stop addresses the displayed running Turn, keeping queued inputs intact.
+One-shot, program and plugin records and children with unknown ownership omit
+the editable composer (showing a read-only completion banner for settled
+one-shot subagents). The parent keeps its
 selection and composer. Closing the pane or switching parent Sessions
 releases outstanding reads. The pane retains no messages in browser storage.
 The open Session panel shows background jobs from the attached Session.

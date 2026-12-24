@@ -16,14 +16,15 @@ export function inspectorKey(tab: RightDockTab) {
 export function inspectorTabIcon(
   tab: RightDockTab,
   plugins?: ReadonlyMap<string, RegisteredSlotContribution>,
-): WorkbenchIcon {
+): WorkbenchIcon | null {
+  if (tab.kind === "chat") return null;
   if (tab.kind === "browser") return "globe";
   if (tab.kind === "document") return "file";
   if (tab.kind === "plugin") return plugins?.get(tab.key)?.icon ?? "cube";
   switch (tab.tab) {
     case "guide": return "compass";
     case "files": return "folder";
-    case "review": return "file-diff";
+    case "review": return null;
     case "terminal": return "terminal";
     case "tasks": return "activity";
   }
@@ -37,6 +38,9 @@ export function inspectorTabTitle(
   if (tab.kind === "builtin") return t(`dock.${tab.tab}`);
   if (tab.kind === "browser") {
     return state.browserTabs.find(item => item.id === tab.id)?.target?.title || t("dock.browser");
+  }
+  if (tab.kind === "chat") {
+    return state.chatTabs.find(item => item.id === tab.id)?.title || tab.id;
   }
   if (tab.kind === "document") {
     const item = state.documents.find(doc => doc.id === tab.id);
@@ -113,6 +117,11 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       const title = doc.createElement("span");
       title.className = "rsi-guide-title";
       title.textContent = t(titleKey);
+      if (id === "terminal") {
+        const chev = icon(doc, "chevron-down");
+        chev.classList.add("rsi-guide-title-chevron");
+        title.append(chev);
+      }
       textWrap.append(title);
       if (hintKey) {
         const desc = doc.createElement("span");
@@ -282,6 +291,8 @@ export function createInspectorTabs(
     close(tab: RightDockTab): void;
     closeOthers(tab: RightDockTab): void;
     closeRight(tab: RightDockTab): void;
+    splitWith?(tab: RightDockTab): void;
+    secondary?: boolean;
   },
 ) {
   const strip = tabList(doc, "manual");
@@ -384,6 +395,12 @@ export function createInspectorTabs(
       actions.select(row.tab, keyboard);
     };
 
+    chip.draggable = true;
+    chip.ondragstart = event => {
+      if (!event.dataTransfer) return;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-rsi-dock-tab", tabId);
+    };
     chip.onclick = event => {
       event.stopPropagation();
       activate(event.detail === 0);
@@ -434,6 +451,7 @@ export function createInspectorTabs(
       };
       if (row.tab.kind === "browser") close.dataset.closeBrowserTab = row.tab.id;
       else if (row.tab.kind === "document") close.dataset.closeDocumentTab = row.tab.id;
+      else if (row.tab.kind === "chat") close.dataset.closeChatTab = row.tab.id;
       else close.dataset.closeDockTab = rightDockTabDatasetValue(row.tab);
       row.close = close;
       row.chip.append(close);
@@ -450,6 +468,10 @@ export function createInspectorTabs(
       const text = doc.createElement("span");
       text.className = "rsi-dock-tab-label";
       text.textContent = label;
+      if (!glyph) {
+        host.replaceChildren(text);
+        return;
+      }
       const svg = icon(doc, glyph);
       svg.classList.add("rsi-dock-tab-icon");
       if (row.tab.kind === "builtin" && row.tab.tab === "files") svg.classList.add("is-folder");
@@ -502,8 +524,8 @@ export function createInspectorTabs(
           row.chip.tabIndex = current ? 0 : -1;
           row.chip.classList.toggle("is-active", current);
           if (current) {
-            row.chip.id = "rsi-inspector-selected";
-            row.chip.setAttribute("aria-controls", "rsi-inspector-content");
+            row.chip.id = actions.secondary ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected";
+            row.chip.setAttribute("aria-controls", actions.secondary ? "rsi-inspector-secondary" : "rsi-inspector-content");
           } else {
             row.chip.removeAttribute("id");
             row.chip.removeAttribute("aria-controls");

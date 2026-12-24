@@ -309,19 +309,23 @@ export function createLocalPreviewRenderer(hostElement) {
 function mountCode(text, name, strings) {
   const lang = langFromName(name);
   const shell = node("div", "preview-shell");
-  const bar = node("div", "preview-bar");
-  let wrapped = false;
-  const stage = node("div", "preview-stage code-wrap");
+  const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
   sourceView = mountSource(stage,text,lang,strings,applyTokenHighlights);
   revealLine = sourceView.scrollToLine;
+  if (lang === "text") {
+    shell.append(stage);
+    hostElement.replaceChildren(shell);
+    return;
+  }
+  const bar = node("div", "preview-bar");
+  let wrapped = false;
   const wrapBtn = makeButton(strings.wrap, () => {
     wrapped = !wrapped;
     wrapBtn.setAttribute("aria-pressed", String(wrapped));
     sourceView.pre.classList.toggle("is-wrapped", wrapped);
   }, wrapped);
 
-  if (lang !== "text") bar.append(node("span", "meta-pill", lang.toUpperCase()));
-  bar.append(node("span", "spacer"), wrapBtn);
+  bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
   shell.append(bar, stage);
   hostElement.replaceChildren(shell);
 }

@@ -15,16 +15,58 @@ const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../act
 const task = {subject:'Verify the release checklist', description:'Report the observed result.'};
 
 const child = {task:'check-release-notes', prompt:'Inspect the release checklist.', answer:'The release checklist is ready.'};
+const secondChild = {task:'verify-packaging', prompt:'Verify the release bundle.', answer:'The release bundle is verified.'};
 
 async function showChild(page, native) {
   await showPanel(page, native);
   const panel = page.locator('[data-session-panel]');
-  const action = native ? panel.locator('.rsi-open-subagent') :
-    panel.getByRole('button', {name:/^Open .+ in sidebar$|^在侧边栏打开 /});
+  const action = native ? panel.locator('.rsi-open-subagent').first() :
+    panel.getByRole('button', {name:/^Open .+ in sidebar$|^在侧边栏打开 /}).first();
   await action.click();
-  const pane = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]');
+  const pane = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]').first();
   await pane.getByText(child.answer, {exact:true}).waitFor();
   assert.equal(await pane.locator(native ? 'textarea' : '[data-composer-input][contenteditable=true]').isEditable(), true);
+}
+
+async function showSplitChildren(page, native, compact) {
+  await showPanel(page, native);
+  const panel = page.locator('[data-session-panel]');
+  const openBtn = taskName => native
+    ? panel.locator('li').filter({hasText: taskName}).locator('.rsi-open-subagent').first()
+    : panel.getByRole('button', {name: new RegExp(`^(Open|在侧边栏打开)\\s+${taskName}`)}).first();
+  await openBtn(child.task).click();
+  const panes = page.locator(native ? '.rsi-child-chat' : '[data-sidebar-chat]');
+  await panes.first().getByText(child.answer, {exact:true}).waitFor();
+  if (compact) {
+    const closeInspector = native
+      ? page.locator('#rsi-inspector [data-action="close-inspector"]').first()
+      : page.getByRole('button', {name:/^(Collapse right sidebar|收起右侧边栏)$/}).first();
+    await closeInspector.click();
+    await showPanel(page, native);
+    await openBtn(secondChild.task).click();
+    await panes.filter({hasText: secondChild.answer}).first().waitFor();
+    return;
+  }
+  if (native) {
+    const splitBtn = page.locator('#rsi-inspector [data-dock-action="split"]').first();
+    if (await splitBtn.getAttribute('aria-pressed') !== 'true') await splitBtn.click();
+  } else {
+    await page.locator('[data-dockkit-split-button]').first().click();
+  }
+  await showPanel(page, native);
+  await openBtn(secondChild.task).click();
+  await panes.filter({hasText: child.answer}).first().waitFor();
+  await panes.filter({hasText: secondChild.answer}).first().waitFor();
+  if (native) {
+    await page.getByText('Reviewed: auxiliary').first().waitFor();
+    await page.locator('[data-action="stop-turn"]').waitFor({state:'hidden'});
+    const earlier = page.locator('[data-action="earlier-history"]:visible');
+    if (await earlier.isVisible().catch(() => false)) {
+      await earlier.click();
+      await page.getByText(seed, {exact:true}).first().waitFor();
+    }
+    await page.mouse.move(0, 0);
+  }
 }
 
 const todos = [
@@ -61,7 +103,7 @@ async function enableTeam(page, native) {
   if (native) {
     await page.locator('[data-action="new-session"]').click();
     await page.locator('[data-action="model-options"]').click();
-    await page.locator('.rsi-team-mode summary:visible').click();
+    await page.locator('[data-model-menu-pane="agent-team"]:visible').click();
   } else {
     await page.getByRole('button', {name:/^Select model, current/}).click();
     await page.locator('[data-model-menu-pane="agent-team"]').click();
@@ -244,11 +286,25 @@ export async function startConversation(options) {
   const isQuestion = surface === 'approval-and-questions';
   const isShellCommand = surface === 'command-execution-block';
   const isBackgroundJob = surface === 'background-jobs-live';
+  const isSplitSubagents = surface === 'subagent-split-tabs';
   const shellToolName = process.platform === 'win32' ? 'pwsh' : 'bash';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
     : surface === 'subagent-sidechat' ? native
       ? {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}}
       : {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}}
+    : isSplitSubagents ? native
+      ? {
+        calls: [
+          {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}},
+          {name:'spawn_agent', input:{task_name:secondChild.task, message:secondChild.prompt, fork_turns:'none'}},
+        ],
+      }
+      : {
+        calls: [
+          {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}},
+          {name:'subagent', input:{description:secondChild.task, name:secondChild.task, prompt:secondChild.prompt}},
+        ],
+      }
     : surface === 'deliverables' ? presentFile(file)
     : surface === 'todo-and-plan' ? {name:'todo_write', input:{todos}}
     : isShellCommand ? {
@@ -272,7 +328,9 @@ export async function startConversation(options) {
       : {name:'read', input:{file_path:'card.txt'}}
     : null;
   const scriptedTurn = {
-    seed, tool, child:surface === 'subagent-sidechat' ? child : undefined,
+    seed, tool,
+    child: surface === 'subagent-sidechat' ? child : undefined,
+    children: isSplitSubagents ? [child, secondChild] : undefined,
     onToolResult: isDiff && !native ? () => writeFileSync(join(workspace, 'card.txt'), 'after · parity\n') : undefined,
   };
   const reply = tool ? reviewedToolReply : answer;
@@ -419,6 +477,10 @@ export async function startConversation(options) {
         if (surface === 'subagent-sidechat') {
           await showChild(page,native);
           assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(child.prompt)).length,1);
+          return;
+        }
+        if (surface === 'subagent-split-tabs') {
+          await showSplitChildren(page, native, compact);
           return;
         }
         if (surface === 'trajectory') {

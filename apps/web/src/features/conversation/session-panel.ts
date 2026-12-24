@@ -214,7 +214,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sharedTasks?.clear();
       return;
     }
-    sharedTasks ??= createSharedTasks(doc, options.readTeamTask);
+    sharedTasks ??= createSharedTasks(doc, options.readTeamTask, options.onInspectSubagent);
     sharedTasks.update(teamSession, board, lastData.details?.subagents);
     ordered.append(sharedTasks.element, t("team.shared"));
   }

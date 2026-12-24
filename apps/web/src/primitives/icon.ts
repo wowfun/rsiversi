@@ -99,7 +99,10 @@ export type WorkbenchIcon =
   | "role-info"
   | "role-sparkle"
   | "stop"
-  | "sign-out";
+  | "sign-out"
+  | "paper-plane"
+  | "wrap"
+  | "share";
 
 export type IconWeight = "regular" | "medium";
 
@@ -923,6 +926,38 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     viewBox: "0 0 16 16",
     fillOnly: true,
     nodes: [["rect", 4, 4, 8, 8, 1.75]],
+  },
+  "paper-plane": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.3,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["path", "M14.2 1.8 7.3 8.7"],
+      ["path", "M14.2 1.8 9.7 14.2 7.3 8.7 1.8 6.3Z"],
+    ],
+  },
+  wrap: {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.3,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["path", "M2.5 4h11"],
+      ["path", "M2.5 8h8.5a2 2 0 0 1 0 4H8.5"],
+      ["path", "m10.2 10.3-1.7 1.7 1.7 1.7"],
+      ["path", "M2.5 12h3.5"],
+    ],
+  },
+  share: {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.3,
+    strokeWidthMedium: 1.5,
+    nodes: [
+      ["circle", 12, 3.5, 1.8],
+      ["circle", 4, 8, 1.8],
+      ["circle", 12, 12.5, 1.8],
+      ["path", "M5.6 7.1 10.4 4.4"],
+      ["path", "M5.6 8.9 10.4 11.6"],
+    ],
   },
 };
 

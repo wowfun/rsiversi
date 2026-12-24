@@ -42,40 +42,50 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       const last = body.messages.at(-1);
       const input = JSON.stringify(last);
       const seed = scriptedTurn?.seed;
-      const child = scriptedTurn?.child;
-      const prompt = child && input.includes(child.prompt) ? child.prompt
+      const children = scriptedTurn?.children ?? (scriptedTurn?.child ? [scriptedTurn.child] : []);
+      const matchedChild = children.find(item => input.includes(item.prompt));
+      const prompt = matchedChild ? matchedChild.prompt
         : seed && input.includes(seed) ? seed
         : holdPrompt && input.includes(holdPrompt) ? holdPrompt
         : input.match(/Storage corpus turn [0-9]+/)?.[0];
       const titleRequest = Array.isArray(last?.content) && last.content.some(
         part => part.type === 'text' && part.text.startsWith('Generate the session title from this JSON array of human messages:'));
       const completed = scriptedTurn?.tool && Array.isArray(last?.content)
-        && last.content.some(part => part.type === 'tool_result' && part.tool_use_id === 'fixture-tool' && !part.is_error);
-      const tool = !titleRequest && !completed && prompt === seed ? scriptedTurn?.tool : null;
-      if (tool) assert(body.tools.some(entry => entry.name === tool.name));
+        && last.content.some(part => part.type === 'tool_result' && String(part.tool_use_id).startsWith('fixture-tool') && !part.is_error);
+      const toolSpec = !titleRequest && !completed && prompt === seed ? scriptedTurn?.tool : null;
+      const toolCalls = toolSpec?.calls ?? (toolSpec ? [toolSpec] : []);
+      for (const entryTool of toolCalls) assert(body.tools.some(entry => entry.name === entryTool.name));
       requests.push(titleRequest ? 'title' : completed ? 'tool-result' : prompt ?? 'auxiliary');
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
       send({ type: 'message_start', message: { id: 'fixture-' + requests.length, type: 'message',
         role: 'assistant', model: body.model, content: [], usage: { input_tokens: inputTokens, output_tokens: 0 } } });
-      const block = tool ? {type:'tool_use', id:'fixture-tool', name:tool.name, input:{}} : {type:'text', text:''};
-      send({ type: 'content_block_start', index: 0, content_block: block });
+      if (toolCalls.length > 0) {
+        for (let idx = 0; idx < toolCalls.length; idx++) {
+          const item = toolCalls[idx];
+          send({ type: 'content_block_start', index: idx, content_block: {type:'tool_use', id:`fixture-tool-${idx}`, name:item.name, input:{}} });
+          send({ type: 'content_block_delta', index: idx, delta: {type:'input_json_delta', partial_json:JSON.stringify(item.input)} });
+          send({ type: 'content_block_stop', index: idx });
+        }
+        send({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: outputTokens } });
+        send({ type: 'message_stop' });
+        response.end();
+        return;
+      }
+      send({ type: 'content_block_start', index: 0, content_block: {type:'text', text:''} });
       const delta = text => send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
       const finish = () => {
         send({ type: 'content_block_stop', index: 0 });
-        send({ type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: outputTokens } });
+        send({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: outputTokens } });
         send({ type: 'message_stop' });
         response.end();
       };
-      if (tool) {
-        send({type:'content_block_delta', index:0, delta:{type:'input_json_delta', partial_json:JSON.stringify(tool.input)}});
-        finish();
-      } else if (completed) {
+      if (completed) {
         scriptedTurn.onToolResult?.();
         delta(reviewedToolReply);
         finish();
-      } else if (!titleRequest && child && prompt === child.prompt) {
-        delta(child.answer);
+      } else if (!titleRequest && matchedChild) {
+        delta(matchedChild.answer);
         finish();
       } else if (!titleRequest && holdPrompt && prompt === holdPrompt) {
         assert(!finishHeld, 'only one workflow reply may be held');

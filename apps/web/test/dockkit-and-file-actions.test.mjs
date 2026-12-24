@@ -128,7 +128,7 @@ test("selecting the secondary inspector tab never shows the same tab twice", () 
     dock.selectRightTab({kind:"builtin", tab:"tasks"});
     dock.toggleSplit();
     const review = {kind:"builtin", tab:"review"};
-    assert.equal(dock.store.getSnapshot().secondaryTab, "review");
+    assert.deepEqual(dock.store.getSnapshot().secondaryTab, review);
     select(review);
     const state = dock.store.getSnapshot();
     assert(state.rightOpen);
@@ -142,7 +142,7 @@ test("closing or removing an active browser or plugin tab preserves the secondar
     const dock = createDockStore(1440);
     dock.selectRightTab({kind:"builtin", tab:"review"});
     dock.toggleSplit();
-    assert.equal(dock.store.getSnapshot().secondaryTab, "files");
+    assert.deepEqual(dock.store.getSnapshot().secondaryTab, {kind:"builtin", tab:"files"});
     if (leave === "uninstall") {
       dock.selectRightTab({kind:"plugin", key:"notes:panel"});
       dock.reconcilePluginTabs(new Set());
@@ -153,7 +153,7 @@ test("closing or removing an active browser or plugin tab preserves the secondar
     }
     const state = dock.store.getSnapshot();
     assert.deepEqual(state.rightTab, {kind:"builtin", tab:"review"});
-    assert.equal(state.secondaryTab, "files");
+    assert.deepEqual(state.secondaryTab, {kind:"builtin", tab:"files"});
     dock.selectRightTab({kind:"builtin",tab:"files"});
     assert.equal(dock.store.getSnapshot().secondaryTab, null);
   }
@@ -206,7 +206,7 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.equal(dock.store.getSnapshot().browserTabs, tabs);
 
   dock.toggleSplit();
-  assert.equal(dock.store.getSnapshot().secondaryTab, "review");
+  assert.deepEqual(dock.store.getSnapshot().secondaryTab, {kind:"builtin", tab:"review"});
   dock.setSplitRatio(0.05);
   assert.equal(dock.store.getSnapshot().splitRatio, DOCK_SPLIT_MIN_FRACTION);
   dock.setSplitRatio(0.95);

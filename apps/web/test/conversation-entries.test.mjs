@@ -65,3 +65,33 @@ test("a tail edit rebuilds its turn and reuses every completed turn preceding it
   assert.equal(amended[127].body[0].rating, "down");
   assert.deepEqual(amended, assembleConversationTurns([...changed]));
 });
+
+test("consecutive subagent completion turns coalesce cleanly across full and incremental assembly", () => {
+  const base = [
+    {id:"u1", factSeq:1, role:"user", text:"spawn two subagents", turnId:"t1"},
+    {id:"a1", factSeq:2, role:"assistant", text:"delegated", turnId:"t1"},
+    {id:"s2-prompt", factSeq:3, role:"system", text:"", turnId:"t2", notice:{kind:"system_prompt"}},
+    {id:"s2-trig", factSeq:4, role:"system", text:"child 1 done", turnId:"t2", notice:{kind:"context", source:"completion"}},
+    {id:"a2", factSeq:5, role:"assistant", text:"reviewed child 1", turnId:"t2"},
+  ];
+  const initial = transcript(base);
+  const firstPass = assembleConversationTurns(initial);
+  assert.equal(firstPass.length, 2);
+  assert.equal(firstPass[1].triggerEntry?.id, "s2-trig");
+
+  let extended = appendEntry(initial, {
+    id:"s3-trig", factSeq:6, role:"system", text:"child 2 done", turnId:"t3", notice:{kind:"context", source:"completion"},
+  });
+  extended = appendEntry(extended, {
+    id:"a3", factSeq:7, role:"assistant", text:"reviewed child 2", turnId:"t3",
+  });
+
+  const incremental = assembleConversationTurns(extended, initial);
+  const full = assembleConversationTurns([...extended]);
+  assert.equal(incremental.length, 2);
+  assert.equal(incremental[0], firstPass[0]);
+  assert.equal(incremental[1].triggerEntry?.id, "s2-trig");
+  assert.deepEqual(incremental[1].intermediateReplies?.map(item => item.id), ["a2"]);
+  assert.equal(incremental[1].finalAssistantEntry?.id, "a3");
+  assert.deepEqual(incremental, full);
+});

@@ -2583,16 +2583,23 @@ export class WorkbenchController {
   async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {
     let continuable = false;
     if (typeof target !== "string") continuable = target.continuable;
+    else if (!root || root === target) continuable = true;
     else if (before === null) {
-      const {body} = await this.#readAgentSubtree(root, signal);
-      const row = body.descendants.find(row => row.status.session_id === target);
-      if (!row) throw new Error(t("childChat.outsideTree"));
-      continuable = row.execution_owner?.kind === "turn_activation";
+      if (this.store.getSnapshot().sessions.some(item => item.sessionId === target)) {
+        continuable = true;
+      } else {
+        const {body} = await this.#readAgentSubtree(root, signal);
+        const row = body.descendants.find(row => row.status.session_id === target);
+        if (!row) throw new Error(t("childChat.outsideTree"));
+        continuable = row.execution_owner?.kind === "turn_activation";
+      }
     }
     const child = typeof target === "string" ? target : target.sessionId;
     const page = await this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
     return {
       before:page.before,
+      continuable,
+      turnUsage:page.turnUsage,
       entries:page.entries.map(historyEntry),
       runningTurn:page.running ? page.entries.findLast(entry => entry.turn_id)?.turn_id : undefined,
       follow:continuable && before === null ? (

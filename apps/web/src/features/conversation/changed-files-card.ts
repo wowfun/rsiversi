@@ -36,6 +36,9 @@ export function changedFilesCard(doc: Document, turn:string, edits:Edits, worksp
   const region = doc.createElement("section");
   region.className = "rsi-changed-files";
   region.dataset.turnId = turn;
+  region.dataset.changedFiles = "";
+  const single = edits.size === 1;
+  if (single) region.dataset.single = "true";
   region.setAttribute("aria-label", t("changes.title"));
   const list = doc.createElement("div");
   region.append(list);
@@ -53,12 +56,31 @@ export function changedFilesCard(doc: Document, turn:string, edits:Edits, worksp
     row.className = "rsi-edited-file";
     row.title = path;
     if (target) row.dataset.path = target;
-    const name = doc.createElement("bdi");
-    name.textContent = target ?? path;
-    const label = doc.createElement("small");
-    label.textContent = t("changes." + action);
-    row.append(createFileTypeIcon(doc,{path, size:16}), name, label);
-    row.onclick = () => target && action !== "deleted" ? open(target) : review(target);
+    if (single) {
+      const base = (target ?? path).slice((target ?? path).lastIndexOf("/") + 1);
+      const tile = doc.createElement("span");
+      tile.className = "rsi-changed-tile";
+      tile.append(createFileTypeIcon(doc, {path, size:20}));
+      const titles = doc.createElement("span");
+      titles.className = "rsi-changed-titles";
+      const name = doc.createElement("bdi");
+      const key = action === "created" ? "changes.singleCreated"
+        : action === "written" ? "changes.singleWritten"
+        : action === "deleted" ? "changes.singleDeleted" : "changes.singleEdited";
+      name.textContent = t(key, {name: base});
+      const label = doc.createElement("small");
+      label.textContent = t("changes." + action);
+      titles.append(name, label);
+      row.append(tile, titles);
+      row.onclick = () => review(target);
+    } else {
+      const name = doc.createElement("bdi");
+      name.textContent = target ?? path;
+      const label = doc.createElement("small");
+      label.textContent = t("changes." + action);
+      row.append(createFileTypeIcon(doc,{path, size:16}), name, label);
+      row.onclick = () => target && action !== "deleted" ? open(target) : review(target);
+    }
     host.append(row);
   }
   let i = 0;
@@ -102,7 +124,7 @@ export function showTotals(row:HTMLElement, added:number, removed:number) {
     counts = doc.createElement("span");
     counts.className = "rsi-turn-totals";
     counts.append(doc.createElement("span"), doc.createElement("span"));
-    row.append(counts);
+    (row.querySelector(".rsi-changed-titles") ?? row).append(counts);
   }
   counts.firstElementChild!.textContent = "+" + added;
   counts.lastElementChild!.textContent = "−" + removed;

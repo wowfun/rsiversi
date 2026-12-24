@@ -53,7 +53,7 @@ export function createTeamMode(
   badge.className = "rsi-team-badge";
   badge.setAttribute("aria-hidden", "true");
   const outlet = teamIcon?.mountOutlet(indicator, {
-    visible: false, props: {size: 16}, fallback: () => icon(doc, "team"),
+    visible: false, props: {size: 16}, fallback: () => icon(doc, "agents-outline"),
   });
 
   let session: SessionObservations | undefined;
