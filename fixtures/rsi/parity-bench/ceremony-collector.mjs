@@ -13,10 +13,33 @@ const excluded = ['engine locks', 'browser cache', 'hash buckets', 'structured c
                   'type system', 'maintained lengths', 'OS limits'];
 const host = (pid, thread) => 'host:' + pid + (thread ? '/' + thread : '');
 
-function isNodeRuntimeProcess(pid) {
-  if (process.platform === 'win32') return true;
+const sleepArray = new Int32Array(new SharedArrayBuffer(4));
+
+function readProcCmdline(pid) {
   try {
-    const cmdline = readFileSync('/proc/' + pid + '/cmdline', 'utf8');
+    return readFileSync('/proc/' + pid + '/cmdline', 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function isNodeRuntimeProcess(pid, parentPid) {
+  if (process.platform === 'win32') return true;
+  let cmdline = readProcCmdline(pid);
+  if (cmdline === null) return false;
+  if (parentPid !== undefined) {
+    const parentCmdline = readProcCmdline(parentPid);
+    if (parentCmdline !== null && cmdline === parentCmdline) {
+      // A forked child in the middle of execve() still exposes its parent's mm/cmdline
+      // until begin_new_exec replaces it (notably across WSLInterop / 9P launches).
+      for (let i = 0; i < 100 && cmdline === parentCmdline; i++) {
+        Atomics.wait(sleepArray, 0, 0, 5);
+        cmdline = readProcCmdline(pid);
+        if (cmdline === null) return false;
+      }
+    }
+  }
+  try {
     const first = cmdline.split('\0')[0] ?? '';
     if (/(?:^|\/)node(?:\.exe)?$/i.test(first)) return true;
     const environ = readFileSync('/proc/' + pid + '/environ', 'utf8');
@@ -47,7 +70,7 @@ function tree(pid, {nodeOnly = false} = {}) {
           for (const child of readFileSync(path, 'utf8').trim().split(/\s+/)) {
             if (!child) continue;
             const childPid = Number(child);
-            if (nodeOnly && !isNodeRuntimeProcess(childPid)) continue;
+            if (nodeOnly && !isNodeRuntimeProcess(childPid, parent)) continue;
             pids.add(childPid);
           }
         }
