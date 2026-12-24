@@ -50,11 +50,13 @@ async function exercise(locale, width, height, colorScheme) {
     }
     await page.locator('[data-action="open-plugins"]:visible').click();
     await page.locator('[data-plugin-tab="discover"]').click();
-    await panel.locator('summary').waitFor();
+    await panel.locator('summary:visible, .rsi-discover-empty button:visible').first().waitFor();
   }
   async function discover(name, key = pin, save = false) {
     const source = repository(name);
-    if (!await panel.locator('input[name=name]').isVisible()) await panel.locator('summary').click();
+    if (!await panel.locator('input[name=name]').isVisible()) {
+      await panel.locator('summary:visible, .rsi-discover-empty button:visible').first().click();
+    }
     await panel.locator('input[name=name]').fill(source.name);
     await panel.locator('input[type=url]').fill(source.url);
     await panel.locator('input[name=public_key]').fill(key);
@@ -64,7 +66,7 @@ async function exercise(locale, width, height, colorScheme) {
   try {
     const initial = requests.length;
     await open();
-    const setup = panel.locator('summary');
+    const setup = panel.locator('summary:visible, .rsi-discover-empty button:visible').first();
     const name = panel.locator('input[name=name]');
     assert(!await name.isVisible());
     await screen('empty');

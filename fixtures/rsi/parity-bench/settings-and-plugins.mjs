@@ -103,7 +103,7 @@ try {
         equivalent &&= ok;
       }
       assert(ok, `native shell timeout ${timeoutMs} did not persist`);
-      await detail.getByRole('button', { name: 'Back to Installed', exact: true }).click();
+      await detail.getByRole('button', { name: 'Back to plugins', exact: true }).click();
       await page.locator('[data-action="close-plugins"]').click();
     } else {
       await page.getByRole('button', { name: 'Plugins', exact: true }).click();

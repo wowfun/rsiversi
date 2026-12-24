@@ -142,6 +142,55 @@ export function registerRemoteSettings(slots: SlotRegistry, handles: InstalledWo
   return () => { latest = undefined; dismiss(); unregister(); };
 }
 
+function localDeviceName(doc: Document, isDesktop: boolean): string {
+  const ua = doc.defaultView?.navigator.userAgent ?? "";
+  const platform = /Mac OS X|Macintosh/i.test(ua) ? "macOS"
+    : /Windows/i.test(ua) ? "Windows"
+    : /Android/i.test(ua) ? "Android"
+    : /iPhone|iPad/i.test(ua) ? "iOS"
+    : /CrOS/i.test(ua) ? "Chrome OS"
+    : /Linux/i.test(ua) ? "Linux"
+    : "";
+  if (isDesktop) {
+    const kind = t("remote.localDesktop");
+    return platform ? t("remote.browserOnPlatform", { browser: kind, platform }) : kind;
+  }
+  const browser = /Edg\//.test(ua) ? "Edge"
+    : /Firefox\//.test(ua) ? "Firefox"
+    : /Chrome\/|Chromium\//.test(ua) ? "Chrome"
+    : /Safari\//.test(ua) ? "Safari"
+    : "";
+  if (browser && platform) return t("remote.browserOnPlatform", { browser, platform });
+  return browser || t("remote.localBrowser");
+}
+
+function renderCaution(box: HTMLElement, doc: Document, message: string) {
+  box.replaceChildren();
+  box.hidden = !message;
+  if (!message) return;
+  const [first, ...steps] = message.split("\n").map(line => line.trim()).filter(Boolean);
+  if (!first) return;
+  const glyph = doc.createElement("span");
+  glyph.className = "rsi-remote-caution-icon";
+  glyph.setAttribute("aria-hidden", "true");
+  glyph.append(icon(doc, "alert"));
+  const body = doc.createElement("div");
+  body.className = "rsi-remote-caution-body";
+  const lead = doc.createElement("p");
+  lead.textContent = first;
+  body.append(lead);
+  if (steps.length > 0) {
+    const list = doc.createElement("ol");
+    for (const step of steps) {
+      const li = doc.createElement("li");
+      li.textContent = step.replace(/^\d+\.\s*/, "");
+      list.append(li);
+    }
+    body.append(list);
+  }
+  box.append(glyph, body);
+}
+
 function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopBridgeClient,
   copyInvitation: (link: string, button: HTMLButtonElement) => Promise<void>) {
   const doc = host.ownerDocument;
@@ -169,14 +218,17 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   notice.setAttribute("role", "status");
   const controls = element("fieldset");
   controls.setAttribute("aria-label", t("remote.title"));
-  const hint = element("p", "", "rsi-remote-hint");
+  const hint = element("div", "", "rsi-remote-hint");
   hint.setAttribute("role", "note");
+  hint.hidden = true;
   const address = element("section", "", "rsi-remote-card");
+  const endpointWrap = element("div", "", "rsi-remote-link-preview");
   const endpoint = element("code");
+  endpointWrap.append(endpoint);
   const origins = element("select", "", "rsi-select");
   origins.setAttribute("aria-label", t("remote.address"));
   const addressRow = element("div", "", "rsi-remote-address");
-  addressRow.append(endpoint, origins);
+  addressRow.append(endpointWrap, origins);
   address.append(element("h4", t("remote.address")), addressRow);
   const outcome = element("p");
   outcome.setAttribute("role", "status");
@@ -197,30 +249,35 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     address.append(outcome);
   }
   const pairing = element("section", "", "rsi-remote-card");
-  const form = element("form", "", "rsi-remote-row");
-  const label = element("label", t("remote.label"));
+  const pairDesc = element("p", t("remote.pairDescription"), "rsi-remote-pair-desc");
+  const form = element("form", "", "rsi-remote-row rsi-remote-invite-form");
+  const label = element("label");
   const name = element("input", "", "rsi-input");
+  name.setAttribute("aria-label", t("remote.label"));
   name.autocomplete = "off";
   name.placeholder = t("remote.example");
   name.required = true;
   label.append(name);
-  const invite = element("button", t("remote.invite"), "rsi-btn rsi-btn-primary");
+  const invite = element("button", t("remote.invite"), "rsi-btn");
   form.append(label, invite);
-  const risk = element("p", t("remote.shareRisk"), "rsi-remote-hint");
+  const risk = element("div", "", "rsi-remote-hint");
+  renderCaution(risk, doc, t("remote.shareRisk"));
   const offer = element("div");
   const countdown = element("span");
   const devices = element("ul");
   const local = element("li");
   const owner = element("div", "", "rsi-remote-owner");
-  owner.append(icon(doc, "system"), t(bridge.isDesktop ? "remote.localDesktop" : "remote.localBrowser"),
-    element("span", t("remote.ownerLabel")));
-  const empty = element("p", t("remote.none"));
-  local.append(owner, empty);
+  const ownerName = element("span", localDeviceName(doc, bridge.isDesktop), "rsi-remote-device-name");
+  const ownerLive = element("span", t("remote.online"), "rsi-remote-presence");
+  ownerLive.dataset.live = "true";
+  const ownerCurrent = element("span", t("remote.ownerLabel"), "rsi-remote-current");
+  owner.append(icon(doc, bridge.isDesktop ? "system" : "globe"), ownerName, ownerLive, ownerCurrent);
+  local.append(owner);
   devices.append(local);
   const guidance = element("p");
   guidance.setAttribute("role", "status");
-  pairing.append(element("h4", t("remote.pair")), guidance, risk, offer, form);
-  controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices);
+  pairing.append(element("h4", t("remote.pair")), pairDesc, guidance, risk, offer);
+  controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices, form);
   section.append(title, notice, controls);
   host.append(section);
 
@@ -256,7 +313,6 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   }
 
   function renderDevices(records: Device[]) {
-    empty.hidden = records.length > 0;
     for (const record of records) {
       const peer = record.browser;
       let row = rows.get(record.id);
@@ -295,9 +351,9 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     guidance.textContent = next ? t("remote." + next.status, { label: next.label }) : "";
     risk.hidden = next?.status !== "waiting";
     address.hidden = pairing.hidden = !listener;
-    hint.textContent = !listener ? t("remote.empty") :
+    renderCaution(hint, doc, !listener ? t("remote.empty") :
       /\/{2}(?:localhost|127\.[\d.]+|\[::1\])(?::|$)/.test(listener.origin) ? t("remote.loopback") :
-      listener.origin.startsWith("http:") ? t("remote.httpRisk") : "";
+      listener.origin.startsWith("http:") ? t("remote.httpRisk") : "");
     const restore = offer.contains(doc.activeElement) || form.contains(doc.activeElement);
     form.hidden = !listener || active(next);
     offer.replaceChildren();
@@ -359,7 +415,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
       outcome.textContent = "";
       const multiple = listeners.length > 1;
       origins.hidden = !multiple;
-      endpoint.hidden = multiple;
+      endpointWrap.hidden = multiple;
       if (multiple) {
         origins.replaceChildren(...listeners.map(row => new Option(row.origin, String(row.id))));
         origins.value = String(listener.id);

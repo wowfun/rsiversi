@@ -377,6 +377,7 @@ try {
   await second.locator('#rsi-model-id-1').fill('route-model-b');
   await second.locator('#rsi-model-ctx-1').fill('128K');
   await second.locator('#rsi-model-out-1').fill('8192');
+  await second.locator('#rsi-model-img-1').uncheck();
   await second.locator('#rsi-model-img-1').check();
   await second.locator('[data-model-reasoning-switch="1"]').click();
   await second.locator('[data-model-options-row="1"] [data-reasoning-level-index="0"] select').selectOption('off');

@@ -158,6 +158,7 @@ function options(
   const form = element("form");
   form.autocomplete = "off";
   const controls = element("fieldset", "", "rsi-plugin-form");
+  if (isRetrieval) controls.dataset.section = "retrieval-providers";
 
   const fieldMeta = new Map<string, { badge: HTMLElement; resetBtn: HTMLButtonElement }>();
   function makeOverrideMeta(fieldName: string, labelText: string) {
@@ -174,46 +175,137 @@ function options(
     return meta;
   }
 
-  const limitsContainer = isSubagent ? element("div", "", "rsi-plugin-form") : controls;
-  if (isSubagent) {
-    limitsContainer.append(element("h3", t("pluginSettings.subagent.limitsSection"), "rsi-plugin-section-title"));
-    controls.append(limitsContainer);
+  function readScalar(ctrl: HTMLInputElement | HTMLSelectElement): boolean | number {
+    if (ctrl.tagName === "SELECT") return ctrl.value === "true";
+    const input = ctrl as HTMLInputElement;
+    return input.type === "checkbox" ? input.checked : input.valueAsNumber;
   }
 
-  const inputs: HTMLInputElement[] = fields.map(([name, min, max]) => {
-    const labelText = t("pluginSettings." + name);
-    const meta = makeOverrideMeta(name, labelText);
-    const input = element("input");
-    input.name = name;
-    const id = `rsi-plugin-${namespace.replace(/\./g, "-")}-${name}`;
-    input.id = id;
-    if (min === undefined) {
-      input.type = "checkbox";
-      const wrap = element("div", "", "rsi-plugin-toggle-row");
-      const lbl = element("label", "", "rsi-plugin-toggle");
-      lbl.htmlFor = id;
-      lbl.append(input, labelText);
-      wrap.append(lbl, meta);
-      limitsContainer.append(wrap);
+  function writeScalar(ctrl: HTMLInputElement | HTMLSelectElement, value: FieldValue | undefined) {
+    if (ctrl.tagName === "SELECT") {
+      ctrl.value = value === true ? "true" : "false";
     } else {
-      input.type = "number";
-      input.className = "rsi-input";
-      input.required = true;
-      input.min = String(min);
-      if (max !== undefined) input.max = String(max);
-      input.inputMode = "numeric";
-      const wrap = element("div", "", "rsi-plugin-field");
-      const head = element("div", "", "rsi-plugin-field-head");
-      const lbl = element("label", labelText);
-      lbl.htmlFor = id;
-      head.append(lbl, meta);
-      const hint = element("small", max === undefined
-        ? t("pluginSettings.minimum", { min }) : t("pluginSettings.range", { min, max }), "rsi-muted-note");
-      wrap.append(head, input, hint);
-      limitsContainer.append(wrap);
+      const input = ctrl as HTMLInputElement;
+      if (input.type === "checkbox") input.checked = value === true;
+      else input.value = String(value);
     }
-    return input;
-  });
+  }
+
+  let limitsGrid: HTMLElement | undefined;
+  if (isSubagent) {
+    const limitsSection = element("section", "", "rsi-plugin-section is-flush");
+    limitsSection.append(element("h3", t("pluginSettings.subagent.limitsSection"), "rsi-plugin-section-title"));
+    limitsGrid = element("div", "", "rsi-subagent-limits");
+    limitsSection.append(limitsGrid);
+    controls.append(limitsSection);
+  }
+
+  let searchHintEl: HTMLElement | undefined;
+  let searchFieldBoxEl: HTMLElement | undefined;
+  let fetchHintEl: HTMLElement | undefined;
+  let retrievalStatusEl: HTMLElement | undefined;
+
+  const inputs: (HTMLInputElement | HTMLSelectElement)[] = isRetrieval
+    ? (["web_search", "web_fetch"] as const).map(name => {
+        const isSearch = name === "web_search";
+        const sectionTitleKey = isSearch ? "pluginSettings.search.searchSection" : "pluginSettings.search.fetchSection";
+        const labelText = t(sectionTitleKey);
+        const sec = element("section", "", "rsi-web-provider-section");
+        const head = element("div", "", "rsi-plugin-field-head");
+        const headingEl = element("h3", labelText, "rsi-plugin-section-title");
+        const headingId = isSearch ? "plugin-config-web-search-section" : "plugin-config-web-fetch-section";
+        headingEl.id = headingId;
+        head.append(headingEl, makeOverrideMeta(name, labelText));
+        const fieldBox = element("div", "", "rsi-web-provider-field");
+        const sel = element("select", "", "rsi-select");
+        sel.name = name;
+        sel.id = isSearch ? "plugin-config-web-search-provider" : "plugin-config-web-fetch-provider";
+        sel.setAttribute("aria-labelledby", headingId);
+        const offOpt = element("option", t("pluginSettings.search.disabled"));
+        offOpt.value = "false";
+        const onOpt = element("option", t(isSearch ? "pluginSettings.search.provider.exa" : "pluginSettings.search.provider.local"));
+        onOpt.value = "true";
+        sel.append(offOpt, onOpt);
+        const hintEl = element(
+          "p",
+          t(isSearch ? "pluginSettings.search.searchDefaultHint" : "pluginSettings.search.fetchDefaultHint"),
+          "rsi-plugin-hint",
+        );
+        const selWrap = element("div", "", "rsi-plugin-select-wrap");
+        selWrap.append(sel, icon(doc, "chevron-down"));
+        if (isSearch) {
+          searchHintEl = hintEl;
+          searchFieldBoxEl = fieldBox;
+          retrievalStatusEl = element("div", "", "rsi-plugin-status-slot");
+          fieldBox.append(selWrap, hintEl, retrievalStatusEl);
+        } else {
+          fetchHintEl = hintEl;
+          fieldBox.append(selWrap, hintEl);
+        }
+        sec.append(head, fieldBox);
+        controls.append(sec);
+        return sel;
+      })
+    : fields.map(([name, min, max]) => {
+        const labelText = t("pluginSettings." + name);
+        const meta = makeOverrideMeta(name, labelText);
+        const input = element("input");
+        input.name = name;
+        const id = `rsi-plugin-${namespace.replace(/\./g, "-")}-${name}`;
+        input.id = id;
+        if (min === undefined) {
+          input.type = "checkbox";
+          const wrap = element("div", "", "rsi-plugin-toggle-row");
+          const lbl = element("label", "", "rsi-plugin-toggle");
+          lbl.htmlFor = id;
+          lbl.append(input, labelText);
+          wrap.append(lbl, meta);
+          controls.append(wrap);
+        } else {
+          input.type = "number";
+          input.className = "rsi-input";
+          input.required = true;
+          input.min = String(min);
+          if (max !== undefined) input.max = String(max);
+          input.inputMode = "numeric";
+          const wrap = element("div", "", isSubagent ? "rsi-plugin-field is-grid-cell" : "rsi-plugin-field");
+          const head = element("div", "", "rsi-plugin-field-head");
+          const lbl = element("label", labelText);
+          lbl.htmlFor = id;
+          if (isSubagent) {
+            const labelGroup = element("div", "", "rsi-plugin-label-group");
+            const helpBody = element("p", t("pluginSettings." + name + ".help"), "rsi-plugin-help-body");
+            helpBody.hidden = true;
+            const helpBtn = element("button", "", "rsi-plugin-help-btn");
+            helpBtn.type = "button";
+            helpBtn.setAttribute("aria-label", labelText);
+            helpBtn.setAttribute("aria-expanded", "false");
+            helpBtn.append(icon(doc, "role-info"));
+            helpBtn.addEventListener("click", () => {
+              const nextOpen = helpBody.hidden;
+              helpBody.hidden = !nextOpen;
+              helpBtn.setAttribute("aria-expanded", String(nextOpen));
+            });
+            labelGroup.append(lbl, helpBtn);
+            head.append(labelGroup, meta);
+            wrap.append(head, input, helpBody);
+            limitsGrid!.append(wrap);
+          } else {
+            head.append(lbl, meta);
+            const hintKey = "pluginSettings." + name + ".hint";
+            const customHint = t(hintKey);
+            const hintText = customHint !== hintKey
+              ? customHint
+              : max === undefined
+                ? t("pluginSettings.minimum", { min })
+                : t("pluginSettings.range", { min, max });
+            const hint = element("p", hintText, "rsi-plugin-hint");
+            wrap.append(head, input, hint);
+            controls.append(wrap);
+          }
+        }
+        return input;
+      });
 
   // Subagent child model selection section (default_model & allowed_models)
   let catalogRoutes: ModelRefWire[] = [];
@@ -232,13 +324,15 @@ function options(
     modelsSection.dataset.section = "subagent-models";
     modelsSection.append(element("h3", t("pluginSettings.subagent.modelsSection"), "rsi-plugin-section-title"));
 
-    const defWrap = element("div", "", "rsi-plugin-field");
+    const defWrap = element("div", "", "rsi-subagent-row");
+    const defCopy = element("div", "", "rsi-subagent-row-copy");
     const defHead = element("div", "", "rsi-plugin-field-head");
     const defLabelText = t("pluginSettings.subagent.defaultModel");
     const defLbl = element("label", defLabelText);
     defLbl.htmlFor = "rsi-subagent-default-model";
     defHead.append(defLbl, makeOverrideMeta("default_model", defLabelText));
-    defaultModelSelect = element("select", "", "rsi-select");
+    defCopy.append(defHead, element("p", t("pluginSettings.subagent.defaultModelHint"), "rsi-plugin-hint"));
+    defaultModelSelect = element("select", "", "rsi-select rsi-subagent-select");
     defaultModelSelect.id = "rsi-subagent-default-model";
     defaultModelSelect.name = "default_model";
     defaultModelSelect.addEventListener("change", () => {
@@ -253,21 +347,19 @@ function options(
       }
       syncSaveState();
     });
-    defWrap.append(
-      defHead,
-      defaultModelSelect,
-      element("small", t("pluginSettings.subagent.defaultModelHint"), "rsi-muted-note"),
-    );
+    defWrap.append(defCopy, defaultModelSelect);
 
-    const policyWrap = element("div", "", "rsi-plugin-field");
+    const policyWrap = element("div", "", "rsi-subagent-permission");
+    const policyTop = element("div", "", "rsi-subagent-toggle-row");
     const policyHead = element("div", "", "rsi-plugin-field-head");
     const policyLabelText = t("pluginSettings.subagent.modelPolicy");
     const policyLbl = element("label", policyLabelText);
     policyLbl.htmlFor = "rsi-subagent-model-policy";
     policyHead.append(policyLbl, makeOverrideMeta("allowed_models", policyLabelText));
-    allowPolicySelect = element("select", "", "rsi-select");
+    allowPolicySelect = element("select", "", "rsi-select rsi-subagent-select rsi-subagent-policy-select");
     allowPolicySelect.id = "rsi-subagent-model-policy";
     allowPolicySelect.name = "allowed_models_mode";
+    allowPolicySelect.dataset.policy = draftAllowPolicy;
     for (const [val, key] of [
       ["inherit", "pluginSettings.subagent.policyInherit"],
       ["disallow", "pluginSettings.subagent.policyDisallow"],
@@ -282,16 +374,13 @@ function options(
       renderSubagentModelControls();
       syncSaveState();
     });
-    policyWrap.append(
-      policyHead,
-      allowPolicySelect,
-      element("small", t("pluginSettings.subagent.modelPolicyHint"), "rsi-muted-note"),
-    );
+    policyTop.append(policyHead, allowPolicySelect);
+    policyWrap.append(policyTop, element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint"));
 
-    catalogFeedback = element("div");
+    catalogFeedback = element("div", "", "rsi-plugin-status-slot");
     allowlistBox = element("fieldset", "", "rsi-subagent-allowlist");
     allowlistBox.hidden = true;
-    allowlistError = element("p", t("pluginSettings.subagent.allowlistRequired"), "rsi-muted-note");
+    allowlistError = element("p", t("pluginSettings.subagent.allowlistRequired"), "rsi-plugin-hint is-error");
     allowlistError.setAttribute("role", "alert");
     allowlistError.hidden = true;
 
@@ -299,63 +388,48 @@ function options(
     controls.append(modelsSection);
   }
 
-  const save = element("button", t("preset.save"), "rsi-btn rsi-btn-primary");
+  const save = element("button", t("pluginSettings.save"), "rsi-btn rsi-btn-primary rsi-plugin-save");
   save.type = "submit";
-  const actions = element("div", "", "rsi-inline-row");
+  const actions = element("div", "", "rsi-inline-row rsi-plugin-actions");
   actions.append(save, reload);
   form.append(controls, actions, notice);
   panel.append(form);
 
-  let retrievalBox: HTMLElement | undefined;
   let retrievalState: "idle" | "loading" | "ready" | "error" = "idle";
   let retrievalProviders: RetrievalProviders | undefined;
-  if (isRetrieval) {
-    retrievalBox = element("section", "", "rsi-plugin-section");
-    retrievalBox.dataset.section = "retrieval-providers";
-    panel.append(retrievalBox);
-  }
   function renderRetrievalProviders() {
-    if (!retrievalBox) return;
-    retrievalBox.replaceChildren(element("h3", t("pluginSettings.search.providersSection"), "rsi-plugin-section-title"));
+    if (!isRetrieval || !retrievalStatusEl) return;
+    retrievalStatusEl.replaceChildren();
     if (retrievalState === "loading") {
-      const msg = element("p", t("pluginSettings.search.providersLoading"), "rsi-muted-note");
+      const msg = element("p", t("pluginSettings.search.providersLoading"), "rsi-plugin-hint");
       msg.setAttribute("role", "status");
-      retrievalBox.append(msg);
+      retrievalStatusEl.append(msg);
       return;
     }
     if (retrievalState === "error") {
-      const row = element("div", "", "rsi-inline-row");
+      const row = element("div", "", "rsi-inline-row rsi-plugin-provider-error");
       row.setAttribute("role", "alert");
-      const msg = element("span", t("pluginSettings.search.providersFailed"), "rsi-muted-note");
+      const msg = element("span", t("pluginSettings.search.providersFailed"));
       const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => void loadRetrievalProviders(), "rsi-btn-ghost");
       retryBtn.dataset.action = "retry-retrieval-providers";
       row.append(msg, retryBtn);
-      retrievalBox.append(row);
+      retrievalStatusEl.append(row);
       return;
     }
     if (!retrievalProviders) return;
-    for (const [labelKey, list] of [
-      ["pluginSettings.search.searchProviders", retrievalProviders.search],
-      ["pluginSettings.search.fetchProviders", retrievalProviders.fetch],
-    ] as const) {
-      if (!list.length) continue;
-      const group = element("div", "", "rsi-subagent-group");
-      group.append(element("div", t(labelKey), "rsi-subagent-group-title"));
-      for (const item of list) {
-        const card = element("div", "", "rsi-plugin-field");
-        card.dataset.retrievalProvider = item.id;
-        const head = element("div", "", "rsi-plugin-field-head");
-        const nameKey = `pluginSettings.search.provider.${item.id}`;
-        const translated = t(nameKey);
-        head.append(element("strong", translated === nameKey ? item.title : translated));
-        if (item.requires_credential) {
-          head.append(element("span", t("pluginSettings.search.credentialRequired"), "rsi-pill"));
-        }
-        card.append(head);
-        if (item.description) card.append(element("small", item.description, "rsi-muted-note"));
-        group.append(card);
-      }
-      retrievalBox.append(group);
+    const exa = retrievalProviders.search.find(p => p.id === "exa") ?? retrievalProviders.search[0];
+    if (exa && searchHintEl) {
+      searchHintEl.dataset.retrievalProvider = exa.id;
+      searchHintEl.textContent = exa.id === "exa"
+        ? t("pluginSettings.search.searchDefaultHint")
+        : exa.description || t("pluginSettings.search.searchDefaultHint");
+    }
+    const local = retrievalProviders.fetch.find(p => p.id === "local") ?? retrievalProviders.fetch[0];
+    if (local && fetchHintEl) {
+      fetchHintEl.dataset.retrievalProvider = local.id;
+      fetchHintEl.textContent = local.id === "local"
+        ? t("pluginSettings.search.fetchDefaultHint")
+        : local.description || t("pluginSettings.search.fetchDefaultHint");
     }
   }
   async function loadRetrievalProviders() {
@@ -374,8 +448,8 @@ function options(
     renderRetrievalProviders();
   }
 
-  const dismiss = isRetrieval
-    ? mountAccount(panel, slots, "exa", t("pluginSettings.exa"), (section, abortSignal) =>
+  const dismiss = isRetrieval && searchFieldBoxEl
+    ? mountAccount(searchFieldBoxEl, slots, "exa", t("pluginSettings.exa"), (section, abortSignal) =>
         credentialEditor(section, mux, abortSignal))
     : undefined;
 
@@ -430,6 +504,7 @@ function options(
 
     // Policy select
     allowPolicySelect.value = draftAllowPolicy;
+    allowPolicySelect.dataset.policy = draftAllowPolicy;
 
     // Catalog feedback
     catalogFeedback.replaceChildren();
@@ -524,7 +599,7 @@ function options(
     const setFields: Fields = {};
     const resetFields: string[] = [];
     for (const input of inputs) {
-      const value = input.type === "checkbox" ? input.checked : input.valueAsNumber;
+      const value = readScalar(input);
       if (value !== accepted?.value[input.name]) setFields[input.name] = value;
     }
     let invalid = false;
@@ -587,9 +662,7 @@ function options(
       writable = desc.writable !== false;
     }
     for (const input of inputs) {
-      const value = snapshot.value[input.name];
-      if (input.type === "checkbox") input.checked = value === true;
-      else input.value = String(value);
+      writeScalar(input, snapshot.value[input.name]);
     }
     syncSubagentDraftFromSnapshot(snapshot);
     controls.hidden = false;
@@ -616,9 +689,7 @@ function options(
       overridden.delete(fieldName);
       const scalar = inputs.find(input => input.name === fieldName);
       if (scalar) {
-        const value = snapshot.value[fieldName];
-        if (scalar.type === "checkbox") scalar.checked = value === true;
-        else scalar.value = String(value);
+        writeScalar(scalar, snapshot.value[fieldName]);
       } else if (isSubagent && fieldName === "default_model") {
         draftDefaultModel = isModelRef(snapshot.value.default_model) ? snapshot.value.default_model : undefined;
         renderSubagentModelControls();

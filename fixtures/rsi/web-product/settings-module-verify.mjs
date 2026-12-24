@@ -122,15 +122,63 @@ try {
   service = await startService({binary:paired.binary, assets:paired.assets, report, async configure({config, run}) {
     const directory = join(config, 'notebook-source');
     await mkdir(join(directory, 'client'), {recursive:true, mode:0o700});
+    const hostEntry = Buffer.from(`import {createInterface} from 'node:readline';
+const generation = process.argv[2];
+const send = message => process.stdout.write(JSON.stringify({generation, message}) + '\\n');
+createInterface({input: process.stdin}).on('line', line => {
+  if (!line) return;
+  const {message} = JSON.parse(line);
+  if (message.kind !== 'request') return;
+  const {id, method} = message;
+  if (method === 'extension.hello') return send({kind:'reply', id, result:{status:'ok', value:{protocol:3}}});
+  if (method === 'extension.close') { send({kind:'reply', id, result:{status:'ok', value:null}}); process.exit(0); }
+  if (method === 'plugin_host.activate') return send({kind:'reply', id, result:{status:'ok', value:{}}});
+  send({kind:'reply', id, result:{status:'ok', value:{ok:true}}});
+});\n`);
+    const treeHeader = Buffer.from(JSON.stringify({
+      format:1,
+      files:[{path:'entry.mjs', bytes:hostEntry.length, digest:createHash('sha256').update(hostEntry).digest('hex'), executable:false}],
+    }));
+    const treeLen = Buffer.alloc(4);
+    treeLen.writeUInt32LE(treeHeader.length, 0);
+    const treePrefix = Buffer.concat([Buffer.from('RSITREE1'), treeLen, treeHeader]);
+    const treeIndexDigest = createHash('sha256').update(treePrefix).digest('hex');
+    const hostTree = Buffer.concat([treePrefix, hostEntry]);
+    const processJson = Buffer.from(JSON.stringify({
+      format:1,
+      cwd:{package:null, payload:'host', path:''},
+      arguments:[
+        {kind:'path', location:{package:null, payload:'host', path:'entry.mjs'}},
+        {kind:'generation'},
+      ],
+    }));
+    await writeFile(join(directory, 'host.rsitree'), hostTree);
+    await writeFile(join(directory, 'process.json'), processJson);
     await writeFile(join(directory,'client/index.js'), source);
     await writeFile(join(directory,'package.json'), JSON.stringify({
       format:2, name, version:'1.0.0', target:'portable', dependencies:[],
-      files:[{path:'client/index.js', bytes:Buffer.byteLength(source), digest:createHash('sha256').update(source).digest('hex'), executable:false}],
-      exports:{client:{kind:'web_assets',path:'client'}}, requires:[{name:'rsi-web-assets-api',version:5}],
+      files:[
+        {path:'client/index.js', bytes:Buffer.byteLength(source), digest:createHash('sha256').update(source).digest('hex'), executable:false},
+        {path:'host.rsitree', bytes:hostTree.length, digest:createHash('sha256').update(hostTree).digest('hex'), executable:false},
+        {path:'process.json', bytes:processJson.length, digest:createHash('sha256').update(processJson).digest('hex'), executable:false},
+      ],
+      exports:{
+        client:{kind:'web_assets',path:'client'},
+        extension:{kind:'process_extension',path:'process.json'},
+        host:{kind:'payload_tree',path:'host.rsitree',index_digest:treeIndexDigest},
+      },
+      requires:[
+        {name:'rsi.extension.process',version:2},
+        {name:'rsi.plugin.host',version:1},
+        {name:'rsi-web-assets-api',version:5},
+      ],
     }));
     run(['plugin','install','--local',directory]);
-    const configJson = JSON.stringify({enabled_web_modules:[{package:name, export:'client', abi:'rsi-esm-v1', entry:'index.js'}]});
+    const nodeJson = JSON.stringify({node:process.execPath});
+    const configJson = JSON.stringify({runtime:{package:name, process_export:'extension', web_export:{export:'client', entry:'index.js'}}});
     await appendFile(join(config,'host-profiles/fixture/host.profile.toml'),
+      '\n[[steps]]\nkind = "patch"\ntarget = "node-runtime"\nenabled = true\n' +
+      '\n[[steps]]\nkind = "patch"\ntarget = "node-runtime"\nconfig_json = '+JSON.stringify(nodeJson)+'\n' +
       '\n[[steps]]\nkind = "patch"\ntarget = "rsi-plugin-host"\nconfig_json = '+JSON.stringify(configJson)+'\n');
   }});
   browser = await launchWorkbenchBrowser();
@@ -190,7 +238,7 @@ try {
     assert(await dialog.locator('#rsi-theme-dark').evaluate(el => el.checked && el === document.activeElement));
     await page.keyboard.press('ArrowRight');
     assert(await systemTheme.isChecked());
-    const textSize = dialog.getByRole('spinbutton', {name:locale === 'en' ? 'Font size' : '字号',exact:true});
+    const textSize = dialog.getByRole('spinbutton', {name:locale === 'en' ? 'Font size' : '字号大小',exact:true});
     const moreFonts = dialog.getByRole('button', {name:locale === 'en' ? 'More font settings' : '更多字体设置'});
     assert.equal(await textSize.inputValue(),'14');
     await moreFonts.press('Enter');

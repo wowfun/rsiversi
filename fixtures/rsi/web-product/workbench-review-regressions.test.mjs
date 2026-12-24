@@ -7264,7 +7264,7 @@ async function checkPluginRows(context,origin,locale) {
       slot:"plugins.row.config",key:"rsi.fixture#absent",id:"unused", render(){},
     }));
     assert.equal(await field.inputValue(),"Ocean");
-    await page.getByRole("button",{name:locale==="en"?"Back to Installed":"返回已安装",exact:true}).click();
+    await page.getByRole("button",{name:locale==="en"?"Back to plugins":"返回插件列表",exact:true}).click();
     assert.ok(await link.evaluate(el=>el===document.activeElement));
     await link.click();
     await field.focus();
@@ -7323,7 +7323,7 @@ async function checkPluginSubjects(context,origin,locale) {
     const total=()=>page.locator(".rsi-plugin-detail [data-part]").count();
     assert.equal(await page.evaluate(()=>window.__E2E__.subjectViews.length),0);
     const task=page.locator('[data-plugin-entry="Tasks"]');
-    const back=page.getByRole("button",{name:locale==="en"?"Back to Installed":"返回已安装",exact:true});
+    const back=page.getByRole("button",{name:locale==="en"?"Back to plugins":"返回插件列表",exact:true});
     await task.click();
     const count=await total();
     console.info("detail parts",count);
@@ -12686,10 +12686,11 @@ async function checkSettingsSections(page, name) {
           hit: inside && Boolean(document.elementFromPoint(x, top + height / 2)?.closest('button')),
         };
       });
-      return {gaps, scale:devicePixelRatio, fits:edges.every(r => r.left >= 0 && r.right <= innerWidth),
+      const selectedEdge = edges[buttons.findIndex(b => b.getAttribute('aria-selected') === 'true')];
+      return {gaps, scale:devicePixelRatio, selectedVisible:!selectedEdge || (selectedEdge.left >= 0 && selectedEdge.right <= innerWidth),
         css:[nav, nav.querySelector('.rsi-settings-tabs')].map(el => getComputedStyle(el).columnGap)};
     });
-    if (width === 390) assert(spacing.fits, "standard Settings should show all five actions at 390px");
+    assert(spacing.selectedVisible, `selected Settings tab visible at ${width}px`);
     assert.deepEqual(spacing.css, ['4px','4px']);
     assert(spacing.gaps.length >= 2 && spacing.gaps.every(gap => !gap.hit && gap.pixels >= 4 * spacing.scale),
       'Settings hit targets at ' + width + 'px ' + JSON.stringify(spacing));
@@ -15437,7 +15438,7 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await filter.isVisible(), false);
     if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
       "plugin-item-"+locale+(compact ? "-touch":"-desktop")+".png")});
-    await main.getByRole("button",{name:locale === "en" ? "Back to Installed":"返回已安装"}).click();
+    await main.getByRole("button",{name:locale === "en" ? "Back to plugins":"返回插件列表"}).click();
     assert.equal(await page.evaluate(() => window.__detailCtx.isActionValid()),false);
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
     assert.equal(await filter.inputValue(), 'diagnostics');

@@ -3,6 +3,7 @@ import { t, type systemPresetGuide } from "../kernel/i18n.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
+import { focusWithoutRing } from "./keyboard-shortcuts.ts";
 
 function editFailure(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -110,8 +111,9 @@ export function openPresetGuide(
 export function openPresetEditor(
   host: HTMLElement, setup: SetupController, id: string, name: string,
   onChange: (action: PresetWrite["action"] | "refresh", target: string) => void,
+  systemPreset = false,
 ) {
-  const { doc, dialog, title, close } = presetDialog(host, name + " · TOML");
+  const { doc, dialog, title, close } = presetDialog(host, systemPreset ? t("preset.view") + " · " + name : name + " · TOML");
   const request = new AbortController();
   const modes = doc.createElement("div");
   modes.className = "rsi-preset-modes";
@@ -173,7 +175,6 @@ export function openPresetEditor(
   }
 
   close.onclick = leave;
-  close.autofocus = true;
   dialog.append(modes, body, status, prompt, actions);
   dialog.onkeydown = event => {
     if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
@@ -183,6 +184,7 @@ export function openPresetEditor(
   dialog.oncancel = event => { event.preventDefault(); leave(); };
   dialog.onclose = () => request.abort();
   dialog.showModal();
+  focusWithoutRing(close);
 
   function working(operation?: typeof busy) {
     busy = operation;
@@ -261,7 +263,8 @@ export function openPresetEditor(
         const text = doc.createElement("pre");
         text.tabIndex = 0;
         text.setAttribute("role", "region");
-        text.setAttribute("aria-labelledby", title.id);
+        if (systemPreset) text.setAttribute("aria-label", name + " · TOML");
+        else text.setAttribute("aria-labelledby", title.id);
         text.textContent = source.content;
         body.append(text);
         actions.append(button(t("preset.copy"), copy));

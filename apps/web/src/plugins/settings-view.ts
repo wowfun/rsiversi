@@ -157,7 +157,7 @@ export function createSettingsDialogController(
     const closeLabel = doc.createElement("span");
     closeLabel.id = "rsi-settings-close-label";
     topCloseBtnEl.setAttribute("aria-labelledby", closeLabel.id);
-    topCloseBtnEl.append("×", closeLabel);
+    topCloseBtnEl.append(icon(doc, "close"), closeLabel);
     const headingText = doc.createTextNode("");
     const closeText = doc.createTextNode("");
     const labels = [
@@ -195,7 +195,7 @@ export function createSettingsDialogController(
     const normal = {size:16, active:false};
     const syncMarks = createSlotRefresh(() => {
       if (!artwork) return;
-      const items = rail.matches ? slots.contributionsFor(artwork.name) : [];
+      const items = slots.contributionsFor(artwork.name);
       const matches = (tab: HTMLButtonElement) => items.some(item => item.id === tab.dataset.settingsTab);
       for (const [tab, outlet] of marks) {
         if (tab.parentElement === tabsBarEl && matches(tab)) continue;
@@ -295,16 +295,7 @@ export function createSettingsDialogController(
         if (typeof id === "string") tabBtn.append(icon(doc, id === "general" ? "settings" : "models"));
         else if (id.id === "agent-presets") tabBtn.append(icon(doc, "presets"));
         else if (id.id === "remote") tabBtn.append(icon(doc, "remote"));
-        if (typeof id !== "string" && id.id === "remote") {
-          tabBtn.setAttribute("aria-label", title);
-          const long = doc.createElement("span");
-          long.className = "rsi-settings-full";
-          long.textContent = title;
-          const compact = doc.createElement("span");
-          compact.className = "rsi-settings-short";
-          compact.textContent = t("settings.tab.remote");
-          tabBtn.append(long, compact);
-        } else tabBtn.append(title);
+        tabBtn.append(title);
         tabBtn.addEventListener("click", () => {
           if (id === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;
           activeTab = id;
@@ -333,6 +324,10 @@ export function createSettingsDialogController(
       panelEl.setAttribute("aria-labelledby", selected.id);
       navSelected = activeTab;
       view.syncMarks();
+      selected.scrollIntoView({
+        block: "nearest",
+        inline: index === tabsBarEl.childElementCount - 1 ? "end" : "nearest",
+      });
     }
 
     if (mountedSection !== activeTab) {
@@ -400,10 +395,15 @@ export function createSettingsDialogController(
       }
       if (current !== view) return;
       const selected = current.tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]')!;
-      if (current.dialogEl.open) selected.focus();
-      else {
+      const scrollAlign: ScrollLogicalPosition =
+        selected === current.tabsBarEl.lastElementChild ? "end" : "nearest";
+      if (current.dialogEl.open) {
+        selected.focus();
+        selected.scrollIntoView({block: "nearest", inline: scrollAlign});
+      } else {
         selected.autofocus = true;
         current.dialogEl.showModal();
+        selected.scrollIntoView({block: "nearest", inline: scrollAlign});
         launcher.ariaExpanded = "true";
       }
     },

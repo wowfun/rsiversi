@@ -352,8 +352,8 @@ try {
   await historyPlugin.first().scrollIntoViewIfNeeded({timeout:5000});
   const historyInstance = await historyPlugin.first().innerText();
   await page.screenshot({path:join(report,'live-host-plugins.png'),fullPage:true});
-  await page.getByRole('tab', {name:'Host profile'}).click();
-  const profilePanel = page.getByRole('tabpanel', {name:'Host profile'});
+  await page.locator('[data-plugin-tab="profile"]').click();
+  const profilePanel = page.locator('#rsi-plugins-profile');
   const profileSelect = profilePanel.getByRole('combobox');
   await profileSelect.selectOption('fixture');
   await profilePanel.locator('fieldset [role="status"]').waitFor({state:'hidden'});

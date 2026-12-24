@@ -95,9 +95,13 @@ The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
 product. The full 16-view matrix includes this surface.
 
-The same matrix covers `models-settings`, `plugins`, `discover`, `connectors` and
-`remote-pairing`. `models-settings` opens Settings and switches to the Models
-section before capturing the provider overview. `narrow-rail-1024` captures the
+The same matrix covers `models-settings`, `plugins`, `discover`, `connectors`,
+`settings-agent-loop`, `settings-subagent`, `settings-shell`, `settings-web-search`
+and `remote-pairing`. `models-settings` opens Settings and switches to the Models
+section before capturing the provider overview. The four `settings-*` plugin
+surfaces open the installed plugin inventory, select the corresponding built-in
+settings entry, and wait for its initial loading indicator to clear before capture.
+`narrow-rail-1024` captures the
 idle workbench across `1024×768` and `1023×768` at both densities, locales and
 themes to compare both sides of the sidebar rail breakpoint. `diff-review`
 applies one workspace file edit in a Git-backed fixture workspace and captures
@@ -270,7 +274,10 @@ Use `--shell-visual agent-presets` for the populated preset roster and
 `--shell-visual preset-source` for the built-in Standard declaration.
 Both paths use Settings navigation in each product. Source captures require
 nonempty text and a keyboard-accessible return to the opening control.
-The comparison includes each product's own declaration syntax and labels.
+Mask only the 12-pixel-inset declaration text interior inside the source `<pre>`
+so product-specific package and plugin identifiers cannot exceed the 3% pixel
+budget on compact viewports, while keeping the `<pre>` frame, corners, padding,
+dialog chrome, controls and backdrop inside the strict pixel comparison.
 Writable copies and edits have independent product checks because the
 reference viewer is read-only.
 

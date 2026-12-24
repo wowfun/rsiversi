@@ -429,7 +429,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     btn.setAttribute("aria-labelledby", label.id);
     btn.setAttribute("aria-describedby", hint.id);
     btn.append(tile, label, hint);
-    btn.addEventListener("click", () => openSettings(page, btn), {signal});
+    btn.addEventListener("click", event => openSettings(page, btn, event.detail === 0), {signal});
     rowWrap.append(btn);
     if (extraSwitch) rowWrap.append(extraSwitch);
     appendMobileChevron(rowWrap);
@@ -705,7 +705,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     syncRailSelection(undefined);
   }
 
-  function openSubView(view: SubPluginView, trigger?: HTMLButtonElement) {
+  function openSubView(view: SubPluginView, trigger?: HTMLButtonElement, focusHeading = false) {
     if (selected !== "installed") selectTopTab("installed");
     closeDetail();
     detail.replaceChildren();
@@ -736,12 +736,18 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (view === "enhancements") enhancements?.refresh();
     }
     syncRailSelection(trigger ?? rail.querySelector<HTMLButtonElement>(`[data-plugin-tab="${view}"]`) ?? undefined);
+    if (focusHeading || (doc.defaultView?.innerWidth ?? 1024) < 768) {
+      panel.querySelector<HTMLElement>("h2")?.focus();
+    }
   }
 
-  function openSettings(page: PluginPage | RegisteredSlotContribution | HostInstance, entry: HTMLButtonElement) {
+  function openSettings(
+    page: PluginPage | RegisteredSlotContribution | HostInstance,
+    entry: HTMLButtonElement,
+    keyboard = false,
+  ) {
     if (page === "mcp") {
-      openSubView("connectors", connectorsEntry.button);
-      subPanels.get("connectors")?.querySelector<HTMLElement>("h2")?.focus();
+      openSubView("connectors", connectorsEntry.button, keyboard);
       return;
     }
     if (selected !== "installed") selectTopTab("installed");
@@ -1036,6 +1042,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     selected = tab;
     container.dataset.activeTopTab = typeof tab === "string" ? tab : "extra";
+    syncTopTabTitles();
     control.setAttribute("aria-selected", "true");
     panel.hidden = false;
     if (tab === "installed" && resetSubView && activeSubView) {
@@ -1128,6 +1135,17 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
   }
 
+  function syncTopTabTitles() {
+    const installedCtrl = panels.get("installed")!.control;
+    installedCtrl.title = selected === "discover" ? t("plugins.myPlugins") : t("nav.plugins");
+    installedCtrl.setAttribute("aria-label", installedCtrl.title);
+    installedCtrl.lastElementChild!.textContent = installedCtrl.title;
+    const discoverCtrl = panels.get("discover")!.control;
+    discoverCtrl.title = t("plugins.discover");
+    discoverCtrl.setAttribute("aria-label", discoverCtrl.title);
+    discoverCtrl.lastElementChild!.textContent = discoverCtrl.title;
+  }
+
   function labels() {
     title.textContent = t("nav.plugins");
     topRefreshLabel.textContent = t("tasks.refresh");
@@ -1172,14 +1190,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     profileAux.label.textContent = t("plugins.profile");
     enhancementsAux.label.textContent = t("plugins.enhancements");
     filterSettings();
-    const installedCtrl = panels.get("installed")!.control;
-    installedCtrl.title = t("plugins.myPlugins");
-    installedCtrl.setAttribute("aria-label", installedCtrl.title);
-    installedCtrl.lastElementChild!.textContent = installedCtrl.title;
-    const discoverCtrl = panels.get("discover")!.control;
-    discoverCtrl.title = t("plugins.discover");
-    discoverCtrl.setAttribute("aria-label", discoverCtrl.title);
-    discoverCtrl.lastElementChild!.textContent = discoverCtrl.title;
+    syncTopTabTitles();
   }
   labels();
   selectTopTab("installed");

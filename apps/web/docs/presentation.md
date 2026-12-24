@@ -1980,7 +1980,8 @@ Opening Models shows its section heading, intro, optional default conversation
 model selector, configured provider rows and a full-width dashed add action. It
 reads the provider deployments and requests credential status once for the
 distinct provider and slot pairs on the page. An empty list opens the DeepSeek
-setup card with its default slot. With configured providers, editing a row
+setup card with its default slot while keeping the full-width add action
+available below it. With configured providers, editing a row
 expands its editor in place on the module surface while hiding that row's Edit
 button, and opening the add card switches between built-in providers and a
 custom model API through a segmented control that keeps visited panels mounted
@@ -2126,11 +2127,13 @@ name. A single address is selectable text. Several addresses use a selector.
 Copy address writes only the displayed Web origin through the workbench
 clipboard. The invitation code and local QR image stay separate. A loopback
 notice explains which browsers can use the address and how to reach another
-device. Balance the lines of this short notice on narrow screens. Pairing
-guidance appears between the address and the current invitation.
-The device list identifies the local owner connection separately from the
-other registrations. Only the latter offer revocation. No presence or
-last-sign-in history is stored for this view.
+device. A Pairing requests card explains how another device requests pairing
+and displays active pairing invitations or pending comparisons, while an owner
+invitation form below Device management creates new invitations.
+The device management list identifies the current local device (with its
+platform/browser label, live status badge, and current-device badge) separately
+from paired browser registrations. Only paired registrations offer revocation.
+No durable last-sign-in history is stored for the local owner row.
 The owner compares the number on the requesting browser before approving.
 Both screens identify pending, cancelled, exhausted and expired invitations.
 The owner can review and revoke registered devices. Show Refresh only
@@ -2153,13 +2156,14 @@ Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
-On phones the settings navigation uses short single-line labels and
-reserves an icon for the selected tab where space permits. The standard tabs and Plugins fit at 390 CSS
-pixels. In narrower windows or with extra sections the navigation scrolls
-horizontally to reveal the focused tab or action. Resizing the dialog keeps
+On phones the settings navigation lays out cells horizontally with their section
+icons and full single-line labels (`min-width: 108px`, `4px` gap), scrolling
+horizontally so the next cell peeks past the viewport edge and reveals the
+selected or focused tab or action in view. Resizing the dialog keeps
 that target in view without moving focus out of the panel or remounting
-its contents. In both orientations the navigation buttons are at least
-44 CSS pixels tall with four CSS pixels between them. The Settings header
+its contents. On coarse pointers the navigation buttons provide at least
+44 CSS pixels of hit height (`40px` visual pill on fine pointers) with four CSS
+pixels between them. The Settings header
 also keeps 44 CSS pixel targets on touch devices.
 General offers [shared preferences](../../../crates/rsi/client-preferences/README.md)
 for coding views, Chat suggestions and link opening. With Coding Tools off,
@@ -2180,8 +2184,7 @@ The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the My plugins view. Arrow keys stay within the settings
 tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]`)
 from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
-carrying underline tabs (`My plugins` | `Discover`, or a `Plugins` heading when
-Discover is hidden) on the left and `Refresh` plus a primary `Add plugin` split
+carrying underline tabs (`Plugins` while installed plugins are active, or `My plugins` | `Discover` when `Discover` is active) on the left and `Refresh` plus a primary `Add plugin` split
 menu (`320px` menu with two-line action items and `plugins.add.actions` slot) on
 the right. On a compact screen Plugins can open the navigation
 drawer in place. Closing the drawer returns focus to its toggle. Back still
@@ -2207,11 +2210,14 @@ match outside text composition. With no item selected, the right detail pane
 theme-adaptive inline SVG empty-state illustration and prompt; selecting an entry
 mounts `UnifiedPluginDetail` in the right pane (`48×48px` `R12` icon tile, `22px`
 title with version/status tags, description, `36px` action controls, `Settings |
-Overview` underline tabs, card-grouped settings controls, and an optional `260px`
+Overview` underline tabs, flat hairline-divided settings fields with `34px`
+controls, and an optional `260px`
 metadata/facts rail on wide containers) while keeping the left rail visible on
-desktop (`Back` returns to the rail list on narrow viewports). Reselecting the
+desktop (`Back` sits quietly in the top margin on desktop and expands to a
+full-bleed top navigation bar below 768px to return to the rail list). Reselecting the
 current row focuses the detail heading without discarding edits. Host plugin status
-remains an on-demand disclosure without a native marker; opening Plugins or a
+remains an on-demand disclosure without a native marker (tucked away while an
+item detail view is active); opening Plugins or a
 settings page does not query the Host inventory, and closing Plugins cancels any
 in-flight inventory read and releases all tabs, shortcuts, disclosures, and
 retired callbacks.
@@ -2280,16 +2286,20 @@ restores the inherited value without rewriting unrelated overrides. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. A stale draft
 stays available until reloaded.
-Subagent settings pair delegation limits with optional child model selection:
-a default child model selector (defaulting to Inherit parent model) and a
-child model-selection policy (Inherit unrestricted, Disallow explicit overrides,
-or Allow selected exact deployment/model routes grouped by deployment, keeping
-unavailable saved routes visible so they can be removed). Clearing either
+Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
+`Subagent parallelism limit`, each with an inline `?` help disclosure) with
+`Model selection`: a horizontal `Default Subagent model` row (defaulting to
+`Same as parent agent`) and an `Allow agents to choose models for Subagents`
+policy control (`Inherit`, `Disallow`, or `Allowlist` of exact deployment/model
+routes grouped by deployment, keeping unavailable saved routes visible so they
+can be removed). Clearing either
 choice resets its field so unused optional keys stay absent from settings.
-Web Search reads `retrieval/providers/1` dynamically (with an explicit Retry
-control on failure) to display the Host's active Search and Fetch provider
-descriptions, keeping Exa key management separate from the two retrieval
-permissions. Credential controls read availability on demand, erase the
+Web search and fetch presents two provider sections (`Web search provider` and
+`Web fetch provider`) whose `34px` provider selectors map onto `rsi.retrieval`
+(`web_search` and `web_fetch`) and read `retrieval/providers/1` dynamically
+(with an explicit Retry control on failure) to display the Host's active Search
+and Fetch provider descriptions, keeping Exa key management in its own
+on-demand credential disclosure separate from the two retrieval permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Collapsing a
 server account, leaving its list or switching tabs ends the account

@@ -68,7 +68,7 @@ try {
     await page.screenshot({path:join(report,'quota-notice.png')});
     await notice.locator('[data-action="dismiss-quota"]').click();
     await notice.waitFor({state:'detached'});
-    const outcome = page.locator('.rsi-turn-outcome').filter({hasText:'Check your provider quota'});
+    const outcome = page.locator(':is(.rsi-turn-outcome, .rsi-turn-fold-toggle)').filter({hasText:'Check your provider quota'});
     await outcome.waitFor();
     const session = page.locator('.rsi-session-item').filter({hasText:"FIXTURE_QUOTA_FAILURE"});
     await session.waitFor();

@@ -51,8 +51,9 @@ try {
   await editor.locator('[data-action="toggle-model-row-0"]').click();
   await context(0).fill('700K');
 
-  // Replace stored key with a transient key and fetch available models.
-  await editor.locator('[data-action="replace-credential"]').click();
+  // Replace stored key (when present) or enter a transient key over env auth and fetch available models.
+  const replaceCredential = editor.locator('[data-action="replace-credential"]');
+  if (await replaceCredential.isVisible()) await replaceCredential.click();
   const secret = editor.locator('#rsi-prov-secret');
   await secret.fill('fixture-transient');
   await discover.click();
@@ -60,7 +61,7 @@ try {
   const fetchDialog = page.locator('dialog.rsi-models-dialog.is-fetch[open]');
   await fetchDialog.waitFor();
   const search = fetchDialog.getByRole('searchbox',{name:'Search models'});
-  const candidates = fetchDialog.locator('[data-candidate-id]');
+  const candidates = fetchDialog.locator('[data-candidate-id]:visible');
   const adopt = fetchDialog.locator('[data-action="adopt-discovered-models"]');
 
   const measure = async (scope = editor) => {
@@ -88,11 +89,11 @@ try {
   await adopt.click();
   await fetchDialog.waitFor({state:'detached'});
 
-  // Existing row 0 preserved tuned 700K limit; newly picked model added at row 1.
+  // Existing rows 0..1 preserved (including tuned 700K limit on row 0); newly picked model added at row 2.
   assert.equal(await context(0).inputValue(),'700K');
-  await editor.locator('[data-action="toggle-model-row-1"]').click();
-  assert.equal(await model(1).inputValue(),catalog.at(-1).id);
-  assert.equal(await context(1).inputValue(),'1M');
+  await editor.locator('[data-action="toggle-model-row-2"]').click();
+  assert.equal(await model(2).inputValue(),catalog.at(-1).id);
+  assert.equal(await context(2).inputValue(),'1048576');
   await measure();
 
   // Verify reasoning & retry controls meet >=44px touch targets with zero overflow at 390px.
@@ -107,9 +108,9 @@ try {
   await page.screenshot({path:join(report,'discovery-retry-390.png')});
   await editor.locator('#rsi-retry-mode').selectOption('inherit');
 
-  await editor.locator('[data-action="remove-model-row-1"]').click();
+  await editor.locator('[data-action="remove-model-row-2"]').click();
   await editor.locator('[data-action="add-model-row"]').click();
-  assert(await model(1).evaluate(el => el === document.activeElement));
+  assert(await model(2).evaluate(el => el === document.activeElement));
 
   await endpoint.fill(origin + '/empty');
   await discover.click();

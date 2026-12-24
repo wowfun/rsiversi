@@ -886,6 +886,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           }
           const title = t("nav.newSession");
           if (draftBtn!.textContent !== title) draftBtn!.textContent = title;
+          nameAction(draftBtn!, title, ws.name);
           if (currentDraft) markCurrent(draftBtn!);
           else draftBtn!.removeAttribute("aria-current");
         } else if (draftRow) {

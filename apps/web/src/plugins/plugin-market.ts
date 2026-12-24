@@ -77,10 +77,12 @@ export function mountPackageMarket(
   const introText = element("p", "", "rsi-muted-note");
   const introAddLabel = element("span");
   const introAddBtn = button("", () => {
+    intro.hidden = true;
     source.hidden = false;
     source.open = true;
+    summary.textContent = t("market.source");
     syncActions();
-    name.input.focus();
+    summary.focus();
   }, "rsi-btn rsi-btn-primary");
   introAddBtn.append(icon(doc, "plus-sm"), introAddLabel);
   intro.append(introIconWrap, introTitle, introText, introAddBtn);

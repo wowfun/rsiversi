@@ -160,8 +160,8 @@ try {
   phase = 'leaving connectors';
   const abandoned = await begin(row);
   phase = 'moving focus past a pending authorization';
-  await page.locator('[data-plugin-tab=connectors]').press('Home');
   const installed = page.locator('[data-plugin-tab=installed]');
+  await installed.focus();
   assert(await installed.evaluate(button => document.activeElement === button));
   assert(await row.getByRole('link').isVisible());
   phase = 'activating a different plugin tab';

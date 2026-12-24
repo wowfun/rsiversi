@@ -68,3 +68,26 @@ class VisualGateTest(unittest.TestCase):
             sample.putpixel((4, 0), (0, 0, 1))
             sample.save(root / "reference/test.png")
             self.assertFalse(compare(root, native, reference)["passed"])
+
+    def test_dialog_masks_exclude_only_inset_declaration_text_leaving_dialog_frame_compared(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            native = {"id": "test", "viewport": {"width": 40, "height": 1},
+                      "density": 1, "masks": [], "dialogs": [[2, 0, 38, 1]],
+                      "dialog_masks": [[10, 0, 20, 1]], "workspace": "fixture"}
+            reference = {**native}
+            for product in ("native", "reference"):
+                (root / product).mkdir()
+            blank = Image.new("RGB", (40, 1))
+            blank.save(root / "native/test.png")
+            sample = blank.copy()
+            sample.paste((9, 9, 9), (10, 0, 20, 1))
+            sample.save(root / "reference/test.png")
+            inset_only = compare(root, native, reference)
+            self.assertEqual((inset_only["compared"], inset_only["masked"], inset_only["changed"]), (30, 10, 0))
+            self.assertTrue(inset_only["passed"])
+            sample.paste((9, 9, 9), (2, 0, 4, 1))
+            sample.save(root / "reference/test.png")
+            frame_diff = compare(root, native, reference)
+            self.assertEqual(frame_diff["changed"], 2)
+            self.assertFalse(frame_diff["passed"])

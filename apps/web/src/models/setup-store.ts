@@ -918,11 +918,19 @@ export class SetupController {
           ["settings.models.providerUnconfirmed"],
         );
       } else {
-        this.#pushReceipt(
-          "providers-replace",
-          "failed",
-          String(err instanceof Error ? err.message : err),
-        );
+        const latest = await this.mux
+          .call<ProvidersSnapshotWire>(`/api/v2/${CONFIG_API}/providers/read/1/read`, {})
+          .catch(() => null);
+        if (latest && latest.desired_revision !== expectedRevision) {
+          this.#acceptProviderWrite(latest);
+          this.#pushReceipt("providers-replace", "failed", ["settings.models.conflict"]);
+        } else {
+          this.#pushReceipt(
+            "providers-replace",
+            "failed",
+            String(err instanceof Error ? err.message : err),
+          );
+        }
       }
       return null;
     } finally {

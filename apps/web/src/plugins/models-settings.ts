@@ -626,6 +626,7 @@ export function createModelsSettingsController(
       revision !== undefined;
     if (showingFirstRunSetup && !rowDraft) {
       rowDraft = newProviderDraft("deepseek", revision, deployments, firstSetup);
+      rowDraft.rows.push(blankModelRow("deepseek-v4-pro", "1M", "384K", false));
     }
 
     // If not allowed, hide editors and wipe any buffered secret without discarding non-secret draft metadata.
@@ -652,19 +653,7 @@ export function createModelsSettingsController(
     introEl.className = "rsi-models-intro";
     introEl.textContent = t("settings.models.intro");
     headingGroup.append(titleEl, introEl);
-
-    const refreshBtn = doc.createElement("button");
-    refreshBtn.type = "button";
-    refreshBtn.className = "rsi-models-btn-ghost is-sm rsi-models-refresh-btn";
-    refreshBtn.dataset.action = "refresh-setup";
-    refreshBtn.textContent = t("tasks.refresh");
-    refreshBtn.disabled = setupSnap.loading || Boolean(setupSnap.busyOperation);
-    refreshBtn.addEventListener("click", () => {
-      localValidationError = null;
-      void controller.setup.refreshProviderSettings();
-    }, listeners);
-
-    sectionHeader.append(headingGroup, refreshBtn);
+    sectionHeader.append(headingGroup);
     section.append(sectionHeader);
 
     // Status banners
@@ -820,6 +809,7 @@ export function createModelsSettingsController(
       config: {
         hideTitle: boolean;
         providerInHeader?: boolean;
+        firstRunSetup?: boolean;
         submitLabelKey: "settings.models.apply" | "settings.models.create";
         submitBusyLabelKey: "settings.models.applying" | "settings.models.creating";
         onCancel: () => void;
@@ -896,6 +886,18 @@ export function createModelsSettingsController(
         keyHelpBtn.title = t("settings.models.keyHelp", { slot: d.slot });
 
         // Status hint below field
+        const defaultEnvHint =
+          d.slot === "default"
+            ? d.provider === "deepseek"
+              ? "DEEPSEEK_API_KEY"
+              : d.provider === "openai"
+                ? "OPENAI_API_KEY"
+                : ""
+            : "";
+        const emptyKeyPlaceholder = () =>
+          defaultEnvHint
+            ? t("settings.models.keyPlaceholderFallback", { hint: defaultEnvHint })
+            : t("settings.models.keyPlaceholder");
         let hintText = "";
         let hintClass = "rsi-models-hint";
         if (d.pendingKeyRemoval) {
@@ -911,8 +913,13 @@ export function createModelsSettingsController(
           hintText = t("settings.models.keyUnavailable");
           hintClass = "rsi-models-notice";
         } else if (available?.kind === "missing" && !secretInput.value.trim()) {
-          hintText = t("settings.models.keyFallbackMissing", { slot: d.slot });
-          hintClass = "rsi-models-hint";
+          if (defaultEnvHint) {
+            hintText = t("settings.models.keyFallbackMissingEnv", { hint: defaultEnvHint });
+            hintClass = "rsi-models-notice";
+          } else {
+            hintText = t("settings.models.keyFallbackMissing", { slot: d.slot });
+            hintClass = "rsi-models-hint";
+          }
         }
         keyHintEl.className = hintClass;
         keyHintEl.textContent = hintText;
@@ -927,7 +934,7 @@ export function createModelsSettingsController(
             ? t("settings.models.keyReadOnly")
             : stored && !d.pendingKeyRemoval
               ? t("settings.models.keyReplacementPlaceholder")
-              : t("settings.models.keyPlaceholder");
+              : emptyKeyPlaceholder();
           keySyncVisual();
           if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
           return;
@@ -1023,7 +1030,7 @@ export function createModelsSettingsController(
           ? t("settings.models.keyReadOnly")
           : stored && !d.pendingKeyRemoval
             ? t("settings.models.keyReplacementPlaceholder")
-            : t("settings.models.keyPlaceholder");
+            : emptyKeyPlaceholder();
 
         const toggleBtn = doc.createElement("button");
         toggleBtn.type = "button";
@@ -1036,6 +1043,7 @@ export function createModelsSettingsController(
           if (!canReveal()) return;
           d.keyRevealed = !d.keyRevealed;
           syncSecretVisual();
+          updateDiscoverState?.();
         }, kListeners);
 
         secretInput.addEventListener("input", () => {
@@ -1046,6 +1054,7 @@ export function createModelsSettingsController(
             keyHintEl.hidden = true;
           }
           syncSecretVisual();
+          updateDiscoverState?.();
         }, kListeners);
 
         secretInput.addEventListener("keydown", event => {
@@ -1161,7 +1170,13 @@ export function createModelsSettingsController(
       slotInput.disabled = busy;
       slotInput.addEventListener("input", () => {
         abortDiscovery();
-        d.slot = slotInput.value.trim() || "default";
+        const nextSlot = slotInput.value.trim() || "default";
+        if (nextSlot !== d.slot) {
+          d.slot = nextSlot;
+          d.pendingKeyRemoval = false;
+          if (!secretInput.value.trim()) d.keyEditMode = "readOnly";
+          if (d.lookup && d.lookup.slot !== nextSlot) delete d.lookup;
+        }
         renderKeyWidget();
       }, listeners);
       slotInput.addEventListener("change", () => {
@@ -1252,7 +1267,15 @@ export function createModelsSettingsController(
       const isFetchingThis = () => activeDiscovery?.owner === d && activeDiscovery.pending;
       updateDiscoverState = () => {
         const fetchingNow = isFetchingThis();
-        const hasEndpoint = d.endpoint.trim().length > 0;
+        const trimmedEndpoint = d.endpoint.trim();
+        const hasEndpoint = trimmedEndpoint.length > 0;
+        const hideOnUnconfiguredFirstRun = Boolean(
+          config.firstRunSetup &&
+          currentKeyStatus()?.availability.kind !== "configured" &&
+          !secretInput.value.trim() &&
+          trimmedEndpoint === DEFAULT_ENDPOINT_BY_KIND[d.provider],
+        );
+        discoverBtn.hidden = hideOnUnconfiguredFirstRun;
         discoverBtn.textContent = t(fetchingNow ? "settings.models.fetching" : "settings.models.discover");
         discoverBtn.disabled = busy || fetchingNow || !hasEndpoint;
         if (!hasEndpoint) discoverBtn.title = t("settings.models.fetchNeedsBaseUrl");
@@ -1471,8 +1494,10 @@ export function createModelsSettingsController(
       advFold.body.append(mountRetryPolicyEditor(doc, d, busy, lifetime.signal));
       editorEl.append(advFold.section);
 
-      // Default conversation model checkbox
-      editorEl.append(defaultCb.label);
+      // Default conversation model checkbox (omitted on first-run setup where first model is implicitly default)
+      if (!config.firstRunSetup) {
+        editorEl.append(defaultCb.label);
+      }
 
       // Sticky EditorFooter
       const footer = doc.createElement("div");
@@ -1493,6 +1518,7 @@ export function createModelsSettingsController(
       const cancelBtn = doc.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.className = "rsi-models-btn-secondary";
+      cancelBtn.dataset.action = "cancel-provider";
       cancelBtn.disabled = busy;
       cancelBtn.textContent = t("settings.cancel");
       cancelBtn.addEventListener("click", config.onCancel, listeners);
@@ -1598,6 +1624,7 @@ export function createModelsSettingsController(
     const makeEditorConfig = (options: {
       hideTitle: boolean;
       providerInHeader?: boolean;
+      firstRunSetup?: boolean;
       customCreate?: boolean;
       close: () => void;
       onCancel: () => void;
@@ -1605,6 +1632,7 @@ export function createModelsSettingsController(
     }) => ({
       hideTitle: options.hideTitle,
       providerInHeader: options.providerInHeader,
+      firstRunSetup: options.firstRunSetup,
       submitLabelKey: (options.customCreate ? "settings.models.create" : "settings.models.apply") as
         | "settings.models.apply"
         | "settings.models.create",
@@ -1640,6 +1668,7 @@ export function createModelsSettingsController(
           currentSetupDraft,
           makeEditorConfig({
             hideTitle: false,
+            firstRunSetup: true,
             close: closeRowDraft,
             onCancel: () => {
               dismissedSetup = true;
@@ -1886,7 +1915,7 @@ export function createModelsSettingsController(
     if (unsubscribeCards && slots.contributionsFor("settings.models.provider-card").length) syncCards();
 
     // Add provider block (full-width dashed button or dual-mode SegmentedControl card)
-    if (setupSnap.allowed && revision !== undefined && !showingFirstRunSetup) {
+    if (setupSnap.allowed && revision !== undefined) {
       const addBlock = doc.createElement("div");
       addBlock.className = "rsi-models-add-block";
 
@@ -2148,8 +2177,9 @@ export function createModelsSettingsController(
       abortDiscovery();
       closeDeleteDialog(false);
       wipeDraftSecret(rowDraft);
-      wipeDraftSecret(catalogDraft);
-      wipeDraftSecret(customDraft);
+      rowDraft = null;
+      closeAddCard();
+      dismissedSetup = false;
       localValidationError = null;
       savedDeployment = null;
       savingDraft = null;

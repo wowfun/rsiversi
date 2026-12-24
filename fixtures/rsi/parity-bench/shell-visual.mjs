@@ -15,7 +15,13 @@ const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
 const models = surface === 'models-settings';
 const settings = surface === 'settings' || models || preset || pairing;
-const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
+const pluginItem = {
+  'settings-agent-loop': { native: 'loop', ref: 'agent-loop', nativeReady: '[name="max_parallel_tool_calls"]', refReady: '#plugin-config-agent-loop-parallel' },
+  'settings-subagent': { native: 'subagent', ref: 'subagent', nativeReady: '[name="max_depth"]', refReady: '#plugin-config-subagent-depth' },
+  'settings-shell': { native: 'shell', ref: 'shell', nativeReady: '[name="timeout_ms"]', refReady: '#plugin-config-shell-timeout' },
+  'settings-web-search': { native: 'search', ref: 'web-search', nativeReady: '[name="web_fetch"], #plugin-config-web-search-provider', refReady: '#plugin-config-web-search-provider' },
+}[surface];
+const plugins = ['plugins', 'discover', 'connectors'].includes(surface) || Boolean(pluginItem);
 const conversation = [
   'conversation', 'session-panel', 'terminal', 'file-preview', 'diff-review',
   'sidebar-browser', 'approval-and-questions', 'history-search', 'session-hover-card',
@@ -26,15 +32,16 @@ const viewports = surface === 'narrow-rail-1024'
   ? [{ width: 1024, height: 768 }, { width: 1023, height: 768 }]
   : [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
-function pixelRects(locator) {
-  return locator.evaluateAll(nodes => nodes.flatMap(node => {
+function pixelRects(locator, insetPx = 0) {
+  return locator.evaluateAll((nodes, inset) => nodes.flatMap(node => {
     const rect = node.getBoundingClientRect();
-    const left = Math.max(0, Math.floor(rect.left * devicePixelRatio));
-    const top = Math.max(0, Math.floor(rect.top * devicePixelRatio));
-    const right = Math.min(innerWidth * devicePixelRatio, Math.ceil(rect.right * devicePixelRatio));
-    const bottom = Math.min(innerHeight * devicePixelRatio, Math.ceil(rect.bottom * devicePixelRatio));
+    const pad = inset * devicePixelRatio;
+    const left = Math.max(0, Math.floor(rect.left * devicePixelRatio + pad));
+    const top = Math.max(0, Math.floor(rect.top * devicePixelRatio + pad));
+    const right = Math.min(innerWidth * devicePixelRatio, Math.ceil(rect.right * devicePixelRatio - pad));
+    const bottom = Math.min(innerHeight * devicePixelRatio, Math.ceil(rect.bottom * devicePixelRatio - pad));
     return right > left && bottom > top ? [[left, top, right, bottom]] : [];
-  }));
+  }), insetPx);
 }
 
 function workbenchUrl(page) {
@@ -48,6 +55,12 @@ async function openPlugins(page) {
     const panel = page.locator('[data-plugin-panel]');
     await panel.locator('#rsi-plugins-installed [data-settings-page="shell"]').waitFor();
     if (surface === 'plugins') return;
+    if (pluginItem) {
+      await panel.locator(`#rsi-plugins-installed [data-settings-page="${pluginItem.native}"]`).click();
+      await panel.locator(`.rsi-plugin-detail :is(${pluginItem.nativeReady}):visible`).first().waitFor();
+      await panel.locator('.rsi-plugin-detail [role="status"]').filter({hasText:/Loading|正在加载/i}).waitFor({state:'hidden'});
+      return;
+    }
     if (surface === 'discover') {
       await panel.locator('[data-plugin-tab="discover"]').click();
       await panel.locator('#rsi-plugins-discover').getByRole('heading', {name:/^(No plugin indexes yet|还没有插件索引)$/}).waitFor();
@@ -64,6 +77,13 @@ async function openPlugins(page) {
   const panel = page.locator('[data-plugin-panel]');
   await panel.getByRole('button', {name:/^(Shell|终端)$/}).waitFor();
   if (surface === 'plugins') return;
+  if (pluginItem) {
+    await panel.locator(`[data-plugin-item="${pluginItem.ref}"] button`).first().click();
+    const detail = panel.locator(`[data-plugin-item-detail="${pluginItem.ref}"]`);
+    await detail.locator(`${pluginItem.refReady}:visible`).first().waitFor();
+    await detail.locator('[role="status"]').filter({hasText:/Loading|正在加载/i}).waitFor({state:'hidden'});
+    return;
+  }
   const discover = surface === 'discover';
   const toggle = panel.getByRole('switch', {
     name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
@@ -210,12 +230,15 @@ try {
               : '[class*="brandMark"] svg, [class*="brandName"] svg, [class*="localBuildTitle"], [class*="fishHitbox"] svg');
             const masks = await pixelRects(brand);
             const dialogs = overlay ? await pixelRects(overlay) : [];
+            const dialog_masks = surface === 'preset-source' && overlay
+              ? await pixelRects(overlay.locator('pre'), 12)
+              : [];
             const id = `${name}-${theme}`;
             const link = pairing && !native ? overlay.locator('code') : null;
             const redactions = link ? await pixelRects(link) : [];
             if (link) assert.equal(redactions.length, 1);
             await page.screenshot({path:join(output, id + '.png'), animations:'disabled', mask:link ? [link] : []});
-            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, redactions, workspace });
+            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, dialog_masks, redactions, workspace });
           }
           if (conversation) await shell.leave(page, surface);
           if (sourceTrigger) {

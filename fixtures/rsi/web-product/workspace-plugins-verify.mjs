@@ -39,6 +39,7 @@ try {
   await editor.reload();
   const viewer = await device('approval observer');
   for (const page of [editor,viewer]) {
+    await page.locator('.rsi-workspace-row').filter({has: page.locator('[data-action="new-workspace-session"][data-workspace-id="' + id + '"]')}).hover();
     await page.locator('[data-action="new-workspace-session"][data-workspace-id="' + id + '"]').click();
     await page.locator('[data-action="open-plugins"]').click();
     await page.locator('[data-plugin-tab="workspace"]').click();
@@ -82,10 +83,9 @@ try {
   assert.equal(removed.body, true);
   await editor.reload();
   await waitForWorkbench(editor);
-  const other = editor.locator('[data-action="toggle-workspace"][data-workspace-id=""]');
-  if (await other.getAttribute('aria-expanded') === 'false') await other.click();
-  await editor.locator('[data-session-id="retained-notes"]').click();
-  await editor.locator('[data-session-id="retained-notes"][aria-current="page"]').waitFor();
+  await editor.locator('[data-action="search-history"]').click();
+  await editor.locator('search.rsi-history-search [data-session-id="retained-notes"]').click();
+  await editor.locator('.rsi-session-item[data-session-id="retained-notes"][aria-current="page"]').waitFor();
   await editor.locator('[data-action="open-plugins"]').click();
   const priorReads = editorReads;
   await editor.locator('[data-plugin-tab="workspace"]').click();

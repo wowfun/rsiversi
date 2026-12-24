@@ -102,18 +102,18 @@ async function exercise(locale, width, height, colorScheme) {
     await owner.setViewportSize({width:390, height:844});
     const targets = await owner.locator('.rsi-settings-navigation button:visible').evaluateAll(buttons =>
       buttons.map(button => {
-        const {left, right, height} = button.getBoundingClientRect();
-        return {label:button.textContent, left, right, height, clipped:button.scrollWidth > button.clientWidth};
+        const {left, right, width, height} = button.getBoundingClientRect();
+        return {label:button.textContent, selected:button.getAttribute('aria-selected') === 'true', left, right, width, height, clipped:button.scrollWidth > button.clientWidth};
       }));
-    assert(targets.length >= 5 && targets.every(({left, right, height, clipped}) =>
-      left >= 0 && right <= 390 && height >= 44 && !clipped), JSON.stringify(targets));
+    assert(targets.length >= 5 && targets.every(({width, height, clipped, selected, left, right}) =>
+      width >= 108 && height >= 44 && !clipped && (!selected || (left >= -1 && right <= 391))), JSON.stringify(targets));
     await owner.setViewportSize({width, height});
     const loopback = panel.getByRole('note');
     assert(await loopback.isVisible());
-    assert((await loopback.textContent()).match(/only browsers on this computer|只能在本机浏览器/i));
+    assert((await loopback.textContent()).match(/cannot be used to sign in from another device|无法用于跨设备登录/i));
     assert.equal(await panel.getByRole('combobox').count(), 0);
     assert(await panel.locator('code').textContent() === service.origin);
-    const local = panel.getByRole('listitem').filter({hasText:/This browser|当前浏览器/});
+    const local = panel.getByRole('listitem').filter({hasText:/This device|当前设备/});
     assert(await local.isVisible());
     assert.equal(await panel.getByRole('button', {name:/^(Refresh|刷新)$/}).count(), 0);
     assert.equal(await local.getByRole('button').count(), 0);
@@ -319,7 +319,7 @@ async function exercise(locale, width, height, colorScheme) {
     await record.getByRole('button', {name:/^(Revoke access|确认撤销)$/}).click();
     await record.waitFor({state:'detached'});
     assert(await local.isVisible());
-    assert.equal(await panel.getByRole('listitem').count(), 1);
+    assert.equal(await panel.locator('ul > li').count(), 1);
     await accepted.reload();
     await accepted.locator('#pair-form').waitFor();
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

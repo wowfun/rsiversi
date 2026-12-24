@@ -103,7 +103,10 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
 
       function appendCard(list: HTMLUListElement, row: AgentPresetRow, selected: boolean) {
         const card = doc.createElement("li");
-        const name = row.name || row.id;
+        const rawName = row.name || row.id;
+        const name = row.source === "system" && row.id === "standard" && rawName === "Standard"
+          ? "Standard mode"
+          : rawName;
         const label = doc.createElement("label");
         const radio = doc.createElement("input");
         radio.type = "radio";
@@ -120,6 +123,13 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         active.setAttribute("aria-hidden", "true");
         radio.setAttribute("aria-label", name);
         label.append(radio, title, active);
+        if (row.source === "system" && !row.broken) {
+          const builtinTag = doc.createElement("span");
+          builtinTag.className = "rsi-preset-builtin";
+          builtinTag.textContent = t("preset.builtin");
+          builtinTag.setAttribute("aria-hidden", "true");
+          label.append(builtinTag);
+        }
         const details: string[] = [];
         function describe(element: HTMLElement, kind: string) {
           element.id = "rsi-preset-" + kind + "-" + row.id;
@@ -166,7 +176,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
             footer.append(help);
           }
         }
-        view.append(icon(doc, "eye"));
+        view.append(icon(doc, "browse-outline"));
         if (!guide) view.append(t("preset.view"));
         view.id = "rsi-preset-view-" + row.id;
         view.title = t("preset.view");
@@ -197,7 +207,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
               radio.disabled = false;
               message(t("preset.saved", {name}));
             }
-          });
+          }, row.source === "system");
         };
         footer.append(view);
         card.append(label, footer);

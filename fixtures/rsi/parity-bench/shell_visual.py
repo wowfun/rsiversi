@@ -29,6 +29,9 @@ def compare(root, native, reference):
     for view in (native, reference):
         for rect in view["dialogs"]:
             mask.paste(255, tuple(rect))
+    for view in (native, reference):
+        for rect in view.get("dialog_masks", []):
+            mask.paste(0, tuple(rect))
     red, green, blue = ImageChops.difference(*images).split()
     difference = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     redactions = [rect for view in (native, reference) for rect in view.get("redactions", [])]

@@ -364,7 +364,7 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   assert.equal(resetFetch.hidden, false);
   resetFetch.click();
   await flush();
-  assert.equal(host.find(el => el.name === "web_fetch").checked, false);
+  assert.equal(host.find(el => el.name === "web_fetch").value, "false");
   assert.equal(resetFetch.hidden, true);
   view.dispose();
 });

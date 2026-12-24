@@ -61,7 +61,7 @@ async function exercise(locale) {
   }
   async function back() {
     const id = await detail.getAttribute('data-plugin-settings');
-    await button(zh ? '返回已安装':'Back to Installed').click();
+    await button(zh ? '返回插件列表':'Back to plugins').click();
     assert(await shortcuts.locator('[data-settings-page="' + id + '"]').evaluate(b => document.activeElement === b));
   }
   async function save() {
@@ -142,10 +142,10 @@ async function exercise(locale) {
   await open('search');
   await input('web_fetch').waitFor();
   const providers = detail.locator('[data-section="retrieval-providers"]');
-  await providers.getByText(zh ? 'Exa 搜索' : 'Exa Search', {exact:true}).first().waitFor();
-  await providers.getByText(zh ? '本地 HTTP/S 读取' : 'Local HTTP/S Fetch', {exact:true}).waitFor();
-  await input('web_fetch').setChecked(!zh);
-  await input('web_search').setChecked(!zh);
+  await providers.locator('[data-retrieval-provider="exa"]').waitFor();
+  await providers.locator('[data-retrieval-provider="local"]').waitFor();
+  await input('web_fetch').selectOption(String(!zh));
+  await input('web_search').selectOption(String(!zh));
   await save();
   assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:!zh,web_search:!zh});
   await detail.locator('summary').click();
@@ -168,20 +168,20 @@ async function exercise(locale) {
   await disclosure.click();
   const hidden = await unsaved();
   phase = locale + ' switching tabs with unsaved settings';
-  await input('web_fetch').setChecked(zh);
+  await input('web_fetch').selectOption(String(zh));
   const toggle = page.locator('.rsi-plugins [data-action="toggle-navigation"]');
   await toggle.click();
   await page.locator('#rsi-navigation [data-action="toggle-navigation"]').click();
   assert(await toggle.evaluate(btn => document.activeElement === btn));
-  assert.equal(await input('web_fetch').isChecked(), zh);
+  assert.equal(await input('web_fetch').inputValue(), String(zh));
   const installed = page.locator('[data-plugin-tab=installed]');
   await installed.press('ArrowRight');
   assert(await input('secret').evaluate(el => el.value.length > 0));
   await page.locator('[data-plugin-tab=discover]').press('Space');
   await erased(hidden);
   await installed.click();
-  assert.equal(await input('web_fetch').isChecked(), zh);
-  await input('web_fetch').setChecked(!zh);
+  assert.equal(await input('web_fetch').inputValue(), String(zh));
+  await input('web_fetch').selectOption(String(!zh));
   await disclosure.click();
   await input('secret').fill('fixture-key');
   await button(zh ? '保存密钥':'Save Key').click();
@@ -275,7 +275,7 @@ async function exercise(locale) {
   assert(active.body.servers.some(server => server.id === 'example' && server.tools.some(tool => tool.name === 'read_example' && tool.selected)));
   await page.setViewportSize(phone);
   await capture('mcp-phone');
-  await button(zh ? '移除':'Remove').click();
+  await button(zh ? '删除':'Delete').click();
   await button(zh ? '移除服务器':'Remove server').click();
   await detail.locator('[data-server=example]').waitFor({state:'detached'});
   assert.deepEqual((await read('rsi.mcp')).value.servers,[]);
@@ -348,7 +348,7 @@ async function exercise(locale) {
   await choice('/wiki').check();
   await installed.click();
   await connectors.click();
-  assert(await focused(connectors));
+  assert(await focused(detail.locator('h2')));
   assert(await choice('/wiki').isChecked());
   assert(await choice(projectPath).isChecked());
   assert(!await choice('/notes').isChecked());
@@ -397,7 +397,7 @@ async function exercise(locale) {
   assert.equal(requests,beforeImport);
   for (const server of saved) {
     const row = detail.locator('[data-server=' + server.id + ']');
-    await row.getByRole('button',{name:zh?'移除':'Remove',exact:true}).click();
+    await row.getByRole('button',{name:zh?'删除':'Delete',exact:true}).click();
     await button(zh ? '移除服务器':'Remove server').click();
     await row.waitFor({state:'detached'});
   }

@@ -309,7 +309,7 @@ function languageRow(host: HTMLElement, controller: WorkbenchController) {
   for (const code of ["en", "zh-CN"] as const) {
     const opt = doc.createElement("option");
     opt.value = code;
-    opt.textContent = code === "zh-CN" ? "简体中文" : "English";
+    opt.textContent = code === "zh-CN" ? "中文" : "English";
     if (code === deviceLocale) provisional.textContent = opt.textContent;
     langSelect.appendChild(opt);
   }
