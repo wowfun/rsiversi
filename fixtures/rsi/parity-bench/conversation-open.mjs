@@ -52,7 +52,15 @@ async function verifyEntries(remaining, readPage, check) {
     assert(Number.isSafeInteger(cursor) && page.cursor === cursor, 'history cursor changed');
     for (let i = page.entries.length - 1; i >= 0; i--) {
       const entry = page.entries[i];
-      if (entry.role === 'system' && (entry.notice?.kind === 'context' || entry.notice?.kind === 'system_prompt')) continue;
+      if (
+        entry.role === 'system' &&
+        (entry.notice?.kind === 'context' ||
+          entry.notice?.kind === 'system_prompt' ||
+          entry.notice?.kind === 'compaction' ||
+          entry.notice?.kind === 'plugin_compaction')
+      ) {
+        continue;
+      }
       assert(remaining > 0, 'unexpected conversation message');
       check(--remaining, entry);
     }

@@ -1539,13 +1539,17 @@ export function mountWorkbenchApp(
     material.setAttribute("aria-hidden", "true");
 
     let detachDismiss: (() => void) | undefined;
+    function parkClosedMenu() {
+      menu.replaceChildren(groupFlat.btn);
+      if (menu.parentNode !== element) element.append(menu);
+    }
     function closeMenu(restoreFocus = false) {
       if (menu.hidden) return;
       menu.hidden = true;
       options.setAttribute("aria-expanded", "false");
       detachDismiss?.();
       detachDismiss = undefined;
-      menu.remove();
+      parkClosedMenu();
       if (restoreFocus) options.focus();
     }
     function positionMenu() {
@@ -1564,7 +1568,8 @@ export function mountWorkbenchApp(
       menu.style.top = Math.round(top) + "px";
     }
     function openMenu() {
-      if (!menu.parentNode) doc.body.append(menu);
+      menu.replaceChildren(...menuItems);
+      if (menu.parentNode !== doc.body) doc.body.append(menu);
       syncOptions();
       menu.hidden = false;
       options.setAttribute("aria-expanded", "true");
@@ -1661,7 +1666,7 @@ export function mountWorkbenchApp(
       filterOnly.btn.setAttribute("aria-checked", String(archivedFilter === "only"));
     }
 
-    menu.append(
+    const menuItems = [
       material,
       groupHeading,
       groupWorkspace.btn,
@@ -1676,9 +1681,10 @@ export function mountWorkbenchApp(
       filterHide.btn,
       filterShow.btn,
       filterOnly.btn,
-    );
+    ];
 
     element.append(heading, searchBtn, options, workspaceAdd.group);
+    parkClosedMenu();
     function localize() {
       options.title = t("nav.viewOptions");
       options.setAttribute("aria-label", options.title);
