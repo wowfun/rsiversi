@@ -453,6 +453,8 @@ export class ShortcutRegistry {
 
   get overrides(): Readonly<Overrides> { return this.#overrides; }
 
+  get hasPendingChord(): boolean { return this.#held !== undefined; }
+
   async #edit(edit: (values: Overrides) => Overrides | ShortcutChangeResult): Promise<ShortcutChangeResult> {
     try {
       return await navigator.locks.request(FILE, async () => {

@@ -21,9 +21,13 @@ export function bindInputModality(doc: Document, signal?: AbortSignal): () => vo
   const win = doc.defaultView;
   if (!root || !win) return () => {};
 
+  let current: InputModality | undefined;
   const set = (modality: InputModality) => {
-    if (root.dataset.inputModality !== modality) {
-      root.dataset.inputModality = modality;
+    if (current !== modality) {
+      current = modality;
+      if (root.dataset.inputModality !== modality) {
+        root.dataset.inputModality = modality;
+      }
     }
   };
 

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAXIMUM_PENDING_SESSIONS: usize = 256;
 const CHECKPOINT_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(30);
-const ACTIVE_SESSION_COALESCE_DELAY: Duration = Duration::from_millis(150);
+const ACTIVE_SESSION_COALESCE_DELAY: Duration = Duration::from_millis(6);
 
 #[derive(Clone, Debug)]
 pub(super) struct CheckpointRequest {

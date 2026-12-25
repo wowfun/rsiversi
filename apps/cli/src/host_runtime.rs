@@ -392,7 +392,6 @@ pub(super) fn schedule_post_startup_memory_trim() {
             let mut trimmed_cpu: Option<u64> = None;
             let mut trimmed_pages: Option<(u64, u64)> = None;
             let mut quiet_windows = 0_u8;
-            let mut elevated_ticks = 0_u8;
             let is_elevated = |baseline: Option<(u64, u64)>, current: (u64, u64)| {
                 baseline.is_none_or(|(_base_res, base_file)| {
                     current.1 > base_file.saturating_add(96)
@@ -404,35 +403,28 @@ pub(super) fn schedule_post_startup_memory_trim() {
                 let sleep_ms = if !needs_trim && trimmed_cpu == Some(prev_cpu) {
                     60
                 } else {
-                    35
+                    25
                 };
                 std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
                 let Some(cpu) = read_non_trimmer_cpu_units() else {
                     return;
                 };
-                let pages = read_process_memory_pages().unwrap_or((0, 0));
-                let elevated = is_elevated(trimmed_pages, pages);
-                if elevated {
-                    trimmed_cpu = None;
-                    elevated_ticks = elevated_ticks.saturating_add(1);
-                } else {
-                    elevated_ticks = 0;
-                }
                 if cpu != prev_cpu {
                     prev_cpu = cpu;
                     trimmed_cpu = None;
                     quiet_windows = 0;
-                    if elevated_ticks < 5 {
-                        continue;
-                    }
-                } else {
-                    if trimmed_cpu == Some(cpu) {
-                        continue;
-                    }
-                    quiet_windows = quiet_windows.saturating_add(1);
-                    if quiet_windows < 2 && elevated_ticks < 5 {
-                        continue;
-                    }
+                    continue;
+                }
+                let pages = read_process_memory_pages().unwrap_or((0, 0));
+                let elevated = is_elevated(trimmed_pages, pages);
+                if elevated {
+                    trimmed_cpu = None;
+                } else if trimmed_cpu == Some(cpu) {
+                    continue;
+                }
+                quiet_windows = quiet_windows.saturating_add(1);
+                if quiet_windows < 2 {
+                    continue;
                 }
                 release_cold_startup_memory();
                 let settled = read_non_trimmer_cpu_units().unwrap_or(cpu);
@@ -440,7 +432,6 @@ pub(super) fn schedule_post_startup_memory_trim() {
                 trimmed_cpu = Some(settled);
                 trimmed_pages = read_process_memory_pages();
                 quiet_windows = 0;
-                elevated_ticks = 0;
             }
         });
 }

@@ -389,15 +389,21 @@ fn validate_dir_segment(seg: &str) -> AssetResult<()> {
     clippy::too_many_arguments,
     reason = "Directory handle, depth, and visited counters remain explicit across recursion."
 )]
-fn collect_directory_assets(
+struct PendingDirectoryAsset {
+    dir_handle: Arc<super::AssetDirectory>,
+    dir_path: std::path::PathBuf,
+    file_name: String,
+    rel: String,
+    kind: rsi_api_http::AssetType,
+}
+
+fn collect_directory_entries(
     dir_handle: &Arc<super::AssetDirectory>,
     current_path: &Path,
     prefix: &str,
     depth: usize,
     visited: &mut usize,
-    shared_pool: &SharedAssetPool,
-    workbench_inline_styles: Option<bool>,
-    out: &mut BTreeMap<String, StoredAsset>,
+    entries: &mut Vec<PendingDirectoryAsset>,
 ) -> AssetResult<()> {
     if depth > MAXIMUM_DIRECTORY_DEPTH {
         return Err(AssetError::Invalid(
@@ -444,15 +450,13 @@ fn collect_directory_assets(
             let child_handle = super::open_subdirectory(dir_handle, current_path, file_name)
                 .map_err(super::io_error)?;
             let child_path = current_path.join(file_name);
-            collect_directory_assets(
+            collect_directory_entries(
                 &Arc::new(child_handle),
                 &child_path,
                 &rel,
                 depth + 1,
                 visited,
-                shared_pool,
-                workbench_inline_styles,
-                out,
+                entries,
             )?;
             continue;
         }
@@ -463,30 +467,122 @@ fn collect_directory_assets(
         let Some(asset_kind) = kind(&rel) else {
             continue;
         };
-        if out.len() >= MAXIMUM_WORKBENCH_FILES {
+        if entries.len() >= MAXIMUM_WORKBENCH_FILES {
             return Err(AssetError::Invalid(
                 "web asset directory file count exceeds ceiling".into(),
             ));
         }
+        entries.push(PendingDirectoryAsset {
+            dir_handle: Arc::clone(dir_handle),
+            dir_path: current_path.to_path_buf(),
+            file_name: file_name.to_owned(),
+            rel,
+            kind: asset_kind,
+        });
+    }
+    Ok(())
+}
+
+fn collect_directory_assets(
+    dir_handle: &Arc<super::AssetDirectory>,
+    current_path: &Path,
+    prefix: &str,
+    depth: usize,
+    visited: &mut usize,
+    shared_pool: &SharedAssetPool,
+    workbench_inline_styles: Option<bool>,
+    out: &mut BTreeMap<String, StoredAsset>,
+) -> AssetResult<()> {
+    let mut entries = Vec::new();
+    collect_directory_entries(
+        dir_handle,
+        current_path,
+        prefix,
+        depth,
+        visited,
+        &mut entries,
+    )?;
+    let open_one = |item: &PendingDirectoryAsset| -> AssetResult<(String, StoredAsset)> {
         let file = super::AssetFile::open(
-            dir_handle,
-            current_path,
-            file_name,
-            workbench_inline_styles.is_some() && super::deferred::cold(&rel),
+            &item.dir_handle,
+            &item.dir_path,
+            &item.file_name,
+            workbench_inline_styles.is_some() && super::deferred::cold(&item.rel),
             shared_pool,
             None,
         )?;
         let policy = workbench_inline_styles
-            .map(|inline| super::workbench_policy(&rel, inline))
+            .map(|inline| super::workbench_policy(&item.rel, inline))
             .unwrap_or_default();
-        out.insert(
-            rel,
+        Ok((
+            item.rel.clone(),
             StoredAsset {
-                kind: asset_kind,
+                kind: item.kind,
                 file,
                 policy,
             },
-        );
+        ))
+    };
+    if entries.len() < 16 {
+        for item in &entries {
+            let (rel, asset) = open_one(item)?;
+            out.insert(rel, asset);
+        }
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get().clamp(2, 4))
+        .min(entries.len());
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let results = std::sync::Mutex::new(Vec::with_capacity(entries.len()));
+    let first_err: std::sync::Mutex<Option<AssetError>> = std::sync::Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = entries.get(idx) else {
+                        break;
+                    };
+                    match open_one(item) {
+                        Ok(pair) => local.push(pair),
+                        Err(err) => {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            let mut slot = first_err
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if !local.is_empty() {
+                    results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(local);
+                }
+            });
+        }
+    });
+    if let Some(err) = first_err
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(err);
+    }
+    for (rel, asset) in results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        out.insert(rel, asset);
     }
     Ok(())
 }

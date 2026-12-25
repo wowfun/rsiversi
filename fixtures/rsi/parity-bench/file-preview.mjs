@@ -616,7 +616,7 @@ function previewMeasurements() {
   };
 }
 
-async function collectNativeLiveFloors(page) {
+async function setupNativeLiveFloors(page) {
   const { deviceId, host_epoch } = await readCallerIdentity(page);
   const sessionId = await page.locator('.rsi-session-item[data-session-id]').first().getAttribute('data-session-id');
   assert(sessionId, 'active native session id must exist for live floor');
@@ -629,6 +629,7 @@ async function collectNativeLiveFloors(page) {
     const viewerEl = panelEl.querySelector('.rsi-file-viewer');
     const listEl = navigatorEl.querySelector('ul.rsi-file-list') || navigatorEl;
     const li = document.createElement('li');
+    li.hidden = true;
     const row = document.createElement('div');
     row.className = 'rsi-file-row';
     const btn = document.createElement('button');
@@ -645,17 +646,17 @@ async function collectNativeLiveFloors(page) {
     closeBtn.type = 'button';
     closeBtn.className = 'rsi-btn-ghost';
     closeBtn.textContent = '×';
+    closeBtn.hidden = true;
     toolbarEl.append(closeBtn);
 
     const boxEl = document.createElement('div');
     boxEl.id = '__rsi-live-floor-box';
-    boxEl.className = 'rsi-inline-preview';
     boxEl.hidden = true;
     const frameEl = document.createElement('iframe');
     frameEl.id = '__rsi-live-floor-frame';
     frameEl.setAttribute('sandbox', 'allow-scripts');
     frameEl.hidden = true;
-    frameEl.style.cssText = 'width:100%;height:260px;border:0';
+    frameEl.style.cssText = 'width:100%;height:100%;border:0';
     const frameLoaded = new Promise(resolve => frameEl.addEventListener('load', resolve, { once: true }));
     frameEl.src = '/preview-local.html';
     viewerEl.append(boxEl, frameEl);
@@ -745,17 +746,21 @@ async function collectNativeLiveFloors(page) {
       activeActionsRow?.remove();
       activeActionsRow = null;
       boxEl.replaceChildren();
+      boxEl.className = '';
       boxEl.hidden = true;
       frameEl.hidden = true;
       frameEl.contentWindow?.postMessage({ type: 'reset' }, '*');
       viewerEl.hidden = true;
       toolbarEl.hidden = true;
+      closeBtn.hidden = true;
+      li.hidden = true;
       navigatorEl.hidden = false;
       layoutEl?.classList.toggle('is-browsing', true);
-      btn.focus();
     });
 
     window.__armNativeLiveFloor = (kind, fileIdx, roundTag) => {
+      li.hidden = false;
+      closeBtn.hidden = false;
       window.__nativeLiveFloorMs = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`live floor timeout: ${kind}`)), 15_000);
         btn.addEventListener('click', e => {
@@ -786,13 +791,17 @@ async function collectNativeLiveFloors(page) {
               }
             };
             window.addEventListener('message', onFrame);
-            void watch.ready
-              .then(() => callRead('document/3', fname))
+            void Promise.all([watch.ready, callRead('document/3', fname)])
+              .then(([, bytes]) => callRead('workspace-body/2', fname).then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => {
-                frameEl.contentWindow.postMessage({ name: tokenName, mime: 'text/html', bytes, locale: 'en' }, '*');
+                frameEl.contentWindow.postMessage(
+                  { name: tokenName, mime: 'text/html', bytes, locale: 'en', theme: document.documentElement.dataset.theme },
+                  '*',
+                );
               }, reject);
           } else {
             const fname = `tile-${fileIdx}.png`;
@@ -802,6 +811,7 @@ async function collectNativeLiveFloors(page) {
             layoutEl?.classList.toggle('is-browsing', false);
             toolbarEl.hidden = false;
             viewerEl.hidden = false;
+            boxEl.className = 'rsi-inline-preview';
             boxEl.hidden = false;
             toggleBtn?.focus({ preventScroll: true });
             void watch.ready
@@ -827,7 +837,10 @@ async function collectNativeLiveFloors(page) {
               };
               img.addEventListener('load', done, { once: true });
               img.src = url;
+              const shell = document.createElement('div');
+              shell.className = 'preview-shell';
               const bar = document.createElement('div');
+              bar.className = 'preview-bar';
               for (const l of ['Fit', '−', '100%', '+', '1:1']) {
                 const b = document.createElement('button');
                 b.type = 'button';
@@ -835,10 +848,12 @@ async function collectNativeLiveFloors(page) {
                 bar.append(b);
               }
               const stage = document.createElement('div');
+              stage.className = 'img-stage';
               ro = new ResizeObserver(() => {});
               ro.observe(stage);
               stage.append(img);
-              boxEl.append(bar, stage);
+              shell.append(bar, stage);
+              boxEl.append(shell);
             }, reject);
           }
         }, { once: true });
@@ -869,24 +884,37 @@ async function collectNativeLiveFloors(page) {
   const openFloorBtn = page.locator('#__rsi-live-floor-open');
   const closeFloorBtn = page.locator('#__rsi-live-floor-close');
   const buckets = { html: [], png: [] };
-  try {
-    for (let r = 0; r < WARMUP + SAMPLES * 2; r++) {
-      const fileIdx = r % ROUNDS;
-      for (const kind of ['html', 'png']) {
-        await page.evaluate(({ kind, fileIdx, r }) => window.__armNativeLiveFloor(kind, fileIdx, r), { kind, fileIdx, r });
+  let seq = 0;
+  return {
+    async sampleRound(kind, roundIdx) {
+      const count = roundIdx >= WARMUP ? 3 : 1;
+      const subSamples = [];
+      for (let sub = 0; sub < count; sub++) {
+        const tag = seq++;
+        await page.evaluate(
+          ({ kind, fileIdx, tag }) => window.__armNativeLiveFloor(kind, fileIdx, tag),
+          { kind, fileIdx: roundIdx, tag },
+        );
         await openFloorBtn.click();
         const ms = await page.evaluate(() => window.__nativeLiveFloorMs);
-        if (r >= WARMUP) buckets[kind].push(ms);
+        subSamples.push(ms);
         await closeFloorBtn.click();
         await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       }
-    }
-  } finally {
-    await page.evaluate(() => window.__cleanupNativeLiveFloor?.());
-  }
-  const pairAvg = arr => Array.from({ length: SAMPLES }, (_, i) => (arr[i * 2] + arr[i * 2 + 1]) / 2);
-  return { html: pairAvg(buckets.html), png: pairAvg(buckets.png) };
+      if (roundIdx >= WARMUP) {
+        subSamples.sort((a, b) => a - b);
+        buckets[kind].push(subSamples[Math.floor(subSamples.length / 2)]);
+      }
+    },
+    async finish() {
+      await page.evaluate(() => window.__cleanupNativeLiveFloor?.());
+      return { html: buckets.html.slice(), png: buckets.png.slice() };
+    },
+    async cleanup() {
+      await page.evaluate(() => window.__cleanupNativeLiveFloor?.()).catch(() => {});
+    },
+  };
 }
 
 async function collectPreviewFloorSamples(page, measurements, workspace, liveOverrides = null) {
@@ -1335,40 +1363,68 @@ function installNativePreviewClock() {
     return Boolean(image && image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0);
   }
   if (window === top) {
+    let pendingWait = null;
+    const settleWait = (name, at) => {
+      if (pendingWait && pendingWait.name === name) {
+        const { resolve } = pendingWait;
+        pendingWait = null;
+        resolve(at - window.__previewClick);
+      }
+    };
     document.addEventListener('click', () => {
       window.__previewClick = performance.timeOrigin + performance.now();
     }, true);
     addEventListener('message', event => {
       if (event.data?.__rsiPreviewFrameAt && typeof event.data.name === 'string') {
         window.__previewFrame = { name: event.data.name, at: event.data.__rsiPreviewFrameAt };
+        settleWait(event.data.name, event.data.__rsiPreviewFrameAt);
       }
     });
     let inlineRaf = 0;
+    let inlineObs = null;
     const checkInline = () => {
       inlineRaf = 0;
       const host = document.querySelector('.rsi-file-viewer:not([hidden]) .rsi-inline-preview:not([hidden])');
       const name = host?.dataset?.previewName;
       if (!name || window.__previewInline?.name === name) return;
       if (isPreviewNodeReady(host)) {
-        window.__previewInline = { name, at: performance.timeOrigin + performance.now() };
-      } else {
+        const at = performance.timeOrigin + performance.now();
+        window.__previewInline = { name, at };
+        settleWait(name, at);
+      } else if (!inlineRaf) {
         inlineRaf = requestAnimationFrame(checkInline);
       }
     };
-    const installObserver = () => {
-      if (!document.documentElement) {
-        requestAnimationFrame(installObserver);
-        return;
+    window.__armNativePreview = (name, isFrame) => {
+      if (!isFrame && !inlineObs) {
+        const target = document.querySelector('.rsi-file-preview') || document.documentElement;
+        inlineObs = new MutationObserver(checkInline);
+        inlineObs.observe(target, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['hidden', 'data-preview-name', 'data-rendered', 'data-highlighted'],
+        });
+        document.addEventListener('load', checkInline, true);
       }
-      const observer = new MutationObserver(checkInline);
-      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
-      document.addEventListener('load', checkInline, true);
+      window.__nativePreviewSampleMs = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (pendingWait?.name === name) pendingWait = null;
+          reject(new Error(`native preview timed out: ${name}`));
+        }, 30_000);
+        pendingWait = {
+          name,
+          resolve(ms) {
+            clearTimeout(timer);
+            resolve(ms);
+          },
+        };
+      });
     };
-    installObserver();
     return;
   }
   if (location.pathname !== '/preview-local.html') return;
-  addEventListener('message', event => {
+  const attachFrameClock = () => addEventListener('message', event => {
     if (event.source !== parent || !event.data?.name) return;
     const { name } = event.data;
     let settled = false;
@@ -1386,17 +1442,12 @@ function installNativePreviewClock() {
     };
     queueMicrotask(check);
   });
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', attachFrameClock, { once: true });
+  else attachFrameClock();
 }
 
-async function nativePreviewElapsed(page, filename) {
-  const started = await page.evaluate(() => window.__previewClick);
-  const key = /\.html?$/i.test(filename) ? '__previewFrame' : '__previewInline';
-  const end = await page.waitForFunction(
-    ({ prop, name }) => window[prop]?.name === name && window[prop].at,
-    { prop: key, name: filename },
-  );
-  const finishedAt = await end.jsonValue();
-  const elapsed = finishedAt - started;
+async function nativePreviewElapsed(page) {
+  const elapsed = await page.evaluate(() => window.__nativePreviewSampleMs);
   assert(elapsed > 0, 'preview must follow the click');
   return elapsed;
 }
@@ -1924,25 +1975,39 @@ async function runNative(page) {
     const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
     await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
 
-    for (let i = 0; i < ROUNDS; i++) {
-      for (const spec of formatSpecs) {
-        const filename = spec.file(i);
-        const btn = panel.getByRole('button', { name: filename, exact: true });
-        await btn.waitFor({ state: 'visible' });
-        await btn.click();
-        const elapsed = await nativePreviewElapsed(page, filename);
-        if (captureScreenshots && i === ROUNDS - 1) {
-          await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+    const liveFloor = !ceremonyOnly ? await setupNativeLiveFloors(page) : null;
+    let liveFloors = null;
+    try {
+      for (let i = 0; i < ROUNDS; i++) {
+        for (const spec of formatSpecs) {
+          const filename = spec.file(i);
+          const btn = panel.getByRole('button', { name: filename, exact: true });
+          await btn.waitFor({ state: 'visible' });
+          await page.evaluate(({ name, isFrame }) => window.__armNativePreview(name, isFrame), {
+            name: filename,
+            isFrame: spec.mode === 'html',
+          });
+          await btn.click();
+          const elapsed = await nativePreviewElapsed(page);
+          if (captureScreenshots && i === ROUNDS - 1) {
+            await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+          }
+          const ok = spec.mode === 'html' ? true : await waitNativeFormatReady(page, spec.mode, i);
+          if (i >= WARMUP) {
+            samples[spec.mode].push(elapsed);
+            workEquivalent[spec.mode] &&= ok;
+          }
+          await closePreview.click();
+          await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+          if (liveFloor && (spec.mode === 'html' || spec.mode === 'png')) {
+            await liveFloor.sampleRound(spec.mode, i);
+          }
         }
-        const ok = spec.mode === 'html' ? true : await waitNativeFormatReady(page, spec.mode, i);
-        if (i >= WARMUP) {
-          samples[spec.mode].push(elapsed);
-          workEquivalent[spec.mode] &&= ok;
-        }
-        await closePreview.click();
-        await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       }
+      if (liveFloor) liveFloors = await liveFloor.finish();
+    } finally {
+      if (liveFloor && !liveFloors) await liveFloor.cleanup();
     }
 
     for (let i = WARMUP; i < ROUNDS; i++) {
@@ -1956,7 +2021,6 @@ async function runNative(page) {
     }
 
     if (!ceremonyOnly) {
-      const liveFloors = await collectNativeLiveFloors(page);
       await collectPreviewFloorSamples(page, measurements, service.workspace, liveFloors);
     }
     return measurements;

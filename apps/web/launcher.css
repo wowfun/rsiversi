@@ -206,5 +206,5 @@ body[data-rsi-launcher] #root:empty {
   box-shadow: var(--rsi-elevation-soft);
 }
 #launcher-shell[data-connecting] #status { font-size: 13px; }
-#launcher-shell[data-connecting] #boot-progress { width: 18px; height: 18px; }
+#launcher-shell[data-connecting] #boot-progress { width: 18px; height: 18px; animation: none; }
 #launcher-shell #retry-boot { min-height: 44px; }

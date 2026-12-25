@@ -96,13 +96,12 @@ static CORE_ARTIFACT_METADATA: &[u8] = rsi::CORE_ARTIFACT_METADATA_RECORD.as_byt
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: `mallopt` configures glibc allocator tuning parameters before any
-        // worker thread is spawned so transient startup allocations coalesce in one
-        // arena and large buffers unmap immediately on drop.
+        // SAFETY: `mallopt` bounds glibc arena fan-out before any worker thread
+        // is spawned so startup and request allocations avoid per-core arena bloat
+        // without serializing concurrent workers onto a single arena mutex.
         #[allow(unsafe_code)]
         unsafe {
-            let _ = libc::mallopt(libc::M_ARENA_MAX, 1);
-            let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
+            let _ = libc::mallopt(libc::M_ARENA_MAX, 2);
         }
     }
     let _ = std::hint::black_box(CORE_ARTIFACT_METADATA);
@@ -142,7 +141,7 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     builder
         .thread_stack_size(512 * 1024)
         .max_blocking_threads(4)
-        .thread_keep_alive(std::time::Duration::from_millis(120));
+        .thread_keep_alive(std::time::Duration::from_millis(500));
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
         let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
         builder.worker_threads(workers);

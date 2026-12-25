@@ -19,13 +19,10 @@ function findBytesAscii(bytes, needle, from = 0, limit = bytes.length) {
   return -1;
 }
 
+const latin1Decoder = new TextDecoder("latin1");
+
 function decodeLatin1(bytes, start = 0, end = bytes.length) {
-  let out = "";
-  const chunk = 0x8000;
-  for (let i = start; i < end; i += chunk) {
-    out += String.fromCharCode(...bytes.subarray(i, Math.min(end, i + chunk)));
-  }
-  return out;
+  return latin1Decoder.decode(start === 0 && end === bytes.length ? bytes : bytes.subarray(start, end));
 }
 
 function inflatePdfStream(data, predictor = 1, columns = 1, colors = 1, bpc = 8) {
@@ -309,7 +306,24 @@ class PdfTokenizer {
       return this.readObject();
     }
 
-    if (c === 60 || c === 91 || c === 47) {
+    if (c === 47) {
+      const nameStart = this.p;
+      let p = nameStart + 1;
+      let hasHash = false;
+      while (p < this.len) {
+        const ch = s.charCodeAt(p);
+        if (ch < 128 && DELIM[ch]) break;
+        if (ch === 35) hasHash = true;
+        p++;
+      }
+      if (!hasHash) {
+        this.p = p;
+        return s.slice(nameStart, p);
+      }
+      return this.readObject();
+    }
+
+    if (c === 60 || c === 91) {
       return this.readObject();
     }
 

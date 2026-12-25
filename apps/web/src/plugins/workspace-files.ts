@@ -27,6 +27,8 @@ import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
+// @ts-expect-error untyped ESM viewer helper shared with local-preview.js
+import { mountSource as mountPlainSource } from "../../viewers/source-view.js";
 
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
@@ -67,16 +69,14 @@ const inlinePreviewRenderers = new WeakMap<HTMLElement, InlinePreviewRenderer>()
 let inlinePreviewModulePromise: Promise<{
   createLocalPreviewRenderer(hostElement: HTMLElement): InlinePreviewRenderer;
 }> | undefined;
-let plainTextSourceModulePromise: Promise<{
-  mountSource(
-    stage: HTMLElement,
-    text: string,
-    lang: string,
-    strings: Record<string, string>,
-    highlight: () => number,
-    wrapped?: boolean,
-  ): { pre: HTMLPreElement; scrollToLine(line: number): void; dispose(): void };
-}> | undefined;
+type MountSourceFn = (
+  stage: HTMLElement,
+  text: string,
+  lang: string,
+  strings: Record<string, string>,
+  highlight: () => number,
+  wrapped?: boolean,
+) => { pre: HTMLPreElement; scrollToLine(line: number): void; dispose(): void };
 
 function loadInlinePreviewModule() {
   return (inlinePreviewModulePromise ??= import("../../viewers/local-preview.js" as string) as Promise<{
@@ -84,15 +84,7 @@ function loadInlinePreviewModule() {
   }>);
 }
 
-function loadPlainTextSourceModule() {
-  return (plainTextSourceModulePromise ??= import("../../viewers/source-view.js" as string) as NonNullable<
-    typeof plainTextSourceModulePromise
-  >);
-}
-
-export function preloadPlainTextSource(): void {
-  void loadPlainTextSourceModule().catch(() => {});
-}
+export function preloadPlainTextSource(): void {}
 
 const PLAIN_FIND_LABELS: Record<"en" | "zh-CN", Record<string, string>> = {
   en: { find: "Find in file", previous: "Previous match", next: "Next match", close: "Close search", noMatches: "No matches" },
@@ -101,7 +93,7 @@ const PLAIN_FIND_LABELS: Record<"en" | "zh-CN", Record<string, string>> = {
 
 function createPlainTextInlineRenderer(
   hostElement: HTMLElement,
-  mountSource: Awaited<ReturnType<typeof loadPlainTextSourceModule>>["mountSource"],
+  mountSource: MountSourceFn,
 ): InlinePreviewRenderer {
   const doc = hostElement.ownerDocument;
   let sourceView: { pre: HTMLPreElement; scrollToLine(line: number): void; dispose(): void } | undefined;
@@ -180,7 +172,6 @@ export function mountWorkspaceFiles(
   const contextMenu = createContextMenu(doc);
   const {mux, desktopBridge} = controller;
   const files = workspaceFiles(mux, target);
-  void loadPlainTextSourceModule();
 
   function mutationBlock() {
     if (!controller.store.getSnapshot().connected) return "status.reconnecting";
@@ -327,21 +318,22 @@ export function mountWorkspaceFiles(
 
   let inlineViewIsPlainOnly = false;
 
+  function ensurePlainInlineView(): {host: HTMLDivElement; renderer: InlinePreviewRenderer} {
+    if (inlineView) return inlineView;
+    const host = doc.createElement("div");
+    host.className = "rsi-inline-preview";
+    host.hidden = true;
+    const renderer = createPlainTextInlineRenderer(host, mountPlainSource as MountSourceFn);
+    inlinePreviewRenderers.set(host, renderer);
+    viewer.append(host);
+    inlineViewIsPlainOnly = true;
+    inlineView = {host, renderer};
+    return inlineView;
+  }
+
   async function ensureInlineView(plainTextOnly = false): Promise<{host: HTMLDivElement; renderer: InlinePreviewRenderer}> {
     if (inlineView && (!inlineViewIsPlainOnly || plainTextOnly)) return inlineView;
-    if (plainTextOnly) {
-      const {mountSource} = await loadPlainTextSourceModule();
-      if (inlineView) return inlineView;
-      const host = doc.createElement("div");
-      host.className = "rsi-inline-preview";
-      host.hidden = true;
-      const renderer = createPlainTextInlineRenderer(host, mountSource);
-      inlinePreviewRenderers.set(host, renderer);
-      viewer.append(host);
-      inlineViewIsPlainOnly = true;
-      inlineView = {host, renderer};
-      return inlineView;
-    }
+    if (plainTextOnly) return ensurePlainInlineView();
     const {createLocalPreviewRenderer} = await loadInlinePreviewModule();
     if (inlineView && !inlineViewIsPlainOnly) return inlineView;
     if (inlineView) {
@@ -418,10 +410,18 @@ export function mountWorkspaceFiles(
   const toggle = button(t("files.navigator"), "folder");
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
+  let deferredLauncherTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleOpenInAppRefresh() {
+    if (deferredLauncherTimer !== undefined) clearTimeout(deferredLauncherTimer);
+    deferredLauncherTimer = setTimeout(() => {
+      deferredLauncherTimer = undefined;
+      if (!lifetime.signal.aborted) openInApp.refresh();
+    }, 0);
+  }
   const openInApp = launcher.button({
     getTargetPath() {
       const root = controller.localSessionWorkspace;
-      if (!root || !selected || (!selected.button && displayed !== selected.path)) return null;
+      if (!root || !selected || displayed !== selected.path) return null;
       return localFileTarget(root, workspacePathText(selected.path));
     },
     onStatus: showActionStatus,
@@ -437,6 +437,7 @@ export function mountWorkspaceFiles(
   previewStatus.setAttribute("role", "status");
   previewStatus.hidden = true;
   viewer.append(previewStatus);
+  ensurePlainInlineView();
   layout.append(viewer, tree);
   preview.append(toolbar, actionStatus, layout);
 
@@ -584,9 +585,26 @@ export function mountWorkspaceFiles(
     resetActivePreview();
   }
 
+  function hasAnyDocumentSlotContributions(): boolean {
+    return Boolean(
+      slots.contributionsFor("sidebar.right.tab.document").length ||
+      slots.contributionsFor("sidebar.right.tab.document.actions").length ||
+      slots.contributionsFor("sidebar.right.tab.document.action").length ||
+      slots.contributionsFor("sidebar.right.tab.document.unpreviewable").length ||
+      slots.contributionsFor("sidebar.right.tab.document.office.native").length ||
+      slots.contributionsFor("sidebar.right.tab.document.office.native.action").length ||
+      slots.contributionsFor("sidebar.right.tab.document.office.pdf").length ||
+      slots.contributionsFor("sidebar.right.tab.document.office.spreadsheet").length,
+    );
+  }
+
   function closePreviewPane() {
-    documentView?.dispose();
-    documentView = undefined;
+    if (hasAnyDocumentSlotContributions()) {
+      documentView?.dispose();
+      documentView = undefined;
+    } else {
+      documentView?.clearFailure();
+    }
     releaseReader();
     viewer.hidden = true;
     toolbar.hidden = true;
@@ -861,7 +879,7 @@ export function mountWorkspaceFiles(
     const {host, renderer} = view;
     const {bytes, name, path, mime, format} = entry;
     host.title = name;
-    host.dataset.previewName = name;
+    if (host.dataset.previewName) delete host.dataset.previewName;
     viewer.hidden = false;
     host.hidden = false;
     renderer.render({
@@ -874,8 +892,9 @@ export function mountWorkspaceFiles(
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
     });
+    host.dataset.previewName = name;
     displayed = path;
-    if (!selected?.button) openInApp.refresh();
+    scheduleOpenInAppRefresh();
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
   }
@@ -905,7 +924,7 @@ export function mountWorkspaceFiles(
       frame.contentWindow!.postMessage(payload, "*");
     }
     displayed = path;
-    if (!selected?.button) openInApp.refresh();
+    scheduleOpenInAppRefresh();
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
   }
@@ -914,7 +933,7 @@ export function mountWorkspaceFiles(
     const {path, name} = file;
     if (!forceReload) selectedLine = file.line;
     const opener = doc.activeElement;
-    const needsReveal = !selected || viewer.hidden || (!viewer.hidden && doc.defaultView?.getComputedStyle(viewer).visibility === "hidden");
+    const needsReveal = !selected || viewer.hidden || !tree.hidden;
     let revealed = false;
     const revealLayout = () => {
       if (revealed) return;
@@ -966,14 +985,20 @@ export function mountWorkspaceFiles(
       }
       if (previous && previous.path !== path) {
         if (!viewerPool.has(previous.path)) stopPreviewWatch(previous.path);
-        documentView?.dispose();
+      }
+      const canReuseDocumentChrome =
+        !hasCustomViewer &&
+        documentView !== undefined &&
+        !hasAnyDocumentSlotContributions();
+      if (!canReuseDocumentChrome && documentView) {
+        documentView.dispose();
         documentView = undefined;
       }
       controls = documentView ??= mountDocument(handles, file, toolbar, previewStatus, viewer,
         () => void open(selected!, true),
         () => { showNavigator(true); focusSelection(); }, () => toggle.focus({preventScroll:true}));
       controls.clearFailure();
-      openInApp.refresh();
+      if (displayed === path) openInApp.refresh();
       heading.textContent = name;
       heading.title = name;
       return controls;
@@ -1274,6 +1299,7 @@ export function mountWorkspaceFiles(
     if (message && !lifetime.signal.aborted) showActionStatus(t(message));
   }, listeners);
 
+  let initialLauncherTimer: ReturnType<typeof setTimeout> | undefined;
   const stopPermission = permission.subscribe(syncCreationActions);
   syncFiles();
   if (initialFile) {
@@ -1327,7 +1353,14 @@ export function mountWorkspaceFiles(
     syncReveal();
     openInApp.refresh();
     if (!controller.localSessionWorkspace) return;
-    void launcher.load();
+    if (launcher.state.getSnapshot().apps.length > 0) {
+      void launcher.load();
+    } else if (initialLauncherTimer === undefined) {
+      initialLauncherTimer = setTimeout(() => {
+        initialLauncherTimer = undefined;
+        if (!lifetime.signal.aborted && controller.localSessionWorkspace) void launcher.load();
+      }, 120);
+    }
     for (const dir of directories.values()) dir.observe();
     if (selected && !documentView?.covered && !previewWatches.has(selected.path)) void open(selected, true);
   }
@@ -1345,6 +1378,8 @@ export function mountWorkspaceFiles(
     },
     dispose() {
       clearTimeout(pendingSearch);
+      clearTimeout(deferredLauncherTimer);
+      clearTimeout(initialLauncherTimer);
       lookup?.abort();
       contextMenu.dispose();
       inlinePrompt = undefined;

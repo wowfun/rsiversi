@@ -212,8 +212,9 @@ export function createVirtualList<T, M extends string = string>(
       else if (!pinned.includes(idx)) pinned.push(idx);
     };
     pinKey(pointerDownKey);
-    if (doc.activeElement && host.contains(doc.activeElement)) {
-      pinKey(findContainingKey(doc.activeElement));
+    const activeEl = doc.activeElement;
+    if (activeEl && activeEl !== doc.body && activeEl !== scrollPort && host.contains(activeEl)) {
+      pinKey(findContainingKey(activeEl));
     }
     const sel = doc.getSelection();
     if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
@@ -502,6 +503,12 @@ export function createVirtualList<T, M extends string = string>(
       return;
     }
     lastAnchoredScrollTop = -1;
+    if (fixedHeight) {
+      const remaining = cachedHostTopOffset + totalHeight - scrollPort.scrollTop - getViewportHeight();
+      pinnedToEnd = remaining <= FOLLOW_DISTANCE;
+      reconcile(false);
+      return;
+    }
     const remaining = remainingScroll(scrollPort);
     pinnedToEnd = remaining <= FOLLOW_DISTANCE;
     if (reconcile(false) && pinnedToEnd) {

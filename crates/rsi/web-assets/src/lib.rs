@@ -428,30 +428,92 @@ fn load(
         }
     }
     let mut files = BTreeMap::new();
-    let mut next = 0;
-    while let Some(name) = config.files.get(next) {
-        if stop.is_some_and(CancellationToken::is_cancelled) {
-            return Err(AssetError::Closed);
+    if !config.discover_renderers && config.files.len() >= 16 {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().min(4))
+            .min(config.files.len());
+        if workers > 1 {
+            let chunk_size = config.files.len().div_ceil(workers);
+            let trusted_inline_styles = config.trusted_inline_styles;
+            let root = config.directory.as_path();
+            let dir_ref = &directory;
+            let results: Vec<AssetResult<Vec<(String, StoredAsset)>>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = config
+                        .files
+                        .chunks(chunk_size)
+                        .map(|slice| {
+                            scope.spawn(move || {
+                                let mut chunk = Vec::with_capacity(slice.len());
+                                for name in slice {
+                                    if stop.is_some_and(CancellationToken::is_cancelled) {
+                                        return Err(AssetError::Closed);
+                                    }
+                                    let file = AssetFile::open(
+                                        dir_ref,
+                                        root,
+                                        name,
+                                        deferred::cold(name),
+                                        shared_pool,
+                                        stop,
+                                    )?;
+                                    chunk.push((
+                                        format!("/{name}"),
+                                        StoredAsset {
+                                            policy: workbench_policy(name, trusted_inline_styles),
+                                            kind: kind(name).expect("validated extension"),
+                                            file,
+                                        },
+                                    ));
+                                }
+                                Ok(chunk)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                Err(AssetError::Invalid(
+                                    "web asset loader worker panicked".into(),
+                                ))
+                            })
+                        })
+                        .collect()
+                });
+            for batch in results {
+                for (path, asset) in batch? {
+                    files.insert(path, asset);
+                }
+            }
         }
-        next += 1;
-        let path = format!("/{name}");
-        let file = AssetFile::open(
-            &directory,
-            &config.directory,
-            name,
-            deferred::cold(name),
-            shared_pool,
-            stop,
-        )?;
-        let asset = StoredAsset {
-            policy: workbench_policy(name, config.trusted_inline_styles),
-            kind: kind(name).expect("validated extension"),
-            file,
-        };
-        if config.discover_renderers && name == "ui-renderers.json" {
-            discover_renderer_files(&mut config, &asset)?;
+    }
+    if files.is_empty() {
+        let mut next = 0;
+        while let Some(name) = config.files.get(next) {
+            if stop.is_some_and(CancellationToken::is_cancelled) {
+                return Err(AssetError::Closed);
+            }
+            next += 1;
+            let path = format!("/{name}");
+            let file = AssetFile::open(
+                &directory,
+                &config.directory,
+                name,
+                deferred::cold(name),
+                shared_pool,
+                stop,
+            )?;
+            let asset = StoredAsset {
+                policy: workbench_policy(name, config.trusted_inline_styles),
+                kind: kind(name).expect("validated extension"),
+                file,
+            };
+            if config.discover_renderers && name == "ui-renderers.json" {
+                discover_renderer_files(&mut config, &asset)?;
+            }
+            files.insert(path, asset);
         }
-        files.insert(path, asset);
     }
     let desktop_bridge = match receipt {
         Some(receipt) => {

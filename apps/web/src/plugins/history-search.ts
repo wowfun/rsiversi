@@ -43,6 +43,8 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   input.type = "text";
   input.setAttribute("role", "searchbox");
   input.enterKeyHint = "search";
+  input.spellcheck = false;
+  input.autocomplete = "off";
   const dismiss = button("", () => { cancel(); close(false); });
   dismiss.dataset.action = "close-search";
   dismiss.className = "rsi-btn-ghost";
@@ -230,7 +232,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     }
     async function searchTitles(after: object | null) {
       const signal = begin();
-      if (!after && !archived.checked) titleSkeleton.hidden = false;
+      if (!after && !archived.checked && !found.length) titleSkeleton.hidden = false;
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
         if (!signal.aborted) titleSkeleton.hidden = true;
@@ -272,7 +274,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     page();
     if (!composing) {
       if (query) {
-        if (!archived.checked) titleSkeleton.hidden = false;
         titleTimer = window.setTimeout(() => void searchTitles(null), 250);
       } else if (archived.checked) void searchTitles(null);
     }

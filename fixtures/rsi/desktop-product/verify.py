@@ -560,9 +560,9 @@ try:
             per_chunk_bytes = max(32000, total_js_bytes // chunk_count)
             driver_icons_svg = (args.assets.resolve() / 'assets/icons.svg').read_bytes()
             def make_js_decls(target_bytes, prefix):
-                unit = f'export const {prefix}_ = [1, "alpha", {{k: 0, ok: true}}];\n'
+                unit = f'export const {prefix}_=[1,"id",{{k:0,ok:true}}];\n'
                 cnt = max(64, target_bytes // len(unit))
-                return "\n".join(f'export const {prefix}{i} = [1, "alpha", {{k: {i}, ok: true}}];' for i in range(cnt)) + "\n"
+                return "\n".join(f'export const {prefix}{i}=[1,"id",{{k:{i},ok:true}}];' for i in range(cnt)) + "\n"
             driver_chunks = {
                 f'/chunk-{c}.js': make_js_decls(per_chunk_bytes, f'_ck{c}_').encode('utf-8')
                 for c in range(chunk_count)
@@ -873,7 +873,7 @@ for store_name in ('nav.sqlite3', 'settings.sqlite3', 'schedules.sqlite3', 'cred
     sdb.execute('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v BLOB NOT NULL)')
     for k_idx in range(9):
         sdb.execute('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', (f'init_{k_idx}', zlib.compress(b'{"v":1}')))
-        sdb.commit()
+    sdb.commit()
     sdb.close()
 db_lock = threading.Lock()
 db = sqlite3.connect(str(pathlib.Path(cfg['owner_file']).with_name('driver.sqlite3')), check_same_thread=False)
@@ -884,10 +884,9 @@ db.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCRE
 db.execute('CREATE TABLE IF NOT EXISTS store_records (record_key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
 seed_raw = pathlib.Path(cfg['session_file']).read_bytes()
 db.execute('INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?)', ('s1', 1, '{}', 'local', '{"fs":4,"cs":2}'))
-db.commit()
 for i in range(22):
     db.execute('INSERT INTO events (kind, body) VALUES (?, ?)', ('seed', zlib.compress(seed_raw)))
-    db.commit()
+db.commit()
 web_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 web_sock.bind(cfg['web_sock'])
 web_sock.listen(16)

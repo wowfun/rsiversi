@@ -339,6 +339,9 @@ export async function measureConversationOpenFloor(page, answer) {
       document.body.append(wrap);
     });
     const floorRow = page.locator('#rsi-floor-open-row');
+    await floorRow.evaluate(watchAnswer, answer);
+    await floorRow.click();
+    await page.evaluate(() => window.conversationOpenSample);
     for (let i = 0; i < 7; i++) {
       await page.evaluate(() => document.getElementById('rsi-floor-open-pane')?.replaceChildren());
       await floorRow.evaluate(watchAnswer, answer);

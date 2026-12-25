@@ -204,12 +204,16 @@ export function createLocalPreviewRenderer(hostElement) {
   const isDocumentBody = hostElement === doc.body;
   let sourceView, revealLine;
   let docAbort = new AbortController();
+  let docAbortUsed = false;
+  let hasTokenHighlights = false;
   let activeCleanups = [];
   let pooledPdfCanvas = null;
   const frameByteCache = new Map();
   const activeBlobUrls = new Set();
 
   function clearTokenHighlights() {
+    if (!hasTokenHighlights) return;
+    hasTokenHighlights = false;
     const highlights = win.CSS?.highlights;
     if (!highlights) return;
     for (const key of PREVIEW_HIGHLIGHT_KEYS) highlights.delete(key);
@@ -258,19 +262,27 @@ export function createLocalPreviewRenderer(hostElement) {
 
   function resetPreviewState() {
     renderGeneration++;
-    sourceView?.dispose();
-    sourceView = revealLine = undefined;
-    docAbort.abort();
-    docAbort = new AbortController();
-    const cleanups = activeCleanups;
-    activeCleanups = [];
-    for (const fn of cleanups) {
-      try { fn(); } catch {}
+    if (sourceView) {
+      sourceView.dispose();
+      sourceView = undefined;
     }
-    revokeManagedBlobUrls();
-    clearTokenHighlights();
+    revealLine = undefined;
+    if (docAbortUsed) {
+      docAbort.abort();
+      docAbort = new AbortController();
+      docAbortUsed = false;
+    }
+    if (activeCleanups.length) {
+      const cleanups = activeCleanups;
+      activeCleanups = [];
+      for (const fn of cleanups) {
+        try { fn(); } catch {}
+      }
+    }
+    if (activeBlobUrls.size) revokeManagedBlobUrls();
+    if (hasTokenHighlights) clearTokenHighlights();
     setSheetHostClass(false);
-    hostElement.replaceChildren();
+    if (hostElement.firstChild) hostElement.replaceChildren();
   }
 
   function mountErrorNotice(error, strings) {
@@ -295,7 +307,10 @@ export function createLocalPreviewRenderer(hostElement) {
         if (!bucket) {
           const key = "rsi-tok-" + kind;
           bucket = highlights.get(key);
-          if (!bucket) highlights.set(key, bucket = new win.Highlight());
+          if (!bucket) {
+            hasTokenHighlights = true;
+            highlights.set(key, bucket = new win.Highlight());
+          }
           buckets[kind] = bucket;
         }
         bucket.add(new win.StaticRange({startContainer:node,startOffset:offset+s,endContainer:node,endOffset:offset+e}));
@@ -523,7 +538,7 @@ function renderMarkdownDom(source, strings, assets) {
   const article = node("article", "md-body");
   let blockCount = 0;
   let chunkEl = null;
-  const eagerBlocks = 32;
+  const eagerBlocks = 16;
   const chunkSize = 24;
   if (fields.length > 0) {
     const fm = node("section", "md-frontmatter");
@@ -537,10 +552,42 @@ function renderMarkdownDom(source, strings, assets) {
     fm.append(tbl);
     article.append(fm);
   }
-  const lines = body.split(/\r?\n/);
   const hlTargets = [];
-  let i = 0;
+  const bodyLen = body.length;
+  let cursor = 0;
+  let peeked = null;
+  function sliceLineAt(start) {
+    if (start >= bodyLen) return null;
+    const nl = body.indexOf("\n", start);
+    if (nl < 0) {
+      const line = body.charCodeAt(bodyLen - 1) === 13 ? body.slice(start, bodyLen - 1) : body.slice(start);
+      return { line, next: bodyLen };
+    }
+    const end = nl > start && body.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    return { line: body.slice(start, end), next: nl + 1 };
+  }
+  function readLine() {
+    if (peeked !== null) {
+      const line = peeked;
+      peeked = null;
+      return line;
+    }
+    const hit = sliceLineAt(cursor);
+    if (!hit) return null;
+    cursor = hit.next;
+    return hit.line;
+  }
+  function peekLine() {
+    if (peeked === null && cursor < bodyLen) peeked = readLine();
+    return peeked;
+  }
+  function peekSecondLine() {
+    peekLine();
+    const hit = sliceLineAt(cursor);
+    return hit ? hit.line : null;
+  }
   function parseBlocks(targetParent, maxBlocks) {
+    const limit = blockCount + maxBlocks;
     const appendBlock = el => {
       if (blockCount < eagerBlocks) {
         targetParent.append(el);
@@ -553,16 +600,22 @@ function renderMarkdownDom(source, strings, assets) {
       }
       blockCount++;
     };
-    while (i < lines.length && blockCount < maxBlocks) {
-      const line = lines[i];
-      if (!line.trim()) { i++; continue; }
+    while (blockCount < limit) {
+      const line = peekLine();
+      if (line === null) break;
+      if (!line.trim()) { readLine(); continue; }
       const fence = /^```([a-z0-9_-]*)/i.exec(line);
       if (fence) {
+        readLine();
         const codeLang = fence[1] ? langFromName("x." + fence[1]) : "text";
         const codeLines = [];
-        i++;
-        while (i < lines.length && !/^```/.test(lines[i])) codeLines.push(lines[i++]);
-        if (i < lines.length) i++;
+        while (true) {
+          const next = peekLine();
+          if (next === null) break;
+          readLine();
+          if (/^```/.test(next)) break;
+          codeLines.push(next);
+        }
         const pre = node("pre");
         const code = node("code");
         const text = codeLines.join("\n");
@@ -575,54 +628,71 @@ function renderMarkdownDom(source, strings, assets) {
       }
       const hm = /^(#{1,6})\s+(.*)$/.exec(line);
       if (hm) {
+        readLine();
         const h = node(`h${hm[1].length}`);
         appendInlineMarkdown(h, hm[2]);
         appendBlock(h);
-        i++;
         continue;
       }
-      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const splitRow = r => r.replace(/^\s*\||\|\s*$/g, "").split("|").map(s => s.trim());
-        const headers = splitRow(line);
-        i += 2;
-        const tbl = node("table");
-        const thead = node("thead");
-        const htr = node("tr");
-        for (const h of headers) { const th = node("th"); appendInlineMarkdown(th, h); htr.append(th); }
-        thead.append(htr);
-        tbl.append(thead);
-        const tbody = node("tbody");
-        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-          const tr = node("tr");
-          for (const cell of splitRow(lines[i])) { const td = node("td"); appendInlineMarkdown(td, cell); tr.append(td); }
-          tbody.append(tr);
-          i++;
+      if (line.includes("|")) {
+        const sep = peekSecondLine();
+        if (sep !== null && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(sep)) {
+          readLine();
+          readLine();
+          const splitRow = r => r.replace(/^\s*\||\|\s*$/g, "").split("|").map(s => s.trim());
+          const headers = splitRow(line);
+          const tbl = node("table");
+          const thead = node("thead");
+          const htr = node("tr");
+          for (const h of headers) { const th = node("th"); appendInlineMarkdown(th, h); htr.append(th); }
+          thead.append(htr);
+          tbl.append(thead);
+          const tbody = node("tbody");
+          while (true) {
+            const rowLine = peekLine();
+            if (rowLine === null || !rowLine.includes("|") || !rowLine.trim()) break;
+            readLine();
+            const tr = node("tr");
+            for (const cell of splitRow(rowLine)) { const td = node("td"); appendInlineMarkdown(td, cell); tr.append(td); }
+            tbody.append(tr);
+          }
+          tbl.append(tbody);
+          appendBlock(tbl);
+          continue;
         }
-        tbl.append(tbody);
-        appendBlock(tbl);
-        continue;
       }
       if (/^\s*>\s?/.test(line)) {
         const bq = node("blockquote");
         const qLines = [];
-        while (i < lines.length && /^\s*>\s?/.test(lines[i])) qLines.push(lines[i++].replace(/^\s*>\s?/, ""));
+        while (true) {
+          const ql = peekLine();
+          if (ql === null || !/^\s*>\s?/.test(ql)) break;
+          readLine();
+          qLines.push(ql.replace(/^\s*>\s?/, ""));
+        }
         appendInlineMarkdown(bq, qLines.join(" "));
         appendBlock(bq);
         continue;
       }
       if (/^\s*[-*+]\s+/.test(line)) {
         const ul = node("ul");
-        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        while (true) {
+          const il = peekLine();
+          if (il === null || !/^\s*[-*+]\s+/.test(il)) break;
+          readLine();
           const li = node("li");
-          appendInlineMarkdown(li, lines[i++].replace(/^\s*[-*+]\s+/, ""));
+          appendInlineMarkdown(li, il.replace(/^\s*[-*+]\s+/, ""));
           ul.append(li);
         }
         appendBlock(ul);
         continue;
       }
       const pLines = [];
-      while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*>\s?|\s*[-*+]\s+)/.test(lines[i])) {
-        pLines.push(lines[i++]);
+      while (true) {
+        const pl = peekLine();
+        if (pl === null || !pl.trim() || /^(#{1,6}\s|```|\s*>\s?|\s*[-*+]\s+)/.test(pl)) break;
+        readLine();
+        pLines.push(pl);
       }
       const p = node("p");
       appendInlineMarkdown(p, pLines.join(" "));
@@ -630,15 +700,17 @@ function renderMarkdownDom(source, strings, assets) {
     }
   }
   parseBlocks(article, eagerBlocks);
-  const appendTail = i < lines.length
-    ? () => {
+  const appendNextBatch = peekLine() !== null
+    ? (batchBlocks = chunkSize * 2) => {
+        if (peekLine() === null) return false;
         const frag = doc.createDocumentFragment();
         chunkEl = null;
-        parseBlocks(frag, Infinity);
+        parseBlocks(frag, batchBlocks);
         article.append(frag);
+        return peekLine() !== null;
       }
     : null;
-  return { article, hlTargets, appendTail };
+  return { article, hlTargets, appendNextBatch };
 }
 
 function mountMarkdown(text, strings, assets) {
@@ -646,32 +718,52 @@ function mountMarkdown(text, strings, assets) {
   const bar = node("div", "preview-bar");
   const stage = node("div", "preview-stage");
   let view = "rendered";
-  let tailTimer = 0;
-  activeCleanups.push(() => {
-    if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
-  });
+  let mdObserver = null;
+  const disconnectMdObserver = () => {
+    if (mdObserver) { mdObserver.disconnect(); mdObserver = null; }
+  };
+  activeCleanups.push(disconnectMdObserver);
 
   function render() {
-    if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
+    disconnectMdObserver();
     sourceView?.dispose();
     sourceView = undefined;
     if (view === "source") {
       clearTokenHighlights();
       sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
     } else {
-      const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings, assets);
-      stage.replaceChildren(article);
-      const eager = Math.min(6,hlTargets.length);
-      applyTokenHighlights(hlTargets, "ts", false, 0, eager);
-      if (appendTail || hlTargets.length > 6) {
-        const sig = docAbort.signal;
-        tailTimer = setTimeout(() => {
-          tailTimer = 0;
-          if (sig.aborted || view !== "rendered") return;
-          appendTail?.();
-          applyTokenHighlights(hlTargets, "ts", true, eager);
-        }, 0);
+      const { article, hlTargets, appendNextBatch } = renderMarkdownDom(text, strings, assets);
+      let highlighted = Math.min(4, hlTargets.length);
+      applyTokenHighlights(hlTargets, "ts", false, 0, highlighted);
+      if (appendNextBatch) {
+        if (typeof win.IntersectionObserver === "function") {
+          const sentinel = node("div", "md-tail-sentinel");
+          article.append(sentinel);
+          mdObserver = new win.IntersectionObserver(entries => {
+            if (!entries.some(e => e.isIntersecting)) return;
+            sentinel.remove();
+            const hasMore = appendNextBatch(48);
+            if (hlTargets.length > highlighted) {
+              applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
+              highlighted = hlTargets.length;
+            }
+            if (hasMore) {
+              article.append(sentinel);
+            } else {
+              disconnectMdObserver();
+            }
+          }, { root: stage, rootMargin: "400px" });
+          mdObserver.observe(sentinel);
+        } else {
+          appendNextBatch(Infinity);
+          if (hlTargets.length > highlighted) {
+            applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
+          }
+        }
+      } else if (hlTargets.length > highlighted) {
+        applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
       }
+      stage.replaceChildren(article);
     }
   }
   const rBtn = makeButton(strings.rendered, () => {
@@ -706,15 +798,17 @@ function packedHtml(DOMPurify, text, assets, preview) {
     FORBID_ATTR:preview ? ["xlink:href"] : ["href","xlink:href"],
     ADD_TAGS:preview && assets ? ["link"] : [],
   });
-  for (const link of fragment.querySelectorAll("link")) {
-    const asset = assets?.get(link.getAttribute("href"));
-    if (preview && asset?.kind === "stylesheet" && link.rel.toLowerCase().split(/\s+/).includes("stylesheet")) {
-      const sheet = node("style","",asset.data);
-      if (link.media) sheet.media = link.media;
-      link.replaceWith(sheet);
-    } else link.remove();
+  if (preview) {
+    for (const link of fragment.querySelectorAll("link")) {
+      const asset = assets?.get(link.getAttribute("href"));
+      if (asset?.kind === "stylesheet" && link.rel.toLowerCase().split(/\s+/).includes("stylesheet")) {
+        const sheet = node("style","",asset.data);
+        if (link.media) sheet.media = link.media;
+        link.replaceWith(sheet);
+      } else link.remove();
+    }
+    for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
   }
-  for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
   return fragment;
 }
 
@@ -782,13 +876,19 @@ function mountImage(bytes, mime, name, strings) {
   img.draggable = false;
   img.decoding = "sync";
   const srcUrl = createManagedBlobUrl(bytes, mime);
+  docAbortUsed = true;
   const {signal} = docAbort;
   img.addEventListener("load", () => {
-    fit.disabled = actual.disabled = false;
+    fit.disabled = actual.disabled = out.disabled = into.disabled = false;
+    refresh();
     const resize = new ResizeObserver(refresh);
     resize.observe(stage);
     activeCleanups.push(() => resize.disconnect());
-    refresh();
+    stage.addEventListener("wheel", onWheel, {passive: false});
+    stage.addEventListener("pointerdown", onPointerDown);
+    stage.addEventListener("pointermove", onPointerMove);
+    stage.addEventListener("lostpointercapture", endPan);
+    stage.addEventListener("pointercancel", endPan);
   }, {once: true, signal});
   img.addEventListener("error", () => {
     resetPreviewState();
@@ -805,17 +905,19 @@ function mountImage(bytes, mime, name, strings) {
   bar.append(fit, out, percent, into, actual);
   for (const control of [fit, out, into, actual]) control.disabled = true;
   let zoom = null;
-  function scale() {
-    return zoom ?? img.getBoundingClientRect().width / img.naturalWidth;
+  function scale(measuredWidth) {
+    return zoom ?? (measuredWidth ?? img.getBoundingClientRect().width) / img.naturalWidth;
   }
 
   function refresh() {
-    const current = scale();
+    if (!img.naturalWidth) return;
+    const measuredWidth = zoom === null ? img.getBoundingClientRect().width : 0;
+    const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
+    const current = scale(measuredWidth);
     const label = Math.round(current * 100) + "%";
     if (percent.textContent !== label) percent.textContent = label;
     out.disabled = current <= 0.25;
     into.disabled = current >= 4;
-    const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
     stage.classList.toggle("is-pannable", pannable);
     stage.tabIndex = pannable ? 0 : -1;
   }
@@ -841,7 +943,7 @@ function mountImage(bytes, mime, name, strings) {
   shell.append(bar, stage);
   hostElement.replaceChildren(shell);
 
-  stage.addEventListener("wheel", event => {
+  function onWheel(event) {
     if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
     event.preventDefault();
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
@@ -849,27 +951,25 @@ function mountImage(bytes, mime, name, strings) {
     const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
     if (delta > 0 ? out.disabled : into.disabled) return;
     setZoom(scale() * Math.exp(-delta * 0.01), event);
-  }, {passive: false});
+  }
 
   let drag;
-  stage.addEventListener("pointerdown", event => {
+  function onPointerDown(event) {
     if (drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
     stage.setPointerCapture(event.pointerId);
     drag = {id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY};
     stage.classList.add("is-panning");
-  });
-  stage.addEventListener("pointermove", event => {
+  }
+  function onPointerMove(event) {
     if (drag?.id !== event.pointerId) return;
     stage.scrollLeft = drag.x - event.clientX;
     stage.scrollTop = drag.y - event.clientY;
-  });
+  }
   function endPan(event) {
     if (drag?.id !== event.pointerId) return;
     drag = undefined;
     stage.classList.remove("is-panning");
   }
-  stage.addEventListener("lostpointercapture", endPan);
-  stage.addEventListener("pointercancel", endPan);
 }
 
 /* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
@@ -1595,7 +1695,7 @@ function mountSheet(sheets, strings) {
       event.clipboardData.setData("text/plain", lines.join("\n"));
       event.preventDefault();
     },
-    { signal: docAbort.signal },
+    { signal: (docAbortUsed = true, docAbort.signal) },
   );
   display(0);
   hostElement.replaceChildren(toolbar, notice, grid);
@@ -1639,10 +1739,13 @@ function openWorkerSheet(bytes, parser, format, strings) {
 }
 
   function setTheme(theme) {
+    const next = theme === "light" || theme === "dark" ? theme : "";
     if (isDocumentBody) {
-      if (theme === "light" || theme === "dark") doc.documentElement.style.colorScheme = theme;
-    } else {
-      hostElement.style.colorScheme = theme === "light" || theme === "dark" ? theme : "";
+      if (next && doc.documentElement.style.colorScheme !== next) {
+        doc.documentElement.style.colorScheme = next;
+      }
+    } else if (hostElement.style.colorScheme !== next) {
+      hostElement.style.colorScheme = next;
     }
   }
 

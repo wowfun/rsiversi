@@ -192,6 +192,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       bundle: true,
       minify: true,
       metafile: true,
+      define: { "__RSI_RELEASE_BUNDLE__": "true" },
       sourcemap: "linked",
       external: ["*.woff2"],
       write: false,
@@ -304,7 +305,6 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
         let code = buf.toString("utf8");
         let touched = false;
         const importedSpecs = [];
-        let sawSideEffectOnly = false;
         code = code.replace(
           /(import|export)\s*\{([^}]*)\}\s*from\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g,
           (full, kw, specBlock, chunkBase) => {
@@ -332,16 +332,13 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
         code = code.replace(/import\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g, (full, chunkBase) => {
           if (!aliasByChunk.has(chunkBase)) return full;
           touched = true;
-          sawSideEffectOnly = true;
           return "";
         });
         if (touched) {
           const prefix =
             importedSpecs.length > 0
               ? `import{${importedSpecs.join(",")}}from"../workbench.js";`
-              : sawSideEffectOnly
-                ? `import"../workbench.js";`
-                : "";
+              : "";
           rawMap.set(relPath, Buffer.from(prefix + code, "utf8"));
         }
       }

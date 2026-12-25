@@ -21,8 +21,12 @@ impl DesktopPort {
     // The manager serializes calls through publication, and the Host owns state.
     pub(crate) fn load(state: &Path) -> io::Result<Self> {
         let directory = open_absolute_directory_no_follow(state)?;
+        let mut removed_pending = false;
         match directory.child_kind(Path::new(PENDING)) {
-            Ok(EntryKind::File) => directory.remove_child(Path::new(PENDING))?,
+            Ok(EntryKind::File) => {
+                directory.remove_child(Path::new(PENDING))?;
+                removed_pending = true;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => return Err(invalid("desktop-port.pending must be a regular file")),
             Err(error) => return Err(error),
@@ -46,8 +50,9 @@ impl DesktopPort {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        // Also completes a publication whose previous directory sync failed.
-        directory.sync_all()?;
+        if removed_pending {
+            directory.sync_all()?;
+        }
         Ok(Self { directory, port })
     }
 

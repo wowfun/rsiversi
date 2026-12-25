@@ -498,6 +498,8 @@ export function mountWorkbenchApp(
   promptInput.className = "rsi-composer-input";
   promptInput.rows = 2;
   promptInput.name = "prompt";
+  promptInput.spellcheck = false;
+  promptInput.autocomplete = "off";
   let compositionTarget: EventTarget | null = null;
 
   const composerControls = doc.createElement("div");
@@ -930,12 +932,29 @@ export function mountWorkbenchApp(
       }
     });
   }
+  let lastNonBlankDraft = false;
+  let lastDraftLen = 0;
   function edited() {
     recalledSeq = undefined;
     const state = controller.store.getSnapshot();
     const text = promptInput.value;
     state.draft.text = text;
+    const prevLen = lastDraftLen;
+    lastDraftLen = text.length;
+    if (
+      lastNonBlankDraft &&
+      text.length >= prevLen &&
+      text.length > 0 &&
+      !sendBtn.disabled &&
+      attachmentsReady &&
+      !state.draft.selectingPermission &&
+      submittingCommand === undefined &&
+      !suggestions.getCommandClaim()
+    ) {
+      return text;
+    }
     updateComposer(state);
+    lastNonBlankDraft = !sendBtn.disabled && text.length > 0 && /\S/.test(text);
     return text;
   }
   function attachFiles(files: Iterable<File>) {
@@ -1036,6 +1055,7 @@ export function mountWorkbenchApp(
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
     if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
+    if (disabled || !state.draft.text) lastNonBlankDraft = false;
     const hidden = !state.activeSessionRunning || disabled;
     if (alternateSend.hidden !== hidden) alternateSend.hidden = hidden;
   }
@@ -1312,6 +1332,8 @@ export function mountWorkbenchApp(
     if (isComposing || (inputType === "insertCompositionText" && data === "")) return;
     if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
       suggestions.close();
+      suggestions.syncTokens(text);
+    } else if (!suggestions.isActive() && !text.includes("@") && !text.includes("/") && !text.includes("$")) {
       suggestions.syncTokens(text);
     } else {
       void suggestions.refresh(text);
@@ -2207,7 +2229,14 @@ export function mountWorkbenchApp(
     historySearch.dispose();
     historySearch.element.remove();
     historySearch = undefined;
-    if (dock.store.getSnapshot().leftOpen) showDirectory(true);
+    if (dock.store.getSnapshot().leftOpen) {
+      if (!slots.contributionsFor("sidebar.workspaces").length && directoryHost.childElementCount > 0) {
+        directoryHost.hidden = false;
+      } else {
+        directoryHost.hidden = false;
+        showDirectory(true);
+      }
+    }
   }
   function searchConversations() {
     if (historySearch) {
@@ -2231,7 +2260,11 @@ export function mountWorkbenchApp(
       }
     });
     if (expand) dock.toggleLeft();
-    else showDirectory(false);
+    else if (!slots.contributionsFor("sidebar.workspaces").length && directoryHost.childElementCount > 0) {
+      directoryHost.hidden = true;
+    } else {
+      showDirectory(false);
+    }
     directorySection.append(historySearch.element);
     historySearch.focus();
   }
@@ -2485,7 +2518,13 @@ export function mountWorkbenchApp(
     if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
     sidebarScroll.replaceChildren(panels.root, directorySection, sidebarScrollFade);
     leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
-    showDirectory(!historySearch);
+    if (historySearch && !slots.contributionsFor("sidebar.workspaces").length) {
+      showDirectory(true);
+      directoryHost.hidden = true;
+    } else {
+      directoryHost.hidden = false;
+      showDirectory(!historySearch);
+    }
     settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -4503,7 +4542,9 @@ export function mountWorkbenchApp(
       pendingSessionOpenAnchor || nearEnd
     );
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
-    const inheritedAnchor = savedAnchor ? savedAnchor.inheritedAnchor : (keepRow ? inheritedHistory?.rows.captureAnchor() : null);
+    const inheritedAnchor = savedAnchor
+      ? savedAnchor.inheritedAnchor
+      : ((keepRow ? inheritedHistory?.rows.captureAnchor() : null) ?? null);
     const anchor = savedAnchor ? savedAnchor.anchor : (keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null);
     if (trajectory && localeChanged) {
       trajectory.dispose();
@@ -4828,6 +4869,7 @@ export function mountWorkbenchApp(
   }
 
   function revealSelectedTab() {
+    if (dock.store.getSnapshot().openTabs.length <= 2) return;
     doc.getElementById("rsi-inspector-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
@@ -5402,7 +5444,11 @@ export function mountWorkbenchApp(
       rightAside.replaceChildren();
       return;
     }
-    if (!nativeRequest) {
+    const hasRightbarContributions = Boolean(
+      slots.contributionsFor("rightbar").length ||
+      slots.contributionsFor("rightbar.session").length,
+    );
+    if (!nativeRequest || !hasRightbarContributions) {
       const owners = [composition.handles.rightbar];
       if (slots.activeSessionId) owners.push(composition.handles["rightbar.session"]);
       rightbar = mountPresentations(barContent, owners, valid => ({
@@ -6142,7 +6188,7 @@ export function mountWorkbenchApp(
       prevDock = next;
       return;
     }
-    if (primaryChanged && (!dockTabs || !rightbar || !next.rightOpen)) {
+    if (primaryChanged && (!dockTabs || (!rightbar && rightAside.hidden) || !next.rightOpen)) {
       renderRightDock();
     } else {
       if (secondaryChanged) clearSecondary();
@@ -6561,6 +6607,16 @@ export function mountWorkbenchApp(
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
       const target = ev.target instanceof Element ? ev.target : null;
+      if (
+        (target === promptInput || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey &&
+        ev.key.length === 1 &&
+        !shortcuts.hasPendingChord
+      ) {
+        return;
+      }
       if (modelMenu.matches(":popover-open") || target?.closest(":popover-open")) return;
       if (target === doc.body && doc.querySelector("dialog:modal")) return;
       const dialog = target?.closest("dialog[open]");

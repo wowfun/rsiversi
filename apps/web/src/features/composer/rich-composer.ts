@@ -174,6 +174,7 @@ function* inlineMentions(text: string) {
 
 export interface RichComposerController {
   readonly tokenBar: HTMLDivElement;
+  isActive(): boolean;
   refresh(text?: string): Promise<void>;
   close(): void;
   keyDown(event: KeyboardEvent): boolean;
@@ -255,6 +256,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     bounds.observe(viewport);
     bounds.observe(input);
     viewport.addEventListener("scroll", fitMenu);
+    input.addEventListener("selectionchange", onSelectionChange);
   }
 
   function startLookup() {
@@ -279,6 +281,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (menu.hidden) return;
     bounds?.disconnect();
     viewport.removeEventListener("scroll", fitMenu);
+    input.removeEventListener("selectionchange", onSelectionChange);
     menu.hidden = true;
   }
 
@@ -789,7 +792,6 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (caretAtOpen >= 0 && caretMoved()) close();
   };
   input.addEventListener("compositionstart", close);
-  input.addEventListener("selectionchange", onSelectionChange);
   input.addEventListener("blur", close);
 
   function keyDown(event: KeyboardEvent): boolean {
@@ -834,6 +836,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   return {
     tokenBar,
+    isActive: () => activeTrigger !== null || pending !== undefined || !menu.hidden,
     refresh,
     close,
     keyDown,

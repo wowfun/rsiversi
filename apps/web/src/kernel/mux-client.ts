@@ -294,8 +294,21 @@ export class MuxClient {
       if (typeof WebSocket === "undefined" || typeof location === "undefined") return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const subprotocol = `rsi-mux-v2.${deviceId}.${hostEpoch}`;
+      const preHolder = globalThis as {
+        __rsiPreconnectedMux?: { subprotocol: string; ws: WebSocket; failed: boolean };
+      };
+      const pre = preHolder.__rsiPreconnectedMux;
+      if (pre?.subprotocol === subprotocol) {
+        delete preHolder.__rsiPreconnectedMux;
+      }
+      const reusable =
+        pre?.subprotocol === subprotocol &&
+        !pre.failed &&
+        (pre.ws.readyState === 1 || pre.ws.readyState === 0)
+          ? pre.ws
+          : null;
       await new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
+        const ws = reusable ?? new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
         ws.binaryType = "arraybuffer";
         const onOpen = () => {
           cleanup();
@@ -320,6 +333,10 @@ export class MuxClient {
           ws.removeEventListener("open", onOpen);
           ws.removeEventListener("error", onError);
         };
+        if (reusable && ws.readyState === 1) {
+          onOpen();
+          return;
+        }
         ws.addEventListener("open", onOpen);
         ws.addEventListener("error", onError);
       });

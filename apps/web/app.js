@@ -187,9 +187,21 @@ async function enterWorkbench(bootstrap) {
   showStatus(copy.preparing);
   let failure = copy.importFailed;
   let plugin;
+  let preconnected = null;
   try {
     const pendingMod = preloadedWorkbench ?? import("/assets/workbench.js");
     preloadedWorkbench = null;
+    if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;
+      try {
+        const ws = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
+        ws.binaryType = "arraybuffer";
+        preconnected = { subprotocol, ws, failed: false };
+        ws.addEventListener("error", () => { preconnected.failed = true; }, { once: true });
+        globalThis.__rsiPreconnectedMux = preconnected;
+      } catch {}
+    }
     const mod = await pendingMod;
     failure = copy.initFailed;
     await mod.bootOwnedWorkbench(bootstrap ?? null, {
@@ -212,6 +224,10 @@ async function enterWorkbench(bootstrap) {
     launcherShell.hidden = true;
     launcherShell.remove();
   } catch (error) {
+    if (preconnected && globalThis.__rsiPreconnectedMux === preconnected) {
+      delete globalThis.__rsiPreconnectedMux;
+      try { preconnected.ws.close(); } catch {}
+    }
     console.error("[rsi] workbench activation failed", plugin || "(boot)", error);
     workbenchMounted = false;
     document.body.dataset.rsiLauncher = "1";

@@ -298,10 +298,36 @@ impl Observed {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct AsyncRetireFd(Option<std::os::fd::OwnedFd>);
+
+#[cfg(target_os = "linux")]
+impl std::ops::Deref for AsyncRetireFd {
+    type Target = Option<std::os::fd::OwnedFd>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for AsyncRetireFd {
+    fn drop(&mut self) {
+        // Linux `close(inotify_fd)` runs `synchronize_srcu(&fsnotify_mark_srcu)` (~10-20 ms);
+        // retire the descriptor off the bounded Tokio async worker threads.
+        if let Some(signal) = self.0.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            drop(handle.spawn_blocking(move || drop(signal)));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WatchedSnapshot {
     #[cfg(target_os = "linux")]
-    signal: Option<std::os::fd::OwnedFd>,
+    signal: AsyncRetireFd,
     #[cfg(target_os = "linux")]
     signal_stamp: Option<FileStamp>,
     entry: Option<Observed>,
@@ -344,7 +370,7 @@ impl WatchedSnapshot {
         #[cfg(not(target_os = "linux"))]
         let _ = (target, jobs);
         #[cfg(target_os = "linux")]
-        if let Some(signal) = &self.signal
+        if let Some(signal) = &self.signal.0
             && let Some(stamp) = &self.signal_stamp
             && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
                 std::os::fd::AsFd::as_fd(signal),
@@ -486,8 +512,8 @@ fn scan_target(
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
                 #[cfg(target_os = "linux")]
                 {
-                    snapshot.signal = rsi_files_native_fs::file_change_signal(&file).ok();
-                    snapshot.signal_stamp = snapshot.signal.as_ref().map(|_| stamp);
+                    snapshot.signal = AsyncRetireFd(rsi_files_native_fs::file_change_signal(&file).ok());
+                    snapshot.signal_stamp = snapshot.signal.0.as_ref().map(|_| stamp);
                 }
                 if scope == WatchScope::Entry {
                     snapshot.entry = Some(Observed::File(stamp));
@@ -509,8 +535,8 @@ fn scan_target(
         let stamp = start.stamp().map_err(map_scan_error)?;
         #[cfg(target_os = "linux")]
         {
-            snapshot.signal = start.change_signal().ok();
-            snapshot.signal_stamp = snapshot.signal.as_ref().map(|_| stamp);
+            snapshot.signal = AsyncRetireFd(start.change_signal().ok());
+            snapshot.signal_stamp = snapshot.signal.0.as_ref().map(|_| stamp);
         }
         snapshot.entry = Some(Observed::Listing(stamp));
         return Ok(snapshot);
@@ -600,7 +626,7 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
     }
     #[cfg(target_os = "linux")]
     if signal.is_some() && start_stamp.is_some() {
-        snapshot.signal = signal;
+        snapshot.signal = AsyncRetireFd(signal);
         snapshot.signal_stamp = start_stamp;
     }
     Ok(snapshot)

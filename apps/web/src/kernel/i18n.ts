@@ -2035,11 +2035,15 @@ export function ensureLocaleLoaded(code: LocaleCode): Promise<void> {
   }));
 }
 
+declare const __RSI_RELEASE_BUNDLE__: boolean | undefined;
+const isReleaseBundle = typeof __RSI_RELEASE_BUNDLE__ !== "undefined" && __RSI_RELEASE_BUNDLE__;
 const isNodeRuntime =
-  typeof process !== "undefined" &&
-  Boolean((process as { versions?: { node?: string } }).versions?.node);
-if (deviceLocale === "zh-CN" || isNodeRuntime) {
+  !isReleaseBundle &&
+  Boolean((globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node);
+if (!isReleaseBundle && (deviceLocale === "zh-CN" || isNodeRuntime)) {
   await ensureLocaleLoaded("zh-CN");
+} else if (deviceLocale === "zh-CN") {
+  void ensureLocaleLoaded("zh-CN");
 }
 
 export const sandboxLabels = {

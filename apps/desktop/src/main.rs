@@ -29,12 +29,10 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: `main` is single-threaded here before any Tokio worker, GTK thread,
-        // or child process exists, so configuring glibc `mallopt` and setting process
-        // environment defaults cannot race with concurrent `getenv` readers.
+        // or child process exists, so setting process environment defaults cannot race
+        // with concurrent `getenv` readers.
         #[allow(unsafe_code)]
         unsafe {
-            let _ = libc::mallopt(libc::M_ARENA_MAX, 1);
-            let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
             if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
                 std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             }
@@ -69,12 +67,20 @@ fn run() -> Result<i32, String> {
         .max_blocking_threads(4);
     let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
-    let Some((stream, launch)) = prepare_launch(&options, &runtime)? else {
+    let (launched, data) = std::thread::scope(|scope| {
+        let state_dir = options.paths.state();
+        let data_handle = scope.spawn(move || data::prepare(state_dir));
+        let launched = prepare_launch(&options, &runtime);
+        let data = data_handle
+            .join()
+            .map_err(|_| "Desktop state preparation worker failed".to_owned())?;
+        Ok::<_, String>((launched?, data?))
+    })?;
+    let Some((stream, launch)) = launched else {
         return Ok(0);
     };
     let mut root = launch.clone();
     root.set_fragment(None);
-    let data = data::prepare(options.paths.state())?;
     let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone()));
     let app = create_window(root, launch, data, owner.clone())?;
     #[cfg(target_os = "linux")]

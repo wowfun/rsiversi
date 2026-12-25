@@ -3,6 +3,7 @@ import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifes
 import { MuxClient } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
+import { preloadMarkdownGrammar } from "./plugins/markdown.ts";
 import { mountWorkbenchApp } from "./plugins/workbench-view.ts";
 
 export interface WorkbenchBootPayload {
@@ -22,7 +23,7 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     bootstrap?.profile_preferences ??
     (rawPrefs ? (JSON.parse(rawPrefs) as ClientPreferenceSnapshot) : undefined);
 
-  if ((bootPreferences?.locale ?? deviceLocale) === "zh-CN") {
+  if ((bootPreferences?.value?.locale ?? deviceLocale) === "zh-CN") {
     await ensureLocaleLoaded("zh-CN");
   }
 
@@ -42,6 +43,7 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     const app = mountWorkbenchApp(root, {controller});
     mounted = app;
     progress?.mounted();
+    setTimeout(preloadMarkdownGrammar, 40);
 
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
     const loader = new GovernedModuleLoader({

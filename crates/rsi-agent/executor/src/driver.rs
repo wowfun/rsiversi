@@ -2797,9 +2797,8 @@ async fn read_model_attempt(
         }
     };
 
-    let mut published_text = false;
     loop {
-        let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(12)));
+        let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(50)));
         let mut bytes = 0;
         let capacity = loop {
             let received = tokio::select! { biased;
@@ -2815,36 +2814,12 @@ async fn read_model_attempt(
             } else {
                 false
             };
-            let mut capacity = record_event(&mut evidence, live.elapsed_ms(), received)
+            let capacity = record_event(&mut evidence, live.elapsed_ms(), received)
                 .map_err(DriveFailure::Fatal)?;
-            if delta && !published_text && bytes > 0 {
-                while !capacity && bytes < 128 * 1024 && evidence.terminal().is_none() {
-                    let ready = std::future::poll_fn(|cx| {
-                        use std::future::Future as _;
-                        std::task::Poll::Ready(std::pin::pin!(stream.next()).as_mut().poll(cx))
-                    })
-                    .await;
-                    let std::task::Poll::Ready(next) = ready else {
-                        break;
-                    };
-                    let item = next.unwrap_or_else(|| {
-                        Err(model_stream_error(
-                            "Language stream ended without a terminal event",
-                        ))
-                    });
-                    if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &item {
-                        bytes += delta.parts().1.len();
-                    }
-                    capacity = record_event(&mut evidence, live.elapsed_ms(), item)
-                        .map_err(DriveFailure::Fatal)?;
-                }
-                published_text = true;
-                break capacity;
-            }
             // An always-ready provider can keep the runtime from driving its timer.
             if !delta
                 || capacity
-                || bytes >= 128 * 1024
+                || bytes >= 32 * 1024
                 || evidence.terminal().is_some()
                 || tokio::time::Instant::now() >= deadline.deadline()
             {
