@@ -2253,3 +2253,48 @@ impl rsi_agent_turn_protocol::ForkHistoryReader for CheckpointForkReader {
         }))
     }
 }
+
+#[test]
+fn retained_context_reuses_same_session_prefix_and_drops_on_mismatch() {
+    let builder = context_pin().context_builder();
+    let builder_id = builder.identity().clone();
+    let (header, facts, _) = recovery_corpus(2);
+    let session_a = SessionId::new("session-a").unwrap();
+    let session_b = SessionId::new("session-b").unwrap();
+    let limits = ContextLimits::default();
+    let budget = rsi_agent_context::ContextBudget::default();
+
+    let mut fold =
+        ModelContextState::open(builder.clone(), header.clone(), limits, budget.clone()).unwrap();
+    fold.ingest(ContextPage::Canonical(&facts[..6])).unwrap();
+    let through_turn_1 = fold.through_seq();
+    assert_eq!(through_turn_1, 6);
+
+    // Consecutive turn in the same session reuses the folded prefix and ingests only new facts.
+    let cached = RetainedContext {
+        session_id: session_a.clone(),
+        builder: builder_id.clone(),
+        limits,
+        fold,
+    };
+    let mut reused = cached
+        .into_matching_fold(&session_a, &builder_id, limits, &header, 7, 12)
+        .expect("matching session and advancing sequence must reuse fold");
+    reused.ingest(ContextPage::Canonical(&facts[6..])).unwrap();
+    assert_eq!(reused.through_seq(), 12);
+
+    // Switching sessions drops the retained fold and releases its ContextBudget reservation.
+    let cached_other = RetainedContext {
+        session_id: session_a.clone(),
+        builder: builder_id.clone(),
+        limits,
+        fold: reused,
+    };
+    assert!(budget.used() > 0);
+    assert!(
+        cached_other
+            .into_matching_fold(&session_b, &builder_id, limits, &header, 13, 18)
+            .is_none()
+    );
+    assert_eq!(budget.used(), 0);
+}

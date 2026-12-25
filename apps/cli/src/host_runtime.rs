@@ -102,8 +102,8 @@ struct CleanExeVma {
 }
 
 #[cfg(target_os = "linux")]
-fn select_clean_exe_vmas(
-    smaps: &str,
+fn select_clean_exe_vmas_from_reader(
+    mut smaps: impl std::io::BufRead,
     exe_dev: u64,
     exe_ino: u64,
     forbidden: &[FileRange],
@@ -158,7 +158,16 @@ fn select_clean_exe_vmas(
         }
     };
 
-    for line in smaps.lines() {
+    let mut raw_line = String::with_capacity(256);
+    loop {
+        raw_line.clear();
+        let Ok(read_bytes) = smaps.read_line(&mut raw_line) else {
+            break;
+        };
+        if read_bytes == 0 {
+            break;
+        }
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let is_header = line
             .as_bytes()
             .first()
@@ -238,6 +247,21 @@ fn select_clean_exe_vmas(
     out
 }
 
+#[cfg(all(test, target_os = "linux"))]
+fn select_clean_exe_vmas(
+    smaps: &str,
+    exe_dev: u64,
+    exe_ino: u64,
+    forbidden: &[FileRange],
+) -> Vec<CleanExeVma> {
+    select_clean_exe_vmas_from_reader(
+        std::io::Cursor::new(smaps.as_bytes()),
+        exe_dev,
+        exe_ino,
+        forbidden,
+    )
+}
+
 #[cfg(target_os = "linux")]
 struct ExeVmaProfile {
     dev: u64,
@@ -276,53 +300,85 @@ fn cached_exe_vma_profile() -> Option<&'static ExeVmaProfile> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_process_cpu_ticks() -> Option<u64> {
+fn clock_time_ns(clock_id: libc::clockid_t) -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid stack-allocated `timespec` written by the kernel
+    // for the process/thread CPU-time clock constants passed here.
+    #[allow(unsafe_code)]
+    let rc = unsafe { libc::clock_gettime(clock_id, &raw mut ts) };
+    if rc != 0 {
+        return None;
+    }
+    let secs = u64::try_from(ts.tv_sec).ok()?;
+    let nsecs = u64::try_from(ts.tv_nsec).ok()?;
+    Some(secs.saturating_mul(1_000_000_000).saturating_add(nsecs))
+}
+
+#[cfg(target_os = "linux")]
+fn read_non_trimmer_cpu_units() -> Option<u64> {
+    let proc_ns = clock_time_ns(libc::CLOCK_PROCESS_CPUTIME_ID)?;
+    let trimmer_ns = clock_time_ns(libc::CLOCK_THREAD_CPUTIME_ID).unwrap_or(0);
+    // 3.0 ms resolution ignores idle epoll/timer jitter while capturing active bursts.
+    Some(proc_ns.saturating_sub(trimmer_ns) / 3_000_000)
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_memory_pages() -> Option<(u64, u64)> {
     use std::io::Read as _;
-    let mut file = std::fs::File::open("/proc/self/stat").ok()?;
-    let mut buf = [0_u8; 512];
+    let mut file = std::fs::File::open("/proc/self/statm").ok()?;
+    let mut buf = [0_u8; 128];
     let len = file.read(&mut buf).ok()?;
     let text = std::str::from_utf8(&buf[..len]).ok()?;
-    let after_comm = text.rfind(')')?.checked_add(2)?;
-    let mut fields = text.get(after_comm..)?.split_ascii_whitespace();
-    // Fields after `(comm) `: 0=state .. 11=utime, 12=stime.
-    let utime = fields.nth(11)?.parse::<u64>().ok()?;
-    let stime = fields.next()?.parse::<u64>().ok()?;
-    Some(utime.saturating_add(stime))
+    // Fields: 0=size, 1=resident, 2=shared (resident file-backed pages).
+    let mut fields = text.split_ascii_whitespace();
+    let _size = fields.next()?;
+    let resident = fields.next()?.parse::<u64>().ok()?;
+    let file_pages = fields.next()?.parse::<u64>().ok()?;
+    Some((resident, file_pages))
 }
 
 /// Trims unused glibc allocator arenas and releases clean, non-RELRO read-only
 /// file-backed pages of `/proc/self/exe` from this process's page tables.
 #[cfg(target_os = "linux")]
 pub(super) fn release_cold_startup_memory() {
+    rsi_agent_store_sqlite::trim_idle_caches();
+    if let Some(profile) = cached_exe_vma_profile()
+        && let Ok(file) = std::fs::File::open("/proc/self/smaps")
+    {
+        let reader = std::io::BufReader::with_capacity(8192, file);
+        let vmas = select_clean_exe_vmas_from_reader(
+            reader,
+            profile.dev,
+            profile.ino,
+            &profile.forbidden,
+        );
+        for vma in vmas {
+            // SAFETY: Every selected VMA is a current `/proc/self/smaps` mapping of
+            // `/proc/self/exe` with private non-writable permissions (`r--p`/`r-xp`),
+            // zero anonymous/private-dirty/swap pages in the kernel page tables, and
+            // file offsets disjoint from all writable `PT_LOAD` and `PT_GNU_RELRO`
+            // segments. `MADV_DONTNEED` on clean file-backed read-only mappings only
+            // drops page-table entries so cold startup code/rodata pages repopulate on
+            // demand from the OS page cache with identical bytes.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = libc::madvise(
+                    vma.start as *mut libc::c_void,
+                    vma.len,
+                    libc::MADV_DONTNEED,
+                );
+            }
+        }
+    }
     // SAFETY: `malloc_trim(0)` asks glibc's allocator to release free top-of-heap
-    // and arena pages back to the OS without invalidating any live allocation.
+    // and arena pages (including temporary `smaps` reader buffers) back to the OS
+    // without invalidating any live allocation.
     #[allow(unsafe_code)]
     unsafe {
         let _ = libc::malloc_trim(0);
-    }
-
-    let Some(profile) = cached_exe_vma_profile() else {
-        return;
-    };
-    let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
-        return;
-    };
-    for vma in select_clean_exe_vmas(&smaps, profile.dev, profile.ino, &profile.forbidden) {
-        // SAFETY: Every selected VMA is a current `/proc/self/smaps` mapping of
-        // `/proc/self/exe` with private non-writable permissions (`r--p`/`r-xp`),
-        // zero anonymous/private-dirty/swap pages in the kernel page tables, and
-        // file offsets disjoint from all writable `PT_LOAD` and `PT_GNU_RELRO`
-        // segments. `MADV_DONTNEED` on clean file-backed read-only mappings only
-        // drops page-table entries so cold startup code/rodata pages repopulate on
-        // demand from the OS page cache with identical bytes.
-        #[allow(unsafe_code)]
-        unsafe {
-            let _ = libc::madvise(
-                vma.start as *mut libc::c_void,
-                vma.len,
-                libc::MADV_DONTNEED,
-            );
-        }
     }
 }
 
@@ -330,25 +386,61 @@ pub(super) fn release_cold_startup_memory() {
 pub(super) fn schedule_post_startup_memory_trim() {
     let _ = std::thread::Builder::new()
         .name("idle-trim".into())
-        .stack_size(64 * 1024)
+        .stack_size(128 * 1024)
         .spawn(|| {
-            let mut prev_ticks = read_process_cpu_ticks().unwrap_or(0);
+            let mut prev_cpu = read_non_trimmer_cpu_units().unwrap_or(0);
+            let mut trimmed_cpu: Option<u64> = None;
+            let mut trimmed_pages: Option<(u64, u64)> = None;
             let mut quiet_windows = 0_u8;
-            for _ in 0..240 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                let Some(ticks) = read_process_cpu_ticks() else {
+            let mut elevated_ticks = 0_u8;
+            let is_elevated = |baseline: Option<(u64, u64)>, current: (u64, u64)| {
+                baseline.is_none_or(|(_base_res, base_file)| {
+                    current.1 > base_file.saturating_add(96)
+                })
+            };
+            loop {
+                let current_before = read_process_memory_pages().unwrap_or((0, 0));
+                let needs_trim = is_elevated(trimmed_pages, current_before);
+                let sleep_ms = if !needs_trim && trimmed_cpu == Some(prev_cpu) {
+                    60
+                } else {
+                    35
+                };
+                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                let Some(cpu) = read_non_trimmer_cpu_units() else {
                     return;
                 };
-                if ticks == prev_ticks {
-                    quiet_windows = quiet_windows.saturating_add(1);
-                    if quiet_windows >= 3 {
-                        release_cold_startup_memory();
-                        return;
+                let pages = read_process_memory_pages().unwrap_or((0, 0));
+                let elevated = is_elevated(trimmed_pages, pages);
+                if elevated {
+                    trimmed_cpu = None;
+                    elevated_ticks = elevated_ticks.saturating_add(1);
+                } else {
+                    elevated_ticks = 0;
+                }
+                if cpu != prev_cpu {
+                    prev_cpu = cpu;
+                    trimmed_cpu = None;
+                    quiet_windows = 0;
+                    if elevated_ticks < 5 {
+                        continue;
                     }
                 } else {
-                    quiet_windows = 0;
-                    prev_ticks = ticks;
+                    if trimmed_cpu == Some(cpu) {
+                        continue;
+                    }
+                    quiet_windows = quiet_windows.saturating_add(1);
+                    if quiet_windows < 2 && elevated_ticks < 5 {
+                        continue;
+                    }
                 }
+                release_cold_startup_memory();
+                let settled = read_non_trimmer_cpu_units().unwrap_or(cpu);
+                prev_cpu = settled;
+                trimmed_cpu = Some(settled);
+                trimmed_pages = read_process_memory_pages();
+                quiet_windows = 0;
+                elevated_ticks = 0;
             }
         });
 }

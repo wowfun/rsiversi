@@ -145,7 +145,7 @@ impl Ledger {
         if (version == 0 && tables != 0) || !matches!(version, 0 | 3) {
             return Err(invalid("unsupported Deploy Check database format"));
         }
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; PRAGMA max_page_count=270336; PRAGMA journal_size_limit=8388608;
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; PRAGMA cache_size=-256; PRAGMA max_page_count=270336; PRAGMA journal_size_limit=8388608;
           CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,repo INTEGER NOT NULL,deployment INTEGER NOT NULL,rule TEXT NOT NULL,environment TEXT NOT NULL,url TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(source,repo,deployment,rule));
           CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY AUTOINCREMENT,task INTEGER NOT NULL REFERENCES tasks(id),created INTEGER NOT NULL,state TEXT NOT NULL,data TEXT NOT NULL);

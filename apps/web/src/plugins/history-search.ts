@@ -43,7 +43,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   input.type = "text";
   input.setAttribute("role", "searchbox");
   input.enterKeyHint = "search";
-  const dismiss = button("", () => close(false));
+  const dismiss = button("", () => { cancel(); close(false); });
   dismiss.dataset.action = "close-search";
   dismiss.className = "rsi-btn-ghost";
   dismiss.title = t("history.close");
@@ -101,8 +101,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   let index: ReturnType<typeof indexSessions> | undefined;
   let titleTimer: number | undefined;
   let pending: AbortController | undefined;
+  let lastRecentKey = "";
 
   function select(item: ConversationLabel | string) {
+    cancel();
     close(true);
     void controller.selectSession(item);
   }
@@ -124,13 +126,17 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   function filterRecent(composing = false) {
     cancel();
     const query = input.value.trim().toLowerCase();
-    input.placeholder = t(archived.checked ? "archive.query" : "nav.searchPlaceholder");
-    input.setAttribute("aria-label", input.placeholder);
+    const nextPlaceholder = t(archived.checked ? "archive.query" : "nav.searchPlaceholder");
+    if (input.placeholder !== nextPlaceholder) {
+      input.placeholder = nextPlaceholder;
+      input.setAttribute("aria-label", nextPlaceholder);
+    }
     const currentSessions = controller.store.getSnapshot().sessions;
     if (sessions !== currentSessions) {
       sessions = currentSessions;
       index = undefined;
       titles.clear();
+      lastRecentKey = "";
     }
     let found: Row[] = [];
     if (!archived.checked) {
@@ -141,21 +147,37 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         }
       } else found = sessions;
     }
-    recent.hidden = false;
-    scroll.scrollTop = 0;
+    if (recent.hidden) recent.hidden = false;
+    if (scroll.scrollTop !== 0) scroll.scrollTop = 0;
     let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
     let canRestore = false;
     function page(focusRow?: string) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
-      recent.replaceChildren();
       const snap = controller.store.getSnapshot();
       const wsList = snap.workspaces ?? [];
-      const wsMap = workspaceLabels(wsList);
-      const wsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), wsMap.get(ws.id)?.name ?? ws.name]));
       const activeId = snap.activeSessionId;
       const end = Math.min(start + 32, found.length);
+      const canMemo = !archived.checked && !canRestore && !next && start === 0 && found.length <= 32;
+      let nextKey = "";
+      if (canMemo) {
+        nextKey = `${activeId ?? ""}|${wsList.length}`;
+        for (let i = start; i < end; ++i) {
+          const item = found[i]!;
+          nextKey += `\n${item.sessionId}:${item.title ?? ""}:${item.draftKind ?? ""}:${item.cwd ?? ""}`;
+        }
+        if (nextKey === lastRecentKey && recent.childElementCount === end - start) {
+          if (focused) {
+            recent.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focused)}"]`)?.focus();
+          }
+          return;
+        }
+      }
+      lastRecentKey = nextKey;
+      recent.replaceChildren();
+      const wsMap = workspaceLabels(wsList);
+      const wsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), wsMap.get(ws.id)?.name ?? ws.name]));
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
@@ -240,6 +262,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         if (signal.aborted) return;
         titleSkeleton.hidden = true;
         page();
+        lastRecentKey = "";
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
         notice.textContent = error instanceof Error ? error.message : String(error);
@@ -253,12 +276,13 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         titleTimer = window.setTimeout(() => void searchTitles(null), 250);
       } else if (archived.checked) void searchTitles(null);
     }
-    submit.hidden = archived.checked;
-    submit.disabled = !query || archived.checked;
-    form.removeAttribute("aria-busy");
-    clearResults();
-    actions.replaceChildren();
-    status.textContent = "";
+    if (submit.hidden !== archived.checked) submit.hidden = archived.checked;
+    const submitDisabled = !query || archived.checked;
+    if (submit.disabled !== submitDisabled) submit.disabled = submitDisabled;
+    if (form.hasAttribute("aria-busy")) form.removeAttribute("aria-busy");
+    if (results.childElementCount) clearResults();
+    if (actions.childElementCount) actions.replaceChildren();
+    if (status.textContent) status.textContent = "";
   }
 
   function failure(signal: AbortSignal, error: unknown) {
@@ -366,5 +390,5 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     element.scrollIntoView({block:"nearest"});
     input.focus({preventScroll:true});
   }
-  return { element, scroll, focus, dismiss: () => close(false), dispose() { cancel(); conceal(); } };
+  return { element, scroll, focus, dismiss: () => { cancel(); close(false); }, dispose() { cancel(); conceal(); } };
 }

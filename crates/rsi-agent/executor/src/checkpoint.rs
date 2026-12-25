@@ -9,9 +9,11 @@ use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 const MAXIMUM_PENDING_SESSIONS: usize = 256;
 const CHECKPOINT_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACTIVE_SESSION_COALESCE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug)]
 pub(super) struct CheckpointRequest {
@@ -71,6 +73,7 @@ struct SchedulerState {
 pub(super) struct CheckpointScheduler {
     state: Mutex<SchedulerState>,
     changed: Notify,
+    closed: CancellationToken,
 }
 
 impl CheckpointScheduler {
@@ -83,6 +86,7 @@ impl CheckpointScheduler {
                 accepting: true,
             }),
             changed: Notify::new(),
+            closed: CancellationToken::new(),
         }
     }
 
@@ -123,7 +127,28 @@ impl CheckpointScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.accepting = false;
         drop(state);
+        self.closed.cancel();
         self.changed.notify_waiters();
+    }
+
+    async fn coalesce(&self, session_id: &SessionId, mut current: CheckpointRequest) -> CheckpointRequest {
+        if current.minimum.facts > 1 && !self.closed.is_cancelled() {
+            tokio::select! {
+                biased;
+                () = self.closed.cancelled() => {}
+                () = tokio::time::sleep(ACTIVE_SESSION_COALESCE_DELAY) => {}
+            }
+            if let Some(updated) = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending
+                .remove(session_id)
+            {
+                current = updated;
+            }
+        }
+        current
     }
 
     async fn next(&self) -> Option<CheckpointRequest> {
@@ -182,10 +207,12 @@ pub(super) async fn run_checkpoint_writer(
     scheduler: Arc<CheckpointScheduler>,
 ) {
     while let Some(request) = scheduler.next().await {
+        let session_id = request.session_id().clone();
         let in_flight = InFlightCheckpoint {
             scheduler: Arc::clone(&scheduler),
-            session_id: request.session_id().clone(),
+            session_id: session_id.clone(),
         };
+        let request = scheduler.coalesce(&session_id, request).await;
         let result = save_checkpoint(&turns, &request).await;
         drop(in_flight);
         if let Err((phase, failure)) = result

@@ -959,8 +959,16 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   },
 };
 
+const iconTemplates = new WeakMap<Document, Map<string, SVGSVGElement>>();
+
 export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "regular"): SVGSVGElement {
   const def = ICONS[name];
+  const cacheKey = def.gradients ? undefined : weight === "regular" ? name : `${name}:${weight}`;
+  if (cacheKey !== undefined) {
+    const byDoc = iconTemplates.get(doc);
+    const cached = byDoc?.get(cacheKey);
+    if (cached) return cached.cloneNode(true) as SVGSVGElement;
+  }
   const svg = doc.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", def.viewBox);
   svg.setAttribute("class", "rsi-icon");
@@ -1068,6 +1076,14 @@ export function icon(doc: Document, name: WorkbenchIcon, weight: IconWeight = "r
       defs.append(lg);
     }
     svg.append(defs);
+  } else if (cacheKey !== undefined && typeof svg.cloneNode === "function") {
+    let byDoc = iconTemplates.get(doc);
+    if (!byDoc) {
+      byDoc = new Map();
+      iconTemplates.set(doc, byDoc);
+    }
+    byDoc.set(cacheKey, svg);
+    return svg.cloneNode(true) as SVGSVGElement;
   }
   return svg;
 }

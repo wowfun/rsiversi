@@ -264,6 +264,12 @@ export class MuxClient {
     this.#hostEpoch = identity.hostEpoch;
   }
 
+  peekBootstrapIdentity(): { deviceId: string; hostEpoch: string } | undefined {
+    return this.#deviceId && this.#hostEpoch
+      ? { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch }
+      : undefined;
+  }
+
   async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
     if (this.#deviceId) {
       return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch ?? await this.ensureHostEpoch() };

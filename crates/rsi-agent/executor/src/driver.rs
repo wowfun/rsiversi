@@ -188,30 +188,48 @@ impl Driver {
         };
         let claim_stop = stop.child_token();
         let limits = self.context_limits();
-        let mut fold = match ModelContextState::open(
-            composition.context_builder(),
-            claim.header().clone(),
-            limits,
-            self.context_budget.clone(),
-        ) {
-            Ok(fold) => fold,
-            Err(error) => {
-                let _ignored = self
-                    .finish(
-                        claim,
-                        job_scope.as_ref(),
-                        failure_outcome(
-                            if matches!(error, rsi_agent_context::ContextError::Capacity) {
-                                "context.capacity"
-                            } else {
-                                "context.invalid"
-                            },
-                            error.to_string(),
-                        ),
-                    )
-                    .await;
-                return;
-            }
+        let reused = self
+            .retained_context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .and_then(|cached| {
+                cached.into_matching_fold(
+                    claim.session_id(),
+                    composition.context_builder().identity(),
+                    limits,
+                    claim.header(),
+                    claim.accepted_seq(),
+                    claim.live_seq(),
+                )
+            });
+        let mut fold = match reused {
+            Some(fold) => fold,
+            None => match ModelContextState::open(
+                composition.context_builder(),
+                claim.header().clone(),
+                limits,
+                self.context_budget.clone(),
+            ) {
+                Ok(fold) => fold,
+                Err(error) => {
+                    let _ignored = self
+                        .finish(
+                            claim,
+                            job_scope.as_ref(),
+                            failure_outcome(
+                                if matches!(error, rsi_agent_context::ContextError::Capacity) {
+                                    "context.capacity"
+                                } else {
+                                    "context.invalid"
+                                },
+                                error.to_string(),
+                            ),
+                        )
+                        .await;
+                    return;
+                }
+            },
         };
         let drive = {
             let driving = self.drive(
@@ -224,8 +242,16 @@ impl Driver {
             tokio::pin!(driving);
             select_drive_or_stop(&claim_stop, driving.as_mut()).await
         };
-        self.settle_drive(claim, &composition, job_scope.as_ref(), drive, stop)
-            .await;
+        self.settle_drive(
+            claim,
+            &composition,
+            job_scope.as_ref(),
+            drive,
+            fold,
+            limits,
+            stop,
+        )
+        .await;
     }
 
     pub(super) async fn claim_next(
@@ -252,12 +278,15 @@ impl Driver {
             .map_err(|error| error.to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn settle_drive(
         &self,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         job_scope: Option<&JobScopeAuthority>,
         drive: std::result::Result<(), DriveFailure>,
+        mut fold: ModelContextState,
+        limits: ContextLimits,
         stop: &CancellationToken,
     ) {
         let (outcome, settled_identity) = match drive {
@@ -272,7 +301,24 @@ impl Driver {
                 None,
             ),
         };
-        if self.finish(claim, job_scope, outcome).await.is_ok() {
+        if let Ok(terminal) = self.finish(claim, job_scope, outcome).await {
+            let can_retain = if terminal.seq() == fold.through_seq() + 1 {
+                fold.ingest(ContextPage::Canonical(std::slice::from_ref(&terminal)))
+                    .is_ok()
+            } else {
+                fold.through_seq() > 0 && fold.through_seq() < terminal.seq()
+            };
+            if can_retain {
+                *self
+                    .retained_context
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RetainedContext {
+                    session_id: claim.session_id().clone(),
+                    builder: composition.context_builder().identity().clone(),
+                    limits,
+                    fold,
+                });
+            }
             self.request_checkpoint(claim, composition);
             if let Some(identity) = settled_identity {
                 let runtime = self
@@ -2546,30 +2592,40 @@ impl Driver {
         let mut state = ScannedTurn::default();
         let mut cursor = 0;
         let mut restored_checkpoint = false;
-        let checkpoint = match checkpoint::read_checkpoint(
-            &self.turns,
-            claim.session_id(),
-            &self.context_budget,
-        )
-        .await
+        if through.is_none()
+            && fold.through_seq() > 0
+            && fold.through_seq() < claim.accepted_seq()
+            && fold.through_seq() <= claim.live_seq()
         {
-            Err(rsi_agent_turn_protocol::TurnError::Capacity) => {
-                return Err(context_failure(
-                    "context.restore",
-                    &rsi_agent_context::ContextError::Capacity,
-                ));
-            }
-            result => result.ok().flatten(),
-        };
-        if let Some(checkpoint) = checkpoint
-            && checkpoint.through_seq < claim.accepted_seq()
-            && checkpoint.through_seq <= claim.live_seq()
-            && checkpoint
-                .restore_into(fold)
-                .map_err(|error| context_failure("context.restore", &error))?
-        {
-            cursor = checkpoint.through_seq;
+            cursor = fold.through_seq();
             restored_checkpoint = true;
+        }
+        if !restored_checkpoint {
+            let checkpoint = match checkpoint::read_checkpoint(
+                &self.turns,
+                claim.session_id(),
+                &self.context_budget,
+            )
+            .await
+            {
+                Err(rsi_agent_turn_protocol::TurnError::Capacity) => {
+                    return Err(context_failure(
+                        "context.restore",
+                        &rsi_agent_context::ContextError::Capacity,
+                    ));
+                }
+                result => result.ok().flatten(),
+            };
+            if let Some(checkpoint) = checkpoint
+                && checkpoint.through_seq < claim.accepted_seq()
+                && checkpoint.through_seq <= claim.live_seq()
+                && checkpoint
+                    .restore_into(fold)
+                    .map_err(|error| context_failure("context.restore", &error))?
+            {
+                cursor = checkpoint.through_seq;
+                restored_checkpoint = true;
+            }
         }
         if !restored_checkpoint {
             self.load_fork_seed(claim, fold).await?;
@@ -2741,8 +2797,9 @@ async fn read_model_attempt(
         }
     };
 
+    let mut published_text = false;
     loop {
-        let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(50)));
+        let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(12)));
         let mut bytes = 0;
         let capacity = loop {
             let received = tokio::select! { biased;
@@ -2758,11 +2815,36 @@ async fn read_model_attempt(
             } else {
                 false
             };
-            let capacity = record_event(&mut evidence, live.elapsed_ms(), received)
+            let mut capacity = record_event(&mut evidence, live.elapsed_ms(), received)
                 .map_err(DriveFailure::Fatal)?;
+            if delta && !published_text && bytes > 0 {
+                while !capacity && bytes < 128 * 1024 && evidence.terminal().is_none() {
+                    let ready = std::future::poll_fn(|cx| {
+                        use std::future::Future as _;
+                        std::task::Poll::Ready(std::pin::pin!(stream.next()).as_mut().poll(cx))
+                    })
+                    .await;
+                    let std::task::Poll::Ready(next) = ready else {
+                        break;
+                    };
+                    let item = next.unwrap_or_else(|| {
+                        Err(model_stream_error(
+                            "Language stream ended without a terminal event",
+                        ))
+                    });
+                    if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &item {
+                        bytes += delta.parts().1.len();
+                    }
+                    capacity = record_event(&mut evidence, live.elapsed_ms(), item)
+                        .map_err(DriveFailure::Fatal)?;
+                }
+                published_text = true;
+                break capacity;
+            }
             // An always-ready provider can keep the runtime from driving its timer.
             if !delta
-                || bytes >= 32 * 1024
+                || capacity
+                || bytes >= 128 * 1024
                 || evidence.terminal().is_some()
                 || tokio::time::Instant::now() >= deadline.deadline()
             {

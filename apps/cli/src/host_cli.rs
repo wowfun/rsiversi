@@ -41,8 +41,19 @@ fn validate_launcher_homes(
     Ok(())
 }
 
+fn is_upgrade_activation_child() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .and_then(|bin| rsi_installation::upgrade::is_activation_child(bin).ok())
+        })
+        .unwrap_or(true)
+}
+
 pub(super) async fn run_host(command: HostCommand) -> u8 {
     if matches!(command.operation, HostOperation::Serve)
+        && (!command.detached_child || is_upgrade_activation_child())
         && let Err(error) = launch::maintain()
     {
         return report_error(&error);
@@ -546,9 +557,9 @@ where
                 host_paths.owner_log().display()
             )));
         }
-        let delay_ms = if poll_step < 40 {
+        let delay_ms = if poll_step < 140 {
             1
-        } else if poll_step < 90 {
+        } else if poll_step < 200 {
             5
         } else {
             25

@@ -291,11 +291,40 @@ impl ExecutorConfig {
 }
 
 #[derive(Debug)]
+struct RetainedContext {
+    session_id: SessionId,
+    builder: rsi_agent_context::ContextBuilderIdentity,
+    limits: ContextLimits,
+    fold: ModelContextState,
+}
+
+impl RetainedContext {
+    fn into_matching_fold(
+        self,
+        session_id: &SessionId,
+        builder: &rsi_agent_context::ContextBuilderIdentity,
+        limits: ContextLimits,
+        header: &rsi_agent_session_protocol::SessionHeader,
+        accepted_seq: u64,
+        live_seq: u64,
+    ) -> Option<ModelContextState> {
+        (self.session_id == *session_id
+            && self.builder == *builder
+            && self.limits == limits
+            && self.fold.header() == header
+            && self.fold.through_seq() < accepted_seq
+            && self.fold.through_seq() <= live_seq)
+            .then_some(self.fold)
+    }
+}
+
+#[derive(Debug)]
 struct Driver {
     stopped: CancellationToken,
     scope: rsi_meta::Context,
     observer: Option<Arc<dyn rsi_agent_turn_protocol::ExecutionObserver>>,
     evidence: Mutex<evidence::EvidenceCache>,
+    retained_context: Mutex<Option<RetainedContext>>,
     turns: Arc<dyn TurnExecution>,
     finalization: Arc<dyn TurnFinalization>,
     language: Arc<dyn LanguageCall>,
@@ -834,6 +863,7 @@ impl PluginFactory for ExecutorFactory {
                 None
             },
             evidence: Mutex::new(evidence::EvidenceCache::default()),
+            retained_context: Mutex::new(None),
             turns,
             finalization,
             language: plan.local::<LanguageCallContract>()?,

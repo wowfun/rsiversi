@@ -72,6 +72,8 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   canvas.setAttribute("aria-label",t("trajectory.timeline"));
   canvas.setAttribute("aria-valuemin","1");
   canvas.tabIndex = 0;
+  const ctx = canvas.getContext("2d")!;
+  sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
   element.append(legend, canvas);
   let records:readonly Entry[] = [];
   let inherited = 0;
@@ -89,7 +91,6 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   };
   function paint() {
     if (!width || !records.length) return;
-    const ctx = canvas.getContext("2d")!;
     const dpr = devicePixelRatio || 1;
     const w = canvas.width;
     const gap = Math.max(1, Math.round(dpr));
@@ -129,10 +130,16 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       ctx.fillStyle = colors.user;
       ctx.fillRect(Math.floor(w * offset(selected)), 0, Math.max(1, Math.round(2 * dpr)), canvas.height);
     }
+    paintDirty = false;
   }
-  media?.addEventListener?.("change", paint);
+  let paintDirty = true;
+  const repaint = () => {
+    paintDirty = true;
+    paint();
+  };
+  media?.addEventListener?.("change", repaint);
   const themeObserver = typeof MutationObserver !== "undefined"
-    ? new MutationObserver(paint)
+    ? new MutationObserver(repaint)
     : undefined;
   themeObserver?.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
   const resize = new ResizeObserver(([size])=>{
@@ -140,9 +147,10 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     if (!width) return;
     const nextW = Math.round(width * devicePixelRatio);
     const nextH = Math.round(size!.contentRect.height * devicePixelRatio);
+    const resized = canvas.width !== nextW || canvas.height !== nextH;
     if (canvas.width !== nextW) canvas.width = nextW;
     if (canvas.height !== nextH) canvas.height = nextH;
-    paint();
+    if (resized || paintDirty) paint();
   });
   resize.observe(canvas);
   function label(i:number) {
@@ -210,11 +218,12 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       canvas.setAttribute("aria-valuemax",String(records.length));
       canvas.setAttribute("aria-valuenow","1");
       canvas.setAttribute("aria-valuetext",label(0));
+      paintDirty = true;
       paint();
     },
     dispose() {
       resize.disconnect();
-      media?.removeEventListener?.("change", paint);
+      media?.removeEventListener?.("change", repaint);
       themeObserver?.disconnect();
     },
   };
@@ -255,7 +264,7 @@ function formatSampledTurnTime(timestampMs?: number): string {
 }
 
 function hoistInitialSystemPrompt(entries: readonly Entry[]): readonly Entry[] {
-  if (entries.length < 2) return entries;
+  if (entries.length < 2) return Object.isFrozen(entries) ? entries : Object.freeze(entries.slice());
   const firstTurnId = entries[0]?.turnId;
   let list: Entry[] | undefined;
   const sysIdx = entries[0]?.notice?.kind === "system_prompt"
@@ -308,7 +317,8 @@ function hoistInitialSystemPrompt(entries: readonly Entry[]): readonly Entry[] {
       list.splice(ctxEnd, 0, timeEntry);
     }
   }
-  return list ? Object.freeze(list) : entries;
+  if (list) return Object.freeze(list);
+  return Object.isFrozen(entries) ? entries : Object.freeze(entries.slice());
 }
 let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
@@ -355,6 +365,7 @@ export function createTrajectoryView(
   let applied = new WeakSet<Entry>();
   let parent:readonly Entry[] = [], local:readonly Entry[] = [];
   let parentInput:readonly Entry[] | undefined, localInput:readonly Entry[] | undefined;
+  let parentOrdered:readonly Entry[] = [], localOrdered:readonly Entry[] = [];
   let changed = false, liveTurn = false;
   let parentRows = new Map<Entry,Row>(), localRows = new Map<Entry,Row>();
   function draw() {
@@ -386,14 +397,25 @@ export function createTrajectoryView(
   filter.setAttribute("aria-label", t("trajectory.filter"));
   return {
     project(entries:readonly Entry[], inherited:boolean, running:boolean, query?:RegExp) {
-      const ordered = hoistInitialSystemPrompt(entries);
-      if (inherited && parentInput !== entries) {
-        parentInput = entries;
-        parentRows = trajectoryRows(ordered);
-      } else if (!inherited && (localInput !== entries || liveTurn !== running)) {
-        liveTurn = running;
-        localInput = entries;
-        localRows = trajectoryRows(ordered, turn => controller.turnResult(turn));
+      let ordered: readonly Entry[];
+      if (inherited) {
+        if (parentInput !== entries) {
+          parentInput = entries;
+          parentOrdered = hoistInitialSystemPrompt(entries);
+          parentRows = trajectoryRows(parentOrdered);
+        }
+        ordered = parentOrdered;
+      } else {
+        const entriesChanged = localInput !== entries;
+        if (entriesChanged) {
+          localInput = entries;
+          localOrdered = hoistInitialSystemPrompt(entries);
+        }
+        if (entriesChanged || liveTurn !== running) {
+          liveTurn = running;
+          localRows = trajectoryRows(localOrdered, turn => controller.turnResult(turn));
+        }
+        ordered = localOrdered;
       }
       const rows = inherited ? parentRows : localRows;
       const shown = query ? Object.freeze(ordered.filter(entry => matchesTrajectory(entry,query)))
@@ -412,6 +434,7 @@ export function createTrajectoryView(
     sync(hasParent:boolean) {
       if (!hasParent && parentInput) {
         parentInput = undefined;
+        parentOrdered = [];
         parent = [];
         parentRows.clear();
         changed = true;
@@ -425,13 +448,22 @@ export function createTrajectoryView(
       element.open = calls;
     },
     setActive(active:boolean) {
-      transcript.classList.toggle("rsi-actual-time", active && duration);
-      transcript.classList.toggle("rsi-wrap-json", active && wrap);
+      const wantTime = active && duration;
+      const wantWrap = active && wrap;
+      if (transcript.classList.contains("rsi-actual-time") !== wantTime) {
+        transcript.classList.toggle("rsi-actual-time", wantTime);
+      }
+      if (transcript.classList.contains("rsi-wrap-json") !== wantWrap) {
+        transcript.classList.toggle("rsi-wrap-json", wantWrap);
+      }
       if (active && toolbar.parentNode !== host) host.replaceChildren(toolbar, track.element);
     },
     dispose() {
       track.dispose();
       transcript.classList.remove("rsi-actual-time","rsi-wrap-json");
+      delete transcript.dataset.openInspector;
+      delete transcript.closest<HTMLElement>(".rsi-pane-main")?.dataset.openInspector;
+      openInspectors.delete(transcript);
       host.replaceChildren();
     },
   };
@@ -461,11 +493,29 @@ function program(doc:Document, args:Record<string,unknown>) {
   return section;
 }
 
+const openInspectors = new WeakMap<HTMLElement, number>();
+
+function setInspectorExpanded(host: HTMLElement | null, expanded: boolean): void {
+  if (!host) return;
+  const current = openInspectors.get(host) ?? 0;
+  const next = expanded ? current + 1 : Math.max(0, current - 1);
+  const paneMain = host.closest<HTMLElement>(".rsi-pane-main");
+  if (next > 0) {
+    openInspectors.set(host, next);
+    host.dataset.openInspector = "true";
+    if (paneMain) paneMain.dataset.openInspector = "true";
+  } else {
+    openInspectors.delete(host);
+    delete host.dataset.openInspector;
+    if (paneMain) delete paneMain.dataset.openInspector;
+  }
+}
+
 function inspector(doc:Document, entry:Entry, controller:WorkbenchController, inherited:boolean) {
   const element = doc.createElement("div");
   element.className = "rsi-record-inspector";
   const toggle = doc.createElement("button");
-  const body = doc.createElement("div");
+  let body: HTMLDivElement | undefined;
   toggle.type = "button";
   const seq = inherited ? undefined : entry.role === "tool" ? entry.intentSeq : entry.role === "system" ? entry.factSeq : undefined;
   const script = entry.toolName === "run_code" && seq;
@@ -473,27 +523,40 @@ function inspector(doc:Document, entry:Entry, controller:WorkbenchController, in
   toggle.title = t(script ? "trajectory.code" : "trajectory.details");
   toggle.setAttribute("aria-label",toggle.title);
   toggle.setAttribute("aria-expanded","false");
-  body.hidden = true;
-  element.append(toggle,body);
+  element.append(toggle);
   let request:AbortController | undefined;
+  let openHost: HTMLElement | null = null;
   function clear() {
     request?.abort();
     request = undefined;
+    if (openHost) {
+      setInspectorExpanded(openHost, false);
+      openHost = null;
+    }
     toggle.setAttribute("aria-expanded","false");
-    body.hidden = true;
-    body.replaceChildren();
+    if (body) {
+      body.hidden = true;
+      body.replaceChildren();
+    }
   }
   toggle.onclick = async () => {
-    if (!body.hidden) return clear();
+    if (body && !body.hidden) return clear();
+    if (!body) {
+      body = doc.createElement("div");
+      element.append(body);
+    }
     body.hidden = false;
     toggle.setAttribute("aria-expanded","true");
+    openHost = element.closest<HTMLElement>(".rsi-transcript");
+    setInspectorExpanded(openHost, true);
+    const targetBody = body;
     if (!seq) {
-      body.append(jsonTree(doc, entry.toolResult ?? entry));
+      targetBody.append(jsonTree(doc, entry.toolResult ?? entry));
       return;
     }
     request = new AbortController();
     const {signal} = request;
-    body.textContent = t("tool.raw.loading");
+    targetBody.textContent = t("tool.raw.loading");
     try {
       const source = await controller.recordedFact(seq, signal);
       if (signal.aborted) return;
@@ -503,7 +566,7 @@ function inspector(doc:Document, entry:Entry, controller:WorkbenchController, in
         const input = script && typeof args?.script === "string" ? program(doc,args) : jsonTree(doc,args);
         const label = doc.createElement("strong");
         label.textContent = t("trajectory.arguments");
-        body.replaceChildren(label,input);
+        targetBody.replaceChildren(label,input);
         if (entry.toolResult) {
           const result = doc.createElement("details");
           const summary = doc.createElement("summary");
@@ -512,11 +575,11 @@ function inspector(doc:Document, entry:Entry, controller:WorkbenchController, in
           result.ontoggle = () => {
             if (result.open && result.childElementCount === 1) result.append(jsonTree(doc,entry.toolResult));
           };
-          body.append(result);
+          targetBody.append(result);
         }
-      } else body.replaceChildren(jsonTree(doc,source));
+      } else targetBody.replaceChildren(jsonTree(doc,source));
     } catch {
-      if (!signal.aborted) body.textContent = t("tool.raw.failed");
+      if (!signal.aborted) targetBody.textContent = t("tool.raw.failed");
     }
   };
   return {element,clear};

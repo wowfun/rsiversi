@@ -97,6 +97,16 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     dismiss();
   };
 
+  function formatGroupedCount(value: number): string {
+    if (!Number.isFinite(value)) return String(value);
+    const rounded = Math.trunc(value);
+    const neg = rounded < 0;
+    const digits = String(Math.abs(rounded));
+    if (digits.length <= 3) return neg ? "-" + digits : digits;
+    const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return neg ? "-" + grouped : grouped;
+  }
+
   function renderReadings(details: HTMLElement, rows: Reading[]) {
     details.replaceChildren();
     for (const [key, value] of rows) {
@@ -104,7 +114,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       const term = doc.createElement("dt");
       term.textContent = key;
       const count = doc.createElement("dd");
-      count.textContent = value!.toLocaleString(locale);
+      count.textContent = typeof value === "number" ? formatGroupedCount(value) : String(value);
       details.append(term, count);
     }
   }

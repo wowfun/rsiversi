@@ -133,6 +133,7 @@ pub struct NativeAddonManager {
     closed: AtomicBool,
     retained: AtomicBool,
     service_owner: Mutex<Option<Arc<rsi_service_host::HostOwnerLease>>>,
+    observed_stamp: Mutex<Option<crate::addon_store::StoreWatchStamp>>,
     changed: tokio::sync::watch::Sender<u64>,
 }
 impl std::fmt::Debug for NativeAddonManager {
@@ -177,6 +178,7 @@ impl NativeAddonManager {
             closed: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             service_owner: Mutex::new(None),
+            observed_stamp: Mutex::new(None),
             changed: tokio::sync::watch::channel(0).0,
         })
     }
@@ -194,6 +196,20 @@ impl NativeAddonManager {
         self.refresh_selection(true)
     }
 
+    pub(super) fn store_unchanged(&self) -> bool {
+        if self.check_admission().is_err() || self.state().failed {
+            return false;
+        }
+        let expected = *self
+            .observed_stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(expected) = expected else {
+            return false;
+        };
+        matches!(self.store.watch_stamp(), Ok(current) if current == expected)
+    }
+
     fn refresh_selection(&self, only_changed: bool) -> Result<Option<NativeAddonRefresh>> {
         let _refresh = match self.refresh.try_lock() {
             Ok(guard) => guard,
@@ -204,10 +220,17 @@ impl NativeAddonManager {
         // Invalid metadata is rejected by every source capture while unreadable.
         // Keep the last native attempt intact: repairing metadata must not
         // implicitly re-execute an unchanged, previously failed native candidate.
+        let pre_stamp = self.store.watch_stamp().ok();
         let before = self.store.snapshot()?;
         {
             let mut state = self.state();
             if only_changed && state.attempted.as_ref() == Some(&before.enabled) {
+                if !state.failed {
+                    *self
+                        .observed_stamp
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = pre_stamp;
+                }
                 return Ok(None);
             }
             state.attempted = Some(before.enabled.clone());
@@ -215,6 +238,15 @@ impl NativeAddonManager {
         let result = self.stage(&before);
         if result.is_err() {
             self.state().failed = true;
+            *self
+                .observed_stamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        } else {
+            *self
+                .observed_stamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = pre_stamp;
         }
         result.map(Some)
     }

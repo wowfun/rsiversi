@@ -1,5 +1,5 @@
 import { flatEntries, type EntryList } from "../models/conversation-entries.ts";
-import { createTrajectoryView, matchesTrajectory, mountRecord } from "../features/conversation/trajectory-view.ts";
+import type { createTrajectoryView, mountRecord } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
@@ -15,14 +15,12 @@ import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
 import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
-import { registerRemoteSettings } from "./remote-settings.ts";
-import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
-import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
-import { createChildChat, renderTurnTrigger } from "../features/conversation/child-chat.ts";
-import { createToolDisclosure } from "../features/conversation/tool-output.ts";
+import { agentBreadcrumb, renderTurnTrigger, type AgentLocation } from "../features/conversation/session-activity.ts";
+import type { createChildChat } from "../features/conversation/child-chat.ts";
+import type { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
@@ -49,17 +47,15 @@ import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
-import { openWorkspacePicker, workspaceHeaderActions } from "./workspace-picker.ts";
 import { createTeamCommandRow, createTeamMode } from "../features/composer/team-mode.ts";
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
-import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
-import { renderReviewLines, type ReviewView } from "./review-lines.ts";
-import { mountWorkspaceFiles, syncPreviewTheme } from "./workspace-files.ts";
+import type { ReviewView } from "./review-lines.ts";
+import { mountWorkspaceFiles, preloadPlainTextSource, syncPreviewTheme } from "./workspace-files.ts";
 import type { WorkspaceFileSelection } from "./document-preview.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
@@ -72,20 +68,14 @@ import {
   loadBrowserCheckpoints,
   saveBrowserCheckpoints,
 } from "../features/sidebar-browser/navigation.ts";
-import {
-  mountSidebarBrowserPane,
-  type SidebarBrowserPaneHandle,
-} from "../features/sidebar-browser/sidebar-browser.ts";
-import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
+import type { SidebarBrowserPaneHandle } from "../features/sidebar-browser/sidebar-browser.ts";
 import { createHistorySearch } from "./history-search.ts";
-import { openServiceExtensions } from "./service-extensions.ts";
 import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
-import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { createContextMenu } from "../primitives/context-menu.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
@@ -109,10 +99,143 @@ import {
   type RightDockTab,
   type BuiltinRightDockTab,
 } from "../kernel/dockkit.ts";
-import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { deviceLocale, ensureLocaleLoaded, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
+import { openWorkspacePicker } from "./workspace-picker.ts";
+
+let pluginWorkspaceModulePromise: Promise<typeof import("./plugin-workspace.ts")> | undefined;
+function loadPluginWorkspaceModule() {
+  return (pluginWorkspaceModulePromise ??= import("./plugin-workspace.ts"));
+}
+
+let scheduleWorkspaceModulePromise: Promise<typeof import("./schedule-workspace.ts")> | undefined;
+function loadScheduleWorkspaceModule() {
+  return (scheduleWorkspaceModulePromise ??= import("./schedule-workspace.ts"));
+}
+
+let serviceExtensionsModulePromise: Promise<typeof import("./service-extensions.ts")> | undefined;
+function loadServiceExtensionsModule() {
+  return (serviceExtensionsModulePromise ??= import("./service-extensions.ts"));
+}
+
+let sidebarBrowserModulePromise: Promise<typeof import("../features/sidebar-browser/sidebar-browser.ts")> | undefined;
+function loadSidebarBrowserModule() {
+  return (sidebarBrowserModulePromise ??= import("../features/sidebar-browser/sidebar-browser.ts"));
+}
+
+let terminalPaneModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
+function loadTerminalPaneModule() {
+  return (terminalPaneModulePromise ??= import("../features/terminal/terminal-pane.ts"));
+}
+
+let remoteSettingsModCache: typeof import("./remote-settings.ts") | undefined;
+let remoteSettingsModulePromise: Promise<typeof import("./remote-settings.ts")> | undefined;
+function loadRemoteSettingsModule() {
+  return (remoteSettingsModulePromise ??= import("./remote-settings.ts").then(mod => {
+    remoteSettingsModCache = mod;
+    return mod;
+  }));
+}
+
+let settingsDialogBundlePromise: Promise<[typeof import("./settings-view.ts"), typeof import("./general-settings.ts")]> | undefined;
+function loadSettingsDialogBundle() {
+  void ensureLocaleLoaded("zh-CN");
+  return (settingsDialogBundlePromise ??= Promise.all([
+    import("./settings-view.ts"),
+    import("./general-settings.ts"),
+    loadRemoteSettingsModule(),
+    loadPresetSettingsModule(),
+  ]).then(([settingsMod, generalMod]) => [settingsMod, generalMod] as [typeof settingsMod, typeof generalMod]));
+}
+
+let toolOutputModCache: typeof import("../features/conversation/tool-output.ts") | undefined;
+let toolOutputModPromise: Promise<typeof import("../features/conversation/tool-output.ts")> | undefined;
+function loadToolOutputModule() {
+  return (toolOutputModPromise ??= import("../features/conversation/tool-output.ts").then(mod => {
+    toolOutputModCache = mod;
+    return mod;
+  }));
+}
+
+if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbench-view.js")) {
+  void loadToolOutputModule();
+}
+
+let trajectoryModCache: typeof import("../features/conversation/trajectory-view.ts") | undefined;
+let trajectoryModPromise: Promise<typeof import("../features/conversation/trajectory-view.ts")> | undefined;
+function loadTrajectoryViewModule() {
+  return (trajectoryModPromise ??= import("../features/conversation/trajectory-view.ts").then(mod => {
+    trajectoryModCache = mod;
+    return mod;
+  }));
+}
+
+let reviewLinesModCache: typeof import("./review-lines.ts") | undefined;
+let reviewLinesModPromise: Promise<typeof import("./review-lines.ts")> | undefined;
+function loadReviewLinesModule() {
+  return (reviewLinesModPromise ??= import("./review-lines.ts").then(mod => {
+    reviewLinesModCache = mod;
+    return mod;
+  }));
+}
+
+let childChatModPromise: Promise<typeof import("../features/conversation/child-chat.ts")> | undefined;
+function loadChildChatModule() {
+  return (childChatModPromise ??= import("../features/conversation/child-chat.ts"));
+}
+
+let sessionSurfacesModCache: typeof import("./session-surfaces-view.ts") | undefined;
+let sessionSurfacesModPromise: Promise<typeof import("./session-surfaces-view.ts")> | undefined;
+function loadSessionSurfacesModule() {
+  return (sessionSurfacesModPromise ??= import("./session-surfaces-view.ts").then(mod => {
+    sessionSurfacesModCache = mod;
+    return mod;
+  }));
+}
+
+let presetSettingsModCache: typeof import("./agent-preset-settings.ts") | undefined;
+let presetSettingsModPromise: Promise<typeof import("./agent-preset-settings.ts")> | undefined;
+function loadPresetSettingsModule() {
+  return (presetSettingsModPromise ??= import("./agent-preset-settings.ts").then(mod => {
+    presetSettingsModCache = mod;
+    return mod;
+  }));
+}
+
+if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbench-view.js")) {
+  void loadSessionSurfacesModule();
+}
+
+function matchesTrajectoryQuery(entry: ConversationEntry, query: RegExp): boolean {
+  if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
+    || (entry.toolName && query.test(entry.toolName))) return true;
+  if (entry.notice) {
+    if (query.test(noticeLabel(entry))) return true;
+    if (entry.notice.kind === "context" && query.test(t("history.source." + entry.notice.source))) return true;
+  }
+  const content = entry.toolResult?.content;
+  return Array.isArray(content) && content.some(block => block?.type === "text"
+    && typeof block.text === "string" && query.test(block.text));
+}
+
+function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
+  return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
+    slot: "settings.navigation.action", id: "plugins", order: 15,
+    render(host) {
+      const doc = host.ownerDocument;
+      const button = doc.createElement("button");
+      button.type = "button";
+      const label = doc.createTextNode(t("nav.plugins"));
+      button.append(icon(doc, "plugins"), label);
+      button.onclick = open;
+      host.append(button);
+      const stop = localeStore.subscribe(() => { label.data = t("nav.plugins"); });
+      return () => { button.onclick = null; stop(); };
+    },
+  });
+}
 import { createSignal, type Signal } from "../kernel/store.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
@@ -129,13 +252,9 @@ import { reasoningBlock } from "./reasoning-body.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
-import {
-  createSessionSurfacesCoordinator,
-  renderHistoricalSurfaceEntry,
-  WORKSPACE_SURFACE_PLUGIN_ID,
-} from "./session-surfaces-view.ts";
-import { createSettingsDialogController } from "./settings-view.ts";
-import { registerGeneralSettings } from "./general-settings.ts";
+import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
+const WORKSPACE_SURFACE_PLUGIN_ID = "workspace-plugin";
+import type { SettingsDialogController, SettingsTabId } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
 export interface MountedWorkbench {
@@ -618,11 +737,58 @@ export function mountWorkbenchApp(
     },
   });
 
-  const childChat = createChildChat(controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
-    quotePreview.addQuote(text);
-    if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
-    promptInput.focus();
-  });
+  let realChildChat: ReturnType<typeof createChildChat> | undefined;
+  let realChildChatPromise: Promise<ReturnType<typeof createChildChat> | undefined> | undefined;
+  const ensureChildChat = () => {
+    if (realChildChat) return Promise.resolve(realChildChat);
+    return (realChildChatPromise ??= loadChildChatModule().then(mod => {
+      if (workbenchDisposed) return undefined;
+      return (realChildChat ??= mod.createChildChat(
+        controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
+          quotePreview.addQuote(text);
+          if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
+          promptInput.focus();
+        },
+      ));
+    }));
+  };
+  const childChat = {
+    open(...args: Parameters<ReturnType<typeof createChildChat>["open"]>) {
+      if (realChildChat) {
+        realChildChat.open(...args);
+        return;
+      }
+      void ensureChildChat().then(cc => cc?.open(...args));
+    },
+    openSession(...args: Parameters<ReturnType<typeof createChildChat>["openSession"]>) {
+      if (realChildChat) {
+        realChildChat.openSession(...args);
+        return;
+      }
+      void ensureChildChat().then(cc => cc?.openSession(...args));
+    },
+    close(id?: string) {
+      if (realChildChat) {
+        realChildChat.close(id);
+        return;
+      }
+      if (!dock.store.getSnapshot().chatTabs.length) return;
+      if (id) dock.closeChatTabs(item => item.id === id);
+      else dock.closeChatTabs();
+    },
+    mountPane(host: HTMLElement, id: string): () => void {
+      if (realChildChat) return realChildChat.mountPane(host, id);
+      let cancelled = false;
+      let disposeInner: (() => void) | undefined;
+      void ensureChildChat().then(cc => {
+        if (!cancelled && cc && host.isConnected) disposeInner = cc.mountPane(host, id);
+      });
+      return () => {
+        cancelled = true;
+        disposeInner?.();
+      };
+    },
+  };
   const sessionPanel = createSessionPanel({
     doc,
     slots,
@@ -995,17 +1161,46 @@ export function mountWorkbenchApp(
     syncStagePanels();
   }
 
-  const sessionSurfacesView = createSessionSurfacesCoordinator({
-    doc,
-    win: options?.sandboxWin,
-    stripRoot: surfaceStrip,
-    controller,
-    slots,
-    dock,
-    bridge,
-    sandboxPool: options?.sandboxPool,
-    sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
-  });
+  let realSessionSurfaces: ReturnType<typeof createSessionSurfacesCoordinator> | undefined;
+  let creatingSessionSurfaces = false;
+  const ensureSessionSurfaces = () => {
+    if (realSessionSurfaces) return realSessionSurfaces;
+    if (sessionSurfacesModCache) {
+      realSessionSurfaces = sessionSurfacesModCache.createSessionSurfacesCoordinator({
+        doc,
+        win: options?.sandboxWin,
+        stripRoot: surfaceStrip,
+        controller,
+        slots,
+        dock,
+        bridge,
+        sandboxPool: options?.sandboxPool,
+        sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
+      });
+      return realSessionSurfaces;
+    }
+    if (!creatingSessionSurfaces) {
+      creatingSessionSurfaces = true;
+      void loadSessionSurfacesModule().then(() => {
+        creatingSessionSurfaces = false;
+        if (workbenchDisposed) return;
+        ensureSessionSurfaces()?.sync();
+      });
+    }
+    return undefined;
+  };
+  const sessionSurfacesView = {
+    sync() {
+      const snap = controller.store.getSnapshot();
+      if (!realSessionSurfaces && !options?.sandboxPool && !snap.liveSurfaces.length && !snap.mountedWorkspacePlugins.length) {
+        return;
+      }
+      ensureSessionSurfaces()?.sync();
+    },
+    dispose() {
+      realSessionSurfaces?.dispose();
+    },
+  };
 
   const setDraft = (value: string) => {
     suggestions.close();
@@ -1346,8 +1541,23 @@ export function mountWorkbenchApp(
       void controller.reorderSessionInWorkspace(current.workspaceId, current.sessionId, before);
     }
   });
+  let workbenchDisposed = false;
+  function openWorkspacePickerSync(
+    hostRoot: HTMLElement,
+    conversation: Parameters<typeof openWorkspacePicker>[2],
+    owner: Parameters<typeof openWorkspacePicker>[5],
+    titleText?: string,
+    onClose?: () => void,
+  ) {
+    if (workbenchDisposed) {
+      onClose?.();
+      return;
+    }
+    const dialog = openWorkspacePicker(hostRoot, controller, conversation, bridge, slots, owner, titleText);
+    if (onClose) dialog.addEventListener("close", onClose, { capture: true, once: true });
+  }
   function chooseDraftDirectory() {
-    openWorkspacePicker(shell, controller, "blank", bridge, slots, composition.handles["conversation.hero.workspace.directoryFlow"]);
+    openWorkspacePickerSync(shell, "blank", composition.handles["conversation.hero.workspace.directoryFlow"]);
   }
   const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
     workspaceBrowser.labels, chooseDraftDirectory);
@@ -1372,30 +1582,147 @@ export function mountWorkbenchApp(
   shortcutButton.id = "rsi-edit-shortcuts";
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
-  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher, bridge.isDesktop, () => browserFeatureEnabled);
-  let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
+  let removeGeneralSettings: (() => void) | undefined;
+  let remoteSectionImpl: ReturnType<typeof import("./remote-settings.ts")["createRemoteSettingsSection"]> | undefined;
+  function registerLazyRemoteSettings() {
+    const unregister = slots.forGeneration("rsi.remote", "rsi.remote").register({
+      slot: "settings.section",
+      id: "remote",
+      order: 30,
+      title: t("remote.title"),
+      render(host, ctx) {
+        if (!remoteSectionImpl && remoteSettingsModCache) {
+          remoteSectionImpl = remoteSettingsModCache.createRemoteSettingsSection(composition.handles, controller.mux, bridge, shell);
+        }
+        if (remoteSectionImpl) return remoteSectionImpl.render(host, ctx);
+        let active = true;
+        let cleanup: (() => void) | undefined;
+        void loadRemoteSettingsModule().then(({ createRemoteSettingsSection }) => {
+          if (!active || workbenchDisposed) return;
+          remoteSectionImpl ??= createRemoteSettingsSection(composition.handles, controller.mux, bridge, shell);
+          cleanup = remoteSectionImpl.render(host, ctx);
+        });
+        return () => {
+          active = false;
+          cleanup?.();
+        };
+      },
+    });
+    return () => {
+      remoteSectionImpl?.dispose();
+      remoteSectionImpl = undefined;
+      unregister();
+    };
+  }
+  let removeRemoteSettings = registerLazyRemoteSettings();
+  function registerLazyPresetSettings() {
+    let cleanupInner: (() => void) | undefined;
+    const unregister = slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
+      slot: "settings.section", id: "agent-presets", order: 20, title: t("preset.settings"),
+      render(host) {
+        if (presetSettingsModCache) {
+          return presetSettingsModCache.mountPresetSettingsSection(host, controller.setup, controller.preferences.store);
+        }
+        let disposed = false;
+        void loadPresetSettingsModule().then(mod => {
+          if (disposed || workbenchDisposed || !host.isConnected) return;
+          cleanupInner = mod.mountPresetSettingsSection(host, controller.setup, controller.preferences.store);
+        });
+        return () => {
+          disposed = true;
+          cleanupInner?.();
+          cleanupInner = undefined;
+        };
+      },
+    });
+    return () => {
+      cleanupInner?.();
+      cleanupInner = undefined;
+      unregister();
+    };
+  }
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
-    if (controller.setup.store.getSnapshot().allowed) {
-      removePresetSettings = registerPresetSettings(slots, controller.setup, controller.preferences.store);
-    } else {
-      removePresetSettings?.();
-      removePresetSettings = undefined;
-    }
+    removePresetSettings?.();
+    removePresetSettings = controller.setup.store.getSnapshot().allowed
+      ? registerLazyPresetSettings()
+      : undefined;
   }
   syncPresetSettings();
   function focusMain() {
     if (panelArea.hidden) promptInput.focus();
     else panelArea.querySelector<HTMLElement>("h1")?.focus();
   }
-  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, composition.handles, settingsSlot.button, () => {
+  function restoreSettingsOpenerFocus() {
     const opener = typeof settingsOpener === "string"
       ? shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`) : settingsOpener;
     settingsOpener = "open-settings";
     if (opener?.checkVisibility()) opener.focus();
     else if (settingsSlot.more.isConnected) settingsSlot.more.focus();
     else focusMain();
-  });
+  }
+  const warmSettingsBundle = () => { void loadSettingsDialogBundle(); };
+  settingsSlot.button.addEventListener("pointerenter", warmSettingsBundle, { once: true, passive: true });
+  settingsSlot.button.addEventListener("focus", warmSettingsBundle, { once: true, passive: true });
+  settingsSlot.more.addEventListener("pointerenter", warmSettingsBundle, { once: true, passive: true });
+  let resolvedSettingsDialog: SettingsDialogController | undefined;
+  let settingsDialogClosed = false;
+  let pendingSettingsSection: string | null | undefined;
+  const settingsDialog: SettingsDialogController = {
+    open(section?: string) {
+      settingsDialogClosed = false;
+      if (resolvedSettingsDialog) {
+        resolvedSettingsDialog.open(section);
+        return;
+      }
+      pendingSettingsSection = section ?? "";
+      settingsSlot.button.setAttribute("aria-expanded", "true");
+      void loadSettingsDialogBundle().then(([{ createSettingsDialogController }, { registerGeneralSettings }]) => {
+        if (workbenchDisposed) return;
+        if (!removeGeneralSettings) {
+          removeGeneralSettings = registerGeneralSettings(
+            slots,
+            shortcutButton,
+            toggleShortcuts,
+            controller,
+            localLauncher,
+            bridge.isDesktop,
+            () => browserFeatureEnabled,
+          );
+        }
+        resolvedSettingsDialog ??= createSettingsDialogController(
+          doc, shell, controller, slots, composition.handles, settingsSlot.button, restoreSettingsOpenerFocus,
+        );
+        if (!settingsDialogClosed && pendingSettingsSection !== undefined) {
+          const target = pendingSettingsSection || undefined;
+          pendingSettingsSection = undefined;
+          resolvedSettingsDialog.open(target);
+        }
+      });
+    },
+    close() {
+      settingsDialogClosed = true;
+      const wasPending = pendingSettingsSection !== undefined;
+      pendingSettingsSection = undefined;
+      if (resolvedSettingsDialog) {
+        resolvedSettingsDialog.close();
+      } else if (wasPending) {
+        settingsSlot.button.setAttribute("aria-expanded", "false");
+        restoreSettingsOpenerFocus();
+      }
+    },
+    handleKeyDown(event: KeyboardEvent) {
+      if (resolvedSettingsDialog) {
+        resolvedSettingsDialog.handleKeyDown(event);
+      } else if (pendingSettingsSection !== undefined && event.key === "Escape") {
+        event.preventDefault();
+        settingsDialog.close();
+      }
+    },
+    rerender(tab?: SettingsTabId) {
+      resolvedSettingsDialog?.rerender(tab);
+    },
+  };
   const quota = createQuotaNotice(bottom.element, composition.handles["shell.quota-notice"], () => {
     settingsOpener = "open-settings";
     settingsDialog.open("models");
@@ -1441,8 +1768,13 @@ export function mountWorkbenchApp(
     const opener = panels[kind];
     dock.closeCompactDrawers();
     clearHistorySearch();
+    let focusHeading = false;
+    let pendingView: "installed" | "profile" | undefined;
+    let disposed = false;
+    let resolved: {dispose(): void; showInstalled?(): void; showProfile?(): void} | undefined;
     if (activePanel?.opener === opener) {
-      panelArea.querySelector("h1")?.focus();
+      const heading = panelArea.querySelector("h1");
+      if (heading) heading.focus();
       return;
     }
     activePanel?.dispose();
@@ -1459,14 +1791,42 @@ export function mountWorkbenchApp(
     renderRightDock();
     const close = () => showConversation(true);
     const toggle = leading?.element ?? null;
-    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles)
-      : mountScheduleWorkspace(panelArea, controller, slots, toggle, close, startDraftWith, id => {
-        showConversation();
-        void controller.selectSession(id);
-        promptInput.focus();
-      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"],
-        t("workspace.scheduleDirectory")));
-    activePanel = {opener, ...mounted};
+    const proxy = {
+      opener,
+      dispose() {
+        disposed = true;
+        resolved?.dispose();
+      },
+      showInstalled() {
+        if (resolved) resolved.showInstalled?.();
+        else pendingView = "installed";
+      },
+      showProfile() {
+        if (resolved) resolved.showProfile?.();
+        else pendingView = "profile";
+      },
+    };
+    activePanel = proxy;
+    if (kind === "plugins") {
+      void loadPluginWorkspaceModule().then(({ mountPluginWorkspace }) => {
+        if (disposed || activePanel !== proxy) return;
+        resolved = mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles);
+        if (pendingView === "installed") resolved.showInstalled?.();
+        else if (pendingView === "profile") resolved.showProfile?.();
+        if (focusHeading) panelArea.querySelector("h1")?.focus();
+      });
+    } else {
+      void loadScheduleWorkspaceModule().then(({ mountScheduleWorkspace }) => {
+        if (disposed || activePanel !== proxy) return;
+        resolved = mountScheduleWorkspace(panelArea, controller, slots, toggle, close, startDraftWith, id => {
+          showConversation();
+          void controller.selectSession(id);
+          promptInput.focus();
+        }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"],
+          t("workspace.scheduleDirectory")));
+        if (focusHeading) panelArea.querySelector("h1")?.focus();
+      });
+    }
   }
   function startDraftWith(prompt: string) {
     navigateToConversation();
@@ -1489,15 +1849,78 @@ export function mountWorkbenchApp(
     if (workspace) {
       void controller.startNewSession(workspace);
       promptInput.focus();
-    } else openWorkspacePicker(shell, controller, "create", bridge, slots, sidebarDirectory);
+    } else openWorkspacePickerSync(shell, "create", sidebarDirectory);
   }
   function openSettings(section?: string, opener?: HTMLElement) {
     settingsOpener = opener ?? "open-settings";
     settingsDialog.open(section);
   }
   const sidebarDirectory = composition.handles["sidebar.workspaces.directoryFlow"];
-  const workspaceAdd = workspaceHeaderActions(shell, controller, slots, startSessionIn,
-    () => openWorkspacePicker(shell, controller, "recent", bridge, slots, sidebarDirectory));
+  const workspaceAdd = (() => {
+    const group = doc.createElement("fieldset");
+    const add = doc.createElement("button");
+    add.type = "button";
+    add.className = "rsi-btn";
+    add.dataset.action = "add-workspace";
+    add.append(icon(doc, "folder-plus"));
+    function open() {
+      if (group.disabled) return;
+      group.disabled = true;
+      openWorkspacePickerSync(shell, "recent", sidebarDirectory, undefined, () => {
+        group.disabled = false;
+      });
+    }
+    add.onclick = open;
+    const extras = doc.createElement("div");
+    group.append(add, extras);
+    function showFailure(message: string) {
+      const dialog = doc.createElement("dialog");
+      dialog.setAttribute("role", "alertdialog");
+      dialog.setAttribute("aria-label", t("workspace.add"));
+      dialog.className = "rsi-workspace-picker rsi-workspace-failure-dialog";
+      const body = doc.createElement("p");
+      body.id = "rsi-workspace-failure";
+      body.textContent = message;
+      dialog.setAttribute("aria-describedby", body.id);
+      const close = doc.createElement("button");
+      close.type = "button";
+      close.className = "rsi-btn";
+      close.textContent = t("settings.close");
+      close.onclick = () => dialog.close();
+      dialog.append(body, close);
+      dialog.onclose = () => {
+        dialog.remove();
+        if (doc.activeElement === doc.body) add.focus();
+      };
+      shell.append(dialog);
+      dialog.showModal();
+    }
+    const showActions = slotList<true>(extras, slots, "sidebar.workspaces.header.action", (item, host) =>
+      slots.mountContribution(item, host, `workspace-action:${item.pluginId}:${item.id}`, isActionValid => ({
+        get busy() { return group.disabled; },
+        async addWorkspace(path: string) {
+          if (!isActionValid() || group.disabled) return false;
+          group.disabled = true;
+          try {
+            const ws = await controller.registerWorkspace({kind:"local"}, path);
+            if (!isActionValid()) return false;
+            startSessionIn(ws);
+            return true;
+          } catch (error) {
+            if (isActionValid()) showFailure(error instanceof Error ? error.message : String(error));
+            return false;
+          } finally {
+            group.disabled = false;
+          }
+        },
+      }), "root"), {focusOnRemoval:() => add.focus()});
+    return {
+      group, add, open,
+      show(visible: boolean) {
+        showActions(visible ? true : undefined);
+      },
+    };
+  })();
   const searchBtn = doc.createElement("button");
   searchBtn.type = "button";
   searchBtn.className = "rsi-btn-ghost";
@@ -2086,6 +2509,7 @@ export function mountWorkbenchApp(
 
   function prepareReviewOpen(tab: RightDockTab, explicit: boolean): boolean {
     if (tab.kind !== "builtin" || tab.tab !== "review") return false;
+    void loadReviewLinesModule();
     if (!explicit && controller.store.getSnapshot().reviewStatus !== "idle") return false;
     if (
       slots.contributionsFor("sidebar.right.pane.tab").length ||
@@ -2101,6 +2525,7 @@ export function mountWorkbenchApp(
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
     if (tab.kind !== "builtin" || customPane) return;
     if (tab.tab === "review") {
+      void loadReviewLinesModule();
       if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
     } else if (explicit && tab.tab === "terminal") {
       const fitted = readPane?.fit?.();
@@ -2122,6 +2547,7 @@ export function mountWorkbenchApp(
     dock.toggleRight(tab);
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     if (rightOpen) {
+      preloadPlainTextSource();
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
       if (!reviewStarted) activateInspectorTab(rightTab, tab !== undefined);
     } else {
@@ -2324,7 +2750,7 @@ export function mountWorkbenchApp(
     return { button, label: fmt === "markdown" ? "MD" : "JSON" };
   });
 
-  let extensions: HTMLDialogElement | undefined;
+  let extensions: { close(): void } | undefined;
   const identity = doc.createElement("div");
   identity.className = "rsi-conversation-identity";
   const focusHeaderFallback = () =>
@@ -2463,6 +2889,26 @@ export function mountWorkbenchApp(
         actions:composition.handles["conversation.session.header.views.actions"],
         covered: () => !!reading,
         onVisibilityChange: syncNativeReading,
+        onPrewarm: id => {
+          if (id === "trajectory") {
+            const warmNow = (mod: NonNullable<typeof trajectoryModCache>) => {
+              if (workbenchDisposed) return;
+              const snap = controller.store.getSnapshot();
+              if (!snap.activeSessionId) return;
+              trajectory ??= mod.createTrajectoryView(
+                trajectoryTools, trajectoryFilter, filterStatus, transcript, controller, revealRecord, () => {
+                  foldRevision++;
+                  renderTranscript(false, false, true);
+                },
+              );
+              if (snap.entries.length && !trajectoryQuery) {
+                durableRows.prewarmTrajectory(snap.entries);
+              }
+            };
+            if (trajectoryModCache) warmNow(trajectoryModCache);
+            else void loadTrajectoryViewModule().then(warmNow);
+          }
+        },
       });
       topbar.append(views.element);
       transcript.setAttribute("role", "tabpanel");
@@ -2551,11 +2997,24 @@ export function mountWorkbenchApp(
     services.setAttribute("aria-haspopup", "dialog");
     services.onclick = () => {
       dockToggles.hidePopover();
-      extensions = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
-        extensions = undefined;
-        if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
-          tools.focus();
-        }
+      extensions?.close();
+      let cancelled = false;
+      let dialog: HTMLDialogElement | undefined;
+      const handle = {
+        close() {
+          cancelled = true;
+          dialog?.close();
+        },
+      };
+      extensions = handle;
+      void loadServiceExtensionsModule().then(({ openServiceExtensions }) => {
+        if (cancelled || extensions !== handle) return;
+        dialog = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
+          if (extensions === handle) extensions = undefined;
+          if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
+            tools.focus();
+          }
+        });
       });
     };
     dockToggles.append(sep2, feedback, services);
@@ -2804,6 +3263,9 @@ export function mountWorkbenchApp(
         toggle.addEventListener("click", function () {
           const expand = this.getAttribute("aria-expanded") !== "true";
           this.setAttribute("aria-expanded", String(expand));
+          if (expand) {
+            (row.inherited ? inheritedHistory?.rows : durableRows)?.observeRowResize(row.el);
+          }
           if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
           if (row.entry.files) durableRows.messages?.updateImages(row);
         });
@@ -2860,7 +3322,7 @@ export function mountWorkbenchApp(
         const source = renderedMarkdownPrefix(row.bodyEl, limit + 1);
         prefix = source.slice(0, limit);
         continued = source.length > limit;
-      } else if (!/[`*_[\]#|\\>]/.test(entry.text) && !/^\s*-\s/m.test(entry.text)) {
+      } else if (!/[`*_[\]#|\\]/.test(entry.text) && !/^\s*(?:-\s|>)/m.test(entry.text)) {
         prefix = entry.text.slice(0, limit);
         continued = entry.text.length > limit;
       } else {
@@ -2980,6 +3442,9 @@ export function mountWorkbenchApp(
       row.restoreMasks = undefined;
       userTextRenderer.conceal(row.el);
     }
+    const previousActions = row.actions;
+    const previousText = row.displayText ?? previous.text;
+    const nextText = displayText ?? entry.text;
     row.actions = undefined;
     row.displayText = displayText;
     row.entry = entry;
@@ -2990,21 +3455,59 @@ export function mountWorkbenchApp(
     const streaming = chatReply && entry.streaming;
     let streamedBody: HTMLElement | undefined;
     if (previous.streaming && row.bodyEl && chatReply && !localeChanged && previous.turnId === entry.turnId) {
-      row.stream?.(displayText ?? entry.text, entry.textCursor);
+      const effectiveCursor =
+        entry.textCursor ??
+        (!streaming &&
+        previous.textCursor &&
+        nextText.length > previousText.length &&
+        nextText.startsWith(previousText)
+          ? {
+              ...previous.textCursor,
+              appendSeq: previous.textCursor.appendSeq + 1,
+              appendedFrom: previousText.length,
+            }
+          : undefined);
+      row.stream?.(nextText, effectiveCursor);
       if (streaming) {
         if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
         return;
       }
-      const settled = displayText ?? entry.text;
+      const settled = nextText;
       if (settled.includes("$") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(settled)) {
         row.stream?.fences?.reset();
         renderSafeMarkdown(row.bodyEl, settled, copyText, markdownFiles);
       }
+      previousActions?.remove();
+      streamedBody = row.bodyEl;
+    } else if (
+      !previous.streaming &&
+      !streaming &&
+      previous.role === "assistant" &&
+      row.bodyEl &&
+      !row.needsMarkdown &&
+      chatReply &&
+      !localeChanged &&
+      previousText === nextText &&
+      previous.reasoning === entry.reasoning &&
+      !previous.imported &&
+      !entry.imported &&
+      !previous.isError &&
+      !entry.isError &&
+      !previous.notice &&
+      !entry.notice &&
+      !previous.previewOnly
+    ) {
+      previousActions?.remove();
       streamedBody = row.bodyEl;
     }
     const article = row.record?.main ?? row.el;
     row.el.className = `rsi-entry rsi-entry-${entry.role}`;
     row.el.dataset.entryId = entry.id;
+    if (!streaming && entry.text.length >= 16_384) {
+      row.el.dataset.heavyEntry = "true";
+    } else if (row.el.dataset.heavyEntry) {
+      delete row.el.dataset.heavyEntry;
+    }
     if (entry.turnId) {
       row.el.dataset.turnId = entry.turnId;
     } else {
@@ -3089,11 +3592,42 @@ export function mountWorkbenchApp(
             revealRecord({ entry, inherited: !!row.inherited }, true);
           }
         : undefined;
-      row.tool = createToolDisclosure(doc, entry,
+      const toolArgs = [
+        doc, entry,
         composition.handles["tool.call.toolview"], row.inherited ? undefined : controller.recordedToolFor(entry),
         composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
-        openSubagent, () => sessionCwd(controller.store.getSnapshot()), readShellIntent, inspectTool);
+        openSubagent, () => sessionCwd(controller.store.getSnapshot()), readShellIntent, inspectTool,
+      ] as const;
+      if (toolOutputModCache) {
+        row.tool = toolOutputModCache.createToolDisclosure(...toolArgs);
+      } else {
+        const placeholder = doc.createElement("details");
+        placeholder.className = "rsi-tool-result";
+        const placeholderSummary = doc.createElement("summary");
+        placeholderSummary.textContent = entry.toolName ?? t("tool.result");
+        placeholder.append(placeholderSummary);
+        let pendingMounted = false;
+        let resolvedTool: ReturnType<typeof createToolDisclosure> | undefined;
+        const proxy: ReturnType<typeof createToolDisclosure> = {
+          get element() { return resolvedTool ? resolvedTool.element : placeholder; },
+          setMounted(value: boolean) {
+            pendingMounted = value;
+            resolvedTool?.setMounted(value);
+          },
+        };
+        row.tool = proxy;
+        void loadToolOutputModule().then(mod => {
+          if (workbenchDisposed || row.tool !== proxy) return;
+          const hadFocus = placeholderSummary === doc.activeElement;
+          resolvedTool = mod.createToolDisclosure(...toolArgs);
+          resolvedTool.element.open = placeholder.open;
+          placeholder.replaceWith(resolvedTool.element);
+          row.tool = resolvedTool;
+          resolvedTool.setMounted(pendingMounted);
+          if (hadFocus) resolvedTool.element.querySelector("summary")?.focus({ preventScroll: true });
+        });
+      }
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
@@ -3111,7 +3645,18 @@ export function mountWorkbenchApp(
       article.append(note);
     }
     if (entry.role === "tool" && entry.historicalSurface) {
-      article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
+      const hs = entry.historicalSurface;
+      if (sessionSurfacesModCache) {
+        article.appendChild(sessionSurfacesModCache.renderHistoricalSurfaceEntry(doc, hs));
+      } else {
+        const holder = doc.createElement("div");
+        article.appendChild(holder);
+        void loadSessionSurfacesModule().then(mod => {
+          if (!workbenchDisposed && holder.isConnected) {
+            holder.replaceWith(mod.renderHistoricalSurfaceEntry(doc, hs));
+          }
+        });
+      }
     }
 
     if (entry.role === "assistant" && !entry.streaming && !(entry.imported && entry.isError)) {
@@ -3173,6 +3718,12 @@ export function mountWorkbenchApp(
     const ownHistory = history === "current";
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
+    root.addEventListener("click", event => {
+      if (event.target instanceof Element) {
+        const article = event.target.closest<HTMLElement>("article.rsi-entry");
+        if (article) virtualList.observeElement(article);
+      }
+    }, { passive: true });
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
@@ -3313,6 +3864,10 @@ export function mountWorkbenchApp(
       },
     }) : undefined;
 
+    let lastAssembledEntries: EntryList | undefined;
+    let lastAssembledCoding: boolean | undefined;
+    let lastAssembledCards: boolean | undefined;
+
     const projectItems = (
       entries: EntryList,
       mode: "chat" | "trajectory",
@@ -3320,10 +3875,21 @@ export function mountWorkbenchApp(
       const policy = currentFoldingPolicy();
       root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
       if (mode === "trajectory") {
-        return trajectory!.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
+        if (!trajectory) return [];
+        return trajectory.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
       }
       const previousTurns = lastTurns;
-      lastTurns = assembleConversationTurns(entries, previous, codingTools, ownHistory && cardsEnabled);
+      const includeCards = ownHistory && cardsEnabled;
+      if (
+        lastAssembledEntries !== entries ||
+        lastAssembledCoding !== codingTools ||
+        lastAssembledCards !== includeCards
+      ) {
+        lastTurns = assembleConversationTurns(entries, previous, codingTools, includeCards);
+        lastAssembledEntries = entries;
+        lastAssembledCoding = codingTools;
+        lastAssembledCards = includeCards;
+      }
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       const focused = doc.activeElement?.closest<HTMLElement>(".rsi-reasoning");
       if (focused && root.contains(focused)) {
@@ -3460,7 +4026,11 @@ export function mountWorkbenchApp(
       },
       threshold: mode => (mode === "trajectory" ? 32 : 160),
       getGap: mode => (mode === "trajectory" ? 0 : 4),
-      overscanPx: mode => (mode === "trajectory" ? 90 : 600),
+      overscanPx: mode => (mode === "trajectory" ? 24 : 600),
+      shouldObserveResize: (el, mode) =>
+        mode === "chat" ||
+        el.dataset.recordRole === "tool" ||
+        el.querySelector('.rsi-record-toggle[aria-expanded="true"], details[open]') !== null,
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
@@ -3471,16 +4041,17 @@ export function mountWorkbenchApp(
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
             if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
-            row.record?.detach();
             releaseMessage(row);
           }
         }
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
           if (!r.el.parentNode) {
-            if (r.tool?.element.open || r.el.firstElementChild?.getAttribute("aria-expanded") === "true") {
+            const contentHost = r.record?.main ?? r.el;
+            if (r.tool?.element.open || contentHost.firstElementChild?.getAttribute("aria-expanded") === "true") {
               expandedOnEviction.add(r.entry);
             }
+            r.record?.remove();
             reconciledEntries.delete(k);
             if (reconciledEntries.size <= MAX_RETAINED_ROWS) break;
           }
@@ -3512,7 +4083,17 @@ export function mountWorkbenchApp(
         const turnNumber = item?.turnNumber ?? 0;
         const showReasoning = item?.showReasoning ?? true;
         const displayText = item?.displayText;
-        const existing = reconciledEntries.get(entry.id);
+        let existing = reconciledEntries.get(entry.id);
+        if (!existing && mode === "chat" && entry.role === "assistant" && !entry.streaming && entry.turnId) {
+          for (const [k, candidate] of reconciledEntries) {
+            if (candidate.entry.streaming && candidate.entry.turnId === entry.turnId && !candidate.el.parentNode) {
+              reconciledEntries.delete(k);
+              reconciledEntries.set(entry.id, candidate);
+              existing = candidate;
+              break;
+            }
+          }
+        }
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
         const info = mode === "trajectory" ? trajectory!.row(entry,!ownHistory) : undefined;
@@ -3552,7 +4133,7 @@ export function mountWorkbenchApp(
           } else if (
             rowModeChanged &&
             mode === "trajectory" &&
-            !el.firstElementChild?.classList.contains("rsi-record-toggle")
+            !(row.record?.main ?? el).firstElementChild?.classList.contains("rsi-record-toggle")
           ) {
             addRecordToggle(existing, entry);
           }
@@ -3599,15 +4180,15 @@ export function mountWorkbenchApp(
           row.restoreMasks();
           row.restoreMasks = undefined;
         }
-        if (row.hydrated && (mode === "chat" || el.firstElementChild?.getAttribute("aria-expanded") === "true")) {
+        if (row.hydrated && (mode === "chat" || (row.record?.main ?? el).firstElementChild?.getAttribute("aria-expanded") === "true")) {
           if (messages) messages.render(row);
           else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
           else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
         }
-        if (mode === "trajectory") {
+        if (mode === "trajectory" && trajectoryModCache && trajectory) {
           if (row.record) row.record.attach(info);
-          else row.record = mountRecord(el,entry,info,controller,!ownHistory);
-          if (row.tool) trajectory!.applyCalls(entry,row.tool.element);
+          else row.record = trajectoryModCache.mountRecord(el,entry,info,controller,!ownHistory);
+          if (row.tool) trajectory.applyCalls(entry,row.tool.element);
         }
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", !!item?.nested);
@@ -3663,7 +4244,7 @@ export function mountWorkbenchApp(
         }
         if (live && (live !== liveSource || modeChanged || filterChanged)) {
           liveSource = live;
-          const shown = query ? live.filter(entry => matchesTrajectory(entry, query)) : live;
+          const shown = query ? live.filter(entry => matchesTrajectoryQuery(entry, query)) : live;
           if (!historyChanged && shown.length === replies.length && shown.every((entry, i) => entry.id === replies[i]!.key)) {
             // Update the list's live tail, including offscreen records for their next mount.
             for (let i = 0; i < replies.length; i++) {
@@ -3684,6 +4265,7 @@ export function mountWorkbenchApp(
             kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:true,
           }));
         }
+        if (ownHistory && mode === "trajectory") trajectory?.sync(!!inheritedHistory);
         const items = replies.length ? historyItems.concat(replies) : historyItems;
         filtering = filterChanged && !!query;
         virtualList.update(items, mode, layoutOpts);
@@ -3695,11 +4277,41 @@ export function mountWorkbenchApp(
         virtualList.update([], "chat");
         virtualList.clearMeasurements();
         clearRows();
-        previous = liveSource = undefined;
+        previous = liveSource = lastAssembledEntries = undefined;
+        lastAssembledCoding = lastAssembledCards = undefined;
         historyItems = replies = [];
         lastTurns = [];
       },
       getTurns: () => lastTurns,
+      observeRowResize: (el: HTMLElement) => virtualList.observeElement(el),
+      prewarmTrajectory(entries: EntryList) {
+        if (!trajectoryModCache || !trajectory || !entries.length) return;
+        const state = controller.store.getSnapshot();
+        if (state.viewMode !== "chat" || trajectoryQuery) return;
+        const running = ownHistory && state.activeSessionRunning
+          && entries.at(-1)?.turnId !== state.lastTerminalTurn;
+        const projected = trajectory.project(flatEntries(entries), !ownHistory, running);
+        if (ownHistory) trajectory.sync(Boolean(inheritedHistory));
+        const start = Math.max(0, projected.length - 28);
+        for (let i = start; i < projected.length; i++) {
+          const entry = projected[i]!;
+          const info = trajectory.row(entry, !ownHistory);
+          let row = reconciledEntries.get(entry.id);
+          if (!row) {
+            row = { el: doc.createElement("article"), entry, inherited: !ownHistory };
+            buildOrUpdateArticle(row, entry, "trajectory", false, true);
+            row.record = trajectoryModCache.mountRecord(row.el, entry, info, controller, !ownHistory);
+            reconciledEntries.set(entry.id, row);
+          } else if (!row.el.parentNode) {
+            if (!row.recordToggle && entry.role !== "tool") addRecordToggle(row, entry);
+            row.renderedMode = "trajectory";
+            if (row.record) row.record.attach(info);
+            else row.record = trajectoryModCache.mountRecord(row.el, entry, info, controller, !ownHistory);
+          } else if (!row.recordToggle && entry.role !== "tool") {
+            addRecordToggle(row, entry);
+          }
+        }
+      },
       scrollToKey: virtualList.scrollToKey,
       itemAtViewportOffset: virtualList.itemAtViewportOffset,
       captureAnchor: () => virtualList.captureAnchor(),
@@ -3714,7 +4326,19 @@ export function mountWorkbenchApp(
   };
   const durableRows = makeTranscriptRows("current");
 
+  let pendingReveal: {entry:ConversationEntry; inherited:boolean; focus:boolean} | undefined;
+  let pendingTrajectoryAnchor: {
+    anchorToEnd: boolean;
+    inheritedAnchor: ReturnType<typeof durableRows.captureAnchor>;
+    anchor: ReturnType<typeof durableRows.captureAnchor>;
+  } | undefined;
   function revealRecord({entry,inherited}:{entry:ConversationEntry; inherited:boolean}, focus:boolean) {
+    if (!trajectoryModCache) {
+      pendingReveal = {entry, inherited, focus};
+      void loadTrajectoryViewModule();
+      return;
+    }
+    pendingReveal = undefined;
     const rows = inherited ? inheritedHistory?.rows : durableRows;
     const el = rows?.scrollToKey(entry.id, "start");
     const toggle = el?.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-tool-result > summary");
@@ -3745,6 +4369,7 @@ export function mountWorkbenchApp(
   let inheritedHistory: ReturnType<typeof mountInheritedHistory> | undefined;
   let previousTranscriptSessionId: string | null = null;
   let pendingSessionOpenAnchor = true;
+  let deferredHeavyScrollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const syncHistoryControls = (state: WorkbenchModelState) => {
     const hideEarlier = state.earlierHistoryBefore === null;
@@ -3803,8 +4428,10 @@ export function mountWorkbenchApp(
 
   let renderedThrough: number | undefined;
   let readFrame: number | undefined;
+  let readDelayTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastTurnCompletedAt = -Infinity;
   const {attention} = controller;
-  function scheduleReading() {
+  function runReadingFrame() {
     if (readFrame !== undefined || renderedThrough === undefined || !displayedChat ||
         !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible") return;
     readFrame = requestAnimationFrame(() => {
@@ -3818,6 +4445,19 @@ export function mountWorkbenchApp(
       void attention.acknowledge(displayedChat, renderedThrough)?.catch(attention.reportFailure);
     });
   }
+  function scheduleReading() {
+    if (readFrame !== undefined || readDelayTimer !== undefined || renderedThrough === undefined || !displayedChat ||
+        !attention.get(displayedChat)?.reading.unseen || doc.visibilityState !== "visible") return;
+    const sinceCompletion = performance.now() - lastTurnCompletedAt;
+    if (sinceCompletion >= 0 && sinceCompletion < 140) {
+      readDelayTimer = setTimeout(() => {
+        readDelayTimer = undefined;
+        runReadingFrame();
+      }, 120);
+      return;
+    }
+    runReadingFrame();
+  }
   const stopReading = attention.rows.subscribe(scheduleReading);
   doc.defaultView?.addEventListener("focus", scheduleReading);
   doc.addEventListener("visibilitychange", scheduleReading);
@@ -3829,6 +4469,8 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
+      pendingReveal = undefined;
+      pendingTrajectoryAnchor = undefined;
       trajectory?.dispose();
       trajectory = undefined;
       previousTranscriptSessionId = state.activeSessionId;
@@ -3850,23 +4492,42 @@ export function mountWorkbenchApp(
       transcript.scrollTop = nativeOffset;
       nativeOffset = undefined;
     }
-    const nearEnd = (foldOnly || (modeChanged && state.viewMode === "trajectory")) && durableRows.isVirtualized()
+    const savedAnchor = state.viewMode === "trajectory" ? pendingTrajectoryAnchor : undefined;
+    pendingTrajectoryAnchor = undefined;
+    const nearEnd = (foldOnly || modeChanged) && durableRows.isVirtualized()
       ? durableRows.isPinnedToEnd()
       : modeChanged && state.viewMode === "trajectory"
         ? transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 96
         : nearListEnd(transcript);
-    const anchorToEnd = !flowSource && !prepended && !trajectoryQuery && (
+    const anchorToEnd = savedAnchor ? savedAnchor.anchorToEnd : !flowSource && !prepended && !trajectoryQuery && (
       pendingSessionOpenAnchor || nearEnd
     );
     const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
-    const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
-    const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
+    const inheritedAnchor = savedAnchor ? savedAnchor.inheritedAnchor : (keepRow ? inheritedHistory?.rows.captureAnchor() : null);
+    const anchor = savedAnchor ? savedAnchor.anchor : (keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null);
     if (trajectory && localeChanged) {
       trajectory.dispose();
       trajectory = undefined;
     }
     if (state.viewMode === "trajectory") {
-      trajectory ??= createTrajectoryView(
+      if (!trajectoryModCache) {
+        pendingTrajectoryAnchor = { anchorToEnd, inheritedAnchor, anchor };
+        if (displayedChat !== null) {
+          displayedChat = null;
+          durableRows.messages?.show(isBlank(state) ? undefined : state.viewMode);
+          chatFlow?.show(false);
+          readingWidth.setActive(false);
+          if (!turnOutline.nav.hidden) turnOutline.update(lastDurableTurns, 0, false);
+          syncStatistics();
+        }
+        void loadTrajectoryViewModule().then(() => {
+          if (!workbenchDisposed && controller.store.getSnapshot().viewMode === "trajectory") {
+            renderTranscript(false, true);
+          }
+        });
+        return;
+      }
+      trajectory ??= trajectoryModCache.createTrajectoryView(
         trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
           foldRevision++;
           renderTranscript(false,false,true);
@@ -3877,6 +4538,7 @@ export function mountWorkbenchApp(
       trajectory.setActive(false);
     }
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
+    const empty = isBlank(state);
     if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
     }
@@ -3884,7 +4546,6 @@ export function mountWorkbenchApp(
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
     }
-    const empty = isBlank(state);
     if (empty) {
       if (localeChanged || !emptyPlaceholderEl.parentElement) {
         headingText.textContent = t("empty.heading");
@@ -3943,12 +4604,38 @@ export function mountWorkbenchApp(
       renderedThrough = state.completedThrough;
       scheduleReading();
     }
-    trajectory?.sync(!!inheritedHistory);
+    if (state.viewMode !== "trajectory") trajectory?.sync(!!inheritedHistory);
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    if (matches && anchorToEnd && !durableRows.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
+    if (deferredHeavyScrollTimer !== undefined) {
+      clearTimeout(deferredHeavyScrollTimer);
+      deferredHeavyScrollTimer = undefined;
+    }
+    if (matches && anchorToEnd && !durableRows.isVirtualized()) {
+      const tailLen = Math.max(
+        state.entries.at(-1)?.text.length ?? 0,
+        state.liveEntries.at(-1)?.text.length ?? 0,
+      );
+      if (state.activeSessionRunning && tailLen >= 16_384 && typeof doc.defaultView?.setTimeout === "function") {
+        deferredHeavyScrollTimer = setTimeout(() => {
+          deferredHeavyScrollTimer = undefined;
+          if (!workbenchDisposed && !transcript.hidden && !durableRows.isVirtualized()) {
+            transcript.scrollTop = transcript.scrollHeight;
+          }
+        }, 0);
+      } else {
+        transcript.scrollTop = transcript.scrollHeight;
+      }
+    }
+    if (pendingReveal) {
+      const target = pendingReveal;
+      pendingReveal = undefined;
+      if (state.viewMode === "trajectory" && trajectoryModCache) {
+        revealRecord(target, target.focus);
+      }
+    }
     if (chat !== null) {
       const turns = durableRows.getTurns();
       if (lastDurableTurns !== turns || changed) {
@@ -4051,9 +4738,24 @@ export function mountWorkbenchApp(
     if (questionTakeover) statistics.dock.hidden = true;
     else syncStatistics();
   }
-  const interactions = createInteractionCards(interactionZone, controller, slots,
-    composition.handles["conversation.approval.detail"], composition.handles["conversation.plan-review.actions"]);
-  let interactionKey = interactions.render();
+  let realInteractions: ReturnType<typeof createInteractionCards> | undefined;
+  let interactionKey: string | undefined;
+  const interactions = {
+    render(localeChanged = false): string | undefined {
+      const snap = controller.store.getSnapshot();
+      if (!realInteractions && !snap.approvals.length && !snap.questions.length) return undefined;
+      realInteractions ??= createInteractionCards(
+        interactionZone, controller, slots,
+        composition.handles["conversation.approval.detail"],
+        composition.handles["conversation.plan-review.actions"],
+      );
+      return realInteractions.render(localeChanged);
+    },
+    dispose() {
+      realInteractions?.dispose();
+    },
+  };
+  interactionKey = interactions.render();
   syncQuestionTakeover(controller.store.getSnapshot());
 
   let nativeRequest = false;
@@ -4375,7 +5077,22 @@ export function mountWorkbenchApp(
       empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
-      renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
+      if (reviewLinesModCache) {
+        reviewLinesModCache.renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
+      } else {
+        if (fileControls) content.prepend(fileControls);
+        void loadReviewLinesModule().then(() => {
+          if (workbenchDisposed || !content.isConnected) return;
+          const latest = controller.store.getSnapshot();
+          if (content.classList.contains("rsi-dock-secondary")) {
+            content.replaceChildren();
+            renderReviewResult(content, latest);
+          } else {
+            const closeBtn = rightAside.querySelector<HTMLElement>('[data-action="close-inspector"]');
+            if (closeBtn) renderReviewPane(content, closeBtn, latest);
+          }
+        });
+      }
       return;
     }
     if (fileControls) content.prepend(fileControls);
@@ -4776,17 +5493,43 @@ export function mountWorkbenchApp(
       if (!mounted) {
         const host = doc.createElement("div");
         host.className = "rsi-browser-host";
-        const handle = mountSidebarBrowserPane({
-          container: host,
-          tabId,
-          restoreCheckpoint: meta?.target,
-          applicationOrigin: browserOrigin,
-          desktop: controller.desktopBridge,
-          shortcuts,
-          workspace: state.activeWorkspaceId,
-          onNavigate: target => {
-            if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
+        let resolvedHandle: SidebarBrowserPaneHandle | undefined;
+        let browserDisposed = false;
+        let pendingFocus = false;
+        let pendingUrl: string | undefined;
+        const activeWorkspaceId = state.activeWorkspaceId;
+        const restoreCheckpoint = meta?.target;
+        const handle: SidebarBrowserPaneHandle = {
+          focusAddress() {
+            if (resolvedHandle) resolvedHandle.focusAddress();
+            else pendingFocus = true;
           },
+          loadUrl(rawInput: string) {
+            if (resolvedHandle) resolvedHandle.loadUrl(rawInput);
+            else pendingUrl = rawInput;
+          },
+          reload() { resolvedHandle?.reload(); },
+          dispose() {
+            browserDisposed = true;
+            resolvedHandle?.dispose();
+          },
+        };
+        void loadSidebarBrowserModule().then(({ mountSidebarBrowserPane }) => {
+          if (browserDisposed || workbenchDisposed) return;
+          resolvedHandle = mountSidebarBrowserPane({
+            container: host,
+            tabId,
+            restoreCheckpoint,
+            applicationOrigin: browserOrigin,
+            desktop: controller.desktopBridge,
+            shortcuts,
+            workspace: activeWorkspaceId,
+            onNavigate: target => {
+              if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
+            },
+          });
+          if (pendingUrl !== undefined) resolvedHandle.loadUrl(pendingUrl);
+          if (pendingFocus) resolvedHandle.focusAddress();
         });
         mounted = { host, handle };
         mountedBrowsers.set(tabId, mounted);
@@ -4843,44 +5586,61 @@ export function mountWorkbenchApp(
     } else if (activeBuiltinTab === "review") {
       renderReviewPane(content, closeBtn, state);
     } else if (activeBuiltinTab === "terminal") {
-      const pane = mountTerminalPane(content, controller);
-      const shellActions = pane.shellSelect.parentElement!;
+      let resolvedPane: ReturnType<typeof import("../features/terminal/terminal-pane.ts")["mountTerminalPane"]> | undefined;
+      let terminalDisposed = false;
+      let desiredCompact: boolean | undefined;
       let options: HTMLButtonElement | undefined;
-      readPane = {
-        tab: "terminal",
-        layout(compact) {
-          if (compact === !!options) return;
-          const strip = header.querySelector<HTMLElement>(".rsi-dock-tablist")!;
-          if (options) {
-            shellActions.prepend(pane.shellSelect);
-            strip.querySelector("[autofocus]")?.removeAttribute("autofocus");
-            options.popoverTargetElement?.remove();
-            options.replaceWith(strip);
-            options = undefined;
-            content.before(header);
-          } else {
-            const panel = doc.createElement("div");
-            panel.popover = "auto";
-            panel.className = "rsi-terminal-options";
-            panel.addEventListener("beforetoggle", event => {
-              if (event.newState === "open") {
-                panel.querySelector('[aria-selected="true"]')?.setAttribute("autofocus", "");
-              }
-            });
-            const label = doc.createElement("label");
-            label.append(t("terminal.chooseShell"), pane.shellSelect);
-            options = iconButton("more", t("dock.options"));
-            options.dataset.action = "terminal-options";
-            options.popoverTargetElement = panel;
-            strip.replaceWith(options, panel);
-            panel.append(strip, label);
-            pane.tabBar.append(header);
-          }
-        },
-        sync: pane.sync,
-        fit: pane.fit,
-        dispose: pane.dispose,
+      let shellActions: HTMLElement | undefined;
+      const applyCompactLayout = (pane: NonNullable<typeof resolvedPane>, compact: boolean) => {
+        if (compact === !!options) return;
+        shellActions ??= pane.shellSelect.parentElement!;
+        const strip = header.querySelector<HTMLElement>(".rsi-dock-tablist")!;
+        if (options) {
+          shellActions.prepend(pane.shellSelect);
+          strip.querySelector("[autofocus]")?.removeAttribute("autofocus");
+          options.popoverTargetElement?.remove();
+          options.replaceWith(strip);
+          options = undefined;
+          content.before(header);
+        } else {
+          const panel = doc.createElement("div");
+          panel.popover = "auto";
+          panel.className = "rsi-terminal-options";
+          panel.addEventListener("beforetoggle", event => {
+            if (event.newState === "open") {
+              panel.querySelector('[aria-selected="true"]')?.setAttribute("autofocus", "");
+            }
+          });
+          const label = doc.createElement("label");
+          label.append(t("terminal.chooseShell"), pane.shellSelect);
+          options = iconButton("more", t("dock.options"));
+          options.dataset.action = "terminal-options";
+          options.popoverTargetElement = panel;
+          strip.replaceWith(options, panel);
+          panel.append(strip, label);
+          pane.tabBar.append(header);
+        }
       };
+      const entry = {
+        tab: "terminal" as const,
+        layout(compact: boolean) {
+          desiredCompact = compact;
+          if (resolvedPane) applyCompactLayout(resolvedPane, compact);
+        },
+        sync() { resolvedPane?.sync(); },
+        fit() { return resolvedPane?.fit(); },
+        dispose() {
+          terminalDisposed = true;
+          resolvedPane?.dispose();
+        },
+      };
+      readPane = entry;
+      void loadTerminalPaneModule().then(({ mountTerminalPane }) => {
+        if (terminalDisposed || workbenchDisposed || readPane !== entry) return;
+        resolvedPane = mountTerminalPane(content, controller);
+        if (desiredCompact !== undefined) applyCompactLayout(resolvedPane, desiredCompact);
+        resolvedPane.sync();
+      });
     } else {
       const { activeSessionId: sessionId } = state;
       const dispose = mountTasks(content, controller, observationsFor(sessionId));
@@ -5030,6 +5790,7 @@ export function mountWorkbenchApp(
     updateComposer();
   }
   let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(renderReferences);
+  let deferredPostTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let firstEscape: {target:Element; at:number; released:boolean} | undefined;
   const unsubModel = controller.store.subscribe(() => {
     const prevModel = observedModel;
@@ -5077,6 +5838,10 @@ export function mountWorkbenchApp(
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
     if (sessionChanged) {
+      clearTimeout(deferredPostTurnTimer);
+      deferredPostTurnTimer = undefined;
+      clearTimeout(deferredHeavyScrollTimer);
+      deferredHeavyScrollTimer = undefined;
       extensions?.close();
       actionCards.reset();
       if (next.draft === prevModel.draft) {
@@ -5148,10 +5913,25 @@ export function mountWorkbenchApp(
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
     const completed = next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn);
-    if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
-    if (!sessionChanged && (historyOpened || completed) && sessionPanel.hasNativeBody()) {
-      void refreshPanelDetails();
-      if (!historyOpened) sessionPanel.refreshTools();
+    if (completed && !sessionChanged && !historyOpened) {
+      lastTurnCompletedAt = performance.now();
+      clearTimeout(deferredPostTurnTimer);
+      const completedSessionId = next.activeSessionId;
+      deferredPostTurnTimer = setTimeout(() => {
+        deferredPostTurnTimer = undefined;
+        if (workbenchDisposed || controller.store.getSnapshot().activeSessionId !== completedSessionId) return;
+        if (completedSessionId) void refreshActiveTelemetry(completedSessionId);
+        if (sessionPanel.hasNativeBody()) {
+          void refreshPanelDetails();
+          sessionPanel.refreshTools();
+        }
+      }, 140);
+    } else {
+      if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
+      if (!sessionChanged && (historyOpened || completed) && sessionPanel.hasNativeBody()) {
+        void refreshPanelDetails();
+        if (!historyOpened) sessionPanel.refreshTools();
+      }
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason) {
@@ -5189,6 +5969,11 @@ export function mountWorkbenchApp(
         (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
       renderTranscript(prepended, historyControlsChanged);
+      if (!trajectoryModPromise && codingTools && next.historyLoaded && next.entries.length >= 64) {
+        setTimeout(() => {
+          if (!workbenchDisposed) void loadTrajectoryViewModule();
+        }, 120);
+      }
       if (!sessionChanged && !prepended && prevModel.historyLoaded && next.entries.length > prevModel.entries.length &&
           !dock.store.getSnapshot().isCompactViewport) {
         for (let i = next.entries.length - 1; i >= prevModel.entries.length; i--) {
@@ -5422,7 +6207,8 @@ export function mountWorkbenchApp(
     quotePreview.refreshLabels();
     permissionPresets.refreshLabels();
     imageLightbox.refreshLabels();
-    removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge, shell);
+    removeRemoteSettings();
+    removeRemoteSettings = registerLazyRemoteSettings();
     syncPresetSettings();
     preset.sync();
     panels.localize();
@@ -5870,6 +6656,7 @@ export function mountWorkbenchApp(
       doc.removeEventListener("visibilitychange", scheduleReading);
       doc.removeEventListener("close", scheduleReading, true);
       transcript.removeEventListener("scroll", scheduleReading);
+      if (readDelayTimer !== undefined) clearTimeout(readDelayTimer);
       if (readFrame !== undefined) cancelAnimationFrame(readFrame);
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(turnScrollRaf);
@@ -5906,9 +6693,14 @@ export function mountWorkbenchApp(
       childChat.close();
       actionCards.reset();
       removeRemoteSettings();
-      removeGeneralSettings();
+      removeGeneralSettings?.();
       unsubComposer();
       unsubDisplay();
+      workbenchDisposed = true;
+      clearTimeout(deferredPostTurnTimer);
+      deferredPostTurnTimer = undefined;
+      clearTimeout(deferredHeavyScrollTimer);
+      deferredHeavyScrollTimer = undefined;
       unsubReferences();
       quota.dismiss();
       activePanel?.dispose();

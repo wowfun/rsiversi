@@ -1,4 +1,4 @@
-import { t } from "../kernel/i18n.ts";
+import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { AttentionStore } from "../models/attention-store.ts";
 import type { SessionSummaryItem } from "../models/session-store.ts";
@@ -7,14 +7,44 @@ import { slotList } from "./slot-list.ts";
 
 const name = "sidebar.session.row.hover";
 
-export function formatCompactRelativeTime(timestampMs: number, nowMs = Date.now()): string {
-  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 60) return t("nav.time.now");
-  if (diffSec < 3600) return t("nav.time.minutes", { n: Math.floor(diffSec / 60) });
-  if (diffSec < 86_400) return t("nav.time.hours", { n: Math.floor(diffSec / 3600) });
-  if (diffSec < 2_592_000) return t("nav.time.days", { n: Math.floor(diffSec / 86_400) });
-  if (diffSec < 31_536_000) return t("nav.time.months", { n: Math.floor(diffSec / 2_592_000) });
-  return t("nav.time.years", { n: Math.floor(diffSec / 31_536_000) });
+let compactTimeCacheLocale = "";
+let compactTimeCacheNowMin = -1;
+let compactTimeCachedNowLabel = "";
+const compactTimeCache = new Map<number, string>();
+
+export function formatCompactRelativeTime(timestampMs: number, nowMs?: number): string {
+  const effectiveNow = nowMs ?? Date.now();
+  const useCache = nowMs === undefined;
+  let tsMin = 0;
+  if (useCache) {
+    const loc = localeStore.getSnapshot();
+    const nowMin = Math.floor(effectiveNow / 60_000);
+    if (loc !== compactTimeCacheLocale || nowMin !== compactTimeCacheNowMin) {
+      compactTimeCacheLocale = loc;
+      compactTimeCacheNowMin = nowMin;
+      compactTimeCachedNowLabel = t("nav.time.now");
+      compactTimeCache.clear();
+    }
+    if (effectiveNow - timestampMs < 60_000) return compactTimeCachedNowLabel;
+    tsMin = Math.floor(timestampMs / 60_000);
+    if (nowMin - tsMin >= 2) {
+      const hit = compactTimeCache.get(tsMin);
+      if (hit !== undefined) return hit;
+    }
+  }
+  const diffSec = Math.max(0, Math.floor((effectiveNow - timestampMs) / 1000));
+  let formatted: string;
+  if (diffSec < 60) formatted = t("nav.time.now");
+  else if (diffSec < 3600) formatted = t("nav.time.minutes", { n: Math.floor(diffSec / 60) });
+  else if (diffSec < 86_400) formatted = t("nav.time.hours", { n: Math.floor(diffSec / 3600) });
+  else if (diffSec < 2_592_000) formatted = t("nav.time.days", { n: Math.floor(diffSec / 86_400) });
+  else if (diffSec < 31_536_000) formatted = t("nav.time.months", { n: Math.floor(diffSec / 2_592_000) });
+  else formatted = t("nav.time.years", { n: Math.floor(diffSec / 31_536_000) });
+  if (useCache && compactTimeCacheNowMin - tsMin >= 2) {
+    if (compactTimeCache.size >= 4096) compactTimeCache.clear();
+    compactTimeCache.set(tsMin, formatted);
+  }
+  return formatted;
 }
 
 export function formatHoverRelativeTime(timestampMs: number, nowMs = Date.now()): string {

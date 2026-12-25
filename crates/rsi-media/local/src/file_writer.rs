@@ -487,6 +487,11 @@ impl FilePublishSink for StagingSink {
             .digest
             .take()
             .ok_or_else(|| MediaError::Io("staging digest already finalized".into()))?;
+        if !self.buffer.is_empty() {
+            digest.update(&self.buffer);
+        }
+        let id = MediaId::new(hex::encode(digest.finalize()))?;
+        let file_ref = FileRef::new(id, std::mem::take(&mut self.name), self.written)?;
         let permit = self
             .store
             .io
@@ -509,13 +514,10 @@ impl FilePublishSink for StagingSink {
                 if !self.buffer.is_empty() {
                     file.write_all(&self.buffer)
                         .map_err(super::native::io_error)?;
-                    digest.update(&self.buffer);
                 }
                 file.sync_data().map_err(super::native::io_error)?;
                 drop(file);
 
-                let id = MediaId::new(hex::encode(digest.finalize()))?;
-                let file_ref = FileRef::new(id, std::mem::take(&mut self.name), self.written)?;
                 self.store.publish(&staging_name, &file_ref)?;
                 Ok(file_ref)
             })();
@@ -607,7 +609,17 @@ impl AttachmentStore {
         let shard_word = shard_index >> 6;
         let shard_bit = 1u64 << (shard_index & 63);
         let need_files_dir_sync = (synced_shards[shard_word] & shard_bit) == 0;
-        let shard_dir = super::native::create_directory(&self.files_dir, shard.as_ref())?;
+        let shard_dir = if need_files_dir_sync {
+            super::native::create_directory(&self.files_dir, shard.as_ref())?
+        } else {
+            match native::open_relative_directory_no_follow(&self.files_dir, Path::new(shard)) {
+                Ok(dir) => dir,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    super::native::create_directory(&self.files_dir, shard.as_ref())?
+                }
+                Err(e) => return Err(super::native::io_error(e)),
+            }
+        };
         let digest_dir = super::native::create_directory(&shard_dir, digest_hex.as_ref())?;
         // A peer must rescan even if this worker exits after linking but before sync.
         let next = generation.wrapping_add(1).max(1);

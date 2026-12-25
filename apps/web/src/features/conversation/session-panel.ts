@@ -44,11 +44,21 @@ export function formatTokenCount(value: number): string {
   return `${Math.round(rounded / 1_000_000)}M`;
 }
 
-function contextReading({used, window}: NonNullable<SessionMetrics["context"]>, locale: string) {
+function formatGroupedCount(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  const rounded = Math.trunc(value);
+  const neg = rounded < 0;
+  const digits = String(Math.abs(rounded));
+  if (digits.length <= 3) return neg ? "-" + digits : digits;
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return neg ? "-" + grouped : grouped;
+}
+
+function contextReading({used, window}: NonNullable<SessionMetrics["context"]>, _locale: string) {
   const percent = Math.min(100, used / window * 100);
   const rounded = Math.round(percent);
   const label = rounded === 0 && used > 0 ? "<1" : rounded === 100 && used < window ? ">99" : String(rounded);
-  const counts = used.toLocaleString(locale) + " / " + window.toLocaleString(locale);
+  const counts = formatGroupedCount(used) + " / " + formatGroupedCount(window);
   return {percent, label, counts};
 }
 
@@ -371,7 +381,18 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     void refreshTools();
   }
 
-  const hasNativeBody = () => environment.parentNode === panel;
+  let suspendedNativeBody = false;
+  const hasNativeBody = () => layoutMode !== "closed" && environment.parentNode === panel;
+  const hasPanelSlotContributions = () =>
+    slots.contributionsFor("conversation.chat.aside").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.environment.row").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.section").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.section.actions").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.activity.icon").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.activity.item.status").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.activity.item.actions").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.activity.item.details").length > 0 ||
+    slots.contributionsFor("conversation.session.panel.activity.item.content").length > 0;
 
   function syncMeter() {
     contextMeterPill.hidden = lastData.sessionId === null || lastData.viewMode !== "chat" || !occupancy ||
@@ -433,16 +454,48 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton.title = toggleLabel;
     panel.hidden = !effectiveOpen;
     panel.dataset.mode = layoutMode;
+    const paneMain = panel.closest<HTMLElement>(".rsi-pane-main");
+    if (paneMain) {
+      if (effectiveOpen) paneMain.dataset.sessionPanel = layoutMode;
+      else delete paneMain.dataset.sessionPanel;
+    }
     panel.setAttribute("aria-label", t("sessionPanel.title"));
     if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
     if (layoutMode === previousMode && !changedSession) return false;
+    const canSuspendNative =
+      !changedSession &&
+      lastData.sessionId !== null &&
+      !hasPanelSlotContributions();
+    if (
+      layoutMode === "closed" &&
+      previousMode === "docked" &&
+      lastData.viewMode !== "chat" &&
+      canSuspendNative &&
+      environment.parentNode === panel
+    ) {
+      closeDetails();
+      suspendedNativeBody = true;
+      updateIndicators();
+      return true;
+    }
+    if (
+      layoutMode === "docked" &&
+      suspendedNativeBody &&
+      canSuspendNative &&
+      environment.parentNode === panel
+    ) {
+      suspendedNativeBody = false;
+      renderPanelBody();
+      return true;
+    }
+    suspendedNativeBody = false;
     if (aside) {
       if (layoutMode === "closed") aside.show(false);
       else aside.show(true, props({presentation:layoutMode}));
     } else {
-      if (hasNativeBody()) releaseBody();
+      if (environment.parentNode === panel) releaseBody();
       if (effectiveOpen) mountBody();
     }
     if (!hasNativeBody()) updateIndicators();
@@ -488,7 +541,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       key.textContent = label;
       const value = doc.createElement("span");
       value.className = "rsi-session-panel-val";
-      value.textContent = count.toLocaleString(locale);
+      value.textContent = formatGroupedCount(count);
       row.append(key, value);
       usage.append(row);
     }
@@ -707,7 +760,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     refreshTools,
     getLayoutMode: () => layoutMode,
     releaseSession() {
-      aside?.show(false);
+      suspendedNativeBody = false;
+      if (aside) aside.show(false);
+      else if (environment.parentNode === panel) releaseBody();
       activityIcon?.show(false);
     },
     hasNativeBody,
@@ -763,12 +818,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
           previous.details !== data.details)) renderPanelBody();
     },
     dispose() {
+      suspendedNativeBody = false;
       doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
       activityIcon?.dispose();
       if (aside) aside.dispose();
-      else if (hasNativeBody()) releaseBody();
+      else if (environment.parentNode === panel) releaseBody();
       heading.actions?.dispose();
+      delete panel.closest<HTMLElement>(".rsi-pane-main")?.dataset.sessionPanel;
       panel.remove();
       toggleButton.remove();
       contextMeterPill.remove();

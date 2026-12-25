@@ -19,17 +19,50 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   element.append(extension, strip, status);
   let listed: DraftFile[] = [];
   let custom = false;
+  const cardFiles = new WeakMap<HTMLElement, DraftFile>();
+  const cardPendingEls = new WeakMap<HTMLElement, { progress?: HTMLProgressElement; retry?: HTMLButtonElement }>();
+
+  function formatSize(bytes: number): string {
+    return bytes < 1024 ? `${bytes} B` : `${Math.ceil(bytes / 1024)} KiB`;
+  }
+
+  function upgradePendingCard(card: HTMLElement, prev: DraftFile, file: PublishedFileRef): void {
+    if (!isPublished(prev)) prev.report = undefined;
+    cardFiles.set(card, file);
+    const pendingEls = cardPendingEls.get(card);
+    cardPendingEls.delete(card);
+    const remove = card.lastElementChild as HTMLButtonElement;
+    if (prev.name !== file.name) {
+      remove.setAttribute("aria-label", t("composer.removeAttachment", { name: file.name }));
+    }
+    const thumb = attachmentThumbnail(file, "rsi-attachment-thumb");
+    if (thumb) {
+      thumb.title = `${file.name} (${formatSize(file.bytes)})`;
+      while (card.firstChild && card.firstChild !== remove) card.firstChild.remove();
+      card.insertBefore(thumb, remove);
+      card.classList.add("rsi-thumb-card");
+    } else {
+      pendingEls?.progress?.remove();
+      pendingEls?.retry?.remove();
+      delete card.dataset.failed;
+      card.removeAttribute("title");
+    }
+    card.classList.add("rsi-chip");
+    card.dataset.fileId = file.id;
+  }
 
   function fileCard(file: DraftFile) {
     const card = doc.createElement("div");
+    cardFiles.set(card, file);
     card.className = "rsi-file-card";
     if (isPublished(file)) {
       card.classList.add("rsi-chip");
       card.dataset.fileId = file.id;
     }
     const thumb = isPublished(file) && attachmentThumbnail(file, "rsi-attachment-thumb");
-    const size = file.bytes < 1024 ? `${file.bytes} B` : `${Math.ceil(file.bytes / 1024)} KiB`;
+    const size = formatSize(file.bytes);
     if (thumb) {
+      card.classList.add("rsi-thumb-card");
       thumb.title = `${file.name} (${size})`;
       card.append(thumb);
     } else {
@@ -48,6 +81,7 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
           file.report = bytes => { progress.value = bytes; };
           progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
           text.append(progress);
+          cardPendingEls.set(card, { progress });
         } else {
           card.dataset.failed = "";
           info.setAttribute("role", "alert");
@@ -62,6 +96,7 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
             retry.append(icon(doc, "refresh-sm"));
             retry.addEventListener("click", () => void controller.attachFile(source, file));
             card.append(retry);
+            cardPendingEls.set(card, { retry });
           }
         }
       }
@@ -73,11 +108,12 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
     remove.setAttribute("aria-label", t("composer.removeAttachment", { name: file.name }));
     remove.addEventListener("click", () => {
       if (!card.parentNode) return;
+      const current = cardFiles.get(card) ?? file;
       if (doc.activeElement === remove) {
         const neighbor = card.nextElementSibling ?? card.previousElementSibling;
         (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
       }
-      controller.removePendingAttachment(file);
+      controller.removePendingAttachment(current);
     });
     card.append(remove);
     return card;
@@ -97,6 +133,20 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
       oldEnd--;
       newEnd--;
     }
+    if (
+      oldEnd - start === 1 &&
+      newEnd - start === 1 &&
+      !isPublished(listed[start]!) &&
+      !(listed[start] as { error?: string }).error &&
+      isPublished(files[start]!)
+    ) {
+      const existingCard = strip.children[start] as HTMLElement | undefined;
+      if (existingCard) {
+        upgradePendingCard(existingCard, listed[start]!, files[start] as PublishedFileRef);
+        listed = files;
+        return;
+      }
+    }
     let focusIndex = -1;
     for (let i = oldEnd - 1; i >= start; i--) {
       const file = listed[i]!;
@@ -106,7 +156,17 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
       card.remove();
     }
     const next = strip.children.item(start);
-    for (let i = start; i < newEnd; i++) strip.insertBefore(fileCard(files[i]!), next);
+    let insertedInFlight = false;
+    for (let i = start; i < newEnd; i++) {
+      const f = files[i]!;
+      if (!isPublished(f) && f.abort) insertedInFlight = true;
+      strip.insertBefore(fileCard(f), next);
+    }
+    if (insertedInFlight && listed.length === 0) {
+      setTimeout(() => {
+        if (strip.isConnected) void strip.getBoundingClientRect();
+      }, 0);
+    }
     if (focusIndex !== -1) {
       (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
     } else if (files.length > 1 && files.length > listed.length && !strip.contains(doc.activeElement)) {

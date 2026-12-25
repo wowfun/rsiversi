@@ -145,7 +145,7 @@ impl SqliteBackend {
         initialize_or_validate_schema(&connection)?;
         unit::validate_accounting(&connection)?;
         connection
-            .execute_batch("PRAGMA journal_mode = WAL")
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA cache_size = -256;")
             .map_err(|error| sqlite_io(&error))?;
         set_sqlite_sidecar_permissions(&path)?;
         #[cfg(windows)]

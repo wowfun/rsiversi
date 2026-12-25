@@ -1,12 +1,28 @@
-import { Marked, type MarkedToken, type Token, type Tokens } from "marked";
-import markedCjkFriendly from "marked-cjk-friendly";
-import { decodeHTMLStrict } from "entities/decode";
+import type { MarkedToken, Token, Tokens } from "marked";
 import type { AppendCursor } from "../models/model-live.ts";
 import { workspaceLink } from "../features/files/file-path.ts";
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { t } from "../kernel/i18n.ts";
 import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highlight.ts";
+
+let grammarModCache: typeof import("./markdown-grammar.ts") | undefined;
+let grammarModPromise: Promise<typeof import("./markdown-grammar.ts")> | undefined;
+
+function loadMarkdownGrammar() {
+  return (grammarModPromise ??= import("./markdown-grammar.ts").then(mod => {
+    grammarModCache = mod;
+    return mod;
+  }));
+}
+
+export function preloadMarkdownGrammar(): void {
+  void loadMarkdownGrammar();
+}
+
+if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/markdown.js")) {
+  void loadMarkdownGrammar();
+}
 
 /**
  * Safe DOM-constructed Markdown renderer for assistant & user messages.
@@ -80,21 +96,10 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
 }
 
 
-const gfm = new Marked(markedCjkFriendly());
-let formulas: Marked | undefined;
+const SINGLE_LINE_PROSE_EXCLUDED = /[\n\r\\`*_[\]<>&~@:$]|^(?: {2}|[ \t#>+-]|[0-9]+[.)])|www\./i;
 
-function grammar(text: string, streaming: boolean) {
-  if (streaming || !text.includes("$")) return gfm;
-  return formulas ??= new Marked(markedCjkFriendly(), {
-    extensions:[{
-      name:"math", level:"inline", start:source => source.indexOf("$"),
-      tokenizer(source) {
-        if (source[0] !== "$") return;
-        const match = /^\$\$(?!\$)([\s\S]+?)\$\$(?!\$)|^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])/.exec(source);
-        if (match) return {type:"math", raw:match[0], text:match[1] ?? match[2], display:!!match[1]};
-      },
-    }],
-  });
+function isPlainSingleLineProse(source: string): boolean {
+  return !SINGLE_LINE_PROSE_EXCLUDED.test(source);
 }
 
 function formula(doc: Document, source: string, raw: string, display: boolean) {
@@ -134,7 +139,7 @@ interface Rendering {
 }
 
 function decoded(text: string): string {
-  return text.includes("&") ? decodeHTMLStrict(text) : text;
+  return text.includes("&") && grammarModCache ? grammarModCache.decodeHtmlEntities(text) : text;
 }
 
 function image(doc: Document, token: Tokens.Image, linked: boolean) {
@@ -328,32 +333,43 @@ function content(
   parent: HTMLElement, tokens: Token[], view: Rendering, before?: Token[], linked = false,
   index = before ? 0 : parent.childNodes.length,
 ) {
+  const doc = parent.ownerDocument;
+  let batch: DocumentFragment | undefined;
   let prior = 0;
-  for (const token of tokens) {
+  for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+    const token = tokens[tIdx]!;
     if (token.type === "space" || token.type === "def") continue;
     while (before?.[prior]?.type === "space" || before?.[prior]?.type === "def") prior++;
     const old = before?.[prior++];
-    const current = parent.childNodes[index++];
+    const current = batch ? undefined : parent.childNodes[index];
+    index++;
     if (old?.type === token.type && old.raw === token.raw) continue;
     if (current?.nodeType === 3 && token.type === "text" && !token.tokens) {
       current.textContent = decoded(token.text);
       continue;
     }
-    const next = element(parent.ownerDocument, token as MarkdownToken, view, linked,
+    const next = element(doc, token as MarkdownToken, view, linked,
       old as MarkdownToken | undefined, current as HTMLElement);
-    if (!current) parent.append(next);
-    else if (current !== next) current.replaceWith(next);
+    if (!current) {
+      if (!batch && tokens.length - tIdx > 4 && typeof doc.createDocumentFragment === "function") {
+        batch = doc.createDocumentFragment();
+      }
+      (batch ?? parent).append(next);
+    } else if (current !== next) {
+      current.replaceWith(next);
+    }
   }
-  while (parent.childNodes.length > index) parent.lastChild!.remove();
+  if (batch) parent.append(batch);
+  else while (parent.childNodes.length > index) parent.lastChild!.remove();
 }
 
 function parse(source: string, streaming: boolean): Token[] {
   // A single prose line is by far the most common message.
-  if (!/[\n\r\\`*_[\]<>&~@:$]|^(?: {2}|[ \t#>+-]|[0-9]+[.)])|www\./i.test(source)) {
+  if (isPlainSingleLineProse(source) || !grammarModCache) {
     return [{type:"paragraph", raw:source, text:source, tokens:[{type:"text", raw:source, text:source}]}];
   }
   try {
-    const tokens = grammar(source, streaming).lexer(source);
+    const tokens = grammarModCache.lexMarkdown(source, streaming);
     // A terminal CR can still be the first byte of a split CRLF.
     const tail = tokens.at(-1);
     if (source.endsWith("\r") && tail?.type === "code" && tail.raw.endsWith("\n")) {
@@ -368,11 +384,27 @@ function parse(source: string, streaming: boolean): Token[] {
   }
 }
 
+const renderGeneration = new WeakMap<HTMLElement, number>();
+
 export function renderSafeMarkdown(
   container: HTMLElement, markdown: string, copy?: CopyText, files?: MarkdownFiles,
 ): void {
+  const gen = (renderGeneration.get(container) ?? 0) + 1;
+  renderGeneration.set(container, gen);
   container.replaceChildren();
-  if (markdown) content(container, parse(markdown, false), {copy, files});
+  if (!markdown) return;
+  if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
+    const fallback = container.ownerDocument.createElement("p");
+    fallback.textContent = markdown;
+    container.append(fallback);
+    void loadMarkdownGrammar().then(() => {
+      if (renderGeneration.get(container) === gen) {
+        renderSafeMarkdown(container, markdown, copy, files);
+      }
+    });
+    return;
+  }
+  content(container, parse(markdown, false), {copy, files});
 }
 
 /** Lex the unsettled block again when it grows. Reference definitions can affect earlier blocks. */
@@ -383,9 +415,41 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let previous = "";
   let prior: AppendCursor | undefined;
   let references = false;
+  let waitingGrammar = false;
   const definition = /(?:^|\n) {0,3}\[[^\]\n]+\]:/;
   const stream: MarkdownStream = (markdown, cursor) => {
-    if (cursor ? cursor === prior : markdown === previous) return;
+    if (!waitingGrammar && (cursor ? cursor === prior : markdown === previous)) return;
+    if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
+      previous = markdown;
+      prior = cursor;
+      const single = container.childNodes.length === 1 && container.firstChild?.nodeName === "P"
+        ? (container.firstChild as HTMLElement)
+        : undefined;
+      if (single) {
+        single.textContent = markdown;
+      } else {
+        const p = container.ownerDocument.createElement("p");
+        p.textContent = markdown;
+        container.replaceChildren(p);
+      }
+      if (!waitingGrammar) {
+        waitingGrammar = true;
+        void loadMarkdownGrammar().then(() => {
+          if (!waitingGrammar) return;
+          waitingGrammar = false;
+          const latestMarkdown = previous;
+          const latestCursor = prior;
+          previous = "";
+          prior = undefined;
+          offset = 0;
+          before = undefined;
+          retained = 0;
+          stream(latestMarkdown, latestCursor);
+        });
+      }
+      return;
+    }
+    waitingGrammar = false;
     const append = prior && cursor && cursor.streamId === prior.streamId && cursor.blockId === prior.blockId
       && cursor.appendSeq > prior.appendSeq && cursor.appendedFrom === previous.length;
     const from = previous.length;
@@ -401,8 +465,9 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
         return;
       }
     }
-    if (!append || references || definition.test(markdown.slice(offset))) {
-      references = definition.test(markdown);
+    const tail = markdown.slice(offset);
+    if (!append || references || (tail.includes("]:") && definition.test(tail))) {
+      references = markdown.includes("]:") && definition.test(markdown);
       stream.fences?.reset();
       stream.open = undefined;
       container.replaceChildren();
@@ -410,7 +475,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       before = undefined;
       retained = 0;
     }
-    const source = markdown.slice(offset);
+    const source = offset === 0 ? markdown : tail;
     const tokens = parse(source, true);
     content(container, tokens, {stream, copy, files}, before, false, container.childNodes.length - retained);
     // A bare # can become a heading or continue the preceding table or list.

@@ -1622,6 +1622,7 @@ impl Controller {
                 return;
             }
             let enabled = *policy.borrow_and_update();
+            let mut active_watch = false;
             {
                 let mut state = self.state.lock().expect("Profile state poisoned");
                 if let Some(state) = state.as_mut() {
@@ -1634,6 +1635,7 @@ impl Controller {
                     } else {
                         WatcherHealth::Inactive
                     };
+                    active_watch = watcher != WatcherHealth::Inactive;
                     if state.watcher != watcher {
                         state.watcher = watcher;
                         self.publish_locked_state(state);
@@ -1649,7 +1651,7 @@ impl Controller {
                         return;
                     }
                 }
-                () = self.execution.sleep(WATCH_INTERVAL), if enabled => {
+                () = self.execution.sleep(WATCH_INTERVAL), if active_watch => {
                     let baseline = {
                         self.state.lock().expect("Profile state poisoned")
                             .as_ref().map(|state| {
@@ -1660,6 +1662,9 @@ impl Controller {
                             })
                     };
                     let Some((plan, was_faulted)) = baseline else { continue; };
+                    if !was_faulted && plan.metadata_unchanged(&self.limits) {
+                        continue;
+                    }
                     let limits = self.limits.clone();
                     let probed_plan = plan.clone();
                     let current = self.execution.prepare(move || {

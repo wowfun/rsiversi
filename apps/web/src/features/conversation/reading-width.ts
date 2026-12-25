@@ -67,6 +67,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   }
 
   let active = false;
+  let widthApplied = false;
   let endInsetPx = 0;
   let columnWidth = stage.clientWidth;
   let resolvedWidth = resolveReadingWidth(columnWidth, savedPreference);
@@ -106,6 +107,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   refreshLabels();
 
   function applyWidthToDom(widthPx: number): void {
+    widthApplied = true;
     resolvedWidth = widthPx;
     const maxWidth = computeMaxReadingWidth(columnWidth);
     if (active && (savedPreference !== null || drag !== null)) {
@@ -293,7 +295,9 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       leftHandle.hidden = !active;
       rightHandle.hidden = !active;
       if (!active && drag) return finishDrag(false);
-      applyWidthToDom(resolveReadingWidth(columnWidth, savedPreference));
+      if (!widthApplied || savedPreference !== null || drag !== null) {
+        applyWidthToDom(resolveReadingWidth(columnWidth, savedPreference));
+      }
     },
     setEndInset(insetPx: number) {
       if (endInsetPx === insetPx) return;

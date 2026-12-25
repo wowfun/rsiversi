@@ -429,7 +429,11 @@ async fn run(
                     }
                 }
                 _ = source_watch.changed() => {}
-                () = execution.sleep(Duration::from_secs(1)), if watching => { let _attempt = refresh(&execution, &manager, false).await?; }
+                () = execution.sleep(Duration::from_secs(1)), if watching => {
+                    if !manager.store_unchanged() {
+                        let _attempt = refresh(&execution, &manager, false).await?;
+                    }
+                }
             }
         }
     }.await;

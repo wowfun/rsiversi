@@ -75,19 +75,25 @@ impl WatchPlan {
         limits: &ProfileLimits,
         force_content_audit: bool,
     ) -> Result<WatchProbe> {
-        if !force_content_audit {
-            let mut all_unchanged = true;
-            for (path, expected) in &baseline.0.stamps {
-                if &source_stamp(path, limits)? != expected {
-                    all_unchanged = false;
-                    break;
-                }
-            }
-            if all_unchanged && baseline.0.stamps.len() == baseline.0.fingerprints.len() {
-                return Ok(WatchProbe::MetadataUnchanged);
-            }
+        if !force_content_audit && baseline.metadata_unchanged(limits) {
+            return Ok(WatchProbe::MetadataUnchanged);
         }
         Self::capture(baseline.0.fingerprints.keys(), limits).map(WatchProbe::ContentVerified)
+    }
+
+    pub(super) fn metadata_unchanged(&self, limits: &ProfileLimits) -> bool {
+        if self.0.stamps.len() != self.0.fingerprints.len() {
+            return false;
+        }
+        for (path, expected) in &self.0.stamps {
+            let Ok(actual) = source_stamp(path, limits) else {
+                return false;
+            };
+            if &actual != expected {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn health(&self) -> WatcherHealth {

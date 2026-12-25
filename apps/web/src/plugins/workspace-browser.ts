@@ -4,7 +4,7 @@ import {
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { sessionMenu } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
-import { t } from "../kernel/i18n.ts";
+import { localeStore, t } from "../kernel/i18n.ts";
 import { conversationTitle, searchRow, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
@@ -195,6 +195,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     labelEl: HTMLSpanElement;
     title: Text;
     active: boolean;
+    archived?: boolean;
+    draggable?: boolean;
+    tailStatus?: string;
+    tailTime?: string;
     badge?: HTMLSpanElement;
     leading?: RowSlot;
     trailing?: RowSlot;
@@ -506,26 +510,34 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function labelAction(control: HTMLButtonElement, label: string, title: string, titleChanged: boolean) {
     if (!titleChanged && control.title === label) return;
-    control.title = label;
+    if (control.title !== label) control.title = label;
     control.setAttribute("aria-label", `${label} · ${title}`);
   }
 
   function syncTail(binding: SessionRow, waiting: boolean) {
     const {item, row} = binding;
     if (item.draftKind) {
-      delete row.dataset.tailStatus;
-      delete row.dataset.tailTime;
+      if (binding.tailStatus !== undefined) {
+        delete row.dataset.tailStatus;
+        binding.tailStatus = undefined;
+      }
+      if (binding.tailTime !== undefined) {
+        delete row.dataset.tailTime;
+        binding.tailTime = undefined;
+      }
       return;
     }
-    if (waiting && !item.archived) {
-      row.dataset.tailStatus = t("nav.status.approval");
-    } else {
-      delete row.dataset.tailStatus;
+    const nextStatus = waiting && !item.archived ? t("nav.status.approval") : undefined;
+    if (binding.tailStatus !== nextStatus) {
+      binding.tailStatus = nextStatus;
+      if (nextStatus !== undefined) row.dataset.tailStatus = nextStatus;
+      else delete row.dataset.tailStatus;
     }
-    if (item.lastActivityMs !== undefined) {
-      row.dataset.tailTime = formatCompactRelativeTime(item.lastActivityMs);
-    } else {
-      delete row.dataset.tailTime;
+    const nextTime = item.lastActivityMs !== undefined ? formatCompactRelativeTime(item.lastActivityMs) : undefined;
+    if (binding.tailTime !== nextTime) {
+      binding.tailTime = nextTime;
+      if (nextTime !== undefined) row.dataset.tailTime = nextTime;
+      else delete row.dataset.tailTime;
     }
   }
 
@@ -563,7 +575,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     syncTail(binding, state === "waiting");
   }
 
+  let cachedRowLocale = "";
+  let cachedPinLabel = "";
+  let cachedUnpinLabel = "";
+  let cachedArchiveLabel = "";
+
   function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
+    const loc = localeStore.getSnapshot();
+    if (loc !== cachedRowLocale) {
+      cachedRowLocale = loc;
+      cachedPinLabel = t("nav.pin");
+      cachedUnpinLabel = t("nav.unpin");
+      cachedArchiveLabel = t("archive.title");
+    }
     const flat = viewOptions.groupBy === "flat";
     const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
     const binding = reused ? rowBindings.get(reused)! : createSessionRow(wrapper, item);
@@ -575,11 +599,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.dataset.sessionId = item.sessionId;
       row.dataset.rowKey = `session:${item.sessionId}`;
     }
-    if (changed || previous?.archived !== item.archived) {
-      row.classList.toggle("is-archived", Boolean(item.archived));
+    const isArchived = Boolean(item.archived);
+    if (binding.archived !== isArchived) {
+      binding.archived = isArchived;
+      row.classList.toggle("is-archived", isArchived);
     }
-    if (changed || previous.draftKind !== item.draftKind || item.archived !== previous.archived) {
-      row.draggable = !item.archived && !item.draftKind;
+    const isDraggable = !isArchived && !item.draftKind;
+    if (binding.draggable !== isDraggable) {
+      binding.draggable = isDraggable;
+      row.draggable = isDraggable;
     }
     const renamed = changed || previous.title !== item.title;
     if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind)) preview.retire(row);
@@ -628,7 +656,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const pin = binding.pin;
       if (created || changed) pin.dataset.pinSession = item.sessionId;
       if (created || previous?.pinned !== item.pinned) pin.classList.toggle("is-pinned", item.pinned);
-      labelAction(pin, t(item.pinned ? "nav.unpin" : "nav.pin"), text, titleChanged);
+      labelAction(pin, item.pinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged);
     }
     if (showArchive) {
       const created = !binding.archive;
@@ -641,7 +669,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         binding.archive = action;
       }
       if (created || changed) binding.archive.dataset.archiveSession = item.sessionId;
-      labelAction(binding.archive, t("archive.title"), text, titleChanged);
+      labelAction(binding.archive, cachedArchiveLabel, text, titleChanged);
     } else if (binding.archive) {
       binding.archive.remove();
       binding.archive = undefined;
@@ -1001,7 +1029,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           host: flatContainer,
           scrollPort: root,
           threshold: 48,
-          overscanPx: () => flatRowPitch * 2,
+          overscanPx: () => flatRowPitch,
           fixedHeight: () => flatRowPitch,
           getKey: item => item.sessionId,
           getFocusTarget: el => rowBindings.get(el)!.row,

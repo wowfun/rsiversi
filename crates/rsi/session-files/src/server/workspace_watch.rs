@@ -302,6 +302,8 @@ impl Observed {
 pub(crate) struct WatchedSnapshot {
     #[cfg(target_os = "linux")]
     signal: Option<std::os::fd::OwnedFd>,
+    #[cfg(target_os = "linux")]
+    signal_stamp: Option<FileStamp>,
     entry: Option<Observed>,
     entries: BTreeMap<String, Observed>,
     pub(crate) truncated: bool,
@@ -343,7 +345,7 @@ impl WatchedSnapshot {
         let _ = (target, jobs);
         #[cfg(target_os = "linux")]
         if let Some(signal) = &self.signal
-            && let Some(Observed::Listing(stamp) | Observed::File(stamp)) = &self.entry
+            && let Some(stamp) = &self.signal_stamp
             && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
                 std::os::fd::AsFd::as_fd(signal),
                 tokio::io::Interest::READABLE,
@@ -355,17 +357,19 @@ impl WatchedSnapshot {
                 .await
                 .is_err()
             {
-                let Ok(permit) = jobs.clone().acquire_owned().await else {
+                let Ok(_permit) = jobs.acquire().await else {
                     return;
                 };
-                let target = target.clone();
-                let current = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let path = Path::new(&*target.root).join(&target.request.path);
-                    rsi_files_native_fs::named_stamp(&path)
-                })
-                .await;
-                if !matches!(current, Ok(Ok(now)) if now == *stamp) {
+                let root_path = Path::new(&*target.root);
+                let joined;
+                let path = if target.request.path.is_empty() {
+                    root_path
+                } else {
+                    joined = root_path.join(&target.request.path);
+                    &joined
+                };
+                let current = rsi_files_native_fs::named_stamp(path);
+                if !matches!(current, Ok(now) if now == *stamp) {
                     return;
                 }
             }
@@ -479,11 +483,12 @@ fn scan_target(
             EntryKind::Link => return Err(FilesMutationError::SymlinkRejected),
             EntryKind::File => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
-                #[cfg(target_os = "linux")]
-                if scope == WatchScope::Entry {
-                    snapshot.signal = rsi_files_native_fs::file_change_signal(&file).ok();
-                }
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
+                #[cfg(target_os = "linux")]
+                {
+                    snapshot.signal = rsi_files_native_fs::file_change_signal(&file).ok();
+                    snapshot.signal_stamp = snapshot.signal.as_ref().map(|_| stamp);
+                }
                 if scope == WatchScope::Entry {
                     snapshot.entry = Some(Observed::File(stamp));
                 } else {
@@ -501,11 +506,13 @@ fn scan_target(
     };
 
     if scope == WatchScope::Entry {
+        let stamp = start.stamp().map_err(map_scan_error)?;
         #[cfg(target_os = "linux")]
         {
             snapshot.signal = start.change_signal().ok();
+            snapshot.signal_stamp = snapshot.signal.as_ref().map(|_| stamp);
         }
-        snapshot.entry = Some(Observed::Listing(start.stamp().map_err(map_scan_error)?));
+        snapshot.entry = Some(Observed::Listing(stamp));
         return Ok(snapshot);
     }
     scan_subtree(start, watch_path)
@@ -517,6 +524,16 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
         snapshot
             .entries
             .insert(watch_path.to_owned(), Observed::Directory);
+    }
+    #[cfg(target_os = "linux")]
+    let start_stamp = start.stamp().ok();
+    #[cfg(target_os = "linux")]
+    let mut signal = rsi_files_native_fs::init_subtree_signal().ok();
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = &signal
+        && start.watch_subtree_dir(fd).is_err()
+    {
+        signal = None;
     }
     let mut relative = watch_path.to_owned();
     let rows = start.entries().map_err(|error| map_io_error(&error))?;
@@ -568,12 +585,23 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
                 let Some(rows) = listed_child(nested.entries())? else {
                     continue;
                 };
+                #[cfg(target_os = "linux")]
+                if let Some(fd) = &signal
+                    && nested.watch_subtree_dir(fd).is_err()
+                {
+                    signal = None;
+                }
                 stack.push((nested, rows, relative.len()));
                 Observed::Directory
             }
             EntryKind::Link | EntryKind::Other => continue,
         };
         snapshot.entries.insert(relative.clone(), observation);
+    }
+    #[cfg(target_os = "linux")]
+    if signal.is_some() && start_stamp.is_some() {
+        snapshot.signal = signal;
+        snapshot.signal_stamp = start_stamp;
     }
     Ok(snapshot)
 }
@@ -755,6 +783,39 @@ mod tests {
                 .is_err()
         );
         fs::write(path, "after idle").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), wake)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn idle_subtree_keeps_its_signal_until_a_nested_write() {
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("src");
+        fs::create_dir(&nested).unwrap();
+        let file = nested.join("lib.rs");
+        fs::write(&file, "pub fn one() {}\n").unwrap();
+        let baseline = scan_watched_snapshot(root.path(), "", WatchScope::Subtree).unwrap();
+        assert!(baseline.signal.is_some());
+        assert!(rsi_files_native_fs::named_stamp(root.path()).is_ok());
+        let target = Arc::new(WatchTarget {
+            root: root.path().to_str().unwrap().into(),
+            request: WatchFilesRequest {
+                path: String::new(),
+                scope: WatchScope::Subtree,
+            },
+        });
+        let jobs = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut ticks = tokio::time::interval(Duration::from_millis(150));
+        let mut wake = std::pin::pin!(baseline.wait_for_scan(&mut ticks, &target, &jobs));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1300), &mut wake)
+                .await
+                .is_err()
+        );
+        fs::write(file, "pub fn two() {}\n").unwrap();
         tokio::time::timeout(Duration::from_secs(2), wake)
             .await
             .unwrap();

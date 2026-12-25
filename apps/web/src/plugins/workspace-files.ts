@@ -31,7 +31,6 @@ import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
   bytes?: Uint8Array<ArrayBuffer>;
-  decodedImageUrl?: string;
   format?: string;
   parser?: Blob;
   assets?: PreviewAssets;
@@ -68,11 +67,85 @@ const inlinePreviewRenderers = new WeakMap<HTMLElement, InlinePreviewRenderer>()
 let inlinePreviewModulePromise: Promise<{
   createLocalPreviewRenderer(hostElement: HTMLElement): InlinePreviewRenderer;
 }> | undefined;
+let plainTextSourceModulePromise: Promise<{
+  mountSource(
+    stage: HTMLElement,
+    text: string,
+    lang: string,
+    strings: Record<string, string>,
+    highlight: () => number,
+    wrapped?: boolean,
+  ): { pre: HTMLPreElement; scrollToLine(line: number): void; dispose(): void };
+}> | undefined;
 
 function loadInlinePreviewModule() {
   return (inlinePreviewModulePromise ??= import("../../viewers/local-preview.js" as string) as Promise<{
     createLocalPreviewRenderer(hostElement: HTMLElement): InlinePreviewRenderer;
   }>);
+}
+
+function loadPlainTextSourceModule() {
+  return (plainTextSourceModulePromise ??= import("../../viewers/source-view.js" as string) as NonNullable<
+    typeof plainTextSourceModulePromise
+  >);
+}
+
+export function preloadPlainTextSource(): void {
+  void loadPlainTextSourceModule().catch(() => {});
+}
+
+const PLAIN_FIND_LABELS: Record<"en" | "zh-CN", Record<string, string>> = {
+  en: { find: "Find in file", previous: "Previous match", next: "Next match", close: "Close search", noMatches: "No matches" },
+  "zh-CN": { find: "在文件中查找", previous: "上一个匹配项", next: "下一个匹配项", close: "关闭查找", noMatches: "无匹配项" },
+};
+
+function createPlainTextInlineRenderer(
+  hostElement: HTMLElement,
+  mountSource: Awaited<ReturnType<typeof loadPlainTextSourceModule>>["mountSource"],
+): InlinePreviewRenderer {
+  const doc = hostElement.ownerDocument;
+  let sourceView: { pre: HTMLPreElement; scrollToLine(line: number): void; dispose(): void } | undefined;
+  const noopHighlight = () => 0;
+  function setTheme(theme: string | undefined) {
+    hostElement.style.colorScheme = theme === "light" || theme === "dark" ? theme : "";
+  }
+  function reset() {
+    sourceView?.dispose();
+    sourceView = undefined;
+    hostElement.replaceChildren();
+  }
+  return {
+    render(payload) {
+      const { theme, bytes, locale, line } = payload as {
+        theme?: string;
+        bytes?: Uint8Array;
+        locale?: string;
+        line?: number;
+      };
+      if (theme === "light" || theme === "dark") setTheme(theme);
+      if (!(bytes instanceof Uint8Array)) return;
+      reset();
+      const resolvedLang = locale === "zh-CN" ? "zh-CN" : "en";
+      hostElement.lang = resolvedLang;
+      const shell = doc.createElement("div");
+      shell.className = "preview-shell";
+      const stage = doc.createElement("div");
+      stage.className = "preview-stage code-wrap is-plain-text";
+      sourceView = mountSource(stage, new TextDecoder().decode(bytes), "text", PLAIN_FIND_LABELS[resolvedLang], noopHighlight);
+      shell.append(stage);
+      hostElement.replaceChildren(shell);
+      if (typeof line === "number" && line > 0) sourceView.scrollToLine(line);
+    },
+    reset,
+    setTheme,
+    revealLine(line) {
+      sourceView?.scrollToLine(line);
+    },
+    forget() {},
+    dispose() {
+      reset();
+    },
+  };
 }
 
 function needsIframeIsolation(spec: Pick<ReturnType<typeof classifyDocument>, "kind" | "format">): boolean {
@@ -107,7 +180,7 @@ export function mountWorkspaceFiles(
   const contextMenu = createContextMenu(doc);
   const {mux, desktopBridge} = controller;
   const files = workspaceFiles(mux, target);
-  void loadInlinePreviewModule().catch(() => {});
+  void loadPlainTextSourceModule();
 
   function mutationBlock() {
     if (!controller.store.getSnapshot().connected) return "status.reconnecting";
@@ -185,10 +258,6 @@ export function mountWorkspaceFiles(
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
-    if (entry.decodedImageUrl) {
-      URL.revokeObjectURL(entry.decodedImageUrl);
-      entry.decodedImageUrl = undefined;
-    }
     if (!entry.bytes) viewerFrame?.frame.contentWindow?.postMessage({type: "forget", pathKey: key}, "*");
     inlineView?.renderer.forget(key);
     if (selected?.path !== key) stopPreviewWatch(key);
@@ -256,16 +325,40 @@ export function mountWorkspaceFiles(
     });
   }
 
-  async function ensureInlineView(): Promise<{host: HTMLDivElement; renderer: InlinePreviewRenderer}> {
-    if (inlineView) return inlineView;
+  let inlineViewIsPlainOnly = false;
+
+  async function ensureInlineView(plainTextOnly = false): Promise<{host: HTMLDivElement; renderer: InlinePreviewRenderer}> {
+    if (inlineView && (!inlineViewIsPlainOnly || plainTextOnly)) return inlineView;
+    if (plainTextOnly) {
+      const {mountSource} = await loadPlainTextSourceModule();
+      if (inlineView) return inlineView;
+      const host = doc.createElement("div");
+      host.className = "rsi-inline-preview";
+      host.hidden = true;
+      const renderer = createPlainTextInlineRenderer(host, mountSource);
+      inlinePreviewRenderers.set(host, renderer);
+      viewer.append(host);
+      inlineViewIsPlainOnly = true;
+      inlineView = {host, renderer};
+      return inlineView;
+    }
     const {createLocalPreviewRenderer} = await loadInlinePreviewModule();
-    if (inlineView) return inlineView;
+    if (inlineView && !inlineViewIsPlainOnly) return inlineView;
+    if (inlineView) {
+      inlineView.renderer.dispose();
+      const renderer = createLocalPreviewRenderer(inlineView.host);
+      inlinePreviewRenderers.set(inlineView.host, renderer);
+      inlineViewIsPlainOnly = false;
+      inlineView = {host: inlineView.host, renderer};
+      return inlineView;
+    }
     const host = doc.createElement("div");
     host.className = "rsi-inline-preview";
     host.hidden = true;
     const renderer = createLocalPreviewRenderer(host);
     inlinePreviewRenderers.set(host, renderer);
     viewer.append(host);
+    inlineViewIsPlainOnly = false;
     inlineView = {host, renderer};
     return inlineView;
   }
@@ -276,6 +369,7 @@ export function mountWorkspaceFiles(
     inlineView.renderer.dispose();
     inlineView.host.remove();
     inlineView = undefined;
+    inlineViewIsPlainOnly = false;
   }
 
   function teardownFrame() {
@@ -678,8 +772,11 @@ export function mountWorkspaceFiles(
       ? await packDocument(doc,viewerKind,path,reply.bytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
       : undefined;
     signal.throwIfAborted();
+    const canCache = !assets && !reply.changing && Boolean(
+      reply.bytes && reply.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path),
+    );
     const entry: CachedPreview = {name, path, ...reply, format, parser, assets};
-    if (!assets && !reply.changing && entry.bytes && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) {
+    if (canCache) {
       viewerPool.set(path, entry);
     }
     return entry;
@@ -693,8 +790,9 @@ export function mountWorkspaceFiles(
     if (!button || !row || button === row.lastElementChild) return;
     const entry = rowEntries.get(row);
     if (!entry || entry.kind === "directory") return;
-    if (!needsIframeIsolation(classifyDocument(entry.name))) {
-      void ensureInlineView().catch(() => {});
+    const spec = classifyDocument(entry.name);
+    if (!needsIframeIsolation(spec)) {
+      void ensureInlineView(spec.kind === "text").catch(() => {});
     } else {
       ensureFrame();
     }
@@ -763,6 +861,7 @@ export function mountWorkspaceFiles(
     const {host, renderer} = view;
     const {bytes, name, path, mime, format} = entry;
     host.title = name;
+    host.dataset.previewName = name;
     viewer.hidden = false;
     host.hidden = false;
     renderer.render({
@@ -770,13 +869,11 @@ export function mountWorkspaceFiles(
       mime,
       format,
       bytes,
-      decodedImageUrl: entry.decodedImageUrl,
       assets: entry.assets,
       line: selectedLine,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
     });
-    host.dataset.previewName = name;
     displayed = path;
     if (!selected?.button) openInApp.refresh();
     previewStatus.hidden = !entry.changing;
@@ -895,7 +992,8 @@ export function mountWorkspaceFiles(
     const view = useFrame ? ensureFrame() : undefined;
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
-    const readyNow = useFrame ? Boolean(cached && view!.ready) : Boolean(cached && inlineView);
+    const plainInline = !useFrame && spec.kind === "text";
+    const readyNow = useFrame ? Boolean(cached && view!.ready) : Boolean(cached && inlineView && (!inlineViewIsPlainOnly || plainInline));
     const task = readyNow ? undefined : createBoundedPreviewTask(async signal => {
       if (useFrame) {
         const entry = cached ?? await readPreview(file, spec, signal);
@@ -904,13 +1002,13 @@ export function mountWorkspaceFiles(
       }
       const [entry, inline] = await Promise.all([
         cached ?? readPreview(file, spec, signal),
-        ensureInlineView(),
+        ensureInlineView(plainInline),
       ]);
       signal.throwIfAborted();
       return {entry, inline};
     }, lifetime.signal) as unknown as BoundedPreviewTask<CachedPreview>;
     readTask = task;
-    if (!readyNow && (useFrame ? view!.ready : Boolean(inlineView))) {
+    if (!readyNow && (useFrame ? view!.ready : Boolean(inlineView && (!inlineViewIsPlainOnly || plainInline)))) {
       commitChrome();
       revealLayout();
       previewStatus.hidden = true;

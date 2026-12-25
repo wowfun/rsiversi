@@ -164,8 +164,16 @@ try {
           if (conversation) {
             await shell.open(page, compact);
           } else if (surface === 'shortcuts') {
-            await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
+            for (let attempt = 0; attempt < 3; attempt++) {
+              await page.evaluate(() => new Promise(resolve => requestIdleCallback(() => resolve(), { timeout: 300 })));
+              await page.keyboard.press('Control+/');
+              if (await overlay.isVisible().catch(() => false)) break;
+              try {
+                await overlay.waitFor({ timeout: 1000 });
+                break;
+              } catch {}
+            }
             await overlay.waitFor();
           } else if (plugins) {
             await openPlugins(page);

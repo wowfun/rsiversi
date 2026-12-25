@@ -617,6 +617,8 @@ fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
 const MAX_POOLED_COMPRESSORS: usize = 1;
 const MAX_POOLED_DECOMPRESSORS: usize = 2;
 
+static HAS_IDLE_CACHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static PLAIN_COMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
     std::sync::Mutex::new(Vec::new());
 static DICT_COMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
@@ -627,6 +629,40 @@ static PLAIN_DECOMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Decompressor<'stati
     std::sync::Mutex::new(Vec::new());
 static DICT_DECOMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
     std::sync::Mutex::new(Vec::new());
+static INDEX_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<hashlink::LruCache<Box<[u8]>, SessionIndex>>,
+> = std::sync::OnceLock::new();
+static SEGMENT_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<hashlink::LruCache<(PathBuf, u64, u32), std::sync::Arc<[u8]>>>,
+> = std::sync::OnceLock::new();
+
+/// Releases pooled Zstandard contexts and decoded session-log caches so an idle
+/// daemon returns their heap backing to the OS allocator.
+pub fn trim_idle_caches() {
+    if !HAS_IDLE_CACHES.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    for pool in [&PLAIN_COMPRESSORS, &DICT_COMPRESSORS, &SEALED_DICT_COMPRESSORS] {
+        if let Ok(mut guard) = pool.lock() {
+            *guard = Vec::new();
+        }
+    }
+    for pool in [&PLAIN_DECOMPRESSORS, &DICT_DECOMPRESSORS] {
+        if let Ok(mut guard) = pool.lock() {
+            *guard = Vec::new();
+        }
+    }
+    if let Some(cache) = INDEX_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = hashlink::LruCache::new(16);
+    }
+    if let Some(cache) = SEGMENT_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = hashlink::LruCache::new(8);
+    }
+}
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
     compress(raw, false)
@@ -686,6 +722,7 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() < MAX_POOLED_COMPRESSORS {
             guard.push(encoder);
+            HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
         }
     }
     result
@@ -735,6 +772,7 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() < MAX_POOLED_DECOMPRESSORS {
             guard.push(decoder);
+            HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
         }
     }
     result?;
@@ -826,9 +864,6 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
             "session_index blob size out of bounds".into(),
         ));
     }
-    static INDEX_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<hashlink::LruCache<Box<[u8]>, SessionIndex>>,
-    > = std::sync::OnceLock::new();
     let cache = INDEX_CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(16)));
     if blob.len() <= 64 * 1024
         && let Ok(mut guard) = cache.lock()
@@ -855,6 +890,7 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
         && let Ok(mut guard) = cache.lock()
     {
         guard.insert(blob.into(), index.clone());
+        HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(index)
 }
@@ -1216,7 +1252,6 @@ impl LogRollbackJournal {
             if self.has_batch_intent {
                 let _ = staging_dir.remove_child(Path::new(BATCH_INTENT_FILE_NAME));
             }
-            let _ = staging_dir.sync_all();
         }
     }
 }
@@ -1255,7 +1290,6 @@ impl Drop for LogRollbackJournal {
             if self.has_batch_intent {
                 let _ = staging_dir.remove_child(Path::new(BATCH_INTENT_FILE_NAME));
             }
-            let _ = staging_dir.sync_all();
         }
     }
 }
@@ -1883,9 +1917,11 @@ impl PendingLogWrite {
             self.prev_log_bytes,
             &self.frames,
         )?;
-        file.sync_all().map_err(io_error)?;
         if self.prev_log_bytes == 0 || created_new {
+            file.sync_all().map_err(io_error)?;
             shard_dir.sync_all().map_err(io_error)?;
+        } else {
+            file.sync_data().map_err(io_error)?;
         }
         Ok(())
     }
@@ -2256,9 +2292,6 @@ fn read_sealed_segment_bytes(
             "segment byte range exceeds committed log_bytes watermark".into(),
         ));
     }
-    static SEGMENT_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<hashlink::LruCache<(PathBuf, u64, u32), std::sync::Arc<[u8]>>>,
-    > = std::sync::OnceLock::new();
     let seg_cache = SEGMENT_CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(8)));
     let cache_key = (seg.raw_len as usize <= 256 * 1024)
         .then(|| (session_log_path(root, session_id), seg.byte_offset, seg.byte_len));
@@ -2308,6 +2341,7 @@ fn read_sealed_segment_bytes(
         && let Ok(mut guard) = seg_cache.lock()
     {
         guard.insert(key, std::sync::Arc::from(decoded.as_slice()));
+        HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(decoded)
 }
@@ -3908,5 +3942,24 @@ mod frame_tests {
         };
         let expected = serde_json::to_string(&body).unwrap().len();
         assert_eq!(fast_claimed_body_json_len(&body), Some(expected));
+    }
+
+    #[test]
+    fn trim_idle_caches_drops_pooled_contexts_and_preserves_round_trip() {
+        let payload = b"{\"format\":1,\"facts\":12,\"last_seq\":12,\"turns\":2}".repeat(24);
+        let compressed = compress_frame(&payload).unwrap();
+        let decoded = decompress_frame(&compressed, payload.len()).unwrap();
+        assert_eq!(decoded, payload);
+        assert!(HAS_IDLE_CACHES.load(std::sync::atomic::Ordering::Acquire));
+
+        trim_idle_caches();
+        assert!(!HAS_IDLE_CACHES.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(PLAIN_COMPRESSORS.lock().unwrap().capacity(), 0);
+        assert_eq!(DICT_COMPRESSORS.lock().unwrap().capacity(), 0);
+        assert_eq!(PLAIN_DECOMPRESSORS.lock().unwrap().capacity(), 0);
+        assert_eq!(DICT_DECOMPRESSORS.lock().unwrap().capacity(), 0);
+
+        let after_trim = decompress_frame(&compressed, payload.len()).unwrap();
+        assert_eq!(after_trim, payload);
     }
 }

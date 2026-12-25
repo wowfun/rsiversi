@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -101,17 +101,24 @@ async function buildWithNativeStrip(srcRoot) {
     entryPoints: [
       ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
       { in: "viewers/local-preview.js", out: "local-preview" },
+      { in: "viewers/source-view.js", out: "source-view" },
     ],
   });
   for (const file of vendor.outputFiles) {
     outputFiles.set(relative(webDir, file.path).split("\\").join("/"), file.contents);
   }
   for (const [rel, tsSource] of rawModules) {
-    // Keep the inspectable module graph while embedding the native descriptor.
+    // Keep the inspectable module graph while embedding the native descriptor
+    // and inlining the lazy zh-CN dictionary chunk for zero-latency dev/test boots.
     const js = rel === "kernel/desktop-bridge.ts"
       ? (await build({
           entryPoints:[join(srcRoot, rel)], format:"esm", bundle:true,
           external:["*.ts"], write:false,
+        })).outputFiles[0].text
+      : rel === "kernel/i18n.ts"
+      ? (await build({
+          entryPoints:[join(srcRoot, rel)], format:"esm", bundle:true,
+          external:["./store.ts"], write:false,
         })).outputFiles[0].text
       : stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
@@ -121,6 +128,7 @@ async function buildWithNativeStrip(srcRoot) {
     ).replace(/(from\s+|import\(\s*)(["'])([^"']+)\2/g,
       (match, prefix, quote, name) => {
         const vendorName = name === "../../viewers/local-preview.js" ? "local-preview"
+          : name === "../../viewers/source-view.js" ? "source-view"
           : dependencies.includes(name) ? name : null;
         if (!vendorName) return match;
         const path = relative(dirname(jsRel), "vendor/" + vendorName + ".js").split("\\").join("/");
@@ -183,13 +191,164 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       chunkNames: "chunks/[name]-[hash]",
       bundle: true,
       minify: true,
+      metafile: true,
       sourcemap: "linked",
       external: ["*.woff2"],
       write: false,
     });
     entryRelPath = "assets/workbench.js";
+    const rawMap = new Map();
     for (const file of output.outputFiles) {
-      files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
+      rawMap.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
+    }
+    const outputs = output.metafile?.outputs ?? {};
+    const shellChunks = [];
+    const shellSet = new Set();
+    const collectStaticShell = relPath => {
+      const meta = outputs[relPath];
+      if (!meta) return;
+      for (const imp of meta.imports) {
+        if (
+          imp.kind === "import-statement" &&
+          imp.path.startsWith("assets/chunks/") &&
+          !shellSet.has(imp.path)
+        ) {
+          shellSet.add(imp.path);
+          collectStaticShell(imp.path);
+          shellChunks.push(imp.path);
+        }
+      }
+    };
+    collectStaticShell("assets/workbench.js");
+
+    if (shellChunks.length > 0) {
+      const aliasByChunk = new Map();
+      const entryLines = ['export * from "./assets/workbench.js";'];
+      shellChunks.forEach((chunkPath, idx) => {
+        const base = chunkPath.slice("assets/chunks/".length);
+        const exportsList = outputs[chunkPath]?.exports ?? [];
+        const map = new Map();
+        const specs = [];
+        for (const exp of exportsList) {
+          const alias = `_s${idx}_${exp}`;
+          map.set(exp, alias);
+          specs.push(`${exp} as ${alias}`);
+        }
+        aliasByChunk.set(base, map);
+        if (specs.length > 0) {
+          entryLines.push(`export { ${specs.join(", ")} } from "./${chunkPath}";`);
+        } else {
+          entryLines.push(`import "./${chunkPath}";`);
+        }
+      });
+
+      const merged = await build({
+        absWorkingDir: webDir,
+        stdin: {
+          contents: entryLines.join("\n"),
+          resolveDir: webDir,
+          sourcefile: "__workbench_shell_entry__.js",
+          loader: "js",
+        },
+        outfile: "assets/workbench.js",
+        format: "esm",
+        bundle: true,
+        minify: true,
+        sourcemap: "linked",
+        write: false,
+        plugins: [
+          {
+            name: "absorb-shell-chunks",
+            setup(pb) {
+              pb.onResolve({ filter: /.*/ }, args => {
+                if (args.kind === "entry-point") return null;
+                if (args.path.endsWith(".woff2")) return { path: args.path, external: true };
+                const importerDir =
+                  args.namespace === "shell-mem" ? posix.dirname(args.importer) : ".";
+                const rel = posix.normalize(posix.join(importerDir, args.path));
+                if (rel === "assets/workbench.js" || shellSet.has(rel)) {
+                  return { path: rel, namespace: "shell-mem" };
+                }
+                if (rel.startsWith("assets/chunks/")) {
+                  return {
+                    path: "./chunks/" + rel.slice("assets/chunks/".length),
+                    external: true,
+                  };
+                }
+                return { path: args.path, external: true };
+              });
+              pb.onLoad({ filter: /.*/, namespace: "shell-mem" }, args => {
+                let code = rawMap.get(args.path).toString("utf8");
+                const mapBytes = rawMap.get(`${args.path}.map`);
+                if (mapBytes) {
+                  const inlineUrl = `//# sourceMappingURL=data:application/json;base64,${mapBytes.toString("base64")}`;
+                  code = code.replace(/\/\/# sourceMappingURL=.*$/m, () => inlineUrl);
+                }
+                return { contents: code, loader: "js" };
+              });
+            },
+          },
+        ],
+      });
+
+      for (const chunkPath of shellSet) {
+        rawMap.delete(chunkPath);
+        rawMap.delete(`${chunkPath}.map`);
+      }
+      for (const file of merged.outputFiles) {
+        rawMap.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
+      }
+
+      for (const [relPath, buf] of [...rawMap.entries()]) {
+        if (!relPath.startsWith("assets/chunks/") || !relPath.endsWith(".js")) continue;
+        let code = buf.toString("utf8");
+        let touched = false;
+        const importedSpecs = [];
+        let sawSideEffectOnly = false;
+        code = code.replace(
+          /(import|export)\s*\{([^}]*)\}\s*from\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g,
+          (full, kw, specBlock, chunkBase) => {
+            const map = aliasByChunk.get(chunkBase);
+            if (!map) return full;
+            touched = true;
+            const mapped = specBlock
+              .split(",")
+              .map(s => s.trim())
+              .filter(Boolean)
+              .map(part => {
+                const asMatch = /^(\S+)\s+as\s+(\S+)$/.exec(part);
+                const orig = asMatch ? asMatch[1] : part;
+                const local = asMatch ? asMatch[2] : part;
+                const alias = map.get(orig) ?? orig;
+                return `${alias} as ${local}`;
+              });
+            if (kw === "import") {
+              importedSpecs.push(...mapped);
+              return "";
+            }
+            return `export{${mapped.join(",")}}from"../workbench.js";`;
+          },
+        );
+        code = code.replace(/import\s*"\.\/(chunk-[^"]+\.js)"\s*;?/g, (full, chunkBase) => {
+          if (!aliasByChunk.has(chunkBase)) return full;
+          touched = true;
+          sawSideEffectOnly = true;
+          return "";
+        });
+        if (touched) {
+          const prefix =
+            importedSpecs.length > 0
+              ? `import{${importedSpecs.join(",")}}from"../workbench.js";`
+              : sawSideEffectOnly
+                ? `import"../workbench.js";`
+                : "";
+          rawMap.set(relPath, Buffer.from(prefix + code, "utf8"));
+        }
+      }
+    }
+
+    for (const [relPath, buf] of rawMap) {
+      files.set(relPath, buf);
     }
   } else {
     const modules = await buildWithNativeStrip(srcRoot);

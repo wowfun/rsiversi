@@ -3,6 +3,7 @@ mod build_source;
 mod filesystem;
 pub use build_source::NativeAddonBuild;
 mod source;
+pub(crate) use filesystem::StoreWatchStamp;
 use filesystem::StoreDirectory;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -205,6 +206,9 @@ impl NativeAddonStore {
             installed: state.installed.into_values().collect(),
             enabled: state.enabled.into_values().collect(),
         })
+    }
+    pub(crate) fn watch_stamp(&self) -> Result<StoreWatchStamp> {
+        self.directory.watch_stamp()
     }
     pub(crate) fn artifact_path(&self, record: &NativeAddonRecord) -> Result<PathBuf> {
         self.directory.object_path(record.artifact_sha256())

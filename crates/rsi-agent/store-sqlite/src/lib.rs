@@ -1132,6 +1132,7 @@ mod reset;
 pub use reset::{SqliteStoreResetError, SqliteStoreResetReceipt};
 mod session_index_pages;
 mod session_log;
+pub use session_log::trim_idle_caches;
 mod session_store;
 mod suffix;
 #[cfg(feature = "test-support")]

@@ -94,6 +94,17 @@ fn boot(error: impl std::fmt::Display) -> RsiError {
 static CORE_ARTIFACT_METADATA: &[u8] = rsi::CORE_ARTIFACT_METADATA_RECORD.as_bytes();
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `mallopt` configures glibc allocator tuning parameters before any
+        // worker thread is spawned so transient startup allocations coalesce in one
+        // arena and large buffers unmap immediately on drop.
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = libc::mallopt(libc::M_ARENA_MAX, 1);
+            let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
+        }
+    }
     let _ = std::hint::black_box(CORE_ARTIFACT_METADATA);
     if std::env::args_os()
         .skip(1)
@@ -130,7 +141,8 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
         .thread_stack_size(512 * 1024)
-        .max_blocking_threads(4);
+        .max_blocking_threads(4)
+        .thread_keep_alive(std::time::Duration::from_millis(120));
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
         let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
         builder.worker_threads(workers);

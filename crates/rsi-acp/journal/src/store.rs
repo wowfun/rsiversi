@@ -70,7 +70,7 @@ pub(super) fn open(path: &Path, limits: Limits) -> Result<(Connection, bool)> {
     validate_geometry(&connection, path, fresh, limits)?;
     connection
         .execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA cache_size=-256;",
         )
         .map_err(|error| sql(&error))?;
     if !fresh {

@@ -194,12 +194,12 @@ test("bindInputModality toggles data-input-modality between pointer and keyboard
 
 test("i18n dictionaries keep identical en and zh-CN key sets and resolve every literal t() call site", () => {
   const src = readFileSync(resolve(import.meta.dirname, "../src/kernel/i18n.ts"), "utf8");
+  const zhSrc = readFileSync(resolve(import.meta.dirname, "../src/kernel/i18n-zh.ts"), "utf8");
   const enStart = src.indexOf("  en: {");
-  const zhStart = src.indexOf('  "zh-CN": {');
-  const end = src.indexOf("};", zhStart);
-  const extractKeys = block => new Set([...block.matchAll(/^\s{4}"([^"]+)":/gm)].map(m => m[1]));
-  const enKeys = extractKeys(src.slice(enStart, zhStart));
-  const zhKeys = extractKeys(src.slice(zhStart + '  "zh-CN": {'.length, end));
+  const enEnd = src.indexOf("\n  },", enStart);
+  const extractKeys = block => new Set([...block.matchAll(/^\s{2,4}"([^"]+)":/gm)].map(m => m[1]));
+  const enKeys = extractKeys(src.slice(enStart, enEnd));
+  const zhKeys = extractKeys(zhSrc);
   for (const k of enKeys) assert.ok(zhKeys.has(k), `missing zh-CN key: ${k}`);
   for (const k of zhKeys) assert.ok(enKeys.has(k), `missing en key: ${k}`);
 

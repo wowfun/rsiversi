@@ -12,6 +12,13 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StoreWatchStamp {
+    root: rsi_files_native_fs::FileStamp,
+    objects: rsi_files_native_fs::FileStamp,
+    state: Option<(u64, u64, u64, i64, i64, i64, i64)>,
+}
+
 #[derive(Debug)]
 pub(super) struct StoreDirectory {
     path: PathBuf,
@@ -19,6 +26,71 @@ pub(super) struct StoreDirectory {
     objects: File,
 }
 impl StoreDirectory {
+    pub(super) fn watch_stamp(&self) -> Result<StoreWatchStamp> {
+        let euid = rustix::process::geteuid().as_raw();
+        let root_meta = self.root.metadata()?;
+        if root_meta.uid() != euid || root_meta.mode() & 0o022 != 0 {
+            return Err(NativeAddonError::Invalid(
+                "store must be owned by this user without group/other write access",
+            ));
+        }
+        let obj_meta = self.objects.metadata()?;
+        if obj_meta.uid() != euid || obj_meta.mode() & 0o022 != 0 {
+            return Err(NativeAddonError::Invalid(
+                "store must be owned by this user without group/other write access",
+            ));
+        }
+        let root_stamp = rsi_files_native_fs::metadata_stamp(&root_meta);
+        #[cfg(target_os = "linux")]
+        if rsi_files_native_fs::named_stamp(&self.path)? != root_stamp {
+            return Err(NativeAddonError::Conflict);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let current = rsi_files_native_fs::open_absolute_directory_no_follow(&self.path)?
+                .into_std_file();
+            if identity(&current)? != (root_meta.dev(), root_meta.ino()) {
+                return Err(NativeAddonError::Conflict);
+            }
+        }
+        let objects_stat = rustix::fs::statat(&self.root, "objects", AtFlags::SYMLINK_NOFOLLOW)?;
+        if rustix::fs::FileType::from_raw_mode(objects_stat.st_mode)
+            != rustix::fs::FileType::Directory
+            || (objects_stat.st_dev, objects_stat.st_ino) != (obj_meta.dev(), obj_meta.ino())
+        {
+            return Err(NativeAddonError::Conflict);
+        }
+        let state = match rustix::fs::statat(&self.root, "state.json", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => {
+                if rustix::fs::FileType::from_raw_mode(st.st_mode)
+                    != rustix::fs::FileType::RegularFile
+                {
+                    return Err(NativeAddonError::Invalid("regular store file required"));
+                }
+                if st.st_uid != euid || st.st_mode & 0o022 != 0 {
+                    return Err(NativeAddonError::Invalid(
+                        "store must be owned by this user without group/other write access",
+                    ));
+                }
+                Some((
+                    st.st_dev,
+                    st.st_ino,
+                    u64::try_from(st.st_size).unwrap_or(u64::MAX),
+                    st.st_mtime,
+                    i64::try_from(st.st_mtime_nsec).unwrap_or(0),
+                    st.st_ctime,
+                    i64::try_from(st.st_ctime_nsec).unwrap_or(0),
+                ))
+            }
+            Err(rustix::io::Errno::NOENT) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(StoreWatchStamp {
+            root: root_stamp,
+            objects: rsi_files_native_fs::metadata_stamp(&obj_meta),
+            state,
+        })
+    }
     pub(super) fn open(path: PathBuf) -> Result<Self> {
         validate_root_path(&path)?;
         let root = rsi_files_native_fs::create_absolute_directory_no_follow(&path)?.into_std_file();

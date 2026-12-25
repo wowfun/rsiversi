@@ -2,9 +2,13 @@ import { icon } from "../primitives/icon.ts";
 import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { openPresetEditor, openPresetGuide } from "./agent-preset-editor.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import { requiresCodingTools, type AgentPresetRow, type SettingsVersionWire, type SetupController } from "../models/setup-store.ts";
+
+let presetEditorModulePromise: Promise<typeof import("./agent-preset-editor.ts")> | undefined;
+function loadPresetEditorModule() {
+  return (presetEditorModulePromise ??= import("./agent-preset-editor.ts"));
+}
 
 function saveError(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -17,11 +21,12 @@ function saveError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function registerPresetSettings(slots: SlotRegistry, setup: SetupController, preferences: ReadableStore<{coding_tools?:boolean}>) {
-  return slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
-    slot: "settings.section", id: "agent-presets", order: 20, title: t("preset.settings"),
-    render(host) {
-      const doc = host.ownerDocument;
+export function mountPresetSettingsSection(
+  host: HTMLElement,
+  setup: SetupController,
+  preferences: ReadableStore<{coding_tools?:boolean}>,
+): () => void {
+  const doc = host.ownerDocument;
       const pending = new AbortController();
       const heading = doc.createElement("h3");
       heading.className = "rsi-settings-title";
@@ -172,7 +177,12 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
             help.textContent = t("preset." + page);
             help.setAttribute("aria-label", help.textContent + " · " + name);
             help.setAttribute("aria-haspopup", "dialog");
-            help.onclick = () => { if (host.contains(help)) openPresetGuide(host, name, guide, page); };
+            help.onclick = () => {
+              if (!host.contains(help)) return;
+              void loadPresetEditorModule().then(({ openPresetGuide }) => {
+                if (host.contains(help)) openPresetGuide(host, name, guide, page);
+              });
+            };
             footer.append(help);
           }
         }
@@ -184,30 +194,33 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         view.setAttribute("aria-haspopup", "dialog");
         view.onclick = () => {
           if (!host.contains(view)) return;
-          openPresetEditor(host, setup, row.id, name, async (action, target) => {
-            if (selection) {
-              await selection;
-              if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
-              return;
-            }
-            if (action === "refresh") { void load(); return; }
-            if (action === "copy") { void load(target); return; }
-            if (action === "delete") {
-              const feedback = t("preset.deleted", {name});
-              if (radio.checked) { void load(undefined, feedback); return; }
-              card.remove();
-              if (!list.childElementCount) {
-                list.previousElementSibling?.remove();
-                list.remove();
+          void loadPresetEditorModule().then(({ openPresetEditor }) => {
+            if (!host.contains(view)) return;
+            openPresetEditor(host, setup, row.id, name, async (action, target) => {
+              if (selection) {
+                await selection;
+                if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
+                return;
               }
-              roster.querySelector<HTMLInputElement>("input:checked")?.focus();
-              message(feedback);
-            } else {
-              diagnostic?.remove();
-              radio.disabled = false;
-              message(t("preset.saved", {name}));
-            }
-          }, row.source === "system");
+              if (action === "refresh") { void load(); return; }
+              if (action === "copy") { void load(target); return; }
+              if (action === "delete") {
+                const feedback = t("preset.deleted", {name});
+                if (radio.checked) { void load(undefined, feedback); return; }
+                card.remove();
+                if (!list.childElementCount) {
+                  list.previousElementSibling?.remove();
+                  list.remove();
+                }
+                roster.querySelector<HTMLInputElement>("input:checked")?.focus();
+                message(feedback);
+              } else {
+                diagnostic?.remove();
+                radio.disabled = false;
+                message(t("preset.saved", {name}));
+              }
+            }, row.source === "system");
+          });
         };
         footer.append(view);
         card.append(label, footer);
@@ -225,6 +238,13 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         pending.abort();
         host.querySelector<HTMLDialogElement>("dialog[open]")?.close();
       };
+}
+
+export function registerPresetSettings(slots: SlotRegistry, setup: SetupController, preferences: ReadableStore<{coding_tools?:boolean}>) {
+  return slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
+    slot: "settings.section", id: "agent-presets", order: 20, title: t("preset.settings"),
+    render(host) {
+      return mountPresetSettingsSection(host, setup, preferences);
     },
   });
 }

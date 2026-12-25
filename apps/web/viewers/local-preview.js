@@ -773,7 +773,7 @@ function mountHtml(DOMPurify, text, strings, name, assets) {
 }
 
 /* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
-function mountImage(bytes, mime, name, strings, decodedImageUrl) {
+function mountImage(bytes, mime, name, strings) {
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
   const stage = node("div", "img-stage");
@@ -781,10 +781,7 @@ function mountImage(bytes, mime, name, strings, decodedImageUrl) {
   img.alt = name;
   img.draggable = false;
   img.decoding = "sync";
-  const srcUrl =
-    typeof decodedImageUrl === "string" && decodedImageUrl.startsWith("blob:")
-      ? decodedImageUrl
-      : createManagedBlobUrl(bytes, mime);
+  const srcUrl = createManagedBlobUrl(bytes, mime);
   const {signal} = docAbort;
   img.addEventListener("load", () => {
     fit.disabled = actual.disabled = false;
@@ -1650,7 +1647,7 @@ function openWorkerSheet(bytes, parser, format, strings) {
   }
 
   function render(payload) {
-    const { theme, pathKey, bytes: received, decodedImageUrl, mime, name, locale, parser, format, assets, line } = payload ?? {};
+    const { theme, pathKey, bytes: received, mime, name, locale, parser, format, assets, line } = payload ?? {};
     if (theme === "light" || theme === "dark") setTheme(theme);
     const bytes = received ?? frameByteCache.get(pathKey);
     if (!(bytes instanceof Uint8Array)) return;
@@ -1718,7 +1715,7 @@ function openWorkerSheet(bytes, parser, format, strings) {
     } else if (parser instanceof Blob) {
       openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
-      mountImage(bytes, mime, name, strings, decodedImageUrl);
+      mountImage(bytes, mime, name, strings);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
       mountMarkdown(new TextDecoder().decode(bytes), strings, assets);
     } else if (ext === "html" || ext === "htm") {

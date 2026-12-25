@@ -163,15 +163,19 @@ export interface SlotRegistrar {
   ): () => void;
 }
 
+function compareAsciiIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function compareContributions(
   a: RegisteredSlotContribution,
   b: RegisteredSlotContribution,
 ): number {
   return (
     a.order - b.order ||
-    a.pluginId.localeCompare(b.pluginId) ||
-    a.id.localeCompare(b.id) ||
-    (a.pluginGenerationId ?? "").localeCompare(b.pluginGenerationId ?? "")
+    compareAsciiIds(a.pluginId, b.pluginId) ||
+    compareAsciiIds(a.id, b.id) ||
+    compareAsciiIds(a.pluginGenerationId ?? "", b.pluginGenerationId ?? "")
   );
 }
 

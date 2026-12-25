@@ -51,8 +51,12 @@ function active(invitation: Invitation | null | undefined) {
   return invitation?.status === "waiting" || invitation?.status === "pending" || invitation?.status === "saving";
 }
 
-export function registerRemoteSettings(slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
-  mux: MuxClient, bridge: DesktopBridgeClient, shell: HTMLElement) {
+export function createRemoteSettingsSection(
+  handles: InstalledWorkbenchComposition["handles"],
+  mux: MuxClient,
+  bridge: DesktopBridgeClient,
+  shell: HTMLElement,
+) {
   // Clipboard writes may finish after the settings modal has been removed.
   let latest: Promise<void> | undefined;
   let notice: HTMLElement | undefined;
@@ -118,28 +122,41 @@ export function registerRemoteSettings(slots: SlotRegistry, handles: InstalledWo
     dialog?.addEventListener("close", moveNotice, { once: true });
     feedback.textContent = t(copied ? "remote.linkCopied" : "remote.linkFailed");
   }
+  function render(host: HTMLElement, ctx: { props?: unknown }) {
+    const doc = host.ownerDocument;
+    const {close} = ctx.props as {close(): void};
+    const props = (valid: () => boolean) => ({close() { if (valid()) close(); }});
+    const focusOnRemoval = () => doc.querySelector<HTMLElement>('[data-settings-tab="remote"][aria-selected="true"]')?.focus();
+    const mountFallback = (body: HTMLElement) => mountRemoteSettings(body, mux, bridge, copyInvitation);
+    const body = doc.createElement("div");
+    const after = doc.createElement("div");
+    host.className = "rsi-remote-settings";
+    host.append(body, after);
+    const content = handles["settings.remoteConnection.content"];
+    const release = content ? content.mountOutlet(body, {props, focusOnRemoval, mountFallback}).dispose : mountFallback(body);
+    const extensions = handles["settings.remoteConnection.extensions"]?.mountOutlet(after, {props, focusOnRemoval});
+    return () => {
+      extensions?.dispose();
+      release();
+    };
+  }
+  return {
+    render,
+    dispose() {
+      latest = undefined;
+      dismiss();
+    },
+  };
+}
+
+export function registerRemoteSettings(slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
+  mux: MuxClient, bridge: DesktopBridgeClient, shell: HTMLElement) {
+  const section = createRemoteSettingsSection(handles, mux, bridge, shell);
   const unregister = slots.forGeneration("rsi.remote", "rsi.remote").register({
     slot: "settings.section", id: "remote", order: 30, title: t("remote.title"),
-    render(host, ctx) {
-      const doc = host.ownerDocument;
-      const {close} = ctx.props as {close(): void};
-      const props = (valid: () => boolean) => ({close() { if (valid()) close(); }});
-      const focusOnRemoval = () => doc.querySelector<HTMLElement>('[data-settings-tab="remote"][aria-selected="true"]')?.focus();
-      const mountFallback = (body: HTMLElement) => mountRemoteSettings(body, mux, bridge, copyInvitation);
-      const body = doc.createElement("div");
-      const after = doc.createElement("div");
-      host.className = "rsi-remote-settings";
-      host.append(body, after);
-      const content = handles["settings.remoteConnection.content"];
-      const release = content ? content.mountOutlet(body, {props, focusOnRemoval, mountFallback}).dispose : mountFallback(body);
-      const extensions = handles["settings.remoteConnection.extensions"]?.mountOutlet(after, {props, focusOnRemoval});
-      return () => {
-        extensions?.dispose();
-        release();
-      };
-    },
+    render: (host, ctx) => section.render(host, ctx),
   });
-  return () => { latest = undefined; dismiss(); unregister(); };
+  return () => { section.dispose(); unregister(); };
 }
 
 function localDeviceName(doc: Document, isDesktop: boolean): string {

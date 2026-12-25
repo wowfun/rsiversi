@@ -23,16 +23,49 @@ pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
 /// resolution on a mismatch or when the kernel does not support openat2.
 #[cfg(target_os = "linux")]
 pub fn named_stamp(path: &Path) -> std::io::Result<FileStamp> {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2};
+    use rustix::io::Errno;
     validate_absolute_root(path)?;
-    let handle = openat2(
+    match openat2(
         CWD,
         path,
         OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
-    )?;
-    Ok(metadata_stamp(&File::from(handle).metadata()?))
+    ) {
+        Ok(handle) => return Ok(metadata_stamp(&File::from(handle).metadata()?)),
+        Err(Errno::NOSYS | Errno::PERM | Errno::NAMETOOLONG) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut current = File::from(openat(
+        CWD,
+        "/",
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let mut metadata = current.metadata()?;
+    for component in path.components().skip(1) {
+        let next = File::from(openat(
+            &current,
+            Path::new(component.as_os_str()),
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let next_meta = next.metadata()?;
+        if next_meta.file_type().is_symlink() {
+            return Err(Errno::LOOP.into());
+        }
+        current = next;
+        metadata = next_meta;
+    }
+    Ok(metadata_stamp(&metadata))
+}
+
+/// Allocate one non-blocking notification descriptor shared across a watched subtree.
+#[cfg(target_os = "linux")]
+pub fn init_subtree_signal() -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::inotify::{self, CreateFlags};
+    Ok(inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?)
 }
 
 #[cfg(target_os = "linux")]
@@ -59,7 +92,8 @@ fn change_signal(
 /// Arm one notification for a completed write or identity change on this open file.
 #[cfg(target_os = "linux")]
 pub fn file_change_signal(file: &File) -> std::io::Result<std::os::fd::OwnedFd> {
-    change_signal(file, rustix::fs::inotify::WatchFlags::CLOSE_WRITE)
+    use rustix::fs::inotify::WatchFlags;
+    change_signal(file, WatchFlags::MODIFY | WatchFlags::CLOSE_WRITE)
 }
 
 /// Project a stamp from an existing handle observation without another stat.
@@ -158,6 +192,28 @@ impl Directory {
             &self.0,
             WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM | WatchFlags::MOVED_TO,
         )
+    }
+
+    /// Enroll this retained directory into a shared subtree notification descriptor.
+    #[cfg(target_os = "linux")]
+    pub fn watch_subtree_dir(&self, signal: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+        use rustix::fs::inotify::{self, WatchFlags};
+        use std::os::fd::AsRawFd as _;
+        inotify::add_watch(
+            signal,
+            format!("/proc/self/fd/{}", self.0.as_raw_fd()),
+            WatchFlags::CREATE
+                | WatchFlags::DELETE
+                | WatchFlags::MOVED_FROM
+                | WatchFlags::MOVED_TO
+                | WatchFlags::MODIFY
+                | WatchFlags::CLOSE_WRITE
+                | WatchFlags::ONESHOT
+                | WatchFlags::DELETE_SELF
+                | WatchFlags::MOVE_SELF
+                | WatchFlags::ATTRIB,
+        )?;
+        Ok(())
     }
 
     /// Enumerate the retained directory; callers bound and cancel iteration.

@@ -455,8 +455,24 @@ export function createMessageSlots(
 
   function refresh() {
     const visible = mode === "chat";
+    const imageSlotActive = Boolean(handles["conversation.chat.user.images"] || handles["conversation.trajectory.images"]);
     for (const row of rows.values()) {
       if (!row.el.parentNode) continue;
+      if (
+        !visible &&
+        !row.tool &&
+        !row.reasoning &&
+        !row.node &&
+        typeof row.userContent !== "function" &&
+        !row.fences &&
+        !row.inlineImages &&
+        !row.gallery &&
+        !row.extra &&
+        !row.before &&
+        !(row.entry.files && imageSlotActive)
+      ) {
+        continue;
+      }
       row.tool?.setMounted(!!mode);
       row.reasoning?.setChat(visible);
       if (visible) renderBody(row);

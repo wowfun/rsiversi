@@ -57,7 +57,12 @@ import {
   type ModelRefWire,
   type PermissionMode,
 } from "./setup-store.ts";
-import { Vt100Screen } from "../features/terminal/vt100.ts";
+import type { Vt100Screen } from "../features/terminal/vt100.ts";
+
+let vt100ModulePromise: Promise<typeof import("../features/terminal/vt100.ts")> | undefined;
+function loadVt100Module() {
+  return (vt100ModulePromise ??= import("../features/terminal/vt100.ts"));
+}
 import type { McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
@@ -1174,6 +1179,7 @@ export class WorkbenchController {
   #stopInteractions?: () => void;
   #stopModel?: () => void;
   #liveFrame?: number;
+  #liveDirty = false;
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
   #stopNavigationObserve?: () => void;
@@ -2396,6 +2402,7 @@ export class WorkbenchController {
         const flushLiveEntries = () => {
           if (seq !== this.#selectionSeq) return;
           this.#liveFrame = undefined;
+          this.#liveDirty = false;
           const liveEntries = reconciler.visibleLiveMessages();
           this.store.setState(s => ({
             ...s, liveEntries,
@@ -2413,8 +2420,18 @@ export class WorkbenchController {
               if (body.purpose === "context_compaction") return;
               const snapshot = liveDecoder.push(body);
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
-                if (typeof window === "undefined") flushLiveEntries();
-                else this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
+                if (typeof window === "undefined") {
+                  flushLiveEntries();
+                } else if (this.#liveFrame === undefined && this.store.getSnapshot().liveEntries.length === 0) {
+                  flushLiveEntries();
+                  this.#liveFrame = window.requestAnimationFrame(() => {
+                    this.#liveFrame = undefined;
+                    if (this.#liveDirty) flushLiveEntries();
+                  });
+                } else {
+                  this.#liveDirty = true;
+                  this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
+                }
               }
             },
             onEnd: () => {
@@ -3117,6 +3134,14 @@ export class WorkbenchController {
     const pending: Exclude<DraftFile, PublishedFileRef> = {
       name:file.name || "attachment.bin", bytes:file.size, source:file, abort,
     };
+    const onProgress = (bytes: number) => {
+      pending.loaded = bytes;
+      pending.report?.(bytes);
+    };
+    const syncIdentity = this.mux.peekBootstrapIdentity?.();
+    const eagerUpload = syncIdentity
+      ? publishFileAttachment(file, syncIdentity, activeSessionId, abort.signal, onProgress)
+      : undefined;
     media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, pending), uploading:state.uploading + 1});
     const images = file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(pending.name)
       ? this.#draftImages ??= new WeakMap<PublishedFileRef, Blob>() : undefined;
@@ -3125,11 +3150,15 @@ export class WorkbenchController {
       media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
     }
     try {
-      const uploaded = await publishFileAttachment(file, await this.mux.bootstrapIdentity(), activeSessionId,
-        abort.signal, bytes => {
-          pending.loaded = bytes;
-          pending.report?.(bytes);
-        });
+      const uploaded = eagerUpload
+        ? await eagerUpload
+        : await publishFileAttachment(
+            file,
+            await this.mux.bootstrapIdentity(),
+            activeSessionId,
+            abort.signal,
+            onProgress,
+          );
       if (abort.signal.aborted) return null;
       if (images && images === this.#draftImages) {
         images.set(uploaded, file);
@@ -3791,21 +3820,24 @@ export class WorkbenchController {
   }
 
   async #bindTerminal(target: string, info: TerminalBindingInfo, input: object): Promise<ActiveTerminalBinding> {
-    const reply = await this.mux.call<{
-      target: string;
-      body: { type: "attached"; value: {
-        id: string;
-        stream_epoch: number;
-        terminal: {
+    const [reply, { Vt100Screen }] = await Promise.all([
+      this.mux.call<{
+        target: string;
+        body: { type: "attached"; value: {
           id: string;
-          controller: string | null;
-          controller_epoch: number;
-          sandbox: SandboxMode;
-          size: { rows: number; columns: number };
-          phase: TerminalPhase;
-        };
-      }};
-    }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, { target, input });
+          stream_epoch: number;
+          terminal: {
+            id: string;
+            controller: string | null;
+            controller_epoch: number;
+            sandbox: SandboxMode;
+            size: { rows: number; columns: number };
+            phase: TerminalPhase;
+          };
+        }};
+      }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, { target, input }),
+      loadVt100Module(),
+    ]);
     const attached = reply.body?.value;
     const terminal = attached?.terminal;
     if (reply.target !== target || reply.body?.type !== "attached" ||
@@ -4638,6 +4670,7 @@ export class WorkbenchController {
   }
 
   #cancelLiveFrame(): void {
+    this.#liveDirty = false;
     if (this.#liveFrame === undefined) return;
     window.cancelAnimationFrame(this.#liveFrame);
     this.#liveFrame = undefined;

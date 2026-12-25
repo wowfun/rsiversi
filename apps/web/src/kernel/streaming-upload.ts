@@ -27,6 +27,15 @@ function sanitizeLeafUploadName(rawName = ""): string {
 
 export class AttachmentRefused extends Error {}
 
+const INITIAL_NATIVE_FETCH =
+  typeof fetch === "function" && Function.prototype.toString.call(fetch).includes("[native code]")
+    ? fetch
+    : undefined;
+const INITIAL_NATIVE_XHR =
+  typeof XMLHttpRequest === "function" && Function.prototype.toString.call(XMLHttpRequest).includes("[native code]")
+    ? XMLHttpRequest
+    : undefined;
+
 export async function publishFileAttachment(
   file: Blob & { name?: string },
   {hostEpoch, deviceId}: {hostEpoch: string; deviceId: string},
@@ -53,10 +62,10 @@ export async function publishFileAttachment(
   signal?.throwIfAborted();
   const useFastFetch =
     file.size <= 256 * 1024 &&
-    typeof fetch === "function" &&
-    typeof XMLHttpRequest === "function" &&
-    Function.prototype.toString.call(XMLHttpRequest).includes("[native code]") &&
-    Function.prototype.toString.call(fetch).includes("[native code]");
+    INITIAL_NATIVE_FETCH !== undefined &&
+    INITIAL_NATIVE_XHR !== undefined &&
+    fetch === INITIAL_NATIVE_FETCH &&
+    XMLHttpRequest === INITIAL_NATIVE_XHR;
   const ref = useFastFetch
     ? await (async () => {
         let response: Response;

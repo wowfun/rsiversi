@@ -318,6 +318,16 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   function syncTokens(value = input.value): void {
     const staged = options.getStagedReferences();
+    if (
+      !commandClaim &&
+      staged.length === 0 &&
+      tokenBar.childElementCount === 0 &&
+      tokenBar.hidden &&
+      !value.includes("@") &&
+      !value.includes("$")
+    ) {
+      return;
+    }
     let index = 0;
     function show(kind: "command" | "session" | "dir" | "file" | "skill", label: string, ref?: DraftReference) {
       const sessionId = ref?.sourceSessionId;
@@ -579,6 +589,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   async function refresh(text = input.value, drilled = false): Promise<void> {
     syncTokens(text);
+    if (!activeTrigger && !text.includes("@") && !text.includes("/") && !text.includes("$")) {
+      dismissedHit = null;
+      return;
+    }
     const pos = input.selectionStart;
     if (pos !== input.selectionEnd) return close();
     const detected = detectComposerTrigger(text, pos, {

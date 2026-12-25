@@ -638,3 +638,43 @@ test("changing a row's rendered element releases the old node in either layout",
     list.dispose();
   }
 });
+
+test("mode switch batch swap preserves shared elements and unmounts evicted keys", () => {
+  for (const threshold of [2, 16]) {
+    const doc = makeFakeDoc();
+    const scrollPort = doc.createElement("section");
+    const host = doc.createElement("div");
+    scrollPort.append(host);
+    doc.root.append(scrollPort);
+    const unmounted = [];
+    const byKey = new Map();
+    const list = createVirtualList({
+      doc,
+      host,
+      scrollPort,
+      threshold,
+      getKey: id => id,
+      getGap: () => 0,
+      estimateHeight: () => 30,
+      renderItem: (id, existing) => {
+        if (existing) return existing;
+        let el = byKey.get(id);
+        if (!el) {
+          el = doc.createElement("article");
+          el.dataset.key = id;
+          byKey.set(id, el);
+        }
+        return el;
+      },
+      onUnmountItem: key => unmounted.push(key),
+    });
+    list.update(["u1", "a1", "u2", "a2"], "chat");
+    const keptA1 = list.getMountedElement("a1");
+    list.update(["sys0", "u1", "t1", "a1", "u2", "t2", "a2"], "trajectory");
+    assert.equal(list.getMountedElement("a1"), keptA1);
+    list.update(["u1", "a1", "u2", "a2"], "chat");
+    assert.ok(unmounted.includes("t1") || !list.getMountedElement("t1"));
+    assert.equal(list.getMountedElement("t1"), undefined);
+    list.dispose();
+  }
+});

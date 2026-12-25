@@ -1,3 +1,4 @@
+import { deviceLocale, ensureLocaleLoaded } from "./kernel/i18n.ts";
 import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifest, type ActivationProgress } from "./kernel/module-loader.ts";
 import { MuxClient } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
@@ -21,12 +22,17 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     bootstrap?.profile_preferences ??
     (rawPrefs ? (JSON.parse(rawPrefs) as ClientPreferenceSnapshot) : undefined);
 
+  if ((bootPreferences?.locale ?? deviceLocale) === "zh-CN") {
+    await ensureLocaleLoaded("zh-CN");
+  }
+
   const mux = new MuxClient();
   if (bootstrap?.device_id && bootstrap?.host_epoch) {
     mux.seedIdentity({
       deviceId: bootstrap.device_id,
       hostEpoch: bootstrap.host_epoch,
     });
+    void mux.connect().catch(() => {});
   }
   const controller = new WorkbenchController(mux, bootPreferences);
 

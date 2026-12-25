@@ -210,9 +210,10 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     update(nextTurns, nextStageWidth, nextActive) {
       const show = nextActive && nextTurns.length >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
       if (nextTurns === turns && show === visible) return;
+      const turnsChanged = turns !== nextTurns;
       const resized = turns.length !== nextTurns.length || visible !== show;
       turns = nextTurns;
-      if (resized) {
+      if (resized || turnsChanged) {
         visible = show;
         nav.dataset.turnCount = String(turns.length);
         if (activeTurn > turns.length) {
@@ -224,8 +225,10 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
           hideTooltip();
           setTabStop(undefined);
           focusedIndex = -1;
-          mountedMarks.clear();
-          spacer.replaceChildren();
+          if (turns.length === 0) {
+            mountedMarks.clear();
+            spacer.replaceChildren();
+          }
           gutter.remove();
           return;
         }
@@ -238,7 +241,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       if (button) showTooltip(previewIndex, button);
     },
     setActiveTurn(turnNumber) {
-      if (activeTurn === turnNumber && mountedMarks.size) return;
+      if (activeTurn === turnNumber && mountedMarks.has(turnNumber - 1)) return;
       mountedMarks.get(activeTurn - 1)?.removeAttribute("aria-current");
       activeTurn = turnNumber;
       if (!visible) return;
@@ -247,7 +250,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       current?.setAttribute("aria-current", "true");
       if (current && focusedIndex < 0) setTabStop(current);
     },
-    getVisibleMarkCount: () => mountedMarks.size,
+    getVisibleMarkCount: () => (visible ? mountedMarks.size : 0),
     refreshLabels,
     dispose() {
       if (scrollRaf !== null && typeof cancelAnimationFrame === "function") {

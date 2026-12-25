@@ -175,31 +175,48 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", file:st
   const decoder = new TextDecoder("utf-8",{fatal:true});
   const source = new TextDecoder().decode(bytes);
   const references = kind === "html" ? packHtml(doc,source) : markdownImages(source);
-  const assets:PreviewAssets = new Map();
-  const loaded = new Map<string,Asset | undefined>();
-  let remaining = 32 * 1024 * 1024 - bytes.length;
-  for (const [reference,type] of references) {
-    if (assets.has(reference)) continue;
-    const path = relativeAsset(base,reference);
+  const targets = new Map<string, {type: AssetKind; refs: string[]}>();
+  const seenRefs = new Set<string>();
+  for (const [reference, type] of references) {
+    if (seenRefs.has(reference)) continue;
+    seenRefs.add(reference);
+    const path = relativeAsset(base, reference);
     if (!path || (type === "script" && !/\.js$/i.test(path)) || (type === "stylesheet" && !/\.css$/i.test(path))) continue;
-    if (!loaded.has(path)) {
-      if (loaded.size >= 64 || remaining <= 0) break;
-      signal.throwIfAborted();
-      let asset:Asset | undefined;
-      try {
-        const body = await read(workspacePathHex(path),type === "image");
-        remaining -= body.bytes.length;
-        if (remaining < 0) break;
-        if (type === "image") asset = {kind:type,data:new Blob([body.bytes],{type:body.mime})};
-        else if (body.bytes.length <= 4 * 1024 * 1024) asset = {kind:type,data:decoder.decode(body.bytes)};
-      } catch {
-        signal.throwIfAborted();
-        // A missing sibling leaves the original document available.
-      }
-      loaded.set(path,asset);
+    let entry = targets.get(path);
+    if (!entry) {
+      if (targets.size >= 64) break;
+      entry = {type, refs: [reference]};
+      targets.set(path, entry);
+    } else {
+      entry.refs.push(reference);
     }
-    const asset = loaded.get(path);
-    if (asset) assets.set(reference,asset);
   }
-  return loaded.size ? assets : undefined;
+  if (!targets.size) return;
+  let remaining = 32 * 1024 * 1024 - bytes.length;
+  if (remaining <= 0) return;
+  const ordered = [...targets.entries()];
+  const bodies = await Promise.all(ordered.map(async ([path, {type}]) => {
+    signal.throwIfAborted();
+    try {
+      return await read(workspacePathHex(path), type === "image");
+    } catch {
+      signal.throwIfAborted();
+      return undefined;
+    }
+  }));
+  const assets:PreviewAssets = new Map();
+  for (let i = 0; i < ordered.length; i++) {
+    const body = bodies[i];
+    if (!body) continue;
+    remaining -= body.bytes.length;
+    if (remaining < 0) break;
+    const {type, refs} = ordered[i]![1];
+    let asset:Asset | undefined;
+    if (type === "image") asset = {kind:type, data:new Blob([body.bytes], {type:body.mime})};
+    else if (body.bytes.length <= 4 * 1024 * 1024) {
+      try { asset = {kind:type, data:decoder.decode(body.bytes)}; } catch { /* invalid utf-8 sibling */ }
+    }
+    if (asset) for (const ref of refs) assets.set(ref, asset);
+  }
+  return assets.size ? assets : undefined;
 }

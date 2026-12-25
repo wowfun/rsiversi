@@ -29,10 +29,12 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: `main` is single-threaded here before any Tokio worker, GTK thread,
-        // or child process exists, so setting process environment defaults cannot race
-        // with concurrent `getenv` readers.
+        // or child process exists, so configuring glibc `mallopt` and setting process
+        // environment defaults cannot race with concurrent `getenv` readers.
         #[allow(unsafe_code)]
         unsafe {
+            let _ = libc::mallopt(libc::M_ARENA_MAX, 1);
+            let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
             if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
                 std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             }
