@@ -1,7 +1,7 @@
 //! Controller epochs and input receipts remain authoritative in Rust.
 use super::{
-    AGENT_ATTACHMENT, Arc, Digest, InputReceipt, InputState, Operation, Phase, PtyError, RECEIPTS,
-    Record, Reply, Result, Scope, Sha256, Term, TermState, Terminal, lock, unavailable,
+    AGENT_ATTACHMENT, Arc, InputReceipt, InputState, Operation, Phase, PtyError, RECEIPTS, Record,
+    Reply, Result, Scope, Term, TermState, Terminal, lock, unavailable,
 };
 impl Scope {
     pub(super) async fn dispatch(
@@ -187,15 +187,14 @@ impl Term {
         let process = self.process.view(lease).map_err(super::native)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| PtyError::Unavailable("Tokio runtime is unavailable".into()))?;
-        rsi_counters::observe!(Hashing);
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let bytes: Arc<[u8]> = bytes.into();
         {
             let mut state = lock(&self.inner);
             Self::controller(&state, attachment, epoch)?;
             if sequence != state.next_input
                 && let Some(record) = state.input_record(epoch, sequence)
             {
-                if record.digest != digest {
+                if record.bytes.as_ref() != bytes.as_ref() {
                     return Err(PtyError::InputConflict);
                 }
                 return Ok(InputReceipt {
@@ -217,7 +216,7 @@ impl Term {
             state.receipts.push_back(Record {
                 epoch,
                 sequence,
-                digest,
+                bytes: Arc::clone(&bytes),
                 receipt: InputState::Pending,
             });
         }

@@ -46,7 +46,7 @@ or cancellation of the waiter. The write task publishes its result there and
 wakes a close waiter after the reader stops. Settling a write alone never
 wakes output readers. Losing the task leaves an unknown
 receipt. Only retries and receipt queries search the retained history. A
-retry under the same controller with the same sequence and digest returns
+retry under the same controller with the same sequence and bytes returns
 the retained result. Conflicting bytes fail. Takeover and detach invalidate
 old controller epochs. A pending write blocks takeover. An unknown receipt
 never re-executes its input. Provider retirement closes every live native handle and

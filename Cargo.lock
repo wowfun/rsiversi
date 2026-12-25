@@ -7559,7 +7559,6 @@ dependencies = [
  "rsi-process",
  "rsi-pty-protocol",
  "rsi-sandbox",
- "sha2",
  "tokio",
  "vt100",
 ]

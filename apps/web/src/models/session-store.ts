@@ -59,9 +59,9 @@ import {
 } from "./setup-store.ts";
 import type { Vt100Screen } from "../features/terminal/vt100.ts";
 
-let vt100ModulePromise: Promise<typeof import("../features/terminal/vt100.ts")> | undefined;
+let vt100ModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
 function loadVt100Module() {
-  return (vt100ModulePromise ??= import("../features/terminal/vt100.ts"));
+  return (vt100ModulePromise ??= import("../features/terminal/terminal-pane.ts"));
 }
 import type { McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 

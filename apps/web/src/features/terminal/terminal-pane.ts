@@ -12,6 +12,7 @@ import {
   type WorkbenchController,
 } from "../../models/session-store.ts";
 import { createTerminalViewport, type TerminalViewport } from "./vt100.ts";
+export * from "./vt100.ts";
 
 export interface TerminalPaneHandle {
   readonly tabBar: HTMLElement;

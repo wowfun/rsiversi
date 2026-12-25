@@ -141,7 +141,10 @@ and reuse the same last-reader allocation and charge across generations, includi
 when the new response carries a different document policy. Identical files served
 across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
 (`/document/assets/...`) share immutable `RetainedBytes` through weak references
-grouped by length. Compare the exact bytes against all live candidates of
+grouped by length. Live files sharing one pool and matching the opened regular
+file's exact OS identity, byte length, mtime and ctime also reuse the admitted
+resident buffer or deferred SHA-256 digest without rereading unchanged bytes.
+Compare the exact bytes against all live candidates of
 that length before charging for new content. A matching file still fits
 when there is no room for another copy, regardless of how many files have
 that size. Each retention reads a file once, including when only the last chunk differs.

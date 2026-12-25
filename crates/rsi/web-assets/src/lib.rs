@@ -49,11 +49,33 @@ impl StoredAsset {
 
 type AssetSizes = BTreeMap<usize, Vec<Weak<AdmittedFile>>>;
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+#[cfg(not(unix))]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct FileStamp;
+
+#[derive(Clone, Debug)]
+enum StampedFile {
+    Resident(Weak<AdmittedFile>),
+    Deferred(Weak<deferred::DeferredAsset>),
+}
+
 /// One budget and a weak byte index shared by the document and its modules.
 #[derive(Clone, Debug)]
 pub struct SharedAssetPool {
     budget: ByteBudget,
     by_size: Arc<Mutex<AssetSizes>>,
+    by_stamp: Arc<Mutex<BTreeMap<FileStamp, StampedFile>>>,
 }
 
 impl Default for SharedAssetPool {
@@ -75,6 +97,7 @@ impl SharedAssetPool {
         Self {
             budget,
             by_size: Arc::new(Mutex::new(BTreeMap::new())),
+            by_stamp: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -147,6 +170,66 @@ impl SharedAssetPool {
         let shared = Arc::new(AdmittedFile { digest, bytes });
         entries.push(Arc::downgrade(&shared));
         shared
+    }
+
+    fn lookup_resident_stamp(&self, stamp: FileStamp) -> Option<Arc<AdmittedFile>> {
+        let mut table = self
+            .by_stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match table.get(&stamp) {
+            Some(StampedFile::Resident(weak)) => {
+                if let Some(file) = weak.upgrade() {
+                    Some(file)
+                } else {
+                    table.remove(&stamp);
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn lookup_digest_stamp(&self, stamp: FileStamp) -> Option<[u8; 32]> {
+        let mut table = self
+            .by_stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let outcome = match table.get(&stamp) {
+            Some(StampedFile::Resident(weak)) => weak.upgrade().map(|file| file.digest),
+            Some(StampedFile::Deferred(weak)) => weak.upgrade().map(|file| file.digest()),
+            None => return None,
+        };
+        if outcome.is_none() {
+            table.remove(&stamp);
+        }
+        outcome
+    }
+
+    fn record_stamp(&self, stamp: FileStamp, asset: &AssetFile) {
+        let mut table = self
+            .by_stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if table.len() > 4096 {
+            table.retain(|_, entry| match entry {
+                StampedFile::Resident(weak) => weak.strong_count() != 0,
+                StampedFile::Deferred(weak) => weak.strong_count() != 0,
+            });
+        }
+        match asset {
+            AssetFile::Resident(file) => {
+                table.insert(stamp, StampedFile::Resident(Arc::downgrade(file)));
+            }
+            AssetFile::Deferred(file) => {
+                if !matches!(
+                    table.get(&stamp),
+                    Some(StampedFile::Resident(existing)) if existing.strong_count() != 0
+                ) {
+                    table.insert(stamp, StampedFile::Deferred(Arc::downgrade(file)));
+                }
+            }
+        }
     }
 }
 
@@ -478,7 +561,7 @@ fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetRes
         .validate()
         .map_err(|error| AssetError::Invalid(error.to_string()))
 }
-fn asset_size(file: &File) -> AssetResult<usize> {
+fn asset_metadata(file: &File) -> AssetResult<(usize, Option<FileStamp>)> {
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file()
         || metadata.len() > MAXIMUM_API_BYTES as u64
@@ -487,7 +570,27 @@ fn asset_size(file: &File) -> AssetResult<usize> {
             "Web asset must be a regular file within 64 MiB".into(),
         ));
     }
-    Ok(usize::try_from(metadata.len()).expect("bounded asset length"))
+    let size = usize::try_from(metadata.len()).expect("bounded asset length");
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(FileStamp {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            size: metadata.len(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+            ctime: metadata.ctime(),
+            ctime_nsec: metadata.ctime_nsec(),
+        })
+    };
+    #[cfg(not(unix))]
+    let stamp = None;
+    Ok((size, stamp))
+}
+
+fn asset_size(file: &File) -> AssetResult<usize> {
+    asset_metadata(file).map(|(size, _)| size)
 }
 
 fn read_asset_bytes(

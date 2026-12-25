@@ -879,6 +879,29 @@ pub(super) fn linked(id: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFacto
     )
 }
 #[derive(Debug)]
+struct SharedPoolFactory(SharedAssetPool);
+#[async_trait]
+impl PluginFactory for SharedPoolFactory {
+    fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
+    }
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let supply = plan
+            .context()
+            .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
+        plan.defer(
+            "withdraw listener shared web asset pool",
+            Box::new(move || {
+                Box::pin(async move {
+                    drop(supply);
+                    Ok(())
+                })
+            }),
+        )
+    }
+}
+
+#[derive(Debug)]
 struct ListenerFactory {
     http: Arc<dyn PluginFactory>,
     assets: Option<(PathBuf, SharedAssetPool)>,
@@ -897,17 +920,13 @@ impl PluginFactory for ListenerFactory {
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let mut context = plan.context().clone();
         if let Some((directory, pool)) = &self.assets {
-            let supply =
-                context.provide_local::<SharedAssetPoolContract>(Arc::new(pool.clone()))?;
-            plan.defer(
-                "withdraw listener shared web asset pool",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )?;
+            apply(
+                &context,
+                "rsi.web.asset-pool",
+                Arc::new(SharedPoolFactory(pool.clone())),
+                ConfigValue::Null,
+            )
+            .await?;
             apply(
                 &context,
                 "rsi.web.assets",

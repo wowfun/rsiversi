@@ -10,7 +10,6 @@ use rsi_pty_protocol::{
     MAXIMUM_FOLLOWER_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES, MAXIMUM_TERMINALS, Operation, OutputPage,
     Phase, PtyError, PtyProvider, PtyProviderContract, PtyScope, Reply, Result, Size, Terminal,
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
@@ -265,7 +264,7 @@ struct Chunk {
 struct Record {
     epoch: u64,
     sequence: u64,
-    digest: [u8; 32],
+    bytes: Arc<[u8]>,
     receipt: InputState,
 }
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

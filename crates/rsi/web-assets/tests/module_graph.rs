@@ -1585,3 +1585,151 @@ fn pinned_digest_enforces_exact_outer_package_match_and_bounds_web_public_config
         "web_public_config exceeding 16 KiB must be rejected"
     );
 }
+
+#[tokio::test]
+async fn hardlinked_public_and_document_assets_reuse_resident_and_deferred_stamps() {
+    use rsi_api_http::HttpAssetsContract;
+    use rsi_host::{HostBuilder, Profile, ProfileEntry};
+    use rsi_meta::{ConfigValue, UpdateMode};
+    use rsi_web_assets::{
+        SharedAssetPool, SharedAssetPoolContract, WebAssetControlContract, WebAssetsFactory,
+        WorkbenchSource,
+    };
+
+    #[derive(Debug)]
+    struct PoolProvider(SharedAssetPool);
+    #[async_trait::async_trait]
+    impl rsi_meta::PluginFactory for PoolProvider {
+        fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
+            Ok(rsi_meta::PreparedActivation::new(ConfigValue::Null))
+        }
+        async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
+            let supply = plan
+                .context()
+                .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
+            plan.defer(
+                "drop pool",
+                Box::new(move || {
+                    Box::pin(async move {
+                        drop(supply);
+                        Ok(())
+                    })
+                }),
+            )
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let doc_dir = root.join("document");
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::create_dir_all(doc_dir.join("assets")).unwrap();
+    std::fs::write(
+        root.join("index.html"),
+        b"<!doctype html><html><head></head><body>root</body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        doc_dir.join("index.html"),
+        b"<!doctype html><html><head></head><body>doc</body></html>",
+    )
+    .unwrap();
+    let js_bytes = vec![b'X'; 128 * 1024];
+    let map_bytes = vec![b'Y'; 256 * 1024];
+    std::fs::write(doc_dir.join("assets/workbench.js"), &js_bytes).unwrap();
+    std::fs::write(doc_dir.join("assets/workbench.js.map"), &map_bytes).unwrap();
+    std::fs::hard_link(
+        doc_dir.join("assets/workbench.js"),
+        root.join("assets/workbench.js"),
+    )
+    .unwrap();
+    std::fs::hard_link(
+        doc_dir.join("assets/workbench.js.map"),
+        root.join("assets/workbench.js.map"),
+    )
+    .unwrap();
+
+    let pool = SharedAssetPool::with_budget(ByteBudget::new(2 * 1024 * 1024).unwrap());
+    let bridge = ProtocolDescriptor {
+        name: "rsi.desktop.bridge".into(),
+        version: 9,
+    };
+    let graph = Arc::new(WebModuleGraph::with_shared_pool(pool.clone(), bridge).unwrap());
+    graph
+        .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+
+    let mut builder = HostBuilder::without_paths("native");
+    builder
+        .register_local_contract::<HttpAssetsContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<WebAssetControlContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<SharedAssetPoolContract>()
+        .unwrap();
+    builder
+        .register_linked(
+            "test.pool",
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(PoolProvider(pool.clone())),
+        )
+        .unwrap();
+    builder
+        .register_linked(
+            "rsi.web.assets",
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(WebAssetsFactory),
+        )
+        .unwrap();
+    let host = builder.build().unwrap();
+    let running = host
+        .start(Profile::new(vec![
+            ProfileEntry::new("pool", "test.pool", ConfigValue::Null),
+            ProfileEntry::new(
+                "assets",
+                "rsi.web.assets",
+                serde_json::json!({
+                    "directory": root,
+                    "files": ["index.html", "assets/workbench.js", "assets/workbench.js.map"]
+                }),
+            ),
+        ]))
+        .await
+        .unwrap();
+    let http_assets = running.lookup_local::<HttpAssetsContract>().unwrap();
+
+    let ctrl_js = http_assets.get("/assets/workbench.js").await.unwrap().unwrap();
+    let graph_js = graph
+        .get_asset("/document/assets/workbench.js")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ctrl_js.bytes.as_bytes().as_ptr(),
+        graph_js.bytes.as_bytes().as_ptr()
+    );
+
+    let ctrl_map = http_assets
+        .get("/assets/workbench.js.map")
+        .await
+        .unwrap()
+        .unwrap();
+    let graph_map = graph
+        .get_asset("/document/assets/workbench.js.map")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ctrl_map.bytes.as_bytes().as_ptr(),
+        graph_map.bytes.as_bytes().as_ptr()
+    );
+    drop((ctrl_js, graph_js, ctrl_map, graph_map, graph));
+    assert!(running.shutdown().await.is_clean());
+    assert_eq!(pool.used(), 0);
+}

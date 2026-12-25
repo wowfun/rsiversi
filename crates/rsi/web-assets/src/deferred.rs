@@ -1,8 +1,8 @@
 //! Workbench bytes admitted with the generation, retained on first delivery.
 
 use super::{
-    AdmittedFile, AssetDirectory, AssetError, AssetResult, SharedAssetPool, asset_size, check_eof,
-    io_error, open_file, read_asset_bytes,
+    AdmittedFile, AssetDirectory, AssetError, AssetResult, SharedAssetPool, asset_metadata,
+    asset_size, check_eof, io_error, open_file, read_asset_bytes,
 };
 use rsi_api_protocol::{ApiError, RetainedBytes};
 use sha2::{Digest as _, Sha256};
@@ -76,13 +76,37 @@ impl AssetFile {
         stop: Option<&CancellationToken>,
     ) -> AssetResult<Self> {
         let file = open_file(directory, root, name).map_err(io_error)?;
-        let size = asset_size(&file)?;
+        let (size, stamp) = asset_metadata(&file)?;
+        if let Some(stamp) = stamp {
+            if !defer {
+                if let Some(admitted) = pool.lookup_resident_stamp(stamp) {
+                    return Ok(Self::Resident(admitted));
+                }
+            } else if let Some(digest) = pool.lookup_digest_stamp(stamp) {
+                let asset = Self::deferred(
+                    Source::Directory {
+                        directory: Arc::clone(directory),
+                        root: root.to_owned(),
+                        name: name.to_owned(),
+                    },
+                    size,
+                    digest,
+                    pool,
+                );
+                pool.record_stamp(stamp, &asset);
+                return Ok(asset);
+            }
+        }
         let source = defer.then(|| Source::Directory {
             directory: Arc::clone(directory),
             root: root.to_owned(),
             name: name.to_owned(),
         });
-        Self::admit(file, size, source, pool, stop)
+        let admitted = Self::admit(file, size, source, pool, stop)?;
+        if let Some(stamp) = stamp {
+            pool.record_stamp(stamp, &admitted);
+        }
+        Ok(admitted)
     }
 
     pub(super) fn admit(
@@ -175,6 +199,10 @@ impl AssetFile {
 }
 
 impl DeferredAsset {
+    pub(super) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
     fn load(&self) -> AssetResult<Arc<AdmittedFile>> {
         let loaded = match &self.source {
             Source::Directory {

@@ -17,7 +17,6 @@ rsi-meta = { path = "../../rsi-meta/core" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-pty-protocol = { path = "../protocol" }
-sha2.workspace = true
 tokio = { workspace = true, features = ["rt","sync","time"] }
 vt100.workspace = true
 [dev-dependencies]
