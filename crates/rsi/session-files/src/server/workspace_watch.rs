@@ -299,28 +299,117 @@ impl Observed {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-struct AsyncRetireFd(Option<std::os::fd::OwnedFd>);
+const MAX_POOLED_ENTRY_SIGNALS: usize = 16;
 
 #[cfg(target_os = "linux")]
-impl std::ops::Deref for AsyncRetireFd {
-    type Target = Option<std::os::fd::OwnedFd>;
+static ENTRY_SIGNAL_POOL: Mutex<Vec<std::os::fd::OwnedFd>> = Mutex::new(Vec::new());
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+#[cfg(target_os = "linux")]
+fn retire_signal_fd(signal: std::os::fd::OwnedFd) {
+    use std::sync::{OnceLock, mpsc};
+    static REAPER: OnceLock<mpsc::Sender<std::os::fd::OwnedFd>> = OnceLock::new();
+    let sender = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<std::os::fd::OwnedFd>();
+        if std::thread::Builder::new()
+            .name("rsi-watch-fd-reaper".into())
+            .spawn(move || {
+                while let Ok(fd) = rx.recv() {
+                    drop(fd);
+                }
+            })
+            .is_err()
+        {
+            let (dead_tx, _) = mpsc::channel();
+            return dead_tx;
+        }
+        tx
+    });
+    // Closing an inotify instance runs `synchronize_srcu(&fsnotify_mark_srcu)` (~10-20 ms);
+    // retire overflow/subtree descriptors on one dedicated reaper thread off Tokio's pool.
+    if let Err(err) = sender.send(signal) {
+        let fd = err.0;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn_blocking(move || drop(fd)));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct AsyncRetireFd(Option<(std::os::fd::OwnedFd, Option<i32>)>);
+
+#[cfg(target_os = "linux")]
+impl AsyncRetireFd {
+    fn take_pooled() -> Option<std::os::fd::OwnedFd> {
+        ENTRY_SIGNAL_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop()
+    }
+
+    fn arm_file(file: &std::fs::File) -> Self {
+        let pooled = Self::take_pooled();
+        let armed = match rsi_files_native_fs::arm_file_change_signal(pooled, file) {
+            Ok((fd, wd)) => Some((fd, Some(wd))),
+            Err(_) => rsi_files_native_fs::arm_file_change_signal(None, file)
+                .ok()
+                .map(|(fd, wd)| (fd, Some(wd))),
+        };
+        Self(armed)
+    }
+
+    fn arm_dir(dir: &Directory) -> Self {
+        let pooled = Self::take_pooled();
+        let armed = match dir.arm_change_signal(pooled) {
+            Ok((fd, wd)) => Some((fd, Some(wd))),
+            Err(_) => dir
+                .arm_change_signal(None)
+                .ok()
+                .map(|(fd, wd)| (fd, Some(wd))),
+        };
+        Self(armed)
+    }
+
+    fn from_subtree(signal: Option<std::os::fd::OwnedFd>) -> Self {
+        Self(signal.map(|fd| (fd, None)))
+    }
+
+    fn fd(&self) -> Option<&std::os::fd::OwnedFd> {
+        self.0.as_ref().map(|(fd, _)| fd)
+    }
+
+    #[cfg(test)]
+    fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+
+    #[cfg(test)]
+    fn is_some(&self) -> bool {
+        self.0.is_some()
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for AsyncRetireFd {
     fn drop(&mut self) {
-        // Linux `close(inotify_fd)` runs `synchronize_srcu(&fsnotify_mark_srcu)` (~10-20 ms);
-        // retire the descriptor off the bounded Tokio async worker threads.
-        if let Some(signal) = self.0.take()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            drop(handle.spawn_blocking(move || drop(signal)));
+        let Some((signal, wd)) = self.0.take() else {
+            return;
+        };
+        if let Some(wd) = wd {
+            if let Ok(clean) = rsi_files_native_fs::disarm_change_signal(signal, wd) {
+                let mut pool = ENTRY_SIGNAL_POOL
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pool.len() < MAX_POOLED_ENTRY_SIGNALS {
+                    pool.push(clean);
+                    return;
+                }
+                drop(pool);
+                retire_signal_fd(clean);
+            }
+            return;
         }
+        retire_signal_fd(signal);
     }
 }
 
@@ -370,7 +459,7 @@ impl WatchedSnapshot {
         #[cfg(not(target_os = "linux"))]
         let _ = (target, jobs);
         #[cfg(target_os = "linux")]
-        if let Some(signal) = &self.signal.0
+        if let Some(signal) = self.signal.fd()
             && let Some(stamp) = &self.signal_stamp
             && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
                 std::os::fd::AsFd::as_fd(signal),
@@ -509,11 +598,13 @@ fn scan_target(
             EntryKind::Link => return Err(FilesMutationError::SymlinkRejected),
             EntryKind::File => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
+                #[cfg(target_os = "linux")]
+                let armed = AsyncRetireFd::arm_file(&file);
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
                 #[cfg(target_os = "linux")]
                 {
-                    snapshot.signal = AsyncRetireFd(rsi_files_native_fs::file_change_signal(&file).ok());
-                    snapshot.signal_stamp = snapshot.signal.0.as_ref().map(|_| stamp);
+                    snapshot.signal_stamp = armed.fd().map(|_| stamp);
+                    snapshot.signal = armed;
                 }
                 if scope == WatchScope::Entry {
                     snapshot.entry = Some(Observed::File(stamp));
@@ -532,11 +623,13 @@ fn scan_target(
     };
 
     if scope == WatchScope::Entry {
+        #[cfg(target_os = "linux")]
+        let armed = AsyncRetireFd::arm_dir(&start);
         let stamp = start.stamp().map_err(map_scan_error)?;
         #[cfg(target_os = "linux")]
         {
-            snapshot.signal = AsyncRetireFd(start.change_signal().ok());
-            snapshot.signal_stamp = snapshot.signal.0.as_ref().map(|_| stamp);
+            snapshot.signal_stamp = armed.fd().map(|_| stamp);
+            snapshot.signal = armed;
         }
         snapshot.entry = Some(Observed::Listing(stamp));
         return Ok(snapshot);
@@ -626,7 +719,7 @@ fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, F
     }
     #[cfg(target_os = "linux")]
     if signal.is_some() && start_stamp.is_some() {
-        snapshot.signal = AsyncRetireFd(signal);
+        snapshot.signal = AsyncRetireFd::from_subtree(signal);
         snapshot.signal_stamp = start_stamp;
     }
     Ok(snapshot)

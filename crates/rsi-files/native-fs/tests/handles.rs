@@ -47,6 +47,39 @@ fn change_signals_follow_the_opened_objects_after_an_ancestor_is_replaced() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn disarmed_change_signal_drains_queued_events_and_rearms_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("a"), "one").unwrap();
+    fs::write(root.join("b"), "two").unwrap();
+    let dir = open_absolute_directory_no_follow(&root).unwrap();
+    let file_a = open_relative_file_no_follow(&dir, Path::new("a")).unwrap();
+    let file_b = open_relative_file_no_follow(&dir, Path::new("b")).unwrap();
+
+    // Unfired watch: disarm removes watch + drains IN_IGNORED synchronously.
+    let (fd, wd) = arm_file_change_signal(None, &file_a).unwrap();
+    let fd = disarm_change_signal(fd, wd).unwrap();
+
+    // Fired one-shot watch: disarm tolerates auto-removed mark and drains event.
+    let (fd, wd) = arm_file_change_signal(Some(fd), &file_a).unwrap();
+    fs::write(root.join("a"), "changed").unwrap();
+    let fd = disarm_change_signal(fd, wd).unwrap();
+
+    // Re-armed on a second file: starts WouldBlock and wakes on write to file_b.
+    let (fd, wd) = arm_file_change_signal(Some(fd), &file_b).unwrap();
+    let mut reader = fs::File::from(fd);
+    let mut events = [0_u8; 512];
+    assert_eq!(
+        reader.read(&mut events).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::write(root.join("b"), "updated").unwrap();
+    assert!(reader.read(&mut events).unwrap() > 0);
+    let _ = disarm_change_signal(reader.into(), wd).unwrap();
+}
+
 #[test]
 fn lock_files_reuse_only_regular_children_of_the_retained_directory() {
     let temp = tempfile::tempdir().unwrap();

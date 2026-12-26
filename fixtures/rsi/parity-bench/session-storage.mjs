@@ -67,7 +67,7 @@ async function timeConversation(page, row, ready, readPage) {
   await verifyChatBoundaries(page, product, prompts);
   const verified = await verifyStoredTurns(prompts, readPage);
   const floor_samples_ms = measureOpen
-    ? await measureConversationOpenFloor(page, 'Reviewed: ' + last)
+    ? await measureConversationOpenFloor(page, 'Reviewed: ' + last, assets)
     : await measureTrajectorySwitchFloor(page, last, assets);
   return { ...samples, floor_samples_ms, ...verified };
 }

@@ -34,13 +34,15 @@ that replacing a directory while preserving its last-write time invalidates
 the listing without opening children.
 
 On Linux a consumer can arm a one-shot change signal on an already opened
-regular file or directory. The kernel follows the retained descriptor through
-procfs. A readable signal is a hint to reacquire and check the target under
-the original policy. It carries no path authority. Missing procfs or kernel
-watch capacity can prevent arming. An ancestor move or a remote write can
-escape notification even when arming succeeds. A Linux caller can also
-check the stamp of an absolute name with a metadata-only handle, refusing
-links in any component. Failure requires the caller's normal resolution
+regular file or directory, either allocating a fresh notification descriptor or
+reusing a caller-retained one after disarming its previous watch and draining
+queued events synchronously without background work. The kernel follows the
+retained descriptor through procfs. A readable signal is a hint to reacquire
+and check the target under the original policy. It carries no path authority.
+Missing procfs or kernel watch capacity can prevent arming. An ancestor move or
+a remote write can escape notification even when arming succeeds. A Linux caller
+can also check the stamp of an absolute name with a metadata-only handle,
+refusing links in any component. Failure requires the caller's normal resolution
 path. A successful comparison conveys no authority to open the name.
 
 Private staging creation, single-component hard-link publication and removal use

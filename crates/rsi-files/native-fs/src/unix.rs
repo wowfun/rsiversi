@@ -69,15 +69,19 @@ pub fn init_subtree_signal() -> std::io::Result<std::os::fd::OwnedFd> {
 }
 
 #[cfg(target_os = "linux")]
-fn change_signal(
+fn arm_change_signal(
+    signal: Option<std::os::fd::OwnedFd>,
     target: &File,
     events: rustix::fs::inotify::WatchFlags,
-) -> std::io::Result<std::os::fd::OwnedFd> {
+) -> std::io::Result<(std::os::fd::OwnedFd, i32)> {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::fd::AsRawFd as _;
-    let signal = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+    let signal = match signal {
+        Some(existing) => existing,
+        None => inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?,
+    };
     // The descriptor stays borrowed through resolution. No workspace name is followed.
-    inotify::add_watch(
+    let wd = inotify::add_watch(
         &signal,
         format!("/proc/self/fd/{}", target.as_raw_fd()),
         events
@@ -86,14 +90,50 @@ fn change_signal(
             | WatchFlags::MOVE_SELF
             | WatchFlags::ATTRIB,
     )?;
+    Ok((signal, wd))
+}
+
+/// Arm one notification for a completed write or identity change on this open file,
+/// reusing a caller-supplied disarmed notification descriptor when provided.
+#[cfg(target_os = "linux")]
+pub fn arm_file_change_signal(
+    signal: Option<std::os::fd::OwnedFd>,
+    file: &File,
+) -> std::io::Result<(std::os::fd::OwnedFd, i32)> {
+    use rustix::fs::inotify::WatchFlags;
+    arm_change_signal(signal, file, WatchFlags::MODIFY | WatchFlags::CLOSE_WRITE)
+}
+
+/// Remove a previously armed watch and drain any queued kernel events synchronously
+/// so the returned notification descriptor starts clean on its next reuse.
+#[cfg(target_os = "linux")]
+pub fn disarm_change_signal(
+    signal: std::os::fd::OwnedFd,
+    wd: i32,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::{fs::inotify, io::Errno};
+    match inotify::remove_watch(&signal, wd) {
+        Ok(()) => {}
+        // A one-shot watch that already fired removes its kernel mark automatically.
+        Err(Errno::INVAL) => {}
+        Err(err) => return Err(err.into()),
+    }
+    let mut scratch = [0_u8; 512];
+    loop {
+        match rustix::io::read(&signal, &mut scratch) {
+            Ok(0) | Err(Errno::AGAIN) => break,
+            Ok(_) => {}
+            Err(Errno::INTR) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
     Ok(signal)
 }
 
 /// Arm one notification for a completed write or identity change on this open file.
 #[cfg(target_os = "linux")]
 pub fn file_change_signal(file: &File) -> std::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::inotify::WatchFlags;
-    change_signal(file, WatchFlags::MODIFY | WatchFlags::CLOSE_WRITE)
+    arm_file_change_signal(None, file).map(|(fd, _)| fd)
 }
 
 /// Project a stamp from an existing handle observation without another stat.
@@ -184,14 +224,25 @@ impl Directory {
         Ok(Self(file))
     }
 
-    /// Arm one notification for a namespace or identity change on this directory.
+    /// Arm one notification for a namespace or identity change on this directory,
+    /// reusing a caller-supplied disarmed notification descriptor when provided.
     #[cfg(target_os = "linux")]
-    pub fn change_signal(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+    pub fn arm_change_signal(
+        &self,
+        signal: Option<std::os::fd::OwnedFd>,
+    ) -> std::io::Result<(std::os::fd::OwnedFd, i32)> {
         use rustix::fs::inotify::WatchFlags;
-        change_signal(
+        arm_change_signal(
+            signal,
             &self.0,
             WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM | WatchFlags::MOVED_TO,
         )
+    }
+
+    /// Arm one notification for a namespace or identity change on this directory.
+    #[cfg(target_os = "linux")]
+    pub fn change_signal(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        self.arm_change_signal(None).map(|(fd, _)| fd)
     }
 
     /// Enroll this retained directory into a shared subtree notification descriptor.

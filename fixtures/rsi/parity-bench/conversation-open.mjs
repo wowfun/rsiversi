@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fixtureReply } from '../web-product/service.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
@@ -287,19 +289,90 @@ export async function measureTrajectorySwitch(page, prompt, product, row) {
   return samples;
 }
 
-export async function measureConversationOpenFloor(page, answer) {
-  const entries = Array.from({ length: 8 }, (_, idx) =>
-    idx === 7 ? answer : `Floor message ${idx + 1}: saved turn body.`,
+export async function measureConversationOpenFloor(page, answer, assetsDir) {
+  let workbenchCss = null;
+  let font300 = null;
+  let font400 = null;
+  let font500 = null;
+  let iconsSvg = '';
+  if (assetsDir) {
+    try {
+      workbenchCss = readFileSync(join(assetsDir, 'assets/workbench.css'));
+      font300 = readFileSync(join(assetsDir, 'assets/montserrat-light.woff2'));
+      font400 = readFileSync(join(assetsDir, 'assets/montserrat-regular.woff2'));
+      font500 = readFileSync(join(assetsDir, 'assets/montserrat-medium.woff2'));
+      iconsSvg = readFileSync(join(assetsDir, 'assets/icons.svg'), 'utf8');
+    } catch {}
+  }
+  const dbDir = mkdtempSync(join(tmpdir(), 'rsi-open-floor-'));
+  const db = new DatabaseSync(join(dbDir, 'open-floor.sqlite3'));
+  db.exec(
+    'PRAGMA journal_mode = WAL;' +
+    'CREATE TABLE events (seq INTEGER PRIMARY KEY, role TEXT NOT NULL, payload TEXT NOT NULL);' +
+    'CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);',
   );
-  const payload = JSON.stringify({ entries });
+  const ins = db.prepare('INSERT INTO events (seq, role, payload) VALUES (?, ?, ?)');
+  db.exec('BEGIN');
+  for (let i = 0; i < 480; i++) {
+    const turn = (i >> 1) + 1;
+    const isUser = (i & 1) === 0;
+    const text = i === 479
+      ? answer
+      : isUser
+        ? `Storage corpus turn ${String(turn).padStart(2, '0')}`
+        : `Reviewed: Storage corpus turn ${String(turn).padStart(2, '0')}`;
+    ins.run(i + 1, isUser ? 'user' : 'assistant', JSON.stringify({ seq: i + 1, turn, role: isUser ? 'user' : 'assistant', text }));
+  }
+  const insMeta = db.prepare('INSERT INTO meta (k, v) VALUES (?, ?)');
+  for (const key of ['commands', 'draft', 'jobs', 'metrics', 'attention', 'files', 'review', 'subtree']) {
+    insMeta.run(key, JSON.stringify({ key, revision: 480, active: false, items: [1, 2, 3, 4] }));
+  }
+  db.exec('COMMIT');
+  const selectPage = db.prepare('SELECT seq, role, payload FROM events ORDER BY seq DESC LIMIT 20');
+  const selectMeta = db.prepare('SELECT v FROM meta WHERE k = ?');
+
+  const fontCss = font400
+    ? '@font-face{font-family:"FloorOpenSans";src:url("/f300.woff2") format("woff2");font-weight:300}' +
+      '@font-face{font-family:"FloorOpenSans";src:url("/f400.woff2") format("woff2");font-weight:400}' +
+      '@font-face{font-family:"FloorOpenSans";src:url("/f500.woff2") format("woff2");font-weight:500}'
+    : '';
+  const floorHtml =
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+    (workbenchCss ? '<link rel="stylesheet" href="/workbench.css">' : '') +
+    '<style>' +
+    fontCss +
+    '*{box-sizing:border-box}body{margin:0;font:14px/1.45 "FloorOpenSans",system-ui,sans-serif;background:#fff;color:#111}' +
+    '#rsi-floor-open-host{position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr}' +
+    '#rsi-floor-open-side{border-right:1px solid #e2e4e8;padding:8px;overflow-y:auto}' +
+    '#rsi-floor-open-main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}' +
+    '#rsi-floor-open-head{display:flex;gap:8px;padding:10px 16px;border-bottom:1px solid #e2e4e8}' +
+    '#rsi-floor-open-pane{flex:1;overflow-y:auto;padding:20px 24px;container-type:inline-size}' +
+    '#rsi-floor-open-outline{position:absolute;right:8px;top:52px;display:flex;flex-direction:column;gap:2px;max-height:80%;overflow:hidden}' +
+    '</style></head><body></body></html>';
+
   const floorServer = createServer((req, res) => {
-    if (req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body style="margin:0"></body></html>');
+    const url = req.url || '/';
+    if (url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(floorHtml);
       return;
     }
-    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(payload);
+    if (url === '/workbench.css' && workbenchCss) {
+      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' }).end(workbenchCss);
+      return;
+    }
+    if (url === '/f300.woff2' && font300) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font300); return; }
+    if (url === '/f400.woff2' && font400) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font400); return; }
+    if (url === '/f500.woff2' && font500) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font500); return; }
+    if (url.startsWith('/open')) {
+      const rows = selectPage.all();
+      const entries = rows.reverse().map(r => JSON.parse(r.payload));
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ durable_seq: 480, entries }));
+      return;
+    }
+    const qIdx = url.indexOf('s=');
+    const key = qIdx >= 0 ? url.slice(qIdx + 2) : 'commands';
+    const metaRow = selectMeta.get(key);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end(metaRow?.v ?? '{}');
   });
   floorServer.on('connection', sock => sock.setNoDelay(true));
   floorServer.listen(0, '127.0.0.1');
@@ -308,42 +381,112 @@ export async function measureConversationOpenFloor(page, answer) {
   const samples = [];
   try {
     await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(rawPayload => {
+    await page.evaluate(async svgMarkup => {
+      if (svgMarkup) {
+        const sprite = document.createElement('div');
+        sprite.hidden = true;
+        sprite.innerHTML = svgMarkup;
+        document.body.append(sprite);
+      }
       const wrap = document.createElement('div');
       wrap.id = 'rsi-floor-open-host';
-      wrap.style.cssText = 'position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr;background:#fff;color:#111';
+      wrap.className = 'rsi-shell';
+      const side = document.createElement('aside');
+      side.id = 'rsi-floor-open-side';
+      side.className = 'rsi-sidebar';
       const btn = document.createElement('button');
       btn.id = 'rsi-floor-open-row';
       btn.type = 'button';
+      btn.className = 'rsi-session-item';
       btn.setAttribute('data-session-id', 'floor-open-session');
       btn.setAttribute('data-row-key', 'session:floor-open-session');
       btn.textContent = 'Floor Conversation';
+      side.append(btn);
+      for (let s = 0; s < 32; s++) {
+        const item = document.createElement('div');
+        item.className = 'rsi-session-item';
+        item.textContent = `Workspace row ${s + 1}`;
+        side.append(item);
+      }
+      const main = document.createElement('main');
+      main.id = 'rsi-floor-open-main';
+      main.className = 'rsi-main';
+      const head = document.createElement('header');
+      head.id = 'rsi-floor-open-head';
+      head.className = 'rsi-topbar';
+      head.innerHTML = '<strong>Conversation</strong><button type="button" role="tab" aria-selected="true">Chat</button><button type="button" role="tab" aria-selected="false">Trajectory</button>';
       const pane = document.createElement('div');
       pane.id = 'rsi-floor-open-pane';
-      pane.style.cssText = 'overflow-y:auto;height:100%;padding:24px';
+      pane.className = 'rsi-transcript';
+      const outline = document.createElement('nav');
+      outline.id = 'rsi-floor-open-outline';
+      main.append(head, pane, outline);
+      wrap.append(side, main);
+      document.body.append(wrap);
+      await document.fonts?.ready;
+
       btn.addEventListener('click', async () => {
+        btn.setAttribute('aria-current', 'page');
         pane.replaceChildren();
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        const data = JSON.parse(rawPayload);
-        for (const text of data.entries) {
-          const art = document.createElement('article');
-          art.style.cssText = 'padding:12px 0';
-          const p = document.createElement('p');
-          p.textContent = text;
-          art.append(p);
-          pane.append(art);
+        outline.replaceChildren();
+        const [data] = await Promise.all([
+          fetch('/open').then(r => r.json()),
+          fetch('/meta?s=commands').then(r => r.json()),
+          fetch('/meta?s=draft').then(r => r.json()),
+        ]);
+        const outFrag = document.createDocumentFragment();
+        for (let o = 0; o < 40; o++) {
+          const ob = document.createElement('button');
+          ob.type = 'button';
+          ob.textContent = String(o + 1);
+          outFrag.append(ob);
         }
+        outline.append(outFrag);
+        const frag = document.createDocumentFragment();
+        const spacer = document.createElement('div');
+        spacer.style.height = '18000px';
+        frag.append(spacer);
+        for (const entry of data.entries) {
+          const art = document.createElement('article');
+          art.className = `rsi-entry rsi-entry-${entry.role}`;
+          art.dataset.entryId = String(entry.seq);
+          const body = document.createElement('div');
+          body.className = 'rsi-entry-body';
+          const p = document.createElement('p');
+          p.textContent = entry.text;
+          body.append(p);
+          art.append(body);
+          if (entry.role === 'assistant') {
+            const act = document.createElement('div');
+            act.className = 'rsi-entry-actions';
+            for (const label of ['Copy', 'Good', 'Bad', 'Fork']) {
+              const ab = document.createElement('button');
+              ab.type = 'button';
+              ab.className = 'rsi-btn-ghost';
+              ab.textContent = label;
+              act.append(ab);
+            }
+            const tm = document.createElement('time');
+            tm.textContent = '12:00';
+            act.append(tm);
+            art.append(act);
+          }
+          frag.append(art);
+        }
+        pane.append(frag);
         pane.scrollTop = pane.scrollHeight;
       });
-      wrap.append(btn, pane);
-      document.body.append(wrap);
-    }, payload);
+    }, iconsSvg);
     const floorRow = page.locator('#rsi-floor-open-row');
     await floorRow.evaluate(watchAnswer, answer);
     await floorRow.click();
     await page.evaluate(() => window.conversationOpenSample);
     for (let i = 0; i < 7; i++) {
-      await page.evaluate(() => document.getElementById('rsi-floor-open-pane')?.replaceChildren());
+      await page.evaluate(() => {
+        document.getElementById('rsi-floor-open-row')?.removeAttribute('aria-current');
+        document.getElementById('rsi-floor-open-pane')?.replaceChildren();
+        document.getElementById('rsi-floor-open-outline')?.replaceChildren();
+      });
       await floorRow.evaluate(watchAnswer, answer);
       await floorRow.click();
       samples.push(await page.evaluate(() => window.conversationOpenSample));
@@ -351,6 +494,8 @@ export async function measureConversationOpenFloor(page, answer) {
   } finally {
     floorServer.closeAllConnections?.();
     floorServer.close();
+    try { db.close(); } catch {}
+    rmSync(dbDir, { recursive: true, force: true });
   }
   return samples;
 }

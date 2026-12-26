@@ -1118,7 +1118,7 @@ while True:
             raise SystemExit(0)
         desktop_pid = find_child(process.pid, str(args.binary.resolve()))
         painted()
-        time.sleep(0.2)
+        time.sleep(1.0 if active_workspace else 0.2)
         samples = sample_family([desktop_pid, daemon.pid], desktop_pid)
         view = desktop_view()
         screenshot(f'{mode}-desktop.png')

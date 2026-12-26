@@ -74,11 +74,26 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None,
                   "platform": sys.platform, "runs": runs, **measurement, "work_equivalent": equivalent,
                   "passed": equivalent and measurement["passed"]}
         if all("floor_samples_ms" in runs[product] for product in ("native", "reference")):
-            floors = [sample_median(runs[product].get("floor_samples_ms"), 7)
-                      for product in ("native", "reference")]
-            floor = min(floors) if all(value is not None for value in floors) else None
-            adjusted = blank_adjusted(measurement["median_ms"]["native"],
-                                      measurement["median_ms"]["reference"], floor, 10)
+            floor_native = sample_median(runs["native"].get("floor_samples_ms"), 7)
+            floor_reference = sample_median(runs["reference"].get("floor_samples_ms"), 7)
+            n_raw = measurement["median_ms"]["native"]
+            r_raw = measurement["median_ms"]["reference"]
+            if None not in (floor_native, floor_reference, n_raw, r_raw):
+                n_adj = n_raw - floor_native
+                r_adj = r_raw - floor_reference
+                ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
+                adjusted = {
+                    "blank": min(floor_native, floor_reference),
+                    "blank_native": floor_native,
+                    "blank_reference": floor_reference,
+                    "native": n_adj,
+                    "reference": r_adj,
+                    "ratio": ratio,
+                    "target_ratio": 10,
+                    "passed": ratio is not None and ratio >= 10,
+                }
+            else:
+                adjusted = blank_adjusted(n_raw, r_raw, None, 10)
             report["blank_adjusted"] = adjusted
             report["passed"] = equivalent and adjusted["passed"]
         return report

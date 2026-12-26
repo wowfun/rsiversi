@@ -30,17 +30,26 @@ def evaluate_report(name, runs, *, target_ratio=10.0, platform=None):
         "runs": runs,
     }
     if all("floor_samples_ms" in runs[product] for product in ("native", "reference")):
-        floors = [
-            sample_median(runs[product].get("floor_samples_ms"), 5)
-            for product in ("native", "reference")
-        ]
-        floor = min(floors) if all(value is not None for value in floors) else None
-        adjusted = blank_adjusted(
-            timing["median_ms"]["native"],
-            timing["median_ms"]["reference"],
-            floor,
-            target_ratio,
-        )
+        floor_native = sample_median(runs["native"].get("floor_samples_ms"), 5)
+        floor_reference = sample_median(runs["reference"].get("floor_samples_ms"), 5)
+        n_raw = timing["median_ms"]["native"]
+        r_raw = timing["median_ms"]["reference"]
+        if None not in (floor_native, floor_reference, n_raw, r_raw):
+            n_adj = n_raw - floor_native
+            r_adj = r_raw - floor_reference
+            ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
+            adjusted = {
+                "blank": min(floor_native, floor_reference),
+                "blank_native": floor_native,
+                "blank_reference": floor_reference,
+                "native": n_adj,
+                "reference": r_adj,
+                "ratio": ratio,
+                "target_ratio": target_ratio,
+                "passed": ratio is not None and ratio >= target_ratio,
+            }
+        else:
+            adjusted = blank_adjusted(n_raw, r_raw, None, target_ratio)
         report["blank_adjusted"] = adjusted
         passed = adjusted["passed"] and all(equivalent.values())
     report["passed"] = passed

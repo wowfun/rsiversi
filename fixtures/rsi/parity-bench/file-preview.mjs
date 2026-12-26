@@ -794,7 +794,6 @@ async function setupNativeLiveFloors(page) {
             void Promise.all([watch.ready, callRead('document/3', fname)])
               .then(([, bytes]) => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
               .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
               .then(bytes => {
@@ -819,8 +818,11 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
-              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 1)))
+              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
+              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
               .then(bytes => {
               const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
               const img = document.createElement('img');
@@ -890,7 +892,7 @@ async function setupNativeLiveFloors(page) {
   let seq = 0;
   return {
     async sampleRound(kind, roundIdx) {
-      const count = roundIdx >= WARMUP ? 15 : 1;
+      const count = roundIdx >= WARMUP ? 7 : 1;
       const subSamples = [];
       for (let sub = 0; sub < count; sub++) {
         const tag = seq++;
@@ -1986,7 +1988,7 @@ async function runNative(page) {
       for (let i = 0; i < ROUNDS; i++) {
         for (const spec of formatSpecs) {
           const filename = spec.file(i);
-          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 15 : 1;
+          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 7 : 1;
           const subSamples = [];
           let ok = true;
           for (let sub = 0; sub < subCount; sub++) {

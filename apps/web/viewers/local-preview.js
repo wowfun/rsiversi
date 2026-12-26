@@ -1012,8 +1012,8 @@ function mountImage(bytes, mime, name, strings) {
     resetPreviewState();
     mountErrorNotice(null, strings);
   }, {once: true, signal});
+  if (v.shell.parentNode !== hostElement) hostElement.replaceChildren(v.shell);
   v.img.src = srcUrl;
-  hostElement.replaceChildren(v.shell);
 }
 
 /* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
