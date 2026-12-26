@@ -196,13 +196,15 @@ def prepare_home(home):
     return None
 
 
-def measure(directory, product, reference, binary, assets, screenshots):
+def measure(directory, product, reference, binary, assets, screenshots, *, active=False):
     with temporary_home("rsi-bench-") as home:
         supplied_file = prepare_home(home)
         args = ["node", str(directory / "idle-shell.mjs"), product, str(home),
                 str(reference), str(binary), str(assets)]
         if screenshots:
             args.append(str(screenshots / f"{product}.png"))
+        if active and product == "blank":
+            args.append("--active")
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as driver:
             try:
                 line = driver.stdout.readline()
@@ -223,7 +225,7 @@ def benchmark(directory, reference, binary, assets, screenshots):
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
     runs = {product: measure(directory, product, reference, binary, assets, screenshots)
-            for product in ("native", "reference", "blank")}
+            for product in ("native", "blank", "reference")}
     native, baseline = runs["native"], runs["reference"]
     memory = family_comparison(runs, web=True)
     disks = measured_disks(reference, binary, assets)

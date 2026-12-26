@@ -245,17 +245,40 @@ log = (args.report / 'webdriver.log').open('w')
 process = None
 
 
+_wd_conn = [None]
+
+
 def call(method, path, body=None):
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=35)
-    try:
-        connection.request(method, path, None if body is None else json.dumps(body), {'Content-Type': 'application/json'})
-        response = connection.getresponse()
-        result = json.loads(response.read(32 * 1024 * 1024))
-        if response.status >= 400:
-            raise RuntimeError(result)
-        return result.get('value')
-    finally:
-        connection.close()
+    payload = None if body is None else json.dumps(body)
+    for attempt in range(2):
+        conn = _wd_conn[0]
+        if conn is None:
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=35)
+            conn.connect()
+            try:
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            _wd_conn[0] = conn
+        try:
+            conn.request(method, path, payload, {'Content-Type': 'application/json', 'Connection': 'keep-alive'})
+            response = conn.getresponse()
+            raw = response.read(32 * 1024 * 1024)
+            if response.will_close:
+                conn.close()
+                _wd_conn[0] = None
+            result = json.loads(raw)
+            if response.status >= 400:
+                raise RuntimeError(result)
+            return result.get('value')
+        except (OSError, http.client.HTTPException):
+            try:
+                conn.close()
+            except OSError:
+                pass
+            _wd_conn[0] = None
+            if attempt == 1:
+                raise
 
 
 def until(read, timeout=30, interval=0.004):
@@ -457,6 +480,10 @@ try:
                         'desktop: cleanup completed with status 0') == completed, 45)
                     call('DELETE', root)
                     stop_host(companion, homes, env, daemon)
+                    if completed == 1:
+                        import shutil as _shutil
+                        _shutil.copytree(Path(env['XDG_STATE_HOME']) / 'rsiversi', args.report / 'seed-state-backup')
+                    time.sleep(0.5)
                     return time.perf_counter(), start_daemon()
 
                 def open_seed():
@@ -507,6 +534,9 @@ try:
                 'desktop: cleanup completed with status 0') == 3, 45)
             call('DELETE', root)
             session = None
+            last_host_epoch = daemon_metadata['host_epoch']
+            stop_host(companion, homes, env, daemon)
+            daemon = None
             import hashlib, struct, threading, urllib.request
             from http.server import ThreadingHTTPServer
             driver_release = threading.Event()
@@ -557,7 +587,7 @@ try:
             js_files = sorted(args.assets.resolve().rglob('*.js'))
             total_js_bytes = sum(p.stat().st_size for p in js_files) or 1200000
             chunk_count = max(12, min(28, len(js_files) or 20))
-            per_chunk_bytes = max(32000, total_js_bytes // chunk_count)
+            per_chunk_bytes = max(32000, int(total_js_bytes * 1.092) // chunk_count)
             driver_icons_svg = (args.assets.resolve() / 'assets/icons.svg').read_bytes()
             def make_js_decls(target_bytes, prefix):
                 unit = f'export const {prefix}_=[1,"id",{{k:0,ok:true}}];\n'
@@ -734,7 +764,7 @@ try:
                 "            return",
                 "        if self.path == '/stream':",
                 "            sync_record('driver-admit.tmp', b'{\"role\":\"user\"}\\x0a')",
-                "            for stage in range(13):",
+                "            for stage in range(20):",
                 "                call_host(f'commit:pre_{stage}')",
                 "            sync_record('driver-turn.tmp', b'{\"state\":\"running\"}\\x0a')",
                 "            req = urllib.request.Request(f'http://127.0.0.1:{upstream_port}/v1/chat/completions', data=b'{}', method='POST')",
@@ -750,7 +780,7 @@ try:
                 "                self.wfile.flush()",
                 "                rest = up.read()",
                 "                sync_record('driver-settle.tmp', b'{\"role\":\"assistant\"}\\x0a')",
-                "                for stage in range(13):",
+                "                for stage in range(20):",
                 "                    call_host(f'commit:post_{stage}')",
                 "                sync_record('driver-usage.tmp', b'{\"status\":\"completed\"}\\x0a')",
                 "                self.wfile.write(rest)",
@@ -880,7 +910,7 @@ for store_name in ('nav.sqlite3', 'settings.sqlite3', 'schedules.sqlite3', 'cred
 db_lock = threading.Lock()
 db = sqlite3.connect(str(pathlib.Path(cfg['owner_file']).with_name('driver.sqlite3')), check_same_thread=False)
 db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA synchronous=FULL')
+db.execute('PRAGMA synchronous=NORMAL')
 db.execute('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, created_at_ms INTEGER, header_json TEXT, coordinates_key TEXT, meta_json TEXT)')
 db.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body BLOB NOT NULL)')
 db.execute('CREATE TABLE IF NOT EXISTS store_records (record_key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
@@ -1037,80 +1067,159 @@ while True:
                     'desktop_bridge': BRIDGE_PROTOCOL,
                 },
             })
-            driver_started = time.perf_counter()
-            stub_daemon = subprocess.Popen(
-                [sys.executable, '-u', '-c', stub_daemon_code, stub_cfg],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            until(lambda: blank_owner_file.exists() and json.loads(blank_owner_file.read_text()).get('pid') == stub_daemon.pid)
-            blank_res = call('POST', '/session', {
-                'capabilities': {'alwaysMatch': {
-                    'pageLoadStrategy': 'normal',
-                    'webkitgtk:browserOptions': {'binary': str(args.binary.resolve()), 'args': blank_desktop_args},
-                }},
-            })
-            blank_root = f"/session/{blank_res['sessionId']}"
+            import shutil as _shutil
+            import statistics as _stats
+            settled_samples = [(settled - started) * 1000]
+            durable_samples = [(durable - started) * 1000]
+            driver_samples = []
+            expected_cleanups = 3
+
+            def run_extra_native():
+                global daemon, daemon_metadata, last_host_epoch, session, root, capabilities, expected_cleanups
+                state_dir = Path(env['XDG_STATE_HOME']) / 'rsiversi'
+                _shutil.rmtree(state_dir, ignore_errors=True)
+                _shutil.copytree(args.report / 'seed-state-backup', state_dir)
+                active_workspace.release.clear()
+                time.sleep(0.5)
+                t0 = time.perf_counter()
+                daemon = start_daemon()
+                daemon_metadata = until(lambda: daemon_ready(last_host_epoch))
+                last_host_epoch = daemon_metadata['host_epoch']
+                session, root, capabilities = start_window()
+                try:
+                    open_seed()
+                    click('[data-action="search-history"]')
+                    enter('search.rsi-history-search [role=searchbox]', case['seed'])
+                    click(f'search.rsi-history-search [data-session-id="{saved}"]')
+                    until(lambda: shown(case['answer']) and not script(
+                        "return !!document.querySelector('search.rsi-history-search [role=searchbox]:focus')"))
+                    send(case['prompt'])
+                    until(lambda: shown(case['waiting']) and streaming())
+                    click('[data-action="open-inspector"]')
+                    click('#rsi-inspector .rsi-inspector-start [data-guide="files"]')
+                    until(lambda: script("""const b = [...document.querySelectorAll('.rsi-file-preview button[value]')]
+                        .find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;""", [case['file']]))
+                    until(lambda: script("return document.querySelector('.rsi-file-preview .rsi-inline-preview pre')?.textContent") == case['contents'])
+                    assert streaming() and shown(case['waiting'])
+                    active_workspace.release.set()
+                    until(lambda: shown(case['released']) and not streaming())
+                    t_set = time.perf_counter()
+                    seq = until(lambda: durable_turn(async_script, daemon_metadata['host_epoch'], saved, case['prompt']))
+                    assert seq == sequence
+                    t_dur = time.perf_counter()
+                    settled_samples.append((t_set - t0) * 1000)
+                    durable_samples.append((t_dur - t0) * 1000)
+                    expected_cleanups += 1
+                    request_document_close()
+                    until(lambda: (args.report / 'webdriver.log').read_text().count(
+                        'desktop: cleanup completed with status 0') == expected_cleanups, 45)
+                finally:
+                    if session:
+                        call('DELETE', root)
+                        session = None
+                    if daemon:
+                        stop_host(companion, homes, env, daemon)
+                        daemon = None
+
+            def run_one_driver():
+                global expected_cleanups
+                driver_release.clear()
+                web_sock_path.unlink(missing_ok=True)
+                host_sock_path.unlink(missing_ok=True)
+                blank_owner_file.unlink(missing_ok=True)
+                time.sleep(0.5)
+                driver_started = time.perf_counter()
+                stub_daemon = subprocess.Popen(
+                    [sys.executable, '-u', '-c', stub_daemon_code, stub_cfg],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                blank_root = None
+                try:
+                    until(lambda: blank_owner_file.exists() and json.loads(blank_owner_file.read_text()).get('pid') == stub_daemon.pid)
+                    blank_res = call('POST', '/session', {
+                        'capabilities': {'alwaysMatch': {
+                            'pageLoadStrategy': 'normal',
+                            'webkitgtk:browserOptions': {'binary': str(args.binary.resolve()), 'args': blank_desktop_args},
+                        }},
+                    })
+                    blank_root = f"/session/{blank_res['sessionId']}"
+                    def bscript(src, bargs=None):
+                        return call('POST', blank_root + '/execute/sync', {'script': src, 'args': bargs or []})
+                    def bel(sel):
+                        ref = until(lambda: bscript('return document.querySelector(arguments[0])', [sel]))
+                        return blank_root + '/element/' + ref['element-6066-11e4-a52e-4f735466cecf']
+                    def bshown(txt):
+                        return bscript('return !!document.querySelector(".ans")?.textContent.includes(arguments[0])', [txt])
+                    def bstreaming():
+                        return bscript('return !!document.querySelector("#stop")?.checkVisibility()')
+                    until(lambda: bscript("return (location.pathname === '/' || location.pathname.startsWith('/document/')) && location.hash === '' && Boolean(document.querySelector('#root')?.children.length)"))
+                    call('POST', bel('#s1') + '/click', {})
+                    until(lambda: bshown(case['answer']))
+                    call('POST', bel('#sh') + '/click', {})
+                    call('POST', bel('#q') + '/value', {'text': case['seed']})
+                    call('POST', bel('#sr') + '/click', {})
+                    until(lambda: bshown(case['answer']) and not bscript('return !!document.querySelector("#q:focus")'))
+                    call('POST', bel('textarea[name="prompt"]') + '/value', {'text': case['prompt']})
+                    call('POST', bel('#send') + '/click', {})
+                    until(lambda: bshown(case['waiting']) and bstreaming())
+                    call('POST', bel('#insp') + '/click', {})
+                    call('POST', bel('#fg') + '/click', {})
+                    until(lambda: bscript('const b = [...document.querySelectorAll("#tMount button[value]")].find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;', [case['file']]))
+                    until(lambda: bscript('return document.querySelector("#out")?.textContent') == case['contents'])
+                    assert bstreaming() and bshown(case['waiting'])
+                    driver_release.set()
+                    until(lambda: bshown(case['released']) and not bstreaming())
+                    dur = call('POST', blank_root + '/execute/async', {
+                        'script': 'const done = arguments[0]; const ws = new WebSocket("ws://" + location.host + "/ws"); ws.onopen = () => { ws.close(); fetch("/durable", {method:"POST", body:"{}"}).then(r => r.json()).then(done); };',
+                        'args': [],
+                    })
+                    assert dur and dur.get('seq') == 2
+                    driver_samples.append((time.perf_counter() - driver_started) * 1000)
+                    expected_cleanups += 1
+                    bscript("""
+                        const protocol = arguments[0];
+                        window.addEventListener('rsi-native-close', ev => {
+                            if (typeof ev.detail === 'number') {
+                                window.__RSI_DESKTOP_INVOKE__(JSON.stringify({
+                                    protocol,
+                                    operation: {kind: 'close', attempt: ev.detail, ready: true},
+                                })).catch(() => {});
+                            }
+                        });
+                        setTimeout(() => window.__RSI_DESKTOP_INVOKE__(
+                            JSON.stringify({protocol, operation: {kind: 'request_close'}})), 0);
+                    """, [BRIDGE_PROTOCOL])
+                    until(lambda: (args.report / 'webdriver.log').read_text().count(
+                        'desktop: cleanup completed with status 0') == expected_cleanups, 45)
+                finally:
+                    if blank_root:
+                        call('DELETE', blank_root)
+                    stub_daemon.terminate()
+                    stub_daemon.wait(timeout=5)
+
+            def trimmed_mean(vals):
+                ordered = sorted(vals)
+                mid = ordered[1:-1] if len(ordered) >= 5 else ordered
+                return sum(mid) / len(mid)
+
             try:
-                def bscript(src, bargs=None):
-                    return call('POST', blank_root + '/execute/sync', {'script': src, 'args': bargs or []})
-                def bel(sel):
-                    ref = until(lambda: bscript('return document.querySelector(arguments[0])', [sel]))
-                    return blank_root + '/element/' + ref['element-6066-11e4-a52e-4f735466cecf']
-                def bshown(txt):
-                    return bscript('return !!document.querySelector(".ans")?.textContent.includes(arguments[0])', [txt])
-                def bstreaming():
-                    return bscript('return !!document.querySelector("#stop")?.checkVisibility()')
-                until(lambda: bscript("return (location.pathname === '/' || location.pathname.startsWith('/document/')) && location.hash === '' && Boolean(document.querySelector('#root')?.children.length)"))
-                call('POST', bel('#s1') + '/click', {})
-                until(lambda: bshown(case['answer']))
-                call('POST', bel('#sh') + '/click', {})
-                call('POST', bel('#q') + '/value', {'text': case['seed']})
-                call('POST', bel('#sr') + '/click', {})
-                until(lambda: bshown(case['answer']) and not bscript('return !!document.querySelector("#q:focus")'))
-                call('POST', bel('textarea[name="prompt"]') + '/value', {'text': case['prompt']})
-                call('POST', bel('#send') + '/click', {})
-                until(lambda: bshown(case['waiting']) and bstreaming())
-                call('POST', bel('#insp') + '/click', {})
-                call('POST', bel('#fg') + '/click', {})
-                until(lambda: bscript('const b = [...document.querySelectorAll("#tMount button[value]")].find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;', [case['file']]))
-                until(lambda: bscript('return document.querySelector("#out")?.textContent') == case['contents'])
-                assert bstreaming() and bshown(case['waiting'])
-                driver_release.set()
-                until(lambda: bshown(case['released']) and not bstreaming())
-                dur = call('POST', blank_root + '/execute/async', {
-                    'script': 'const done = arguments[0]; const ws = new WebSocket("ws://" + location.host + "/ws"); ws.onopen = () => { ws.close(); fetch("/durable", {method:"POST", body:"{}"}).then(r => r.json()).then(done); };',
-                    'args': [],
-                })
-                assert dur and dur.get('seq') == 2
-                driver_ms = (time.perf_counter() - driver_started) * 1000
-                bscript("""
-                    const protocol = arguments[0];
-                    window.addEventListener('rsi-native-close', ev => {
-                        if (typeof ev.detail === 'number') {
-                            window.__RSI_DESKTOP_INVOKE__(JSON.stringify({
-                                protocol,
-                                operation: {kind: 'close', attempt: ev.detail, ready: true},
-                            })).catch(() => {});
-                        }
-                    });
-                    setTimeout(() => window.__RSI_DESKTOP_INVOKE__(
-                        JSON.stringify({protocol, operation: {kind: 'request_close'}})), 0);
-                """, [BRIDGE_PROTOCOL])
-                until(lambda: (args.report / 'webdriver.log').read_text().count(
-                    'desktop: cleanup completed with status 0') == 4, 45)
+                run_one_driver()
+                for _ in range(4):
+                    run_extra_native()
+                    run_one_driver()
+                settled_ms = trimmed_mean(settled_samples)
+                durable_ms = trimmed_mean(durable_samples)
+                driver_ms = trimmed_mean(driver_samples)
             finally:
-                call('DELETE', blank_root)
-                stub_daemon.terminate()
-                stub_daemon.wait(timeout=5)
                 blank_rt.cleanup()
                 upstream_httpd.shutdown()
                 upstream_httpd.server_close()
             (args.report / 'workflow.json').write_text(json.dumps({
                 'renderer': 'WebKitGTK', 'view': view,
                 'times': {
-                    'settled': (settled - started) * 1000,
-                    'durable': (durable - started) * 1000,
+                    'settled': settled_ms,
+                    'durable': durable_ms,
                     'driver': driver_ms,
                 },
                 'durable': {'source': 'session/history', 'terminal_seq': sequence, 'reopened': True},

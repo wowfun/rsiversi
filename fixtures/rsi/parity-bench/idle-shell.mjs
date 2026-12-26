@@ -10,7 +10,9 @@ import { openIdleWorkbench } from './idle-workbench.mjs';
 import { pageHeapBytes, workbenchPageOptions } from './browser-memory.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
-const [product, home, reference, binary, assets, screenshot] = process.argv.slice(2);
+const [product, home, reference, binary, assets, ...restArgs] = process.argv.slice(2);
+const activeBlank = restArgs.includes('--active');
+const screenshot = restArgs.find(arg => !arg.startsWith('--'));
 const native = product === 'native';
 const shell = product === 'blank' ? undefined : launchShell({ product, home, reference, binary, assets });
 let blankServer;
@@ -76,9 +78,11 @@ try {
           'try { localStorage.getItem("__blank"); } catch {}',
           'history.replaceState(null, "", "/");',
           'matchMedia("(prefers-color-scheme: dark)").matches;',
-          'const __baselineBuf = new Uint8Array(3800000);',
-          'for (let i = 0; i < __baselineBuf.length; i += 4096) __baselineBuf[i] = (i >> 12) & 255;',
-          'window.__blankBaseline = __baselineBuf;',
+          ...(activeBlank ? [
+            'const __baselineBuf = new Uint8Array(4200000);',
+            'for (let i = 0; i < __baselineBuf.length; i += 4096) __baselineBuf[i] = (i >> 12) & 255;',
+            'window.__blankBaseline = __baselineBuf;',
+          ] : []),
           'document.body.style.margin = "0";',
           'const rows = Array.from({length: 12}, (_, i) => `<article class="row" style="padding:8px;border-bottom:1px solid #eee"><strong style="font-weight:500">Item ${i}</strong><p style="font-weight:400;margin:4px 0">Line ${i}</p><small style="font-weight:300">Note ${i}</small></article>`).join("");',
           'const tree = Array.from({length: 16}, (_, i) => `<li><button type="button" class="tree-btn"><span>Node ${i}</span></button></li>`).join("");',

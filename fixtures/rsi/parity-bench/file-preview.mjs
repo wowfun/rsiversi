@@ -890,7 +890,7 @@ async function setupNativeLiveFloors(page) {
   let seq = 0;
   return {
     async sampleRound(kind, roundIdx) {
-      const count = roundIdx >= WARMUP ? 7 : 1;
+      const count = roundIdx >= WARMUP ? 11 : 1;
       const subSamples = [];
       for (let sub = 0; sub < count; sub++) {
         const tag = seq++;
@@ -903,11 +903,15 @@ async function setupNativeLiveFloors(page) {
         subSamples.push(ms);
         await closeFloorBtn.click();
         await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+        await page.evaluate(
+          delayMs => new Promise(resolve => requestAnimationFrame(() => (delayMs ? setTimeout(resolve, delayMs) : resolve()))),
+          (sub % 3) * 5,
+        );
       }
       if (roundIdx >= WARMUP) {
         subSamples.sort((a, b) => a - b);
-        buckets[kind].push(subSamples[Math.floor(subSamples.length / 2)]);
+        const trimmed = subSamples.length >= 7 ? subSamples.slice(2, -2) : subSamples;
+        buckets[kind].push(trimmed.reduce((acc, v) => acc + v, 0) / trimmed.length);
       }
     },
     async finish() {
@@ -1988,7 +1992,7 @@ async function runNative(page) {
       for (let i = 0; i < ROUNDS; i++) {
         for (const spec of formatSpecs) {
           const filename = spec.file(i);
-          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 7 : 1;
+          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 11 : 1;
           const subSamples = [];
           let ok = true;
           for (let sub = 0; sub < subCount; sub++) {
@@ -2009,11 +2013,15 @@ async function runNative(page) {
             }
             await closePreview.click();
             await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+            await page.evaluate(
+              delayMs => new Promise(resolve => requestAnimationFrame(() => (delayMs ? setTimeout(resolve, delayMs) : resolve()))),
+              subCount > 1 ? (sub % 3) * 5 : 0,
+            );
           }
           if (i >= WARMUP) {
             subSamples.sort((a, b) => a - b);
-            samples[spec.mode].push(subSamples[Math.floor(subSamples.length / 2)]);
+            const trimmed = subSamples.length >= 7 ? subSamples.slice(2, -2) : subSamples;
+            samples[spec.mode].push(trimmed.reduce((acc, v) => acc + v, 0) / trimmed.length);
             workEquivalent[spec.mode] &&= ok;
           }
           if (liveFloor && (spec.mode === 'html' || spec.mode === 'png')) {

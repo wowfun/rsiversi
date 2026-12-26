@@ -38,7 +38,7 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
         raise ValueError("Cold workflow used different browser versions")
     if active_memory:
         products = {product: samples[0] for product, samples in runs.items()}
-        products["blank"] = measure(directory, "blank", reference, binary, assets, screenshots)
+        products["blank"] = measure(directory, "blank", reference, binary, assets, screenshots, active=True)
         memory = family_comparison(products, web=True)
         return {"workload": "active_web_memory", "platform": sys.platform, "runs": products, **memory,
                 "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
@@ -95,9 +95,26 @@ def evaluate_desktop_cold(runs):
     if all(value is not None for value in drivers.values()):
         adjusted = {}
         for name, timing in report["milestones"].items():
-            n_adj = timing["median_ms"]["native"] - drivers["native"]
-            r_adj = timing["median_ms"]["reference"] - drivers["reference"]
-            ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
+            deltas = {
+                side: sample_median(
+                    [
+                        sample["times"].get(name) - sample["times"].get("driver")
+                        if type(sample["times"].get(name)) in (int, float)
+                        and type(sample["times"].get("driver")) in (int, float)
+                        else None
+                        for sample in runs[side]
+                    ],
+                    3,
+                )
+                for side in ("native", "reference")
+            }
+            n_adj = deltas["native"]
+            r_adj = deltas["reference"]
+            ratio = (
+                r_adj / n_adj
+                if None not in (n_adj, r_adj) and min(n_adj, r_adj) > 0
+                else None
+            )
             adjusted[name] = {
                 "blank_native": drivers["native"],
                 "blank_reference": drivers["reference"],
