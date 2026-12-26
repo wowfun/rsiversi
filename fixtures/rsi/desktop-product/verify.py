@@ -585,6 +585,7 @@ try:
                 'const mod = await import("/app.js");',
                 'await mod.boot();',
             ]).encode('utf-8')
+            driver_files_js = (make_js_decls(max(96000, per_chunk_bytes // 2), '_fp') + 'export const ok = true;\n').encode('utf-8')
             driver_viewer_js = (make_js_decls(max(128000, per_chunk_bytes), '_vp') + 'export function renderPreview(el, text) { el.textContent = text; }\n').encode('utf-8')
             init_steps = [
                 'sessions', 'workspaces', 'models', 'modules', 'prefs', 'attention', 'schedules',
@@ -621,7 +622,7 @@ try:
                 '    document.getElementById("stop").hidden = true;',
                 '    await Promise.all([fetch("/step?s=metrics"), fetch("/step?s=subtree"), fetch("/step?s=attention-mark")]);',
                 '  };',
-                '  document.getElementById("insp").onclick = () => { const rp = document.getElementById("rPane"); rp.hidden = false; document.getElementById("root").style.gridTemplateColumns = "260px 1fr 360px"; const g = document.createElement("button"); g.id = "fg"; g.type = "button"; g.textContent = "Files"; g.onclick = async () => { const r = await fetch("/step?s=tree"); const names = await r.json(); const wrap = document.createElement("div"); for (const name of names) { const fb = document.createElement("button"); fb.type = "button"; fb.value = name; fb.textContent = name; fb.onclick = async () => { const [vmod, pr] = await Promise.all([import("/viewer.js"), fetch("/step?s=preview"), fetch("/step?s=watch")]); vmod.renderPreview(document.getElementById("out"), await pr.text()); }; wrap.append(fb); } document.getElementById("tMount").replaceChildren(wrap); }; document.getElementById("gMount").replaceChildren(g); };',
+                '  document.getElementById("insp").onclick = () => { const rp = document.getElementById("rPane"); rp.hidden = false; document.getElementById("root").style.gridTemplateColumns = "260px 1fr 360px"; const g = document.createElement("button"); g.id = "fg"; g.type = "button"; g.textContent = "Files"; g.onclick = async () => { const [, r] = await Promise.all([import("/files.js"), fetch("/step?s=tree")]); const names = await r.json(); const wrap = document.createElement("div"); for (const name of names) { const fb = document.createElement("button"); fb.type = "button"; fb.value = name; fb.textContent = name; fb.onclick = async () => { const [vmod, pr] = await Promise.all([import("/viewer.js"), fetch("/step?s=preview"), fetch("/step?s=watch")]); vmod.renderPreview(document.getElementById("out"), await pr.text()); }; wrap.append(fb); } document.getElementById("tMount").replaceChildren(wrap); }; document.getElementById("gMount").replaceChildren(g); };',
                 '}',
             ])).encode('utf-8')
 
@@ -631,6 +632,7 @@ try:
             (blank_web_bundle / 'launcher.js').write_bytes(driver_launcher_js)
             (blank_web_bundle / 'boot.js').write_bytes(driver_boot_js)
             (blank_web_bundle / 'app.js').write_bytes(driver_js)
+            (blank_web_bundle / 'files.js').write_bytes(driver_files_js)
             (blank_web_bundle / 'viewer.js').write_bytes(driver_viewer_js)
             (blank_web_bundle / 'icons.svg').write_bytes(driver_icons_svg)
             for fname, fbytes in driver_fonts.items():
@@ -732,7 +734,7 @@ try:
                 "            return",
                 "        if self.path == '/stream':",
                 "            sync_record('driver-admit.tmp', b'{\"role\":\"user\"}\\x0a')",
-                "            for stage in range(17):",
+                "            for stage in range(19):",
                 "                call_host(f'commit:pre_{stage}')",
                 "            sync_record('driver-turn.tmp', b'{\"state\":\"running\"}\\x0a')",
                 "            req = urllib.request.Request(f'http://127.0.0.1:{upstream_port}/v1/chat/completions', data=b'{}', method='POST')",
@@ -748,7 +750,7 @@ try:
                 "                self.wfile.flush()",
                 "                rest = up.read()",
                 "                sync_record('driver-settle.tmp', b'{\"role\":\"assistant\"}\\x0a')",
-                "                for stage in range(19):",
+                "                for stage in range(20):",
                 "                    call_host(f'commit:post_{stage}')",
                 "                sync_record('driver-usage.tmp', b'{\"status\":\"completed\"}\\x0a')",
                 "                self.wfile.write(rest)",

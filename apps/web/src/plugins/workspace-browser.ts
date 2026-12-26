@@ -214,7 +214,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
   let flatRowPitch: number;
   const FLAT_ROW_POOL_LIMIT = 96;
-  interface RowSlot { refresh(): void; dispose(): void }
+  interface RowSlot { refresh(): void; dispose(): void; rebind?(item: SessionSummaryItem): boolean }
   interface SessionRow {
     item: SessionSummaryItem;
     row: HTMLButtonElement;
@@ -249,13 +249,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const visible = !item.draftKind && (key !== "leading" || (!binding.badge && !item.archived));
       if (binding[key]) {
         if (visible && previous?.sessionId === item.sessionId && (key !== "action" || item.title === previous.title)) return;
+        if (visible && binding[key].rebind?.(item)) return;
         binding[key].dispose();
         if (owner !== watchers || !entries.length) return;
       }
       if (!visible) return;
       const host = doc.createElement("span");
       const {sessionId} = item;
-      const props = key === "action" ? {sessionId, displayTitle:item.title ?? ""} : {sessionId};
+      const props: {sessionId: string; displayTitle?: string} =
+        key === "action" ? {sessionId, displayTitle:item.title ?? ""} : {sessionId};
       host.dataset.slot = name;
       const display = createSlotListRenderer<true>(host, "span", (entry, child) =>
         slots.mountContribution(entry, child, `row:${sessionId}:${entry.pluginId}:${entry.id}`, props, "root"));
@@ -277,10 +279,34 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (watchers !== owner) outlet.dispose();
         else if (snapshot !== entries) update(binding);
       });
-      const outlet = {refresh, dispose() {
-        binding[key] = undefined;
-        refresh();
-      }};
+      const outlet: RowSlot = {
+        refresh,
+        rebind(nextItem) {
+          if (
+            key !== "action" ||
+            entries.length !== 1 ||
+            entries[0]!.pluginId !== "workbench" ||
+            entries[0]!.id !== "session-menu"
+          ) {
+            return false;
+          }
+          const btn = host.querySelector<HTMLButtonElement>('button[data-factory="contextMenu.button"]');
+          if (!btn || btn.getAttribute("aria-expanded") !== "false") return false;
+          const nextTitle = nextItem.title ?? "";
+          const titleChanged = props.displayTitle !== nextTitle;
+          props.sessionId = nextItem.sessionId;
+          props.displayTitle = nextTitle;
+          if (titleChanged) {
+            const name = conversationTitle(nextTitle || null);
+            btn.setAttribute("aria-label", t("nav.sessionActions", {name}));
+          }
+          return true;
+        },
+        dispose() {
+          binding[key] = undefined;
+          refresh();
+        },
+      };
       binding[key] = outlet;
       refresh();
     }

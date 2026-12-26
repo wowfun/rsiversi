@@ -106,14 +106,16 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
         slot:"sidebar.workspaces.session.row.action", id:"session-menu", pluginId:"workbench", order:0,
         render(host, ctx) {
           const value = ctx.props as SessionValue;
-          const name = conversationTitle(value.displayTitle || null);
-          const release = slots.mountFactory("contextMenu.button", host, valid => ({
-            target:{kind:"session", value}, label:t("nav.sessionActions", {name}), size:"row",
-            toggle(button: HTMLButtonElement) {
-              if (!valid()) return;
-              open(binding(findRow(value.sessionId)!), button);
-            },
-          }));
+          const release = slots.mountFactory("contextMenu.button", host, valid => {
+            const name = conversationTitle(value.displayTitle || null);
+            return {
+              target:{kind:"session", value}, label:t("nav.sessionActions", {name}), size:"row",
+              toggle(button: HTMLButtonElement) {
+                if (!valid()) return;
+                open(binding(findRow(value.sessionId)!), button);
+              },
+            };
+          });
           return () => {
             if (menu?.opener && host.contains(menu.opener)) {
               menu.close();
