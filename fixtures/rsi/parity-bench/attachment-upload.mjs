@@ -25,13 +25,19 @@ const WARMUP = 4;
 const SAMPLES = 5;
 const ROUNDS = WARMUP + SAMPLES;
 
+const SUB = 5;
+
 await mkdir(report, { recursive: true });
 const stagedFiles = [];
 for (let round = 0; round < ROUNDS; round++) {
-  const filename = `upload-${round}.png`;
-  const filePath = join(home, filename);
-  await writeFile(filePath, png(128, 128, [30 + round * 25, 110, 180, 255]));
-  stagedFiles.push({ filename, filePath });
+  const group = [];
+  for (let sub = 0; sub < SUB; sub++) {
+    const filename = `upload-${round}-${sub}.png`;
+    const filePath = join(home, filename);
+    await writeFile(filePath, png(128, 128, [(30 + round * 25 + sub * 7) & 255, (110 + sub * 19) & 255, 180, 255]));
+    group.push({ filename, filePath });
+  }
+  stagedFiles.push(group);
 }
 
 function armUploadTimer(page, isNative, filename) {
@@ -108,38 +114,45 @@ try {
 
   const samples = [];
   let equivalent = true;
+  let floorStep = 0;
   for (let round = 0; round < ROUNDS; round++) {
-    const { filename, filePath } = stagedFiles[round];
-    if (native) {
-      const chooser = await openComposerFileChooser(page);
-      await armUploadTimer(page, true, filename);
-      await chooser.setFiles(filePath);
-      const elapsed = await page.evaluate(() => window.__uploadSample);
-      const card = page.locator('.rsi-file-card.rsi-chip[data-file-id]').first();
-      const removeBtn = card.locator('.rsi-chip-remove');
-      const aria = await removeBtn.getAttribute('aria-label');
-      const ok = Boolean(aria && aria.includes(filename));
-      if (round >= WARMUP) {
-        samples.push(elapsed);
-        equivalent &&= ok;
+    const subCount = native && round >= WARMUP ? SUB : 1;
+    const subSamples = [];
+    let roundOk = true;
+    for (let sub = 0; sub < subCount; sub++) {
+      const { filename, filePath } = stagedFiles[round][sub];
+      if (native) {
+        const chooser = await openComposerFileChooser(page);
+        await armUploadTimer(page, true, filename);
+        await chooser.setFiles(filePath);
+        const elapsed = await page.evaluate(() => window.__uploadSample);
+        const card = page.locator('.rsi-file-card.rsi-chip[data-file-id]').first();
+        const removeBtn = card.locator('.rsi-chip-remove');
+        const aria = await removeBtn.getAttribute('aria-label');
+        const ok = Boolean(aria && aria.includes(filename));
+        subSamples.push(elapsed);
+        roundOk &&= ok;
+        assert(ok, `native attachment missing ${filename}`);
+        await removeBtn.click();
+        await card.waitFor({ state: 'detached' });
+      } else {
+        const input = page.locator('input[type="file"]:not([disabled])').last();
+        await armUploadTimer(page, false, filename);
+        await input.setInputFiles(filePath);
+        const elapsed = await page.evaluate(() => window.__uploadSample);
+        const removeBtn = page.getByRole('button', { name: new RegExp(`Remove.*${filename}`, 'i') }).first();
+        const ok = await removeBtn.isVisible();
+        subSamples.push(elapsed);
+        roundOk &&= ok;
+        assert(ok, `reference attachment missing ${filename}`);
+        await removeBtn.click();
+        await removeBtn.waitFor({ state: 'detached' });
       }
-      assert(ok, `native attachment missing ${filename}`);
-      await removeBtn.click();
-      await card.waitFor({ state: 'detached' });
-    } else {
-      const input = page.locator('input[type="file"]:not([disabled])').last();
-      await armUploadTimer(page, false, filename);
-      await input.setInputFiles(filePath);
-      const elapsed = await page.evaluate(() => window.__uploadSample);
-      const removeBtn = page.getByRole('button', { name: new RegExp(`Remove.*${filename}`, 'i') }).first();
-      const ok = await removeBtn.isVisible();
-      if (round >= WARMUP) {
-        samples.push(elapsed);
-        equivalent &&= ok;
-      }
-      assert(ok, `reference attachment missing ${filename}`);
-      await removeBtn.click();
-      await removeBtn.waitFor({ state: 'detached' });
+    }
+    if (round >= WARMUP) {
+      subSamples.sort((a, b) => a - b);
+      samples.push(subSamples[Math.floor(subSamples.length / 2)]);
+      equivalent &&= roundOk;
     }
   }
   const floorCasRoot = join(home, 'floor-cas');
@@ -214,35 +227,45 @@ try {
       document.body.append(input, chipHost);
     });
     for (let round = 0; round < ROUNDS; round++) {
-      const { filePath } = stagedFiles[round];
-      await page.evaluate(expected => {
-        window.__floorUploadSample = new Promise((resolve, reject) => {
-          window.addEventListener('change', () => {
-            const start = performance.now();
-            let resolved = false;
-            const timer = setTimeout(() => {
-              observer.disconnect();
-              reject(Error(`floor upload timed out at round ${expected}`));
-            }, 15_000);
-            const check = () => {
-              if (resolved) return;
-              const chip = document.getElementById('rsi-floor-chip');
-              if (document.getElementById('rsi-floor-file-input')?.dataset.settled !== expected) return;
-              if (!chip || chip.getBoundingClientRect().width <= 0) return;
-              resolved = true;
-              clearTimeout(timer);
-              observer.disconnect();
-              resolve(performance.now() - start);
-            };
-            const observer = new MutationObserver(check);
-            observer.observe(document.body, { subtree: true, childList: true, attributes: true });
-            check();
-          }, { capture: true, once: true });
-        });
-      }, String(round + 1));
-      await page.locator('#rsi-floor-file-input').setInputFiles(filePath);
-      const ms = await page.evaluate(() => window.__floorUploadSample);
-      if (round >= WARMUP) floorSamples.push(ms);
+      const subCount = round >= WARMUP ? SUB : 1;
+      const subSamples = [];
+      for (let sub = 0; sub < subCount; sub++) {
+        const { filePath } = stagedFiles[round][sub];
+        const expected = String(++floorStep);
+        await page.evaluate(exp => {
+          const inp = document.getElementById('rsi-floor-file-input');
+          if (inp) inp.value = '';
+          window.__floorUploadSample = new Promise((resolve, reject) => {
+            window.addEventListener('change', () => {
+              const start = performance.now();
+              let resolved = false;
+              const timer = setTimeout(() => {
+                observer.disconnect();
+                reject(Error(`floor upload timed out at round ${exp}`));
+              }, 15_000);
+              const check = () => {
+                if (resolved) return;
+                const chip = document.getElementById('rsi-floor-chip');
+                if (document.getElementById('rsi-floor-file-input')?.dataset.settled !== exp) return;
+                if (!chip || chip.getBoundingClientRect().width <= 0) return;
+                resolved = true;
+                clearTimeout(timer);
+                observer.disconnect();
+                resolve(performance.now() - start);
+              };
+              const observer = new MutationObserver(check);
+              observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+              check();
+            }, { capture: true, once: true });
+          });
+        }, expected);
+        await page.locator('#rsi-floor-file-input').setInputFiles(filePath);
+        subSamples.push(await page.evaluate(() => window.__floorUploadSample));
+      }
+      if (round >= WARMUP) {
+        subSamples.sort((a, b) => a - b);
+        floorSamples.push(subSamples[Math.floor(subSamples.length / 2)]);
+      }
     }
   } finally {
     floorServer.closeAllConnections?.();

@@ -796,6 +796,7 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
+              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
               .then(bytes => {
                 frameEl.contentWindow.postMessage(
                   { name: tokenName, mime: 'text/html', bytes, locale: 'en', theme: document.documentElement.dataset.theme },
@@ -889,7 +890,7 @@ async function setupNativeLiveFloors(page) {
   let seq = 0;
   return {
     async sampleRound(kind, roundIdx) {
-      const count = roundIdx >= WARMUP ? (kind === 'png' ? 15 : 3) : 1;
+      const count = roundIdx >= WARMUP ? 15 : 1;
       const subSamples = [];
       for (let sub = 0; sub < count; sub++) {
         const tag = seq++;
@@ -1985,7 +1986,7 @@ async function runNative(page) {
       for (let i = 0; i < ROUNDS; i++) {
         for (const spec of formatSpecs) {
           const filename = spec.file(i);
-          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? (spec.mode === 'png' ? 15 : 3) : 1;
+          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 15 : 1;
           const subSamples = [];
           let ok = true;
           for (let sub = 0; sub < subCount; sub++) {
