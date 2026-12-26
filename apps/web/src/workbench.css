@@ -529,7 +529,7 @@ pre,
   background: linear-gradient(to bottom, transparent, var(--rsi-sidebar));
   z-index: 2;
 }
-.rsi-sidebar-scroll:has(.rsi-history-search) > .rsi-sidebar-scroll-fade {
+.rsi-sidebar-scroll:has(> .rsi-sidebar-directory > .rsi-history-search) > .rsi-sidebar-scroll-fade {
   display: block;
   position: absolute;
   left: 8px;
@@ -538,7 +538,7 @@ pre,
   margin-top: 0;
 }
 @media (width < 768px) {
-  .rsi-sidebar-scroll:has(.rsi-history-search) > .rsi-sidebar-scroll-fade {
+  .rsi-sidebar-scroll:has(> .rsi-sidebar-directory > .rsi-history-search) > .rsi-sidebar-scroll-fade {
     bottom: 4px;
     will-change: transform;
   }
@@ -1035,14 +1035,14 @@ pre,
 @media (hover: none) {
   .rsi-session-item::after { display: none !important; }
 }
-:is(.rsi-session-list li, .rsi-session-flat-row):not(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
+.rsi-session-list li:not(:hover, :focus-within, .is-menu-open, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button),
+.rsi-session-flat-row:not(:hover, :focus-within, .is-menu-open) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
   width: 0; height: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0;
-  content-visibility: hidden; contain: strict;
   opacity: 0; overflow: hidden; pointer-events: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) [data-slot="sidebar.session.row.trailing"],
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
+  .rsi-session-list li:is(:hover, :focus-within, .is-menu-open, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is([data-slot="sidebar.session.row.trailing"], .rsi-session-item::after),
+  .rsi-session-flat-row:is(:hover, :focus-within, .is-menu-open) :is([data-slot="sidebar.session.row.trailing"], .rsi-session-item::after) { display: none; }
 }
 .rsi-archive-result { display: flex; gap: 6px; }
 .rsi-archive-result button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -6758,7 +6758,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
   display: flex;
   flex-direction: column;
 }
-.rsi-dock-body > :has(~ [data-diff-view="split"]) { flex-shrink: 0; }
+.rsi-dock-body:has(> [data-diff-view="split"]) > :not([data-diff-view="split"]) { flex-shrink: 0; }
 [data-diff-view="split"] {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -10285,7 +10285,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-history-results [data-history="messages"] > div:hover { background-color: var(--rsi-hover-bg); }
 }
 .rsi-history-results [data-history="messages"] > div:focus-within { background-color: var(--rsi-hover-bg); }
-.rsi-sidebar-directory:has(.rsi-history-search) {
+.rsi-sidebar-directory:has(> .rsi-history-search) {
   flex: 1 0 auto;
   height: auto;
   display: flex;
@@ -13773,7 +13773,7 @@ button.rsi-history-notice { cursor: pointer; }
 [data-section-collapsed] > :not(.rsi-panel-heading, .rsi-panel-grip) { display: none !important; }
 .rsi-panel-heading h2:empty,
 [data-slot="conversation.session.panel.section"]:empty,
-[data-slot="conversation.session.panel.section"] > :has(> .rsi-panel-section-body:empty),
+[data-slot="conversation.session.panel.section"] > [data-order-key]:has(> .rsi-panel-section-body:empty),
 [data-panel-section="environment"]:not(:has(.rsi-session-folder, .rsi-session-details:not([hidden]),
     [data-slot="conversation.session.panel.environment.row"] > :not(:empty))) {
   display: none;
@@ -14564,18 +14564,20 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-session-flat-tree {
   contain: layout style;
 }
+.rsi-session-flat-tree[data-virtualized="true"] {
+  contain: size layout style;
+}
 .rsi-session-flat-row {
   display: flex;
   align-items: center;
   width: 100%;
   height: 34px;
-  contain: strict;
+  contain: size layout style;
 }
 .rsi-session-flat-row .rsi-session-item {
   flex: 1;
   min-width: 0;
   height: 32px;
-  contain: layout style paint;
 }
 @media (pointer: coarse) {
   .rsi-session-flat-row, .rsi-session-flat-row .rsi-session-item { height: 44px; }

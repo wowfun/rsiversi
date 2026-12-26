@@ -214,15 +214,25 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
   let flatRowPitch: number;
   const FLAT_ROW_POOL_LIMIT = 96;
-  interface RowSlot { refresh(): void; dispose(): void; rebind?(item: SessionSummaryItem): boolean }
+  interface RowSlot {
+    refresh(): void;
+    dispose(): void;
+    rebind?(item: SessionSummaryItem, titleText?: string): boolean;
+    canPool?(): boolean;
+  }
   interface SessionRow {
+    wrapper: HTMLElement;
     item: SessionSummaryItem;
     row: HTMLButtonElement;
     labelEl: HTMLSpanElement;
     title: Text;
+    titleText?: string;
     active: boolean;
     archived?: boolean;
     draggable?: boolean;
+    pinned?: boolean;
+    pinBusy?: HTMLButtonElement;
+    pooledAction?: boolean;
     tailStatus?: string;
     tailTime?: string;
     badge?: HTMLSpanElement;
@@ -235,6 +245,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     archiveLabel?: string;
   }
   const flatRowPool: HTMLElement[] = [];
+  const flatKeyCache = new WeakMap<readonly SessionSummaryItem[], { keys: string[]; keyToIndex: Map<string, number> }>();
   const rowBindings = new WeakMap<HTMLElement, SessionRow>();
 
   type Extension = "leading" | "trailing" | "action";
@@ -244,12 +255,17 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function watchRowSlot(owner: (() => void)[], key: Extension, name: SlotName) {
     if (owner !== watchers) return;
     let entries: readonly RegisteredSlotContribution[];
+    const isBuiltinSessionMenu = () =>
+      key === "action" &&
+      entries.length === 1 &&
+      entries[0]!.pluginId === "workbench" &&
+      entries[0]!.id === "session-menu";
     function sync(binding: SessionRow, previous?: SessionSummaryItem) {
       const {item, row} = binding;
       const visible = !item.draftKind && (key !== "leading" || (!binding.badge && !item.archived));
       if (binding[key]) {
         if (visible && previous?.sessionId === item.sessionId && (key !== "action" || item.title === previous.title)) return;
-        if (visible && binding[key].rebind?.(item)) return;
+        if (visible && binding[key].rebind?.(item, binding.titleText)) return;
         binding[key].dispose();
         if (owner !== watchers || !entries.length) return;
       }
@@ -265,7 +281,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       else if (key === "leading") row.prepend(host);
       else row.append(host);
       const focus = () => row.focus();
+      let cachedMenuBtn: HTMLButtonElement | null | undefined;
       const refresh = createSlotRefresh(() => {
+        cachedMenuBtn = undefined;
         if (binding[key] !== outlet) {
           if (key === "action" && host.contains(doc.activeElement)) focus();
           display(undefined);
@@ -281,28 +299,28 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       });
       const outlet: RowSlot = {
         refresh,
-        rebind(nextItem) {
-          if (
-            key !== "action" ||
-            entries.length !== 1 ||
-            entries[0]!.pluginId !== "workbench" ||
-            entries[0]!.id !== "session-menu"
-          ) {
-            return false;
+        canPool: isBuiltinSessionMenu,
+        rebind(nextItem, nextTitleText) {
+          if (!isBuiltinSessionMenu()) return false;
+          let btn = cachedMenuBtn;
+          if (!btn || !btn.isConnected) {
+            btn = cachedMenuBtn = host.querySelector<HTMLButtonElement>('button[data-factory="contextMenu.button"]');
           }
-          const btn = host.querySelector<HTMLButtonElement>('button[data-factory="contextMenu.button"]');
           if (!btn || btn.getAttribute("aria-expanded") !== "false") return false;
           const nextTitle = nextItem.title ?? "";
           const titleChanged = props.displayTitle !== nextTitle;
           props.sessionId = nextItem.sessionId;
           props.displayTitle = nextTitle;
           if (titleChanged) {
-            const name = conversationTitle(nextTitle || null);
-            btn.setAttribute("aria-label", t("nav.sessionActions", {name}));
+            const loc = localeStore.getSnapshot();
+            if (loc !== cachedRowLocale) updateCachedRowLabels(loc);
+            const nameText = nextTitleText ?? conversationTitle(nextTitle || null);
+            btn.setAttribute("aria-label", cachedActionsPrefix + nameText + cachedActionsSuffix);
           }
           return true;
         },
         dispose() {
+          cachedMenuBtn = undefined;
           binding[key] = undefined;
           refresh();
         },
@@ -324,6 +342,13 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       for (const row of root.querySelectorAll(".rsi-session-item")) {
         update(rowBindings.get(row.parentElement!)!);
         if (pending() || owner !== watchers) return;
+      }
+      if (key === "action") {
+        for (const pooled of flatRowPool) {
+          const pooledBinding = rowBindings.get(pooled)!;
+          if (!isBuiltinSessionMenu()) pooledBinding.action?.dispose();
+          if (pending() || owner !== watchers) return;
+        }
       }
       if (!entries.length) extensions.delete(sync);
     });
@@ -365,6 +390,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       extensions.clear();
       for (const row of root.querySelectorAll(".rsi-session-item")) releaseRow(row.parentElement!);
     }
+    for (const pooled of flatRowPool) releaseRow(pooled);
+    flatRowPool.length = 0;
     if (flatVirtual) {
       anchor = root.scrollTop ? flatVirtual.captureAnchor() : null;
       clearFlatVirtual(true);
@@ -374,11 +401,32 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
+    binding.pooledAction = false;
     preview.retire(binding.row);
     menu.retire(binding.row);
     binding.leading?.dispose();
     binding.trailing?.dispose();
     binding.action?.dispose();
+  }
+
+  function parkFlatRow(wrapper: HTMLElement) {
+    const binding = rowBindings.get(wrapper)!;
+    if (preview.active) preview.retire(binding.row);
+    if (menu.active) menu.retire(binding.row);
+    binding.leading?.dispose();
+    binding.trailing?.dispose();
+    if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) {
+      if (binding.action && !binding.action.canPool?.()) {
+        binding.action.dispose();
+        binding.pooledAction = false;
+      } else {
+        binding.pooledAction = Boolean(binding.action);
+      }
+      flatRowPool.push(wrapper);
+    } else {
+      binding.pooledAction = false;
+      binding.action?.dispose();
+    }
   }
 
   function clearSections() {
@@ -388,25 +436,21 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function clearFlatVirtual(dropPool = false): void {
     if (!flatVirtual) {
-      if (dropPool) flatRowPool.length = 0;
+      if (dropPool) {
+        for (const pooled of flatRowPool) releaseRow(pooled);
+        flatRowPool.length = 0;
+      }
       return;
     }
     coarsePointer?.removeEventListener("change", render);
-    if (!dropPool && flatContainer) {
-      const effects = hasEffects();
-      for (const child of Array.from(flatContainer.children)) {
-        if ((child as HTMLElement).classList.contains("rsi-session-flat-row")) {
-          if (effects) releaseRow(child as HTMLElement);
-          child.remove();
-          if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(child as HTMLElement);
-        }
-      }
-    }
     flatVirtual.dispose();
     flatContainer?.remove();
     flatVirtual = null;
     flatContainer = null;
-    if (dropPool) flatRowPool.length = 0;
+    if (dropPool) {
+      for (const pooled of flatRowPool) releaseRow(pooled);
+      flatRowPool.length = 0;
+    }
   }
 
   function fillFlatList(): void {
@@ -521,7 +565,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     label.append(title);
     row.append(label);
     wrapper.append(row);
-    const binding: SessionRow = {item, row, labelEl: label, title, active:false};
+    const binding: SessionRow = {wrapper, item, row, labelEl: label, title, active:false};
     if (viewOptions.groupBy === "flat") {
       wrapper.className = "rsi-session-flat-row";
       row.setAttribute("role", "treeitem");
@@ -564,13 +608,20 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const pin = button("pin-session", "");
     pin.className = "rsi-btn-ghost rsi-row-action";
     pin.append(icon(doc, "pin"));
+    let busy = false;
     pin.onclick = async () => {
-      if (pin.getAttribute("aria-busy") === "true") return;
+      if (busy) return;
       const {sessionId, pinned} = binding.item;
+      busy = true;
+      binding.pinBusy = pin;
       pin.setAttribute("aria-busy", "true");
       try { await controller.setSessionPin(sessionId, !pinned); }
       catch (error) { controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)})); }
-      finally { pin.removeAttribute("aria-busy"); }
+      finally {
+        busy = false;
+        if (binding.pinBusy === pin) binding.pinBusy = undefined;
+        pin.removeAttribute("aria-busy");
+      }
     };
     return pin;
   }
@@ -592,7 +643,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let relTimeLocale = "";
   let relTimeCheckUntil = 0;
   const relTimeBuckets = new Map<number, string>();
-  const cachedTitles = new WeakMap<SessionSummaryItem, { loc: string; text: string }>();
+  const cachedTitles = new WeakMap<SessionSummaryItem, { loc: string; text: string; rowKey: string }>();
 
   function cachedRelativeTime(ms: number): string {
     const loc = cachedRowLocale || localeStore.getSnapshot();
@@ -683,25 +734,50 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let cachedPinLabel = "";
   let cachedUnpinLabel = "";
   let cachedArchiveLabel = "";
+  let cachedActionsPrefix = "";
+  let cachedActionsSuffix = "";
+
+  function updateCachedRowLabels(loc: string) {
+    cachedRowLocale = loc;
+    cachedPinLabel = t("nav.pin");
+    cachedUnpinLabel = t("nav.unpin");
+    cachedArchiveLabel = t("archive.title");
+    const tpl = t("nav.sessionActions", {name: "\0"});
+    const splitAt = tpl.indexOf("\0");
+    cachedActionsPrefix = splitAt >= 0 ? tpl.slice(0, splitAt) : tpl;
+    cachedActionsSuffix = splitAt >= 0 ? tpl.slice(splitAt + 1) : "";
+  }
+
+  let cachedStoreSnap: ReturnType<WorkbenchController["store"]["getSnapshot"]> | undefined;
+  let cachedActiveSessionId: string | null = null;
+  let cachedCanArchive = false;
 
   function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
     const loc = localeStore.getSnapshot();
-    if (loc !== cachedRowLocale) {
-      cachedRowLocale = loc;
-      cachedPinLabel = t("nav.pin");
-      cachedUnpinLabel = t("nav.unpin");
-      cachedArchiveLabel = t("archive.title");
+    if (loc !== cachedRowLocale) updateCachedRowLabels(loc);
+    const snap = controller.store.getSnapshot();
+    if (snap !== cachedStoreSnap) {
+      cachedStoreSnap = snap;
+      cachedActiveSessionId = snap.activeSessionId;
+      cachedCanArchive = Boolean(snap.canArchive);
     }
     const flat = viewOptions.groupBy === "flat";
     const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
     const binding = reused ? rowBindings.get(reused)! : createSessionRow(wrapper, item);
+    const wasPooled = Boolean(binding.pooledAction);
+    binding.pooledAction = false;
     const previous = reused && binding.item;
     binding.item = item;
     const {row, title} = binding;
+    let cachedTitleEntry = cachedTitles.get(item);
+    if (!cachedTitleEntry || cachedTitleEntry.loc !== loc) {
+      cachedTitleEntry = { loc, text: conversationTitle(item.title, item.draftKind), rowKey: `session:${item.sessionId}` };
+      cachedTitles.set(item, cachedTitleEntry);
+    }
     const changed = previous?.sessionId !== item.sessionId;
     if (changed) {
       row.setAttribute("data-session-id", item.sessionId);
-      row.setAttribute("data-row-key", `session:${item.sessionId}`);
+      row.setAttribute("data-row-key", cachedTitleEntry.rowKey);
     }
     const isArchived = Boolean(item.archived);
     if (binding.archived !== isArchived) {
@@ -720,8 +796,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
       else if (previous?.title === null) row.removeAttribute("aria-description");
     }
-    const {activeSessionId, canArchive} = controller.store.getSnapshot();
-    const active = item.sessionId === activeSessionId;
+    const active = item.sessionId === cachedActiveSessionId;
     if (flat && (!reused || active !== binding.active)) row.setAttribute("aria-selected", String(active));
     if (active) markCurrent(row);
     else if (binding.active) {
@@ -730,12 +805,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     binding.active = active;
 
-    let cachedTitleEntry = cachedTitles.get(item);
-    if (!cachedTitleEntry || cachedTitleEntry.loc !== loc) {
-      cachedTitleEntry = { loc, text: conversationTitle(item.title, item.draftKind) };
-      cachedTitles.set(item, cachedTitleEntry);
-    }
     const text = cachedTitleEntry.text;
+    binding.titleText = text;
     const titleChanged = title.data !== text;
     if (titleChanged) {
       title.data = text;
@@ -748,14 +819,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     syncStatus(binding);
 
     const showPin = item.pinned !== undefined && !item.archived && !item.draftKind;
-    const showArchive = canArchive && !item.draftKind && !item.archived;
+    const showArchive = cachedCanArchive && !item.draftKind && !item.archived;
     if (menu.active && (renamed || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
         || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
-    if (binding.pin && (!showPin || (changed && binding.pin.getAttribute("aria-busy") === "true"))) {
+    if (binding.pin && (!showPin || (changed && binding.pinBusy === binding.pin))) {
       binding.pin.remove();
       binding.pin = undefined;
       binding.pinLabel = undefined;
+      binding.pinned = undefined;
     }
     if (showPin) {
       const created = !binding.pin;
@@ -766,9 +838,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const pin = binding.pin;
       if (created || changed) pin.setAttribute("data-pin-session", item.sessionId);
       const wantPinned = Boolean(item.pinned);
-      if (created ? wantPinned : Boolean(previous?.pinned) !== wantPinned) {
+      if (created ? wantPinned : binding.pinned !== wantPinned) {
         pin.classList.toggle("is-pinned", wantPinned);
       }
+      binding.pinned = wantPinned;
       binding.pinLabel = labelAction(pin, wantPinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
     }
     if (showArchive) {
@@ -788,7 +861,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       binding.archive = undefined;
       binding.archiveLabel = undefined;
     }
-    if (extensions.size) for (const sync of extensions) sync(binding, previous);
+    if (extensions.size) {
+      const prevForExt = wasPooled ? undefined : previous || undefined;
+      for (const sync of extensions) sync(binding, prevForExt);
+    }
     return wrapper;
   }
 
@@ -1145,13 +1221,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           threshold: 48,
           overscanPx: 0,
           fixedHeight: () => flatRowPitch,
+          keyCache: flatKeyCache,
           getKey: item => item.sessionId,
           getFocusTarget: el => rowBindings.get(el)!.row,
           renderItem: (item, existing) => renderSessionRow(item, existing ?? flatRowPool.pop()),
-          onUnmountItem: (_key, el) => {
-            if (hasEffects()) releaseRow(el);
-            if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(el);
-          },
+          onUnmountItem: (_key, el) => parkFlatRow(el),
         });
       }
       flatVirtual.update(sorted, "flat", anchor ? {anchor} : undefined);

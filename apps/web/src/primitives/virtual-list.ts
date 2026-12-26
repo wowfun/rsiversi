@@ -15,6 +15,7 @@ type VirtualListOptions<T, M extends string> = {
   spacerTag?: "div" | "li";
   getKey: (item: T) => string;
   renderItem: (item: T, existing: HTMLElement | undefined, mode: M) => HTMLElement;
+  keyCache?: WeakMap<readonly T[], { keys: string[]; keyToIndex: Map<string, number> }>;
   getGap?: (mode: M) => number;
   threshold?: number | ((mode: M) => number);
   overscanPx?: number | ((mode: M) => number);
@@ -75,6 +76,7 @@ export function createVirtualList<T, M extends string = string>(
     onUnmountItem,
     shouldObserveResize,
     fixedHeight,
+    keyCache,
   } = options;
 
   const lifetime = new AbortController();
@@ -92,7 +94,7 @@ export function createVirtualList<T, M extends string = string>(
   const mounted = new Map<string, HTMLElement>();
   const elementToKey = new WeakMap<Element, string>();
   const observedElements = new WeakSet<Element>();
-  const frozenKeyCache = new WeakMap<readonly T[], { keys: string[]; keyToIndex: Map<string, number> }>();
+  const frozenKeyCache = keyCache ?? new WeakMap<readonly T[], { keys: string[]; keyToIndex: Map<string, number> }>();
   const spacers: HTMLElement[] = [];
 
   let items: readonly T[] = [];
@@ -483,10 +485,15 @@ export function createVirtualList<T, M extends string = string>(
       return true;
     }
 
+    const canMoveBefore = typeof (host as HTMLElement & { moveBefore?: unknown }).moveBefore === "function";
     let cursor: ChildNode | null = host.firstChild;
     for (const node of desiredNodes) {
-      if (node !== cursor) host.insertBefore(node, cursor);
-      else cursor = cursor.nextSibling;
+      if (node !== cursor) {
+        if (canMoveBefore && node.isConnected && host.isConnected) host.moveBefore(node, cursor);
+        else host.insertBefore(node, cursor);
+      } else {
+        cursor = cursor.nextSibling;
+      }
     }
     while (cursor) {
       const next = cursor.nextSibling;
@@ -669,6 +676,10 @@ export function createVirtualList<T, M extends string = string>(
       if (fixedHeight) {
         uniformHeight = fixedHeight(mode);
         totalHeight = items.length ? rowBottom(items.length - 1) : 0;
+        if (host.style) {
+          const nextHostHeight = virtualized ? `${totalHeight}px` : "";
+          if (host.style.height !== nextHostHeight) host.style.height = nextHostHeight;
+        }
       } else {
         let layout = modeLayouts.get(mode);
         if (layout && frozen && layout.items === items && layout.gap === gap) {

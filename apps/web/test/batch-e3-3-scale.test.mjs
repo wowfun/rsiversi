@@ -1678,3 +1678,104 @@ test("workspace browser aligns workspace header actions, menu, and blank rows", 
   browser.dispose();
   setLocale("en");
 });
+
+test("workspace-browser flat scroll rebinds session-menu and action controls synchronously and reuses pooled outlets across mode toggles", () => {
+  const { doc } = createFakeEnv();
+  const sessions = Array.from({ length: 120 }, (_, idx) => ({
+    sessionId: `conv-${String(idx + 1).padStart(4, "0")}`,
+    title: `Session ${String(idx + 1).padStart(4, "0")}`,
+    cwd: "/tmp/ws",
+    workspaceId: "ws-1",
+    pinned: false,
+    lastActivityMs: 1_700_000_000_000 + (120 - idx) * 1000,
+  }));
+  const store = createStore({
+    workspaces: [{ id: "ws-1", name: "ws", path: "/tmp/ws", location: { kind: "local" } }],
+    sessions,
+    activeWorkspaceId: "ws-1",
+    activeWorkspace: { location: { kind: "local" }, path: "/tmp/ws" },
+    activeSessionId: null,
+    activeSummary: undefined,
+    recentNext: null,
+    recentError: null,
+    canArchive: true,
+  });
+  const controller = {
+    attention: new AttentionStore(),
+    store,
+    hasRetainedWorkspaceDraft: () => false,
+    async selectSession() {},
+    async setSessionPin() {},
+  };
+  const slots = new SlotRegistry();
+  let menuMounts = 0;
+  slots.register({
+    slot: "sidebar.workspaces.session.row.action",
+    id: "session-menu",
+    pluginId: "workbench",
+    order: 0,
+    render(host, ctx) {
+      menuMounts += 1;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.dataset.factory = "contextMenu.button";
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-label", `Actions for ${ctx.props.displayTitle}`);
+      host.replaceChildren(btn);
+    },
+  });
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, slots);
+  browser.root.clientHeight = 340;
+  doc.body.appendChild(browser.root);
+  browser.setGroupBy("flat");
+
+  const initialMounts = menuMounts;
+  assert.ok(initialMounts > 0);
+  const initialFirst = browser.root.querySelector(".rsi-session-flat-row");
+  assert.equal(initialFirst.querySelector('[data-action="pin-session"]').getAttribute("data-pin-session"), "conv-0001");
+  assert.equal(initialFirst.querySelector('[data-action="archive-session"]').getAttribute("data-archive-session"), "conv-0001");
+  assert.equal(
+    initialFirst.querySelector('button[data-factory="contextMenu.button"]').getAttribute("aria-label"),
+    "Actions for Session 0001",
+  );
+
+  // Scroll down far enough to recycle all mounted rows synchronously with zero new session-menu mounts.
+  browser.root.scrollTop = 34 * 60;
+  browser.root.dispatchEvent({ type: "scroll" });
+
+  assert.equal(menuMounts, initialMounts, "rebound flat rows must reuse cached contextMenu.button without remounting");
+  const firstScrolled = browser.root.querySelector(".rsi-session-flat-row");
+  assert.equal(firstScrolled.querySelector(".rsi-session-item").getAttribute("data-session-id"), "conv-0061");
+  assert.equal(firstScrolled.querySelector('[data-action="pin-session"]').getAttribute("data-pin-session"), "conv-0061");
+  assert.equal(firstScrolled.querySelector('[data-action="archive-session"]').getAttribute("data-archive-session"), "conv-0061");
+  assert.equal(
+    firstScrolled.querySelector('button[data-factory="contextMenu.button"]').getAttribute("aria-label"),
+    "Actions for Session 0061",
+  );
+
+  // Toggling flat -> workspace -> flat reuses pooled session-menu outlets with zero extra mounts.
+  browser.setGroupBy("workspace");
+  const afterWorkspaceMounts = menuMounts;
+  browser.root.scrollTop = 0;
+  browser.setGroupBy("flat");
+  assert.equal(menuMounts, afterWorkspaceMounts, "pooled flat rows must reuse session-menu outlets across flat toggles");
+  const reopenedFirst = browser.root.querySelector(".rsi-session-flat-row");
+  assert.equal(reopenedFirst.querySelector('[data-action="pin-session"]').getAttribute("data-pin-session"), "conv-0001");
+  assert.equal(
+    reopenedFirst.querySelector('button[data-factory="contextMenu.button"]').getAttribute("aria-label"),
+    "Actions for Session 0001",
+  );
+
+  // Scrolling to a mid-row offset (growing mounted window by 1 row from flatRowPool) never reuses an already-mounted element.
+  browser.root.scrollTop = 17;
+  browser.root.dispatchEvent({ type: "scroll" });
+  const midRows = browser.root.querySelectorAll(".rsi-session-flat-row");
+  assert.equal(new Set(midRows).size, midRows.length);
+  const midIds = midRows.map(r => r.querySelector(".rsi-session-item").getAttribute("data-session-id"));
+  assert.deepEqual(
+    midIds,
+    Array.from({ length: midRows.length }, (_, idx) => `conv-${String(idx + 1).padStart(4, "0")}`),
+  );
+
+  browser.dispose();
+});

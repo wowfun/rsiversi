@@ -36,6 +36,8 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
 
     menu ??= createContextMenu(doc);
     menu.open(trigger, actions, point, (host, dismiss) => {
+      const rowWrapper = trigger !== row ? row.parentElement : null;
+      rowWrapper?.classList.add("is-menu-open");
       const releases: (() => void)[] = [];
       const glyphs = handles["contextMenu.icon"];
       for (const button of host.querySelectorAll<HTMLButtonElement>("[data-menu-action]")) {
@@ -62,7 +64,10 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
         menu!.close();
         row.focus();
       }));
-      return () => { for (const release of releases) release(); };
+      return () => {
+        rowWrapper?.classList.remove("is-menu-open");
+        for (const release of releases) release();
+      };
     });
   }
 

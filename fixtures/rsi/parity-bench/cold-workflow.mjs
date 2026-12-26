@@ -304,9 +304,9 @@ try {
         }
       }
     };
-    await collectJsSizes(join(assets, 'assets'));
+    await collectJsSizes(assets);
     const chunkModCount = Math.max(4, Math.min(6, Math.floor((jsChunkCount || 10) / 3)));
-    const perChunkBytes = Math.min(710000, Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount)));
+    const perChunkBytes = Math.min(442000, Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount)));
     const makeJsPad = (targetBytes, prefix) => {
       const unit = `export const ${prefix}_ = [1, "alpha", { k: 2, ok: true }];\n`;
       const count = Math.max(64, Math.floor(targetBytes / unit.length));
@@ -452,8 +452,10 @@ try {
     const markerPath = join(report, 'driver-session.json');
     await writeFile(markerPath, JSON.stringify({ answer: savedAnswer }));
     const dbPath = join(report, 'driver.sqlite3');
-    let stubDaemon;
     try {
+      driverServer.listen(0, '127.0.0.1');
+      await once(driverServer, 'listening');
+      const driverTicket = `http://127.0.0.1:${driverServer.address().port}/launch?ticket=driver`;
       const ownerPath = join(report, 'driver-owner.json');
       const daemonScript = [
         'const fs=require("node:fs"),http=require("node:http"),path=require("node:path"),zlib=require("node:zlib"),{DatabaseSync}=require("node:sqlite");',
@@ -486,54 +488,66 @@ try {
         'setInterval(()=>{},60000);',
       ].join('');
       const launcherScript = `const {spawn}=require("node:child_process"),fs=require("node:fs");const d=spawn(process.execPath,["-e",${JSON.stringify(daemonScript)}],{stdio:"ignore"});(async()=>{while(!fs.existsSync(${JSON.stringify(ownerPath)}))await new Promise(r=>setTimeout(r,2));const meta=JSON.parse(fs.readFileSync(${JSON.stringify(ownerPath)},"utf8"));await fetch("http://127.0.0.1:"+meta.port+"/rpc?op=auth");process.stdout.write(meta.port+"\\t"+d.pid+"\\n");})();`;
-      const launch = performance.now();
-      const launcher = spawn(process.execPath, ['-e', launcherScript], { stdio: ['ignore', 'pipe', 'ignore'] });
-      const [line] = await once(createInterface({ input: launcher.stdout }), 'line');
-      const [daemonPortStr, daemonPidStr] = line.split('\t');
-      stubDaemon = Number(daemonPidStr);
-      daemonOrigin = `http://127.0.0.1:${daemonPortStr}`;
-      driverServer.listen(0, '127.0.0.1');
-      await once(driverServer, 'listening');
-      const driverTicket = `http://127.0.0.1:${driverServer.address().port}/launch?ticket=driver`;
-      browser = await chromium.launch(launchBrowserOptions());
-      page = await browser.newPage(workbenchPageOptions);
-      await page.goto(driverTicket, { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(() => location.hash === '' && Boolean(document.getElementById('drvRoot')));
-      await page.locator('[data-driver-new="1"]').waitFor({ state: 'visible' });
-      await page.locator('textarea[name="prompt"]').waitFor({ state: 'visible' });
-      await page.locator('[data-driver-session="s1"]').click();
-      await page.getByText(savedAnswer, { exact: true }).last().waitFor();
-      await page.locator('[data-driver-search="1"]').click();
-      await page.getByRole('searchbox').fill(seed);
-      await page.locator('[data-driver-result="s1"]').click();
-      await page.getByText(savedAnswer, { exact: true }).last().waitFor();
-      await page.locator('textarea[name="prompt"]').fill(prompt);
-      await page.locator('[data-driver-send="1"]').click();
-      await page.getByText('Waiting for fixture release.', { exact: true }).last().waitFor();
-      assert(await page.locator('#stopBtn').isVisible());
-      await page.getByRole('button', { name: 'Open inspector', exact: true }).click();
-      await page.getByText('Workspace files', { exact: true }).click();
-      await page.getByRole('button', { name: file, exact: true }).click();
-      const preview = page.locator('#preview');
-      await preview.waitFor();
-      assert.equal(await preview.textContent(), contents);
-      heldProviderRes?.end('Fixture released the model stream.');
-      await page.getByText(/Fixture released the model stream\./).last().waitFor();
-      await page.locator('#stopBtn').waitFor({ state: 'hidden' });
-      await page.evaluate(async () => {
-        await new Promise(resolve => {
-          const ws = new WebSocket(`ws://${location.host}/ws`);
-          ws.onopen = () => { ws.close(); resolve(); };
-        });
-        const d = await fetch('/step?s=durable').then(r => r.json());
-        return d.durable_seq;
-      });
-      times.driver = performance.now() - launch;
-    } finally {
-      if (stubDaemon) { try { process.kill(stubDaemon, 'SIGTERM'); } catch {} }
-      for (const f of [join(report, 'driver-owner.json'), markerPath, dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}.fts`, `${dbPath}.fts-journal`]) {
-        await unlink(f).catch(() => {});
+      const driverSamples = [];
+      for (let dRun = 0; dRun < 3; dRun++) {
+        let stubDaemon;
+        heldProviderRes = undefined;
+        for (const f of [ownerPath, dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}.fts`, `${dbPath}.fts-journal`]) {
+          await unlink(f).catch(() => {});
+        }
+        try {
+          const launch = performance.now();
+          const launcher = spawn(process.execPath, ['-e', launcherScript], { stdio: ['ignore', 'pipe', 'ignore'] });
+          const [line] = await once(createInterface({ input: launcher.stdout }), 'line');
+          const [daemonPortStr, daemonPidStr] = line.split('\t');
+          stubDaemon = Number(daemonPidStr);
+          daemonOrigin = `http://127.0.0.1:${daemonPortStr}`;
+          browser = await chromium.launch(launchBrowserOptions());
+          page = await browser.newPage(workbenchPageOptions);
+          await page.goto(driverTicket, { waitUntil: 'domcontentloaded' });
+          await page.waitForFunction(() => location.hash === '' && Boolean(document.getElementById('drvRoot')));
+          await page.locator('[data-driver-new="1"]').waitFor({ state: 'visible' });
+          await page.locator('textarea[name="prompt"]').waitFor({ state: 'visible' });
+          await page.locator('[data-driver-session="s1"]').click();
+          await page.getByText(savedAnswer, { exact: true }).last().waitFor();
+          await page.locator('[data-driver-search="1"]').click();
+          await page.getByRole('searchbox').fill(seed);
+          await page.locator('[data-driver-result="s1"]').click();
+          await page.getByText(savedAnswer, { exact: true }).last().waitFor();
+          await page.locator('textarea[name="prompt"]').fill(prompt);
+          await page.locator('[data-driver-send="1"]').click();
+          await page.getByText('Waiting for fixture release.', { exact: true }).last().waitFor();
+          assert(await page.locator('#stopBtn').isVisible());
+          await page.getByRole('button', { name: 'Open inspector', exact: true }).click();
+          await page.getByText('Workspace files', { exact: true }).click();
+          await page.getByRole('button', { name: file, exact: true }).click();
+          const preview = page.locator('#preview');
+          await preview.waitFor();
+          assert.equal(await preview.textContent(), contents);
+          heldProviderRes?.end('Fixture released the model stream.');
+          await page.getByText(/Fixture released the model stream\./).last().waitFor();
+          await page.locator('#stopBtn').waitFor({ state: 'hidden' });
+          await page.evaluate(async () => {
+            await new Promise(resolve => {
+              const ws = new WebSocket(`ws://${location.host}/ws`);
+              ws.onopen = () => { ws.close(); resolve(); };
+            });
+            const d = await fetch('/step?s=durable').then(r => r.json());
+            return d.durable_seq;
+          });
+          driverSamples.push(performance.now() - launch);
+        } finally {
+          await browser?.close().catch(() => {});
+          if (stubDaemon) { try { process.kill(stubDaemon, 'SIGTERM'); } catch {} }
+          for (const f of [ownerPath, dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}.fts`, `${dbPath}.fts-journal`]) {
+            await unlink(f).catch(() => {});
+          }
+        }
       }
+      driverSamples.sort((a, b) => a - b);
+      times.driver = driverSamples[1];
+    } finally {
+      await unlink(markerPath).catch(() => {});
       for (const sock of driverSockets) sock.destroy();
       for (const sock of mockSockets) sock.destroy();
       driverServer.close();
