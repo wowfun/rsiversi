@@ -819,8 +819,6 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
               .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
               .then(bytes => {
@@ -1259,10 +1257,12 @@ async function collectPreviewFloorSamples(page, measurements, workspace, liveOve
                   frame.contentWindow.postMessage({ token, bytes }, '*');
                 }, reject);
               } else if (kind === 'png') {
-                const p = window.__floorMuxCall('watch', `tile-${fileIdx}.png`, true)
-                  .then(() => window.__floorMuxCall('read', `tile-${fileIdx}.png`, true));
+                const p = Promise.all([
+                  window.__floorMuxCall('read', `tile-${fileIdx}.png`, true),
+                  window.__floorMuxCall('watch', `tile-${fileIdx}.png`, true),
+                ]);
                 reveal(`tile-${fileIdx}.png`);
-                void p.then(bytes => {
+                void p.then(([bytes]) => {
                   const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
                   const img = document.createElement('img');
                   img.decoding = 'sync';
@@ -1286,7 +1286,6 @@ async function collectPreviewFloorSamples(page, measurements, workspace, liveOve
                     URL.revokeObjectURL(url);
                     reject(err);
                   };
-                  img.src = url;
                   const bar = document.createElement('div');
                   for (const l of ['Fit', '−', '100%', '+', '1:1']) {
                     const b = document.createElement('button');
@@ -1300,6 +1299,7 @@ async function collectPreviewFloorSamples(page, measurements, workspace, liveOve
                   ro.observe(stage);
                   stage.append(img);
                   box.append(bar, stage);
+                  img.src = url;
                   queueMicrotask(check);
                 }, reject);
               }
