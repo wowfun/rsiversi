@@ -156,23 +156,49 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return combined;
   }
 
+  let cachedFlatRows: readonly SessionSummaryItem[] | undefined;
+  let cachedFlatActive: string | null = null;
+  let cachedFlatFilter: WorkspaceArchivedFilter | undefined;
+  let cachedFlatOrder: WorkspaceOrderBy | undefined;
+  let cachedFlatSorted: readonly SessionSummaryItem[] | undefined;
+
   function sortFlatForView(rows: readonly SessionSummaryItem[], activeSessionId: string | null): readonly SessionSummaryItem[] {
-    if (viewOptions.archivedFilter === "default" && viewOptions.orderBy === "updated") {
-      return sortSessionsForFlatList(rows, activeSessionId);
+    if (
+      cachedFlatSorted &&
+      cachedFlatRows === rows &&
+      cachedFlatActive === activeSessionId &&
+      cachedFlatFilter === viewOptions.archivedFilter &&
+      cachedFlatOrder === viewOptions.orderBy
+    ) {
+      return cachedFlatSorted;
     }
-    const visible = (item: SessionSummaryItem) => {
-      if (item.draftKind && item.sessionId !== activeSessionId) return false;
-      if (viewOptions.archivedFilter === "default") return !item.archived;
-      if (viewOptions.archivedFilter === "only") return Boolean(item.archived);
-      return true;
-    };
-    const filtered = rows.filter(visible);
-    if (viewOptions.orderBy === "manual") return filtered;
-    const rank = (item: SessionSummaryItem) =>
-      item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned && !item.archived ? 1 : 2;
-    return filtered.sort((a, b) =>
-      rank(a) - rank(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
-      (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+    let result: readonly SessionSummaryItem[];
+    if (viewOptions.archivedFilter === "default" && viewOptions.orderBy === "updated") {
+      const base = sortSessionsForFlatList(rows, activeSessionId);
+      result = Object.isFrozen(base) ? base : Object.freeze(base.slice());
+    } else {
+      const visible = (item: SessionSummaryItem) => {
+        if (item.draftKind && item.sessionId !== activeSessionId) return false;
+        if (viewOptions.archivedFilter === "default") return !item.archived;
+        if (viewOptions.archivedFilter === "only") return Boolean(item.archived);
+        return true;
+      };
+      const filtered = rows.filter(visible);
+      if (viewOptions.orderBy !== "manual") {
+        const rank = (item: SessionSummaryItem) =>
+          item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned && !item.archived ? 1 : 2;
+        filtered.sort((a, b) =>
+          rank(a) - rank(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
+          (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+      }
+      result = Object.freeze(filtered);
+    }
+    cachedFlatRows = rows;
+    cachedFlatActive = activeSessionId;
+    cachedFlatFilter = viewOptions.archivedFilter;
+    cachedFlatOrder = viewOptions.orderBy;
+    cachedFlatSorted = result;
+    return result;
   }
 
   function labels(workspaces: WorkspaceItem[]) {
@@ -204,7 +230,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     trailing?: RowSlot;
     action?: RowSlot;
     pin?: HTMLButtonElement;
+    pinLabel?: string;
     archive?: HTMLButtonElement;
+    archiveLabel?: string;
   }
   const flatRowPool: HTMLElement[] = [];
   const rowBindings = new WeakMap<HTMLElement, SessionRow>();
@@ -313,7 +341,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     if (flatVirtual) {
       anchor = root.scrollTop ? flatVirtual.captureAnchor() : null;
-      clearFlatVirtual();
+      clearFlatVirtual(true);
     }
     revealPage = undefined;
   }
@@ -332,14 +360,27 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     sections.clear();
   }
 
-  function clearFlatVirtual(): void {
-    if (!flatVirtual) return;
+  function clearFlatVirtual(dropPool = false): void {
+    if (!flatVirtual) {
+      if (dropPool) flatRowPool.length = 0;
+      return;
+    }
     coarsePointer?.removeEventListener("change", render);
+    if (!dropPool && flatContainer) {
+      const effects = hasEffects();
+      for (const child of Array.from(flatContainer.children)) {
+        if ((child as HTMLElement).classList.contains("rsi-session-flat-row")) {
+          if (effects) releaseRow(child as HTMLElement);
+          child.remove();
+          if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(child as HTMLElement);
+        }
+      }
+    }
     flatVirtual.dispose();
     flatContainer?.remove();
     flatVirtual = null;
     flatContainer = null;
-    flatRowPool.length = 0;
+    if (dropPool) flatRowPool.length = 0;
   }
 
   function fillFlatList(): void {
@@ -508,10 +549,47 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return pin;
   }
 
-  function labelAction(control: HTMLButtonElement, label: string, title: string, titleChanged: boolean) {
-    if (!titleChanged && control.title === label) return;
-    if (control.title !== label) control.title = label;
+  function labelAction(
+    control: HTMLButtonElement,
+    label: string,
+    title: string,
+    titleChanged: boolean,
+    prevLabel: string | undefined,
+  ): string {
+    if (!titleChanged && prevLabel === label) return label;
+    if (prevLabel !== label) control.title = label;
     control.setAttribute("aria-label", `${label} · ${title}`);
+    return label;
+  }
+
+  let relTimeEpoch = -1;
+  let relTimeLocale = "";
+  let relTimeCheckUntil = 0;
+  const relTimeBuckets = new Map<number, string>();
+  const cachedTitles = new WeakMap<SessionSummaryItem, { loc: string; text: string }>();
+
+  function cachedRelativeTime(ms: number): string {
+    const loc = cachedRowLocale || localeStore.getSnapshot();
+    const approxNow = performance.now();
+    if (approxNow >= relTimeCheckUntil || loc !== relTimeLocale) {
+      relTimeCheckUntil = approxNow + 1000;
+      const nowEpoch = Math.floor(Date.now() / 15_000);
+      if (nowEpoch !== relTimeEpoch || loc !== relTimeLocale) {
+        relTimeEpoch = nowEpoch;
+        relTimeLocale = loc;
+        relTimeBuckets.clear();
+      }
+    }
+    const ageMs = relTimeEpoch * 15_000 - ms;
+    if (ageMs < 120_000) return formatCompactRelativeTime(ms);
+    const minuteKey = Math.floor(ms / 60_000);
+    let formatted = relTimeBuckets.get(minuteKey);
+    if (formatted === undefined) {
+      if (relTimeBuckets.size >= 512) relTimeBuckets.clear();
+      formatted = formatCompactRelativeTime(ms);
+      relTimeBuckets.set(minuteKey, formatted);
+    }
+    return formatted;
   }
 
   function syncTail(binding: SessionRow, waiting: boolean) {
@@ -530,14 +608,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const nextStatus = waiting && !item.archived ? t("nav.status.approval") : undefined;
     if (binding.tailStatus !== nextStatus) {
       binding.tailStatus = nextStatus;
-      if (nextStatus !== undefined) row.dataset.tailStatus = nextStatus;
-      else delete row.dataset.tailStatus;
+      if (nextStatus !== undefined) row.setAttribute("data-tail-status", nextStatus);
+      else row.removeAttribute("data-tail-status");
     }
-    const nextTime = item.lastActivityMs !== undefined ? formatCompactRelativeTime(item.lastActivityMs) : undefined;
+    const nextTime = item.lastActivityMs !== undefined ? cachedRelativeTime(item.lastActivityMs) : undefined;
     if (binding.tailTime !== nextTime) {
       binding.tailTime = nextTime;
-      if (nextTime !== undefined) row.dataset.tailTime = nextTime;
-      else delete row.dataset.tailTime;
+      if (nextTime !== undefined) row.setAttribute("data-tail-time", nextTime);
+      else row.removeAttribute("data-tail-time");
     }
   }
 
@@ -596,8 +674,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const {row, title} = binding;
     const changed = previous?.sessionId !== item.sessionId;
     if (changed) {
-      row.dataset.sessionId = item.sessionId;
-      row.dataset.rowKey = `session:${item.sessionId}`;
+      row.setAttribute("data-session-id", item.sessionId);
+      row.setAttribute("data-row-key", `session:${item.sessionId}`);
     }
     const isArchived = Boolean(item.archived);
     if (binding.archived !== isArchived) {
@@ -626,7 +704,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     binding.active = active;
 
-    const text = conversationTitle(item.title, item.draftKind);
+    let cachedTitleEntry = cachedTitles.get(item);
+    if (!cachedTitleEntry || cachedTitleEntry.loc !== loc) {
+      cachedTitleEntry = { loc, text: conversationTitle(item.title, item.draftKind) };
+      cachedTitles.set(item, cachedTitleEntry);
+    }
+    const text = cachedTitleEntry.text;
     const titleChanged = title.data !== text;
     if (titleChanged) {
       title.data = text;
@@ -646,6 +729,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (binding.pin && (!showPin || (changed && binding.pin.getAttribute("aria-busy") === "true"))) {
       binding.pin.remove();
       binding.pin = undefined;
+      binding.pinLabel = undefined;
     }
     if (showPin) {
       const created = !binding.pin;
@@ -654,9 +738,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         wrapper.insertBefore(binding.pin, binding.archive ?? null);
       }
       const pin = binding.pin;
-      if (created || changed) pin.dataset.pinSession = item.sessionId;
+      if (created || changed) pin.setAttribute("data-pin-session", item.sessionId);
       if (created || previous?.pinned !== item.pinned) pin.classList.toggle("is-pinned", item.pinned);
-      labelAction(pin, item.pinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged);
+      binding.pinLabel = labelAction(pin, item.pinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
     }
     if (showArchive) {
       const created = !binding.archive;
@@ -668,11 +752,12 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         wrapper.append(action);
         binding.archive = action;
       }
-      if (created || changed) binding.archive.dataset.archiveSession = item.sessionId;
-      labelAction(binding.archive, cachedArchiveLabel, text, titleChanged);
+      if (created || changed) binding.archive.setAttribute("data-archive-session", item.sessionId);
+      binding.archiveLabel = labelAction(binding.archive, cachedArchiveLabel, text, titleChanged, binding.archiveLabel);
     } else if (binding.archive) {
       binding.archive.remove();
       binding.archive = undefined;
+      binding.archiveLabel = undefined;
     }
     if (extensions.size) for (const sync of extensions) sync(binding, previous);
     return wrapper;
@@ -1029,7 +1114,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           host: flatContainer,
           scrollPort: root,
           threshold: 48,
-          overscanPx: () => flatRowPitch,
+          overscanPx: 0,
           fixedHeight: () => flatRowPitch,
           getKey: item => item.sessionId,
           getFocusTarget: el => rowBindings.get(el)!.row,

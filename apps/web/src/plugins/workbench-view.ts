@@ -55,7 +55,7 @@ import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
 import type { ReviewView } from "./review-lines.ts";
-import { mountWorkspaceFiles, preloadPlainTextSource, syncPreviewTheme } from "./workspace-files.ts";
+import { mountWorkspaceFiles, syncPreviewTheme } from "./workspace-files.ts";
 import type { WorkspaceFileSelection } from "./document-preview.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
@@ -2586,7 +2586,6 @@ export function mountWorkbenchApp(
     dock.toggleRight(tab);
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     if (rightOpen) {
-      preloadPlainTextSource();
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
       if (!reviewStarted) activateInspectorTab(rightTab, tab !== undefined);
     } else {
@@ -3303,6 +3302,7 @@ export function mountWorkbenchApp(
           const expand = this.getAttribute("aria-expanded") !== "true";
           this.setAttribute("aria-expanded", String(expand));
           if (expand) {
+            row.record?.expand();
             (row.inherited ? inheritedHistory?.rows : durableRows)?.observeRowResize(row.el);
           }
           if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
@@ -3725,6 +3725,7 @@ export function mountWorkbenchApp(
       article.appendChild(actions);
     }
     if (row.actions && !entry.streaming) {
+      if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
       if (codingTools) {
         const inspect = messageAction("list",t("trajectory.jump"),() => {
           controller.store.setState(s => ({...s,viewMode:"trajectory"}));
@@ -3733,7 +3734,6 @@ export function mountWorkbenchApp(
         inspect.dataset.action = "inspect-trajectory";
         row.actions.append(inspect);
       }
-      if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
     if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
@@ -4644,6 +4644,25 @@ export function mountWorkbenchApp(
     if (chat && durable && state.completedThrough !== undefined) {
       renderedThrough = state.completedThrough;
       scheduleReading();
+    }
+    if (chat && codingTools && state.entries.length >= 32) {
+      queueMicrotask(() => {
+        if (workbenchDisposed) return;
+        const warm = (mod: NonNullable<typeof trajectoryModCache>) => {
+          if (workbenchDisposed) return;
+          const snap = controller.store.getSnapshot();
+          if (!snap.activeSessionId || snap.viewMode !== "chat" || trajectoryQuery) return;
+          trajectory ??= mod.createTrajectoryView(
+            trajectoryTools, trajectoryFilter, filterStatus, transcript, controller, revealRecord, () => {
+              foldRevision++;
+              renderTranscript(false, false, true);
+            },
+          );
+          if (snap.entries.length) durableRows.prewarmTrajectory(snap.entries);
+        };
+        if (trajectoryModCache) warm(trajectoryModCache);
+        else void loadTrajectoryViewModule().then(warm);
+      });
     }
     if (state.viewMode !== "trajectory") trajectory?.sync(!!inheritedHistory);
     const matches = inherited + durable;

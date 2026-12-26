@@ -84,8 +84,6 @@ function loadInlinePreviewModule() {
   }>);
 }
 
-export function preloadPlainTextSource(): void {}
-
 const PLAIN_FIND_LABELS: Record<"en" | "zh-CN", Record<string, string>> = {
   en: { find: "Find in file", previous: "Previous match", next: "Next match", close: "Close search", noMatches: "No matches" },
   "zh-CN": { find: "在文件中查找", previous: "上一个匹配项", next: "下一个匹配项", close: "关闭查找", noMatches: "无匹配项" },

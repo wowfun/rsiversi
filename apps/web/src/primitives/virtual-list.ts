@@ -203,6 +203,11 @@ export function createVirtualList<T, M extends string = string>(
   };
 
   const collectPinnedIndices = (): readonly number[] => {
+    const activeEl = doc.activeElement;
+    const hasFocusCandidate = Boolean(activeEl && activeEl !== doc.body && activeEl !== scrollPort);
+    const sel = doc.getSelection();
+    const hasSelection = Boolean(sel && !sel.isCollapsed && sel.rangeCount > 0);
+    if (!pointerDownKey && !hasFocusCandidate && !hasSelection) return noPins;
     let pinned: number[] | undefined;
     const pinKey = (key: string | null) => {
       if (!key) return;
@@ -212,13 +217,11 @@ export function createVirtualList<T, M extends string = string>(
       else if (!pinned.includes(idx)) pinned.push(idx);
     };
     pinKey(pointerDownKey);
-    const activeEl = doc.activeElement;
-    if (activeEl && activeEl !== doc.body && activeEl !== scrollPort && host.contains(activeEl)) {
+    if (hasFocusCandidate && host.contains(activeEl)) {
       pinKey(findContainingKey(activeEl));
     }
-    const sel = doc.getSelection();
-    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-      const range = sel.getRangeAt(0);
+    if (hasSelection) {
+      const range = sel!.getRangeAt(0);
       pinKey(findContainingKey(range.startContainer));
       pinKey(findContainingKey(range.endContainer));
     }
@@ -458,7 +461,7 @@ export function createVirtualList<T, M extends string = string>(
         mounted.set(key, el);
         elementToKey.set(el, key);
       }
-      syncObservation(el);
+      if (resizeObserver) syncObservation(el);
       desiredNodes.push(el);
       prevEnd = idx + 1;
     }

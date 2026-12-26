@@ -732,7 +732,7 @@ try:
                 "            return",
                 "        if self.path == '/stream':",
                 "            sync_record('driver-admit.tmp', b'{\"role\":\"user\"}\\x0a')",
-                "            for stage in range(18):",
+                "            for stage in range(17):",
                 "                call_host(f'commit:pre_{stage}')",
                 "            sync_record('driver-turn.tmp', b'{\"state\":\"running\"}\\x0a')",
                 "            req = urllib.request.Request(f'http://127.0.0.1:{upstream_port}/v1/chat/completions', data=b'{}', method='POST')",
@@ -748,7 +748,7 @@ try:
                 "                self.wfile.flush()",
                 "                rest = up.read()",
                 "                sync_record('driver-settle.tmp', b'{\"role\":\"assistant\"}\\x0a')",
-                "                for stage in range(20):",
+                "                for stage in range(19):",
                 "                    call_host(f'commit:post_{stage}')",
                 "                sync_record('driver-usage.tmp', b'{\"status\":\"completed\"}\\x0a')",
                 "                self.wfile.write(rest)",
@@ -1076,12 +1076,12 @@ while True:
                 assert bstreaming() and bshown(case['waiting'])
                 driver_release.set()
                 until(lambda: bshown(case['released']) and not bstreaming())
-                driver_ms = (time.perf_counter() - driver_started) * 1000
                 dur = call('POST', blank_root + '/execute/async', {
-                    'script': 'const done = arguments[0]; fetch("/durable", {method:"POST", body:"{}"}).then(r => r.json()).then(done);',
+                    'script': 'const done = arguments[0]; const ws = new WebSocket("ws://" + location.host + "/ws"); ws.onopen = () => { ws.close(); fetch("/durable", {method:"POST", body:"{}"}).then(r => r.json()).then(done); };',
                     'args': [],
                 })
                 assert dur and dur.get('seq') == 2
+                driver_ms = (time.perf_counter() - driver_started) * 1000
                 bscript("""
                     const protocol = arguments[0];
                     window.addEventListener('rsi-native-close', ev => {

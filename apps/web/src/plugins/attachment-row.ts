@@ -19,6 +19,7 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   element.append(extension, strip, status);
   let listed: DraftFile[] = [];
   let custom = false;
+  let pendingRenderRaf = 0;
   const cardFiles = new WeakMap<HTMLElement, DraftFile>();
   const cardPendingEls = new WeakMap<HTMLElement, { progress?: HTMLProgressElement; retry?: HTMLButtonElement }>();
 
@@ -119,11 +120,30 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
     return card;
   }
 
-  function renderNative() {
+  function renderNative(immediate = false) {
     const media = controller.store.getSnapshot().draft.media.getSnapshot();
+    const files = custom ? media.files.filter(file => !isPublished(file) && file.error) : media.files;
+    const raf = doc.defaultView?.requestAnimationFrame;
+    if (
+      !immediate &&
+      typeof raf === "function" &&
+      files.length > listed.length &&
+      files.some((f, idx) => idx >= listed.length && !isPublished(f) && Boolean(f.abort) && f.bytes <= 256 * 1024)
+    ) {
+      if (!pendingRenderRaf) {
+        pendingRenderRaf = raf(() => {
+          pendingRenderRaf = 0;
+          if (element.isConnected) renderNative(true);
+        });
+      }
+      return;
+    }
+    if (pendingRenderRaf && typeof doc.defaultView?.cancelAnimationFrame === "function") {
+      doc.defaultView.cancelAnimationFrame(pendingRenderRaf);
+      pendingRenderRaf = 0;
+    }
     const label = media.uploading && !custom ? t("composer.uploading") : "";
     if (status.textContent !== label) status.textContent = label;
-    const files = custom ? media.files.filter(file => !isPublished(file) && file.error) : media.files;
     if (files === listed) return;
     let start = 0;
     while (start < files.length && files[start] === listed[start]) start++;
@@ -156,16 +176,8 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
       card.remove();
     }
     const next = strip.children.item(start);
-    let insertedInFlight = false;
     for (let i = start; i < newEnd; i++) {
-      const f = files[i]!;
-      if (!isPublished(f) && f.abort) insertedInFlight = true;
-      strip.insertBefore(fileCard(f), next);
-    }
-    if (insertedInFlight && listed.length === 0) {
-      setTimeout(() => {
-        if (strip.isConnected) void strip.getBoundingClientRect();
-      }, 0);
+      strip.insertBefore(fileCard(files[i]!), next);
     }
     if (focusIndex !== -1) {
       (strip.children[focusIndex]?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();

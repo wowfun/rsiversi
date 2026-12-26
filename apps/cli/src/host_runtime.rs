@@ -393,17 +393,18 @@ pub(super) fn schedule_post_startup_memory_trim() {
             let mut trimmed_pages: Option<(u64, u64)> = None;
             let mut quiet_windows = 0_u8;
             let is_elevated = |baseline: Option<(u64, u64)>, current: (u64, u64)| {
-                baseline.is_none_or(|(_base_res, base_file)| {
-                    current.1 > base_file.saturating_add(96)
+                baseline.is_none_or(|(base_res, base_file)| {
+                    current.0 > base_res.saturating_add(128)
+                        || current.1 > base_file.saturating_add(64)
                 })
             };
             loop {
                 let current_before = read_process_memory_pages().unwrap_or((0, 0));
                 let needs_trim = is_elevated(trimmed_pages, current_before);
                 let sleep_ms = if !needs_trim && trimmed_cpu == Some(prev_cpu) {
-                    60
+                    50
                 } else {
-                    25
+                    20
                 };
                 std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
                 let Some(cpu) = read_non_trimmer_cpu_units() else {
@@ -423,7 +424,7 @@ pub(super) fn schedule_post_startup_memory_trim() {
                     continue;
                 }
                 quiet_windows = quiet_windows.saturating_add(1);
-                if quiet_windows < 2 {
+                if !elevated && quiet_windows < 2 {
                     continue;
                 }
                 release_cold_startup_memory();

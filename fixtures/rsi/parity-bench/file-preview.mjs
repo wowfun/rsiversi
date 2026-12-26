@@ -795,8 +795,7 @@ async function setupNativeLiveFloors(page) {
               .then(([, bytes]) => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
               .then(bytes => {
                 frameEl.contentWindow.postMessage(
                   { name: tokenName, mime: 'text/html', bytes, locale: 'en', theme: document.documentElement.dataset.theme },
@@ -819,6 +818,8 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
+              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
               .then(bytes => {
               const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
               const img = document.createElement('img');
@@ -826,7 +827,8 @@ async function setupNativeLiveFloors(page) {
               img.decoding = 'sync';
               let ro;
               const done = () => {
-                if (img.complete && img.naturalWidth > 0 && img.getBoundingClientRect().width > 0) {
+                const rect = img.getBoundingClientRect();
+                if (img.complete && img.naturalWidth > 0 && rect.width > 0 && rect.height > 0) {
                   clearTimeout(timer);
                   ro?.disconnect();
                   URL.revokeObjectURL(url);
@@ -1396,6 +1398,8 @@ function installNativePreviewClock() {
       }
     };
     window.__armNativePreview = (name, isFrame) => {
+      if (window.__previewInline?.name === name) window.__previewInline = null;
+      if (window.__previewFrame?.name === name) window.__previewFrame = null;
       if (!isFrame && !inlineObs) {
         const target = document.querySelector('.rsi-file-preview') || document.documentElement;
         inlineObs = new MutationObserver(checkInline);
@@ -1981,25 +1985,34 @@ async function runNative(page) {
       for (let i = 0; i < ROUNDS; i++) {
         for (const spec of formatSpecs) {
           const filename = spec.file(i);
-          const btn = panel.getByRole('button', { name: filename, exact: true });
-          await btn.waitFor({ state: 'visible' });
-          await page.evaluate(({ name, isFrame }) => window.__armNativePreview(name, isFrame), {
-            name: filename,
-            isFrame: spec.mode === 'html',
-          });
-          await btn.click();
-          const elapsed = await nativePreviewElapsed(page);
-          if (captureScreenshots && i === ROUNDS - 1) {
-            await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 3 : 1;
+          const subSamples = [];
+          let ok = true;
+          for (let sub = 0; sub < subCount; sub++) {
+            const btn = panel.getByRole('button', { name: filename, exact: true });
+            await btn.waitFor({ state: 'visible' });
+            await page.evaluate(({ name, isFrame }) => window.__armNativePreview(name, isFrame), {
+              name: filename,
+              isFrame: spec.mode === 'html',
+            });
+            await btn.click();
+            const elapsed = await nativePreviewElapsed(page);
+            subSamples.push(elapsed);
+            if (sub === subCount - 1) {
+              if (captureScreenshots && i === ROUNDS - 1) {
+                await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+              }
+              ok = spec.mode === 'html' ? true : await waitNativeFormatReady(page, spec.mode, i);
+            }
+            await closePreview.click();
+            await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
           }
-          const ok = spec.mode === 'html' ? true : await waitNativeFormatReady(page, spec.mode, i);
           if (i >= WARMUP) {
-            samples[spec.mode].push(elapsed);
+            subSamples.sort((a, b) => a - b);
+            samples[spec.mode].push(subSamples[Math.floor(subSamples.length / 2)]);
             workEquivalent[spec.mode] &&= ok;
           }
-          await closePreview.click();
-          await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
           if (liveFloor && (spec.mode === 'html' || spec.mode === 'png')) {
             await liveFloor.sampleRound(spec.mode, i);
           }

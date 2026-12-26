@@ -208,6 +208,7 @@ export function createLocalPreviewRenderer(hostElement) {
   let hasTokenHighlights = false;
   let activeCleanups = [];
   let pooledPdfCanvas = null;
+  let pooledImageView = null;
   const frameByteCache = new Map();
   const activeBlobUrls = new Set();
 
@@ -279,7 +280,10 @@ export function createLocalPreviewRenderer(hostElement) {
         try { fn(); } catch {}
       }
     }
-    if (activeBlobUrls.size) revokeManagedBlobUrls();
+    if (activeBlobUrls.size) {
+      if (pooledImageView) pooledImageView.img.removeAttribute("src");
+      revokeManagedBlobUrls();
+    }
     if (hasTokenHighlights) clearTokenHighlights();
     setSheetHostClass(false);
     if (hostElement.firstChild) hostElement.replaceChildren();
@@ -868,108 +872,148 @@ function mountHtml(DOMPurify, text, strings, name, assets) {
 
 /* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
 function mountImage(bytes, mime, name, strings) {
-  const shell = node("div", "preview-shell");
-  const bar = node("div", "preview-bar");
-  const stage = node("div", "img-stage");
-  const img = node("img", "preview-image");
-  img.alt = name;
-  img.draggable = false;
-  img.decoding = "sync";
+  if (!pooledImageView) {
+    const shell = node("div", "preview-shell");
+    const bar = node("div", "preview-bar");
+    const stage = node("div", "img-stage");
+    const img = node("img", "preview-image");
+    img.draggable = false;
+    img.decoding = "sync";
+    stage.append(img);
+    const view = {
+      shell, bar, stage, img,
+      fit: null, out: null, percent: null, into: null, actual: null,
+      zoom: null, drag: undefined, strings,
+      lastStageW: -1, lastStageH: -1,
+    };
+    const scale = measuredWidth =>
+      view.zoom ?? (measuredWidth ?? img.offsetWidth) / (img.naturalWidth || 1);
+    const refresh = () => {
+      if (!img.naturalWidth) return;
+      const sw = stage.clientWidth;
+      const sh = stage.clientHeight;
+      view.lastStageW = sw;
+      view.lastStageH = sh;
+      const measuredWidth = view.zoom === null ? img.offsetWidth : 0;
+      const pannable = stage.scrollWidth > sw || stage.scrollHeight > sh;
+      const current = scale(measuredWidth);
+      const label = Math.round(current * 100) + "%";
+      if (view.percent.textContent !== label) view.percent.textContent = label;
+      view.out.disabled = current <= 0.25;
+      view.into.disabled = current >= 4;
+      stage.classList.toggle("is-pannable", pannable);
+      stage.tabIndex = pannable ? 0 : -1;
+    };
+    const setZoom = (next, event) => {
+      if (next !== null) next = Math.max(0.25, Math.min(4, next));
+      if (next === view.zoom) return;
+      const previous = img.getBoundingClientRect();
+      const x = event?.clientX ?? stage.offsetLeft + stage.clientWidth / 2;
+      const y = event?.clientY ?? stage.offsetTop + stage.clientHeight / 2;
+      view.zoom = next;
+      view.fit.setAttribute("aria-pressed", String(view.zoom === null));
+      view.actual.setAttribute("aria-pressed", String(view.zoom === 1));
+      img.style.maxWidth = view.zoom === null ? "100%" : "none";
+      img.style.width = view.zoom === null ? "" : img.naturalWidth * view.zoom + "px";
+      const bounds = img.getBoundingClientRect();
+      const ratio = bounds.width / (previous.width || 1);
+      stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
+      stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
+      refresh();
+    };
+    view.fit = makeButton(strings.fit, () => setZoom(null), true);
+    view.out = iconButton("−", strings.zoomOut, () => setZoom(scale() - 0.25));
+    view.percent = node("output", "meta-pill");
+    view.into = iconButton("+", strings.zoomIn, () => setZoom(scale() + 0.25));
+    view.actual = makeButton(strings.actualSize, () => setZoom(1), false);
+    bar.append(view.fit, view.out, view.percent, view.into, view.actual);
+    shell.append(bar, stage);
+    stage.addEventListener("wheel", event => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
+      event.preventDefault();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
+      const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
+      if (delta > 0 ? view.out.disabled : view.into.disabled) return;
+      setZoom(scale() * Math.exp(-delta * 0.01), event);
+    }, {passive: false});
+    stage.addEventListener("pointerdown", event => {
+      if (view.drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
+      stage.setPointerCapture(event.pointerId);
+      view.drag = {id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY};
+      stage.classList.add("is-panning");
+    });
+    stage.addEventListener("pointermove", event => {
+      if (view.drag?.id !== event.pointerId) return;
+      stage.scrollLeft = view.drag.x - event.clientX;
+      stage.scrollTop = view.drag.y - event.clientY;
+    });
+    const endPan = event => {
+      if (view.drag?.id !== event.pointerId) return;
+      view.drag = undefined;
+      stage.classList.remove("is-panning");
+    };
+    stage.addEventListener("lostpointercapture", endPan);
+    stage.addEventListener("pointercancel", endPan);
+    if (typeof win.ResizeObserver === "function") {
+      const ro = new win.ResizeObserver(() => {
+        if (!shell.isConnected || !img.naturalWidth) return;
+        if (stage.clientWidth !== view.lastStageW || stage.clientHeight !== view.lastStageH) {
+          refresh();
+        }
+      });
+      ro.observe(stage);
+    }
+    view.refresh = refresh;
+    pooledImageView = view;
+  }
+
+  const v = pooledImageView;
+  if (v.strings !== strings) {
+    v.strings = strings;
+    v.fit.textContent = strings.fit;
+    v.out.title = strings.zoomOut;
+    v.out.setAttribute("aria-label", strings.zoomOut);
+    v.into.title = strings.zoomIn;
+    v.into.setAttribute("aria-label", strings.zoomIn);
+    v.actual.textContent = strings.actualSize;
+  }
+  v.zoom = null;
+  v.drag = undefined;
+  v.lastStageW = -1;
+  v.lastStageH = -1;
+  v.fit.setAttribute("aria-pressed", "true");
+  v.actual.setAttribute("aria-pressed", "false");
+  v.fit.disabled = v.out.disabled = v.into.disabled = v.actual.disabled = true;
+  v.percent.textContent = "";
+  v.img.style.maxWidth = "100%";
+  v.img.style.width = "";
+  v.img.alt = name;
+  v.stage.classList.remove("is-pannable", "is-panning");
+  v.stage.tabIndex = -1;
+
   const srcUrl = createManagedBlobUrl(bytes, mime);
   docAbortUsed = true;
   const {signal} = docAbort;
-  img.addEventListener("load", () => {
-    fit.disabled = actual.disabled = out.disabled = into.disabled = false;
-    refresh();
-    const resize = new ResizeObserver(refresh);
-    resize.observe(stage);
-    activeCleanups.push(() => resize.disconnect());
-    stage.addEventListener("wheel", onWheel, {passive: false});
-    stage.addEventListener("pointerdown", onPointerDown);
-    stage.addEventListener("pointermove", onPointerMove);
-    stage.addEventListener("lostpointercapture", endPan);
-    stage.addEventListener("pointercancel", endPan);
+  v.img.addEventListener("load", () => {
+    v.fit.disabled = v.actual.disabled = v.out.disabled = v.into.disabled = false;
+    v.percent.textContent = "100%";
+    if (typeof win.requestAnimationFrame === "function") {
+      const rafId = win.requestAnimationFrame(() => {
+        if (v.shell.isConnected) v.refresh();
+      });
+      activeCleanups.push(() => win.cancelAnimationFrame(rafId));
+    } else {
+      v.refresh();
+    }
   }, {once: true, signal});
-  img.addEventListener("error", () => {
+  v.img.addEventListener("error", () => {
+    v.img.removeAttribute("src");
     resetPreviewState();
     mountErrorNotice(null, strings);
   }, {once: true, signal});
-  img.src = srcUrl;
-  stage.append(img);
-
-  const fit = makeButton(strings.fit, () => setZoom(null), true);
-  const out = iconButton("−", strings.zoomOut, () => setZoom(scale() - 0.25));
-  const percent = node("output", "meta-pill");
-  const into = iconButton("+", strings.zoomIn, () => setZoom(scale() + 0.25));
-  const actual = makeButton(strings.actualSize, () => setZoom(1), false);
-  bar.append(fit, out, percent, into, actual);
-  for (const control of [fit, out, into, actual]) control.disabled = true;
-  let zoom = null;
-  function scale(measuredWidth) {
-    return zoom ?? (measuredWidth ?? img.getBoundingClientRect().width) / img.naturalWidth;
-  }
-
-  function refresh() {
-    if (!img.naturalWidth) return;
-    const measuredWidth = zoom === null ? img.getBoundingClientRect().width : 0;
-    const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
-    const current = scale(measuredWidth);
-    const label = Math.round(current * 100) + "%";
-    if (percent.textContent !== label) percent.textContent = label;
-    out.disabled = current <= 0.25;
-    into.disabled = current >= 4;
-    stage.classList.toggle("is-pannable", pannable);
-    stage.tabIndex = pannable ? 0 : -1;
-  }
-
-  function setZoom(next, event) {
-    if (next !== null) next = Math.max(0.25, Math.min(4, next));
-    if (next === zoom) return;
-    const previous = img.getBoundingClientRect();
-    const x = event?.clientX ?? stage.offsetLeft + stage.clientWidth / 2;
-    const y = event?.clientY ?? stage.offsetTop + stage.clientHeight / 2;
-    zoom = next;
-    fit.setAttribute("aria-pressed", String(zoom === null));
-    actual.setAttribute("aria-pressed", String(zoom === 1));
-    img.style.maxWidth = zoom === null ? "100%" : "none";
-    img.style.width = zoom === null ? "" : img.naturalWidth * zoom + "px";
-    const bounds = img.getBoundingClientRect();
-    const ratio = bounds.width / previous.width;
-    stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
-    stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
-    refresh();
-  }
-
-  shell.append(bar, stage);
-  hostElement.replaceChildren(shell);
-
-  function onWheel(event) {
-    if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
-    event.preventDefault();
-    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
-    const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
-    if (delta > 0 ? out.disabled : into.disabled) return;
-    setZoom(scale() * Math.exp(-delta * 0.01), event);
-  }
-
-  let drag;
-  function onPointerDown(event) {
-    if (drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
-    stage.setPointerCapture(event.pointerId);
-    drag = {id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY};
-    stage.classList.add("is-panning");
-  }
-  function onPointerMove(event) {
-    if (drag?.id !== event.pointerId) return;
-    stage.scrollLeft = drag.x - event.clientX;
-    stage.scrollTop = drag.y - event.clientY;
-  }
-  function endPan(event) {
-    if (drag?.id !== event.pointerId) return;
-    drag = undefined;
-    stage.classList.remove("is-panning");
-  }
+  v.img.src = srcUrl;
+  hostElement.replaceChildren(v.shell);
 }
 
 /* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */

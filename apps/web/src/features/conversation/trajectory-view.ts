@@ -133,9 +133,22 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     paintDirty = false;
   }
   let paintDirty = true;
-  const repaint = () => {
+  let paintRaf = 0;
+  const flushPaint = () => {
+    paintRaf = 0;
+    if (paintDirty) paint();
+  };
+  const schedulePaint = () => {
     paintDirty = true;
-    paint();
+    if (!width || !records.length) return;
+    if (typeof doc.defaultView?.requestAnimationFrame === "function") {
+      if (!paintRaf) paintRaf = doc.defaultView.requestAnimationFrame(flushPaint);
+    } else {
+      paint();
+    }
+  };
+  const repaint = () => {
+    schedulePaint();
   };
   media?.addEventListener?.("change", repaint);
   const themeObserver = typeof MutationObserver !== "undefined"
@@ -150,7 +163,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     const resized = canvas.width !== nextW || canvas.height !== nextH;
     if (canvas.width !== nextW) canvas.width = nextW;
     if (canvas.height !== nextH) canvas.height = nextH;
-    if (resized || paintDirty) paint();
+    if (resized || paintDirty) schedulePaint();
   });
   resize.observe(canvas);
   function label(i:number) {
@@ -218,10 +231,13 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       canvas.setAttribute("aria-valuemax",String(records.length));
       canvas.setAttribute("aria-valuenow","1");
       canvas.setAttribute("aria-valuetext",label(0));
-      paintDirty = true;
-      paint();
+      schedulePaint();
     },
     dispose() {
+      if (paintRaf && typeof doc.defaultView?.cancelAnimationFrame === "function") {
+        doc.defaultView.cancelAnimationFrame(paintRaf);
+        paintRaf = 0;
+      }
       resize.disconnect();
       media?.removeEventListener?.("change", repaint);
       themeObserver?.disconnect();
@@ -624,20 +640,52 @@ export function mountRecord(
   const action = cell("rsi-record-more");
   if (inspect) action.append(inspect.element);
   let attached = false;
+  let stashed: ChildNode[] | undefined;
+  function expand() {
+    if (stashed) {
+      main.replaceChildren(...stashed);
+      stashed = undefined;
+    }
+  }
   function attach(data:Row | undefined) {
     if (data !== row || !attached) update(row = data);
     if (attached) return;
     attached = true;
     article.setAttribute("role","row");
     article.dataset.recordRole = role;
-    main.append(...article.childNodes);
+    const first = article.firstElementChild;
+    if (
+      entry.role !== "tool" &&
+      !entry.streaming &&
+      first &&
+      first.classList.contains("rsi-record-toggle") &&
+      first.getAttribute("aria-expanded") !== "true" &&
+      article.childNodes.length > 2
+    ) {
+      const all = Array.from(article.childNodes);
+      stashed = all;
+      for (const node of all) {
+        if (node === first || (node instanceof HTMLElement && node.classList.contains("rsi-entry-body"))) {
+          main.append(node);
+        } else {
+          node.remove();
+        }
+      }
+    } else {
+      main.append(...article.childNodes);
+    }
     article.append(number,main,stamp,action);
   }
   function detach() {
     if (!attached) return;
     attached = false;
     inspect?.clear();
-    article.replaceChildren(...main.childNodes);
+    if (stashed) {
+      article.replaceChildren(...stashed);
+      stashed = undefined;
+    } else {
+      article.replaceChildren(...main.childNodes);
+    }
     article.removeAttribute("role");
     delete article.dataset.recordRole;
   }
@@ -647,6 +695,7 @@ export function mountRecord(
     get attached() { return attached; },
     attach,
     detach,
+    expand,
     update(data:Row | undefined) {
       if (data !== row) update(row = data);
     },

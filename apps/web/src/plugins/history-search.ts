@@ -101,6 +101,9 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   }
   let sessions = controller.store.getSnapshot().sessions;
   let index: ReturnType<typeof indexSessions> | undefined;
+  let cachedWsSource: readonly unknown[] | undefined;
+  let cachedWsMap: ReturnType<typeof workspaceLabels> | undefined;
+  let cachedWsPathMap: Map<string, string> | undefined;
   let titleTimer: number | undefined;
   let pending: AbortController | undefined;
   let lastRecentKey = "";
@@ -178,8 +181,13 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       }
       lastRecentKey = nextKey;
       recent.replaceChildren();
-      const wsMap = workspaceLabels(wsList);
-      const wsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), wsMap.get(ws.id)?.name ?? ws.name]));
+      if (cachedWsSource !== wsList || !cachedWsMap || !cachedWsPathMap) {
+        cachedWsSource = wsList;
+        cachedWsMap = workspaceLabels(wsList);
+        cachedWsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), cachedWsMap!.get(ws.id)?.name ?? ws.name]));
+      }
+      const wsMap = cachedWsMap;
+      const wsPathMap = cachedWsPathMap;
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
