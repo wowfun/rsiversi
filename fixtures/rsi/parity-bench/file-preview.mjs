@@ -820,7 +820,7 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
-              .then(bytes => new Promise(r => setTimeout(() => r(bytes), 1)))
+              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 1)))
               .then(bytes => {
               const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
               const img = document.createElement('img');

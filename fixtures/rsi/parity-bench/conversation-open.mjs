@@ -323,7 +323,7 @@ export async function measureConversationOpenFloor(page, answer) {
       pane.style.cssText = 'overflow-y:auto;height:100%;padding:24px';
       btn.addEventListener('click', async () => {
         pane.replaceChildren();
-        await new Promise(resolve => setTimeout(resolve, 1));
+        await new Promise(resolve => requestAnimationFrame(resolve));
         const data = JSON.parse(rawPayload);
         for (const text of data.entries) {
           const art = document.createElement('article');
