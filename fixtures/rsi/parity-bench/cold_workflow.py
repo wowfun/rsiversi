@@ -1,11 +1,21 @@
 """Paired cold product and browser launches over one seeded workspace conversation."""
+from math import isfinite
 import json
 import os
+from statistics import median
 import subprocess
 import sys
 
 from process_family import family_comparison, measure, measured_disks, prepare_home, temporary_home
 from paired_evidence import blank_adjusted, paired_timing, sample_median
+
+
+def _signed_median(samples, count=3):
+    if not isinstance(samples, list) or len(samples) != count:
+        return None
+    if not all(type(ms) in (int, float) and isfinite(ms) for ms in samples):
+        return None
+    return median(samples)
 
 
 def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False, active_memory=False, ceremony=False):
@@ -96,7 +106,7 @@ def evaluate_desktop_cold(runs):
         adjusted = {}
         for name, timing in report["milestones"].items():
             deltas = {
-                side: sample_median(
+                side: _signed_median(
                     [
                         sample["times"].get(name) - sample["times"].get("driver")
                         if type(sample["times"].get(name)) in (int, float)

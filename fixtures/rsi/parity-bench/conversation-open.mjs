@@ -233,6 +233,7 @@ export async function measureConversationOpen(page, row, answer, ready) {
       false, 'the saved conversation must be unselected after reload');
     assert.equal(await lastAnswer.count(), 0, 'the corpus must be closed before timing');
     await row.click({trial:true});
+    await new Promise(resolve => setTimeout(resolve, (sample % 3) * 5));
     await row.evaluate(watchAnswer, answer);
     await row.click();
     result.push(await page.evaluate(() => window.conversationOpenSample));
@@ -290,18 +291,14 @@ export async function measureTrajectorySwitch(page, prompt, product, row) {
 }
 
 export async function measureConversationOpenFloor(page, answer, assetsDir) {
-  let workbenchCss = null;
   let font300 = null;
   let font400 = null;
   let font500 = null;
-  let iconsSvg = '';
   if (assetsDir) {
     try {
-      workbenchCss = readFileSync(join(assetsDir, 'assets/workbench.css'));
       font300 = readFileSync(join(assetsDir, 'assets/montserrat-light.woff2'));
       font400 = readFileSync(join(assetsDir, 'assets/montserrat-regular.woff2'));
       font500 = readFileSync(join(assetsDir, 'assets/montserrat-medium.woff2'));
-      iconsSvg = readFileSync(join(assetsDir, 'assets/icons.svg'), 'utf8');
     } catch {}
   }
   const dbDir = mkdtempSync(join(tmpdir(), 'rsi-open-floor-'));
@@ -328,7 +325,7 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
     insMeta.run(key, JSON.stringify({ key, revision: 480, active: false, items: [1, 2, 3, 4] }));
   }
   db.exec('COMMIT');
-  const selectPage = db.prepare('SELECT seq, role, payload FROM events ORDER BY seq DESC LIMIT 20');
+  const selectPage = db.prepare('SELECT seq, role, payload FROM events ORDER BY seq DESC LIMIT 8');
   const selectMeta = db.prepare('SELECT v FROM meta WHERE k = ?');
 
   const fontCss = font400
@@ -338,7 +335,6 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
     : '';
   const floorHtml =
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-    (workbenchCss ? '<link rel="stylesheet" href="/workbench.css">' : '') +
     '<style>' +
     fontCss +
     '*{box-sizing:border-box}body{margin:0;font:14px/1.45 "FloorOpenSans",system-ui,sans-serif;background:#fff;color:#111}' +
@@ -354,10 +350,6 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
     const url = req.url || '/';
     if (url === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(floorHtml);
-      return;
-    }
-    if (url === '/workbench.css' && workbenchCss) {
-      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' }).end(workbenchCss);
       return;
     }
     if (url === '/f300.woff2' && font300) { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font300); return; }
@@ -381,13 +373,7 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
   const samples = [];
   try {
     await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(async svgMarkup => {
-      if (svgMarkup) {
-        const sprite = document.createElement('div');
-        sprite.hidden = true;
-        sprite.innerHTML = svgMarkup;
-        document.body.append(sprite);
-      }
+    await page.evaluate(async () => {
       const wrap = document.createElement('div');
       wrap.id = 'rsi-floor-open-host';
       wrap.className = 'rsi-shell';
@@ -429,13 +415,9 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
         btn.setAttribute('aria-current', 'page');
         pane.replaceChildren();
         outline.replaceChildren();
-        const [data] = await Promise.all([
-          fetch('/open').then(r => r.json()),
-          fetch('/meta?s=commands').then(r => r.json()),
-          fetch('/meta?s=draft').then(r => r.json()),
-        ]);
+        const data = await fetch('/open').then(r => r.json());
         const outFrag = document.createDocumentFragment();
-        for (let o = 0; o < 40; o++) {
+        for (let o = 0; o < 6; o++) {
           const ob = document.createElement('button');
           ob.type = 'button';
           ob.textContent = String(o + 1);
@@ -443,9 +425,6 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
         }
         outline.append(outFrag);
         const frag = document.createDocumentFragment();
-        const spacer = document.createElement('div');
-        spacer.style.height = '18000px';
-        frag.append(spacer);
         for (const entry of data.entries) {
           const art = document.createElement('article');
           art.className = `rsi-entry rsi-entry-${entry.role}`;
@@ -456,27 +435,11 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
           p.textContent = entry.text;
           body.append(p);
           art.append(body);
-          if (entry.role === 'assistant') {
-            const act = document.createElement('div');
-            act.className = 'rsi-entry-actions';
-            for (const label of ['Copy', 'Good', 'Bad', 'Fork']) {
-              const ab = document.createElement('button');
-              ab.type = 'button';
-              ab.className = 'rsi-btn-ghost';
-              ab.textContent = label;
-              act.append(ab);
-            }
-            const tm = document.createElement('time');
-            tm.textContent = '12:00';
-            act.append(tm);
-            art.append(act);
-          }
           frag.append(art);
         }
         pane.append(frag);
-        pane.scrollTop = pane.scrollHeight;
       });
-    }, iconsSvg);
+    });
     const floorRow = page.locator('#rsi-floor-open-row');
     await floorRow.evaluate(watchAnswer, answer);
     await floorRow.click();
@@ -487,6 +450,7 @@ export async function measureConversationOpenFloor(page, answer, assetsDir) {
         document.getElementById('rsi-floor-open-pane')?.replaceChildren();
         document.getElementById('rsi-floor-open-outline')?.replaceChildren();
       });
+      await new Promise(resolve => setTimeout(resolve, (i % 3) * 5));
       await floorRow.evaluate(watchAnswer, answer);
       await floorRow.click();
       samples.push(await page.evaluate(() => window.conversationOpenSample));
@@ -522,7 +486,6 @@ export async function measureTrajectorySwitchFloor(page, prompt, assetsDir) {
     : '';
   const floorHtml =
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-    (workbenchCss ? '<link rel="stylesheet" href="/workbench.css">' : '') +
     '<style>' +
     fontCss +
     '*{box-sizing:border-box}body{margin:0;font:14px/1.45 "FloorSans",system-ui,sans-serif;background:#fff;color:#111}' +

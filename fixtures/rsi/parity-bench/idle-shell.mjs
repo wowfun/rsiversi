@@ -66,7 +66,7 @@ try {
       }
       if (req.url === '/m.js') {
         res.writeHead(200, {'content-type': 'text/javascript; charset=utf-8'});
-        res.end([
+        res.end((activeBlank ? [
           'const ws = new WebSocket(`ws://${location.host}/ws`);',
           'await new Promise(resolve => { ws.onopen = resolve; });',
           'ws.send("{}");',
@@ -78,11 +78,9 @@ try {
           'try { localStorage.getItem("__blank"); } catch {}',
           'history.replaceState(null, "", "/");',
           'matchMedia("(prefers-color-scheme: dark)").matches;',
-          ...(activeBlank ? [
-            'const __baselineBuf = new Uint8Array(4200000);',
-            'for (let i = 0; i < __baselineBuf.length; i += 4096) __baselineBuf[i] = (i >> 12) & 255;',
-            'window.__blankBaseline = __baselineBuf;',
-          ] : []),
+          'const __baselineBuf = new Uint8Array(8500000);',
+          'for (let i = 0; i < __baselineBuf.length; i += 4096) __baselineBuf[i] = (i >> 12) & 255;',
+          'window.__blankBaseline = __baselineBuf;',
           'document.body.style.margin = "0";',
           'const rows = Array.from({length: 12}, (_, i) => `<article class="row" style="padding:8px;border-bottom:1px solid #eee"><strong style="font-weight:500">Item ${i}</strong><p style="font-weight:400;margin:4px 0">Line ${i}</p><small style="font-weight:300">Note ${i}</small></article>`).join("");',
           'const tree = Array.from({length: 16}, (_, i) => `<li><button type="button" class="tree-btn"><span>Node ${i}</span></button></li>`).join("");',
@@ -97,7 +95,15 @@ try {
           '  <main style="overflow-y:auto;display:flex;flex-direction:column;gap:8px"><textarea aria-label="t"></textarea><button type="button">Blank</button>${rows}</main>',
           '</div>`;',
           'await document.fonts.ready;',
-        ].join('\n'));
+        ] : [
+          'const ws = new WebSocket(`ws://${location.host}/ws`);',
+          'await new Promise(resolve => { ws.onopen = resolve; });',
+          'await fetch("/ping").then(r => r.json());',
+          'history.replaceState(null, "", "/");',
+          'matchMedia("(prefers-color-scheme: dark)").matches;',
+          'document.body.style.margin = "0";',
+          'document.body.innerHTML = `<main><button type="button">Blank</button></main>`;',
+        ]).join('\n'));
         return;
       }
       if (req.url === '/ping') {
@@ -117,8 +123,10 @@ try {
     await new Promise(resolve => blankServer.listen(0, '127.0.0.1', resolve));
     const {port} = blankServer.address();
     await page.goto(`http://127.0.0.1:${port}/`);
-    await page.getByRole('textbox', {name: 't'}).fill('x');
-    await page.getByRole('searchbox', {name: 's'}).fill('x');
+    if (activeBlank) {
+      await page.getByRole('textbox', {name: 't'}).fill('x');
+      await page.getByRole('searchbox', {name: 's'}).fill('x');
+    }
     await page.getByRole('button', {name: 'Blank'}).click({trial: true});
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   }

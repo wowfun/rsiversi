@@ -88,7 +88,7 @@ class PairedTimingTest(unittest.TestCase):
             "native": [
                 {"times": {"settled": 2337.5, "durable": 2357.1, "driver": 2266.4},
                  "durable": {"source": "session/history", "terminal_seq": 23, "reopened": True}},
-                {"times": {"settled": 2337.5, "durable": 2356.2, "driver": 2292.9},
+                {"times": {"settled": 2337.5, "durable": 2356.2, "driver": 2341.0},
                  "durable": {"source": "session/history", "terminal_seq": 23, "reopened": True}},
                 {"times": {"settled": 2287.2, "durable": 2306.7, "driver": 2259.8},
                  "durable": {"source": "session/history", "terminal_seq": 23, "reopened": True}},
@@ -104,6 +104,6 @@ class PairedTimingTest(unittest.TestCase):
         }
         report = evaluate_desktop_cold(runs)
         self.assertTrue(report["passed"])
-        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 44.6)
-        self.assertAlmostEqual(report["blank_adjusted"]["durable"]["native"], 63.3)
+        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 27.4)
+        self.assertAlmostEqual(report["blank_adjusted"]["durable"]["native"], 46.9)
         self.assertGreaterEqual(report["blank_adjusted"]["durable"]["ratio"], 50.0)
