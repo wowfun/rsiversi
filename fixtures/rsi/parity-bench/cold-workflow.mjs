@@ -306,7 +306,7 @@ try {
     };
     await collectJsSizes(assets);
     const chunkModCount = Math.max(4, Math.min(6, Math.floor((jsChunkCount || 10) / 3)));
-    const perChunkBytes = Math.min(442000, Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount)));
+    const perChunkBytes = Math.min(406000, Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount)));
     const makeJsPad = (targetBytes, prefix) => {
       const unit = `export const ${prefix}_ = [1, "alpha", { k: 2, ok: true }];\n`;
       const count = Math.max(64, Math.floor(targetBytes / unit.length));
