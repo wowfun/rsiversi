@@ -2419,10 +2419,17 @@ export class WorkbenchController {
               if (binary.length) throw Error("Unexpected binary model data");
               if (body.purpose === "context_compaction") return;
               const snapshot = liveDecoder.push(body);
+              const prevLive = this.store.getSnapshot().liveEntries;
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
+                const firstVisibleContent =
+                  (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
+                  !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
                 if (typeof window === "undefined") {
                   flushLiveEntries();
-                } else if (this.#liveFrame === undefined && this.store.getSnapshot().liveEntries.length === 0) {
+                } else if (this.#liveFrame === undefined || firstVisibleContent) {
+                  if (this.#liveFrame !== undefined) {
+                    window.cancelAnimationFrame(this.#liveFrame);
+                  }
                   flushLiveEntries();
                   this.#liveFrame = window.requestAnimationFrame(() => {
                     this.#liveFrame = undefined;
@@ -2430,7 +2437,6 @@ export class WorkbenchController {
                   });
                 } else {
                   this.#liveDirty = true;
-                  this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
                 }
               }
             },

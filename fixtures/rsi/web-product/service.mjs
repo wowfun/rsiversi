@@ -221,7 +221,7 @@ async function startProvider(onRequest, scriptedTurn) {
   });
   server.maxConnections = 32;
   server.requestTimeout = 10_000;
-  server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  server.on("connection", socket => { socket.setNoDelay(true); sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   return { origin: `http://127.0.0.1:${server.address().port}`, requests, imageRequests,
     release(marker) {

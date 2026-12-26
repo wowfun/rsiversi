@@ -739,8 +739,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       const pin = binding.pin;
       if (created || changed) pin.setAttribute("data-pin-session", item.sessionId);
-      if (created || previous?.pinned !== item.pinned) pin.classList.toggle("is-pinned", item.pinned);
-      binding.pinLabel = labelAction(pin, item.pinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
+      const wantPinned = Boolean(item.pinned);
+      if (created ? wantPinned : Boolean(previous?.pinned) !== wantPinned) {
+        pin.classList.toggle("is-pinned", wantPinned);
+      }
+      binding.pinLabel = labelAction(pin, wantPinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
     }
     if (showArchive) {
       const created = !binding.archive;

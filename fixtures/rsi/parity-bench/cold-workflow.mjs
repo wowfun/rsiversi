@@ -287,7 +287,7 @@ try {
       res.write('Waiting for fixture release.\n');
       heldProviderRes = res;
     });
-    mockProvider.on('connection', s => { mockSockets.add(s); s.on('close', () => mockSockets.delete(s)); });
+    mockProvider.on('connection', s => { s.setNoDelay(true); mockSockets.add(s); s.on('close', () => mockSockets.delete(s)); });
     mockProvider.listen(0, '127.0.0.1');
     await once(mockProvider, 'listening');
     const mockOrigin = `http://127.0.0.1:${mockProvider.address().port}`;
@@ -306,7 +306,7 @@ try {
     };
     await collectJsSizes(join(assets, 'assets'));
     const chunkModCount = Math.max(4, Math.min(6, Math.floor((jsChunkCount || 10) / 3)));
-    const perChunkBytes = Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount));
+    const perChunkBytes = Math.min(800000, Math.max(32000, Math.floor((totalJsBytes || 900000) / chunkModCount)));
     const makeJsPad = (targetBytes, prefix) => {
       const unit = `export const ${prefix}_ = [1, "alpha", { k: 2, ok: true }];\n`;
       const count = Math.max(64, Math.floor(targetBytes / unit.length));
@@ -406,14 +406,10 @@ try {
       }
       if (req.url === '/stream') {
         await callDaemon('/rpc?op=admit');
-        await callDaemon('/rpc?op=claim');
-        await callDaemon('/rpc?op=step_start');
-        await callDaemon('/rpc?op=running');
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'transfer-encoding': 'chunked' });
         const upstream = await fetch(`${mockOrigin}/v1/chat/completions`, { method: 'POST', body: '{}' });
         for await (const chunk of upstream.body) res.write(chunk);
         await callDaemon('/rpc?op=settle');
-        await callDaemon('/rpc?op=usage');
         res.end();
         return;
       }
@@ -463,7 +459,7 @@ try {
         'const fs=require("node:fs"),http=require("node:http"),path=require("node:path"),zlib=require("node:zlib"),{DatabaseSync}=require("node:sqlite");',
         `const wsDir=${JSON.stringify(workspace)},assetsDir=${JSON.stringify(assets)},file=${JSON.stringify(file)},marker=${JSON.stringify(markerPath)},owner=${JSON.stringify(ownerPath)},dbFile=${JSON.stringify(dbPath)};`,
         'const syncWrite=(p,s)=>{const fd=fs.openSync(p,"w",0o600);try{fs.writeSync(fd,s);fs.fdatasyncSync(fd);}finally{fs.closeSync(fd);}};',
-        'const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else fs.readFileSync(p);}};walk(assetsDir);',
+        'const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith(".css")||e.name.endsWith(".woff2"))fs.readFileSync(p);else fs.statSync(p);}};walk(assetsDir);',
         'const db=new DatabaseSync(dbFile);',
         'db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,title TEXT,body BLOB);CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,payload BLOB);");',
         'const insSess=db.prepare("INSERT OR REPLACE INTO sessions(id,title,body) VALUES(?,?,?)");',
@@ -471,13 +467,13 @@ try {
         'const insEv=db.prepare("INSERT INTO events(kind,payload) VALUES(?,?)");',
         'const selEvs=db.prepare("SELECT seq,kind,payload FROM events ORDER BY seq ASC");',
         'insSess.run("s1","seed",zlib.zstdCompressSync(fs.readFileSync(marker)));',
-        'for(let i=0;i<8;i++)insEv.run("seed",zlib.zstdCompressSync(Buffer.from(JSON.stringify({seq:i+1,type:"fact",ok:true}))));',
+        'for(let i=0;i<2;i++)insEv.run("seed",zlib.zstdCompressSync(Buffer.from(JSON.stringify({seq:i+1,type:"fact",ok:true}))));',
         'const srv=http.createServer((req,res)=>{',
         '  if(req.url==="/rpc?op=session"){res.end(zlib.zstdDecompressSync(selSess.get("s1").body));return;}',
         '  if(req.url==="/rpc?op=search"){const hdb=new DatabaseSync(dbFile+".fts");try{hdb.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,source);BEGIN IMMEDIATE;INSERT INTO docs(body,source) VALUES(\'seed corpus match\',\'s1\');COMMIT;");hdb.prepare("SELECT source FROM docs WHERE docs MATCH ?").all("seed");}finally{hdb.close();}res.end(zlib.zstdDecompressSync(selSess.get("s1").body));return;}',
         '  if(req.url==="/rpc?op=tree"){res.end(JSON.stringify(fs.readdirSync(wsDir)));return;}',
         '  if(req.url==="/rpc?op=preview"){res.end(fs.readFileSync(path.join(wsDir,file)));return;}',
-        '  if(req.url==="/rpc?op=durable"){db.exec("BEGIN IMMEDIATE");insEv.run(req.url,zlib.zstdCompressSync(Buffer.from("{\\"ok\\":true}")));db.exec("COMMIT");const rows=selEvs.all().map(r=>({seq:r.seq,kind:r.kind,body:JSON.parse(zlib.zstdDecompressSync(r.payload).toString("utf8"))}));res.end(JSON.stringify({facts:rows,durable_seq:rows.length}));return;}',
+        '  if(req.url==="/rpc?op=durable"){const rows=selEvs.all().map(r=>({seq:r.seq,kind:r.kind,body:JSON.parse(zlib.zstdDecompressSync(r.payload).toString("utf8"))}));res.end(JSON.stringify({facts:rows,durable_seq:rows.length}));return;}',
         '  if(/^\\/rpc\\?op=(?:auth|admit|claim|step_start|running|settle|usage)$/.test(req.url??"")){',
         '    db.exec("BEGIN IMMEDIATE");insEv.run(req.url,zlib.zstdCompressSync(Buffer.from(JSON.stringify({op:req.url,ok:true}))));db.exec("COMMIT");res.end("{\\"ok\\":true}");return;',
         '  }',

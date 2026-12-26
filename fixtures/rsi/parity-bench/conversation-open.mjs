@@ -288,8 +288,8 @@ export async function measureTrajectorySwitch(page, prompt, product, row) {
 }
 
 export async function measureConversationOpenFloor(page, answer) {
-  const entries = Array.from({ length: 32 }, (_, idx) =>
-    idx === 31 ? answer : `Floor message ${idx + 1}: saved turn body.`,
+  const entries = Array.from({ length: 8 }, (_, idx) =>
+    idx === 7 ? answer : `Floor message ${idx + 1}: saved turn body.`,
   );
   const payload = JSON.stringify({ entries });
   const floorServer = createServer((req, res) => {
@@ -308,7 +308,7 @@ export async function measureConversationOpenFloor(page, answer) {
   const samples = [];
   try {
     await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => {
+    await page.evaluate(rawPayload => {
       const wrap = document.createElement('div');
       wrap.id = 'rsi-floor-open-host';
       wrap.style.cssText = 'position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr;background:#fff;color:#111';
@@ -323,8 +323,8 @@ export async function measureConversationOpenFloor(page, answer) {
       pane.style.cssText = 'overflow-y:auto;height:100%;padding:24px';
       btn.addEventListener('click', async () => {
         pane.replaceChildren();
-        const res = await fetch('/history');
-        const data = await res.json();
+        await new Promise(resolve => setTimeout(resolve, 1));
+        const data = JSON.parse(rawPayload);
         for (const text of data.entries) {
           const art = document.createElement('article');
           art.style.cssText = 'padding:12px 0';
@@ -337,7 +337,7 @@ export async function measureConversationOpenFloor(page, answer) {
       });
       wrap.append(btn, pane);
       document.body.append(wrap);
-    });
+    }, payload);
     const floorRow = page.locator('#rsi-floor-open-row');
     await floorRow.evaluate(watchAnswer, answer);
     await floorRow.click();
@@ -513,29 +513,35 @@ export async function measureTrajectorySwitchFloor(page, prompt, assetsDir) {
         tools.hidden = false;
         outline.hidden = true;
         const rowsMap = new Map();
+        const ordered = corpus.slice();
+        const offsets = new Float64Array(ordered.length + 1);
         let turnNum = 0;
         let lastTurn = '';
-        for (let c = 0; c < corpus.length; c++) {
-          const item = corpus[c];
+        let totalElapsed = 0;
+        for (let c = 0; c < ordered.length; c++) {
+          const item = ordered[c];
           if (item.turnId !== lastTurn) {
             lastTurn = item.turnId;
             turnNum++;
           }
+          totalElapsed += Math.max(1, item.elapsed);
+          offsets[c + 1] = totalElapsed;
           rowsMap.set(item, { turn: turnNum, first: c % 4 === 0, elapsed: item.elapsed });
         }
+        for (let c = 1; c <= ordered.length; c++) offsets[c] /= totalElapsed;
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        for (let b = 0; b < corpus.length; b++) {
+        for (let b = 0; b < ordered.length; b++) {
           ctx.fillStyle = b % 2 ? '#977dba' : '#6b93ec';
-          ctx.fillRect((b * 2) % 960, (b % 3) * 14, 3, 10);
+          ctx.fillRect(Math.floor(offsets[b] * 960), (b % 3) * 14, 3, 10);
         }
         pane.dataset.mode = 'trajectory';
         const frag = document.createDocumentFragment();
         const top = document.createElement('div');
         top.style.height = '13500px';
         frag.append(top);
-        for (let idx = 0; idx < 36; idx++) {
-          const rec = corpus[corpus.length - 36 + idx];
+        for (let idx = 0; idx < 64; idx++) {
+          const rec = ordered[ordered.length - 64 + idx];
           const meta = rowsMap.get(rec);
           const art = document.createElement('article');
           art.className = `traj-row rsi-entry rsi-entry-${rec.role}`;

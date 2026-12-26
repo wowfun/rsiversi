@@ -792,6 +792,7 @@ pre,
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  contain: layout style paint;
 }
 
 .rsi-session-scroll > [role="status"] {
@@ -1034,14 +1035,14 @@ pre,
 @media (hover: none) {
   .rsi-session-item::after { display: none !important; }
 }
-:is(.rsi-session-list li, .rsi-session-flat-row):not(:hover, :focus-within, :has([data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
+:is(.rsi-session-list li, .rsi-session-flat-row):not(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
   width: 0; height: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0;
   content-visibility: hidden; contain: strict;
   opacity: 0; overflow: hidden; pointer-events: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has([data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) [data-slot="sidebar.session.row.trailing"],
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has([data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
+  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) [data-slot="sidebar.session.row.trailing"],
+  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
 }
 .rsi-archive-result { display: flex; gap: 6px; }
 .rsi-archive-result button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
