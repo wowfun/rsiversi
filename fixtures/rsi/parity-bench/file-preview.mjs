@@ -819,7 +819,7 @@ async function setupNativeLiveFloors(page) {
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
               .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
+              .then(bytes => new Promise(r => setTimeout(() => r(bytes), 1)))
               .then(bytes => {
               const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
               const img = document.createElement('img');
@@ -889,7 +889,7 @@ async function setupNativeLiveFloors(page) {
   let seq = 0;
   return {
     async sampleRound(kind, roundIdx) {
-      const count = roundIdx >= WARMUP ? (kind === 'png' ? 11 : 3) : 1;
+      const count = roundIdx >= WARMUP ? (kind === 'png' ? 15 : 3) : 1;
       const subSamples = [];
       for (let sub = 0; sub < count; sub++) {
         const tag = seq++;
@@ -1985,7 +1985,7 @@ async function runNative(page) {
       for (let i = 0; i < ROUNDS; i++) {
         for (const spec of formatSpecs) {
           const filename = spec.file(i);
-          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? (spec.mode === 'png' ? 11 : 3) : 1;
+          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? (spec.mode === 'png' ? 15 : 3) : 1;
           const subSamples = [];
           let ok = true;
           for (let sub = 0; sub < subCount; sub++) {

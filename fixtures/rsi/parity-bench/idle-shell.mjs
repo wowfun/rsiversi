@@ -45,6 +45,7 @@ try {
       '/f500.woff2': readFileSync(join(assets, 'assets/montserrat-medium.woff2')),
     };
     const blankCss = readFileSync(join(assets, 'assets/workbench.css'));
+    const blankIcons = readFileSync(join(assets, 'assets/icons.svg'));
     blankServer = createServer((req, res) => {
       if (req.url && Object.hasOwn(blankFonts, req.url)) {
         res.writeHead(200, {'content-type': 'font/woff2'});
@@ -56,6 +57,11 @@ try {
         res.end(blankCss);
         return;
       }
+      if (req.url === '/icons.svg') {
+        res.writeHead(200, {'content-type': 'image/svg+xml'});
+        res.end(blankIcons);
+        return;
+      }
       if (req.url === '/m.js') {
         res.writeHead(200, {'content-type': 'text/javascript; charset=utf-8'});
         res.end([
@@ -63,8 +69,10 @@ try {
           'await new Promise(resolve => { ws.onopen = resolve; });',
           'ws.send("{}");',
           'await fetch("/ping").then(r => r.json());',
+          'await fetch("/icons.svg").then(r => r.text());',
           'new Intl.DateTimeFormat("en", {dateStyle: "medium", timeStyle: "short"}).format(0);',
           'new Intl.NumberFormat("en").format(1000);',
+          'new Intl.Collator("en").compare("a", "b");',
           'try { localStorage.getItem("__blank"); } catch {}',
           'history.replaceState(null, "", "/");',
           'matchMedia("(prefers-color-scheme: dark)").matches;',

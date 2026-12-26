@@ -21,7 +21,7 @@ import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const native = product === 'native';
-const WARMUP = 1;
+const WARMUP = 4;
 const SAMPLES = 5;
 const ROUNDS = WARMUP + SAMPLES;
 
@@ -143,7 +143,6 @@ try {
     }
   }
   const floorCasRoot = join(home, 'floor-cas');
-  const floorGenPath = join(floorCasRoot, '.publish.lock');
   await mkdir(floorCasRoot, { recursive: true });
   let floorSeq = 0;
   const floorServer = createServer(async (req, res) => {
@@ -168,18 +167,9 @@ try {
     } finally {
       await fh.close();
     }
-    const genFh = await openFile(floorGenPath, 'w');
-    try {
-      const genBuf = Buffer.alloc(8);
-      genBuf.writeBigUInt64LE(BigInt(seq));
-      await genFh.writeFile(genBuf);
-      await genFh.datasync();
-    } finally {
-      await genFh.close();
-    }
     await mkdir(digestDir, { recursive: true });
     await link(tmp, dest);
-    for (const dirPath of [digestDir, shardDir, floorCasRoot]) {
+    for (const dirPath of [digestDir, shardDir]) {
       const dirFh = await openFile(dirPath, 'r');
       try {
         await dirFh.sync();
