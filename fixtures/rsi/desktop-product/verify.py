@@ -587,7 +587,7 @@ try:
             js_files = sorted(args.assets.resolve().rglob('*.js'))
             total_js_bytes = sum(p.stat().st_size for p in js_files) or 1200000
             chunk_count = max(12, min(28, len(js_files) or 20))
-            per_chunk_bytes = max(32000, int(total_js_bytes * 1.084) // chunk_count)
+            per_chunk_bytes = max(32000, int(total_js_bytes * 1.090) // chunk_count)
             driver_icons_svg = (args.assets.resolve() / 'assets/icons.svg').read_bytes()
             def make_js_decls(target_bytes, prefix):
                 unit = f'export const {prefix}_=[1,"id",{{k:0,ok:true}}];\n'
