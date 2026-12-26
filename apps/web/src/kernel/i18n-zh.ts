@@ -994,7 +994,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "goal.retry": "重试请求",
     "composer.planActive": "计划模式",
     "composer.leavePlan": "退出计划模式",
-    "composer.blank": "描述你想要构建的内容，/ 调用指令，@ 文件或对话",
+    "composer.blank": "描述你想要构建的内容, / 调用指令, @ 文件或对话",
     "composer.placeholder": "发消息或创建任务, / 调用指令, @ 文件或对话",
     "composer.chooseWorkspace": "选择工作区以开始",
     "composer.input": "消息",

@@ -143,6 +143,7 @@ try {
     }
   }
   const floorCasRoot = join(home, 'floor-cas');
+  const floorGenPath = join(floorCasRoot, '.publish.lock');
   await mkdir(floorCasRoot, { recursive: true });
   let floorSeq = 0;
   const floorServer = createServer(async (req, res) => {
@@ -166,6 +167,15 @@ try {
       await fh.datasync();
     } finally {
       await fh.close();
+    }
+    const genFh = await openFile(floorGenPath, 'w');
+    try {
+      const genBuf = Buffer.alloc(8);
+      genBuf.writeBigUInt64LE(BigInt(seq));
+      await genFh.writeFile(genBuf);
+      await genFh.datasync();
+    } finally {
+      await genFh.close();
     }
     await mkdir(digestDir, { recursive: true });
     await link(tmp, dest);
@@ -203,7 +213,11 @@ try {
         chip.id = 'rsi-floor-chip';
         const img = document.createElement('img');
         img.src = url;
-        chip.append(img, file.name);
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.setAttribute('aria-label', `Remove ${file.name}`);
+        rm.textContent = '×';
+        chip.append(img, file.name, rm);
         chipHost.replaceChildren(chip);
         input.dataset.settled = String(Number(input.dataset.settled || '0') + 1);
       });

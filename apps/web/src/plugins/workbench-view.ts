@@ -3303,6 +3303,7 @@ export function mountWorkbenchApp(
           this.setAttribute("aria-expanded", String(expand));
           if (expand) {
             row.record?.expand();
+            syncReasoning(row, true);
             (row.inherited ? inheritedHistory?.rows : durableRows)?.observeRowResize(row.el);
           }
           if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");

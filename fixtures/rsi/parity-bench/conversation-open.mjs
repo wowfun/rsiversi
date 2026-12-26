@@ -498,15 +498,34 @@ export async function measureTrajectorySwitchFloor(page, prompt, assetsDir) {
         pane.scrollTop = pane.scrollHeight;
       };
       chatTab.addEventListener('click', renderChat);
+      const corpus = Array.from({ length: 960 }, (_, idx) => ({
+        id: `e-${idx}`,
+        turnId: `t-${idx >> 2}`,
+        role: idx % 4 === 0 ? 'user' : idx % 4 === 2 ? 'tool' : 'assistant',
+        text: `${text} · entry ${idx}`,
+        elapsed: 12 + (idx % 7),
+      }));
       trajTab.addEventListener('click', () => {
         chatTab.setAttribute('aria-selected', 'false');
         trajTab.setAttribute('aria-selected', 'true');
         pane.setAttribute('aria-labelledby', 'rsi-tab-trajectory');
+        pane.setAttribute('role', 'table');
         tools.hidden = false;
         outline.hidden = true;
+        const rowsMap = new Map();
+        let turnNum = 0;
+        let lastTurn = '';
+        for (let c = 0; c < corpus.length; c++) {
+          const item = corpus[c];
+          if (item.turnId !== lastTurn) {
+            lastTurn = item.turnId;
+            turnNum++;
+          }
+          rowsMap.set(item, { turn: turnNum, first: c % 4 === 0, elapsed: item.elapsed });
+        }
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        for (let b = 0; b < 480; b++) {
+        for (let b = 0; b < corpus.length; b++) {
           ctx.fillStyle = b % 2 ? '#977dba' : '#6b93ec';
           ctx.fillRect((b * 2) % 960, (b % 3) * 14, 3, 10);
         }
@@ -515,22 +534,50 @@ export async function measureTrajectorySwitchFloor(page, prompt, assetsDir) {
         const top = document.createElement('div');
         top.style.height = '13500px';
         frag.append(top);
-        for (let idx = 0; idx < 32; idx++) {
+        for (let idx = 0; idx < 36; idx++) {
+          const rec = corpus[corpus.length - 36 + idx];
+          const meta = rowsMap.get(rec);
           const art = document.createElement('article');
-          art.className = 'traj-row';
+          art.className = `traj-row rsi-entry rsi-entry-${rec.role}`;
+          art.setAttribute('role', 'row');
+          art.dataset.recordRole = rec.role;
           art.dataset.floorRow = String(idx);
-          const turnEl = document.createElement('span');
-          turnEl.textContent = `#${209 + idx}`;
+          const turnEl = document.createElement('div');
+          turnEl.className = 'rsi-record-turn';
+          turnEl.setAttribute('role', 'cell');
+          if (meta.first) turnEl.textContent = `#${meta.turn}`;
+          const contentEl = document.createElement('div');
+          contentEl.className = 'rsi-record-content';
+          contentEl.setAttribute('role', 'cell');
           const toggle = document.createElement('button');
           toggle.type = 'button';
-          toggle.style.cssText = 'text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-          toggle.textContent = `${text} · row ${idx}`;
-          const dur = document.createElement('span');
-          dur.textContent = '12ms';
+          toggle.className = 'rsi-record-toggle';
+          toggle.setAttribute('aria-expanded', 'false');
+          const badge = document.createElement('span');
+          badge.textContent = rec.role;
+          const summary = document.createElement('span');
+          summary.textContent = `${text} · row ${idx}`;
+          toggle.append(badge, summary);
+          const bodyEl = document.createElement('div');
+          bodyEl.className = 'rsi-entry-body';
+          bodyEl.textContent = rec.text;
+          contentEl.append(toggle, bodyEl);
+          const dur = document.createElement('div');
+          dur.className = 'rsi-record-time';
+          dur.setAttribute('role', 'cell');
+          dur.textContent = `${meta.elapsed}ms`;
+          const more = document.createElement('div');
+          more.className = 'rsi-record-more';
+          more.setAttribute('role', 'cell');
+          const inspWrap = document.createElement('div');
+          inspWrap.className = 'rsi-record-inspector';
           const insp = document.createElement('button');
           insp.type = 'button';
+          insp.setAttribute('aria-expanded', 'false');
           insp.textContent = '{}';
-          art.append(turnEl, toggle, dur, insp);
+          inspWrap.append(insp);
+          more.append(inspWrap);
+          art.append(turnEl, contentEl, dur, more);
           frag.append(art);
         }
         pane.replaceChildren(frag);

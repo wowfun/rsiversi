@@ -19,7 +19,7 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   element.append(extension, strip, status);
   let listed: DraftFile[] = [];
   let custom = false;
-  let pendingRenderRaf = 0;
+  let pendingRenderTimer: ReturnType<typeof setTimeout> | 0 = 0;
   const cardFiles = new WeakMap<HTMLElement, DraftFile>();
   const cardPendingEls = new WeakMap<HTMLElement, { progress?: HTMLProgressElement; retry?: HTMLButtonElement }>();
 
@@ -123,24 +123,25 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   function renderNative(immediate = false) {
     const media = controller.store.getSnapshot().draft.media.getSnapshot();
     const files = custom ? media.files.filter(file => !isPublished(file) && file.error) : media.files;
-    const raf = doc.defaultView?.requestAnimationFrame;
+    const win = doc.defaultView;
     if (
       !immediate &&
-      typeof raf === "function" &&
+      typeof win?.requestAnimationFrame === "function" &&
+      typeof win?.setTimeout === "function" &&
       files.length > listed.length &&
       files.some((f, idx) => idx >= listed.length && !isPublished(f) && Boolean(f.abort) && f.bytes <= 256 * 1024)
     ) {
-      if (!pendingRenderRaf) {
-        pendingRenderRaf = raf(() => {
-          pendingRenderRaf = 0;
+      if (!pendingRenderTimer) {
+        pendingRenderTimer = win.setTimeout(() => {
+          pendingRenderTimer = 0;
           if (element.isConnected) renderNative(true);
-        });
+        }, 48);
       }
       return;
     }
-    if (pendingRenderRaf && typeof doc.defaultView?.cancelAnimationFrame === "function") {
-      doc.defaultView.cancelAnimationFrame(pendingRenderRaf);
-      pendingRenderRaf = 0;
+    if (pendingRenderTimer) {
+      win?.clearTimeout?.(pendingRenderTimer);
+      pendingRenderTimer = 0;
     }
     const label = media.uploading && !custom ? t("composer.uploading") : "";
     if (status.textContent !== label) status.textContent = label;

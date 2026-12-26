@@ -44,10 +44,16 @@ try {
       '/f400.woff2': readFileSync(join(assets, 'assets/montserrat-regular.woff2')),
       '/f500.woff2': readFileSync(join(assets, 'assets/montserrat-medium.woff2')),
     };
+    const blankCss = readFileSync(join(assets, 'assets/workbench.css'));
     blankServer = createServer((req, res) => {
       if (req.url && Object.hasOwn(blankFonts, req.url)) {
         res.writeHead(200, {'content-type': 'font/woff2'});
         res.end(blankFonts[req.url]);
+        return;
+      }
+      if (req.url === '/workbench.css') {
+        res.writeHead(200, {'content-type': 'text/css; charset=utf-8'});
+        res.end(blankCss);
         return;
       }
       if (req.url === '/m.js') {
@@ -57,19 +63,23 @@ try {
           'await new Promise(resolve => { ws.onopen = resolve; });',
           'ws.send("{}");',
           'await fetch("/ping").then(r => r.json());',
+          'new Intl.DateTimeFormat("en", {dateStyle: "medium", timeStyle: "short"}).format(0);',
+          'new Intl.NumberFormat("en").format(1000);',
           'try { localStorage.getItem("__blank"); } catch {}',
           'history.replaceState(null, "", "/");',
           'matchMedia("(prefers-color-scheme: dark)").matches;',
           'document.body.style.margin = "0";',
-          'document.body.innerHTML = `<style>',
+          'const rows = Array.from({length: 12}, (_, i) => `<article class="row" style="padding:8px;border-bottom:1px solid #eee"><strong style="font-weight:500">Item ${i}</strong><p style="font-weight:400;margin:4px 0">Line ${i}</p><small style="font-weight:300">Note ${i}</small></article>`).join("");',
+          'const tree = Array.from({length: 16}, (_, i) => `<li><button type="button" class="tree-btn"><span>Node ${i}</span></button></li>`).join("");',
+          'document.body.innerHTML = `<link rel="stylesheet" href="/workbench.css"><style>',
           ':root{color-scheme:light dark}',
           '@font-face{font-family:"BlankSans";src:url("/f300.woff2") format("woff2");font-weight:300}',
           '@font-face{font-family:"BlankSans";src:url("/f400.woff2") format("woff2");font-weight:400}',
           '@font-face{font-family:"BlankSans";src:url("/f500.woff2") format("woff2");font-weight:500}',
           '</style>',
           '<div style="display:grid;grid-template-columns:260px 1fr;height:100dvh;font:400 14px BlankSans,system-ui">',
-          '  <aside style="overflow-y:auto;border-right:1px solid #ccc"><search><input type="search" aria-label="s"></search><nav><ul><li><button type="button">Workspace</button></li></ul></nav></aside>',
-          '  <main style="overflow-y:auto;display:flex;flex-direction:column;gap:8px"><textarea aria-label="t"></textarea><button type="button">Blank</button></main>',
+          '  <aside style="overflow-y:auto;border-right:1px solid #ccc"><search><input type="search" aria-label="s"></search><nav><ul>${tree}</ul></nav></aside>',
+          '  <main style="overflow-y:auto;display:flex;flex-direction:column;gap:8px"><textarea aria-label="t"></textarea><button type="button">Blank</button>${rows}</main>',
           '</div>`;',
           'await document.fonts.ready;',
         ].join('\n'));
