@@ -47,13 +47,14 @@ SSE decoding consumes one frame at a time without an event queue. It accepts one
 optional fixed `: ready\n\n` opening comment before any events, without allocating
 domain storage. Other comments, repeated or misplaced openings are invalid. Only the API's
 single-line `item`, `error`, `domain-error` and `end` frames are accepted. Domain
-payload storage grows under shared receiving admission before copying, bounded by
-the operation's frame maximum; common errors and framing use fixed small buffers.
-Two partially received frames charge their allocated capacity rather than their
-operation maxima. Completed SSE payloads compact their allocations and acquire
-completed-retention admission before releasing receiving ownership. Either pool
-can reject actual excess storage without waiting; retained clones and slices keep
-the completed payload's lease.
+payload storage is admitted before copying, up to the operation's frame maximum.
+A complete payload line in one chunk requests its exact length. For a line split
+across chunks, the [protocol accumulator](../protocol/README.md) admits growth
+and controls compaction. Common errors and framing use fixed small buffers.
+Each pool charges allocated capacity, including any spare space. Completed items
+acquire retained storage before releasing receiving ownership. Either pool can
+reject excess storage without waiting. Retained clones and slices keep the
+completed payload's lease.
 JSON stays as raw Rust-validated bytes, preserving exact numbers.
 Error frames require the explicit terminal `end`; EOF alone is never success.
 The adapter must continue through body EOF and call `finish`, rejecting trailing

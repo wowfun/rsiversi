@@ -373,7 +373,11 @@ fn sse_every_split_and_single_bytes_preserve_multiple_frames_and_unicode() {
         };
         assert_eq!(second.json.as_bytes(), "{\"文\":\"🙂\\n\"}".as_bytes());
         assert!(matches!(&events[2], SseEvent::End(None)));
-        assert_eq!(budget.used(), first.json.len() + second.json.len());
+        assert_eq!(
+            budget.used(),
+            first.json.allocation_weight() + second.json.allocation_weight()
+        );
+        assert!(budget.used() >= first.json.len() + second.json.len());
         drop(events);
         assert_eq!(budget.used(), 0);
     }
@@ -384,6 +388,27 @@ fn sse_every_split_and_single_bytes_preserve_multiple_frames_and_unicode() {
     }
     decoder.finish().unwrap();
     assert_eq!(events.len(), 3);
+}
+
+#[test]
+fn complete_sse_payloads_fit_together_without_growth_slack() {
+    let receiving = ByteBudget::new(64).unwrap();
+    let retained = ByteBudget::new(34).unwrap();
+    let mut decoder = SseDecoder::new(receiving.clone(), retained.clone(), 64).unwrap();
+    let mut events = Vec::new();
+    for count in 1..=2 {
+        feed(
+            &mut decoder,
+            b"event: item\ndata: {\"code\":\"domain\"}\n\n",
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(events.len(), count);
+        assert_eq!(receiving.used(), 0);
+        assert_eq!(retained.used(), count * 17);
+    }
+    drop(events);
+    assert_eq!(retained.used(), 0);
 }
 
 #[test]

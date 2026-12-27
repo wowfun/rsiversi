@@ -127,9 +127,6 @@ impl SseDecoder {
                         return Err(invalid());
                     }
                     if index == 5 {
-                        if matches!(self.kind, Some(Kind::Item | Kind::DomainError)) {
-                            self.payload = Some(ByteAccumulator::new(&self.budget, self.maximum)?);
-                        }
                         self.phase = Phase::Payload;
                     } else {
                         self.phase = Phase::DataPrefix(index + 1);
@@ -141,21 +138,7 @@ impl SseDecoder {
                         .iter()
                         .position(|byte| *byte == b'\n')
                         .unwrap_or(remaining.len());
-                    if let Some(payload) = &mut self.payload {
-                        payload.append(&remaining[..take])?;
-                    } else {
-                        let maximum = if self.kind == Some(Kind::End) {
-                            2
-                        } else {
-                            self.fixed.len()
-                        };
-                        if take > maximum - self.fixed_len {
-                            return Err(invalid());
-                        }
-                        self.fixed[self.fixed_len..self.fixed_len + take]
-                            .copy_from_slice(&remaining[..take]);
-                        self.fixed_len += take;
-                    }
+                    self.append_payload(&remaining[..take], take < remaining.len())?;
                     consumed += take;
                     if take == remaining.len() {
                         break;
@@ -178,6 +161,34 @@ impl SseDecoder {
         }
         Ok((consumed, None))
     }
+    fn append_payload(&mut self, chunk: &[u8], line_ended: bool) -> Result<()> {
+        if matches!(self.kind, Some(Kind::Item | Kind::DomainError)) {
+            let payload = if let Some(payload) = &mut self.payload {
+                payload
+            } else {
+                let maximum = if line_ended {
+                    chunk.len().min(self.maximum)
+                } else {
+                    self.maximum
+                };
+                self.payload
+                    .insert(ByteAccumulator::new(&self.budget, maximum)?)
+            };
+            return payload.append(chunk);
+        }
+        let maximum = if self.kind == Some(Kind::End) {
+            2
+        } else {
+            self.fixed.len()
+        };
+        if chunk.len() > maximum - self.fixed_len {
+            return Err(invalid());
+        }
+        self.fixed[self.fixed_len..self.fixed_len + chunk.len()].copy_from_slice(chunk);
+        self.fixed_len += chunk.len();
+        Ok(())
+    }
+
     fn complete(&mut self) -> Result<Option<SseEvent>> {
         let kind = self.kind.take().ok_or_else(invalid)?;
         let event = match kind {
