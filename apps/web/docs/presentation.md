@@ -50,6 +50,8 @@ Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
 and a separate selection fill. The plugin directory groups settings
 and contributions with one heading per group and clear current state. Disabled action buttons appear muted. Placeholder
 text uses the muted text color at full opacity across the workbench.
+Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
+Keep the paler caption color for decorative marks.
 The workspace section heading uses the muted text color with at least 4.5 to 1
 contrast against the sidebar in both built-in themes. Standard workbench
 chrome renders inline dual-weight

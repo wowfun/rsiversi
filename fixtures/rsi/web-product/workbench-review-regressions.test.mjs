@@ -6585,6 +6585,18 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     await prompt.press('Control+Alt+b');
     await prompt.press('Control+/');
     const dialog = page.locator('dialog.rsi-shortcuts[open]');
+    const field = dialog.getByRole("searchbox");
+    const outline = () => field.evaluate(input => input.matches(":focus") && getComputedStyle(input).outlineStyle);
+    assert.equal(await outline(), "none", "automatic focus");
+    await field.press("ArrowLeft");
+    assert.equal(await outline(), "solid", "keyboard navigation");
+    for (const colorScheme of ["light","dark"]) {
+      await page.emulateMedia({colorScheme});
+      const colors = await field.evaluate(input => [
+        getComputedStyle(input, "::placeholder").color, getComputedStyle(input.parentElement).backgroundColor,
+      ]);
+      assert(colorContrast(...colors) >= 4.5, colors.join(" on "));
+    }
     const command = dialog.locator('[data-shortcut="search-history"]');
     await command.click();
     // A peer committed this binding after the editor opened, before its broadcast arrived.
