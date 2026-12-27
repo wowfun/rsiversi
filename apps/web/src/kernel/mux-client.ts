@@ -701,7 +701,8 @@ export class MuxClient {
     }
     const sendOnce = async () => {
       const headers: Record<string, string> = {
-        "content-type": typeof body === "string" ? "application/json" : "application/octet-stream",
+        "content-type": typeof body === "string" || (body instanceof Blob && body.type === "application/json")
+          ? "application/json" : "application/octet-stream",
         "x-rsi-csrf": "1",
         "x-rsi-wire-version": "2",
       };

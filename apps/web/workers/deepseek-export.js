@@ -163,7 +163,7 @@ export async function* conversations({ file, workspace_id, limits }) {
     try {
       const chat = await readJson(archive.get("chat_sessions/" + id + ".json"));
       if (chat.id !== id) throw new Error("invalid");
-      body = new Blob([JSON.stringify({ workspace_id, ...convert(chat, limits) })]);
+      body = new Blob([JSON.stringify({ workspace_id, ...convert(chat, limits) })], { type: "application/json" });
       if (body.size > limits.max_conversation_bytes) throw new Error("tooLarge");
     } catch {
       skipped++;

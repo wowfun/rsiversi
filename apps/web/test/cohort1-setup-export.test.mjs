@@ -561,6 +561,7 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
   const origFetch = globalThis.fetch;
   const seenEpochs = [];
   const bodies = [];
+  const mediaTypes = [];
   const encoded = new TextEncoder().encode('x{"text":"界"}x');
   let describeCount = 0;
   let mode = "epoch_stale_once";
@@ -578,6 +579,7 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
     callCount += 1;
     seenEpochs.push(init?.headers?.["x-rsi-host-epoch"]);
     bodies.push(init.body);
+    mediaTypes.push(init.headers["content-type"]);
     if (mode === "encoded_epoch_stale" && callCount === 1) {
       encoded.fill(0);
       return Response.json({ code: "epoch_stale" }, { status: 409 });
@@ -623,6 +625,11 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
     await client.httpCall("/read", encoded.subarray(1, -1));
     assert.equal(new TextDecoder().decode(bodies[0]), '{"text":"界"}');
     assert.equal(bodies[1], bodies[0]);
+    assert.equal(mediaTypes.at(-1), "application/octet-stream");
+    const archive = new Blob(['{"text":"界"}'], {type:"application/json"});
+    await client.httpCall("/mutation", archive);
+    assert.equal(bodies.at(-1), archive);
+    assert.equal(mediaTypes.at(-1), "application/json");
 
     mode = "generation_retired";
     callCount = 0;

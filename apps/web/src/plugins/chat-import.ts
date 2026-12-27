@@ -20,19 +20,53 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
   const title = doc.createElement("label");
   const description = doc.createElement("small");
   text.append(title, description);
+  const open = doc.createElement("button");
+  open.type = "button";
+  open.className = "rsi-btn";
+  open.dataset.action = "open-chat-import";
+  open.setAttribute("aria-haspopup", "dialog");
+  title.htmlFor = open.id = "rsi-open-chat-import";
+  row.append(text, open);
+  host.className = "rsi-chat-import";
+  host.append(row);
+  let modal: ReturnType<typeof chatImportDialog> | undefined;
+  open.onclick = () => (modal ??= chatImportDialog(host, controller)).show();
+  function label() {
+    title.textContent = t("chatImport.title");
+    description.textContent = t("chatImport.description");
+    open.textContent = t("chatImport.open");
+    modal?.render();
+  }
+  label();
+  const unsubscribe = localeStore.subscribe(label);
+  return () => {
+    unsubscribe();
+    modal?.dispose();
+  };
+}
+
+function chatImportDialog(host: HTMLElement, controller: WorkbenchController) {
+  const doc = host.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-modal-form rsi-import-dialog";
+  const heading = doc.createElement("h2");
+  heading.id = "rsi-import-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
   const input = doc.createElement("input");
   input.type = "file";
   input.accept = ".zip,application/zip";
   input.hidden = true;
   const choose = doc.createElement("button");
   choose.type = "button";
-  choose.className = "rsi-btn";
+  choose.className = "rsi-import-drop";
+  choose.autofocus = true;
   choose.dataset.action = "choose-chat-archive";
-  title.htmlFor = choose.id = "rsi-choose-chat-archive";
-  row.append(text, input, choose);
-  const details = doc.createElement("div");
+  const details = doc.createElement("section");
   details.className = "rsi-import-selection";
   const filename = doc.createElement("bdi");
+  const change = doc.createElement("span");
+  choose.append(filename, change);
+  const limitsLabel = doc.createElement("small");
   const destination = doc.createElement("label");
   const workspace = doc.createElement("select");
   workspace.className = "rsi-select";
@@ -55,11 +89,11 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
   submit.dataset.action = "import-chat";
   submit.setAttribute("aria-describedby", help.id);
   actions.append(cancel, submit);
-  details.append(filename, destination, workspace, path, help, actions);
+  details.append(input, choose, limitsLabel, destination, workspace, path, help);
   const status = doc.createElement("div");
   status.setAttribute("role", "status");
-  host.className = "rsi-chat-import";
-  host.append(row, details, status);
+  dialog.append(heading, details, status, actions);
+  host.append(dialog);
 
   let limits: ChatImportLimits | null = null;
   let checking: AbortController | undefined;
@@ -74,20 +108,18 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
 
   function render() {
     const busy = !!worker;
-    title.textContent = t("chatImport.title");
-    description.textContent = limits
-      ? t("chatImport.limit", {limit: limits.max_sessions}) : t("chatImport.description");
-    choose.textContent = t(file ? "chatImport.replace" : "chatImport.choose");
+    heading.textContent = t("chatImport.title");
+    limitsLabel.textContent = limits ? t("chatImport.limit", {limit: limits.max_sessions}) : "";
+    change.textContent = t(file ? "chatImport.replace" : "chatImport.choose");
     choose.disabled = workspace.disabled = busy;
-    details.hidden = !file;
-    filename.textContent = file?.name ?? "";
+    filename.textContent = file?.name ?? t("chatImport.drop");
     destination.textContent = t("chatImport.workspace");
     help.textContent = t(workspace.value ? "chatImport.help" : "chatImport.noWorkspace");
-    cancel.textContent = t(busy ? "chatImport.stop" : "settings.cancel");
+    cancel.textContent = t(busy ? "chatImport.stop" : details.hidden ? "settings.close" : "settings.cancel");
     cancel.disabled = busy && stopped;
-    submit.hidden = busy;
-    submit.disabled = !workspace.value || !!checking;
-    submit.textContent = t(checking ? "chatImport.checking" : limits ? "chatImport.start" : "chatImport.retry");
+    submit.hidden = busy || details.hidden;
+    submit.disabled = !file || !workspace.value || !!checking;
+    submit.textContent = t(checking ? "chatImport.checking" : file && !limits ? "chatImport.retry" : "chatImport.start");
     announce(notice);
   }
 
@@ -115,14 +147,6 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
     } else if (next.size > 5 * 1024 ** 3) {
       notice = "tooLarge";
     } else {
-      const { workspaces, activeWorkspaceId } = controller.store.getSnapshot();
-      const selected = workspace.value || activeWorkspaceId;
-      workspace.replaceChildren(...workspaces.map(item => {
-        const option = new Option(item.name, item.id, false, item.id === selected);
-        option.title = item.location.kind === "ssh" ? item.location.target + ":" + item.path : item.path;
-        return option;
-      }));
-      showPath();
       notice = "";
       file = next;
       if (!limits && !checking) void readLimits();
@@ -135,10 +159,13 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
     worker?.terminate();
     worker = undefined;
     if (saved || result === "unknown") void controller.refreshRecentSessions();
-    if (saved || result === "unknown" || result === "stopped") file = undefined;
+    if (saved || result === "unknown" || result === "stopped") {
+      file = undefined;
+      details.hidden = true;
+    }
     notice = result;
     render();
-    if (host.isConnected) choose.focus({ preventScroll: true });
+    if (dialog.open) (details.hidden ? cancel : choose).focus();
   }
 
   function stop() {
@@ -149,29 +176,59 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
     } else finish("stopped");
   }
 
+  function show() {
+    const { workspaces, activeWorkspaceId } = controller.store.getSnapshot();
+    workspace.replaceChildren(...workspaces.map(item => {
+      const option = new Option(item.name, item.id, false, item.id === activeWorkspaceId);
+      option.title = item.location.kind === "ssh" ? item.location.target + ":" + item.path : item.path;
+      return option;
+    }));
+    showPath();
+    details.hidden = false;
+    notice = "";
+    render();
+    dialog.showModal();
+  }
   choose.onclick = () => input.click();
   input.onchange = () => {
     const next = input.files?.[0];
     input.value = "";
     if (next) select(next);
   };
-  host.ondragover = event => {
-    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-  };
-  host.ondrop = event => {
+  dialog.ondragover = event => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.stopPropagation();
     event.preventDefault();
-    const next = event.dataTransfer?.files[0];
-    if (next) select(next);
+    event.dataTransfer.dropEffect = worker || details.hidden ? "none" : "copy";
+    choose.classList.toggle("is-dragging", !worker);
   };
-  cancel.onclick = () => {
+  dialog.ondragleave = event => {
+    if (!(event.relatedTarget instanceof Node && dialog.contains(event.relatedTarget))) choose.classList.remove("is-dragging");
+  };
+  dialog.ondrop = event => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.stopPropagation();
+    event.preventDefault();
+    choose.classList.remove("is-dragging");
+    const next = event.dataTransfer.files[0];
+    if (next && !details.hidden) select(next);
+  };
+  function dismiss() {
     if (worker) return stop();
     checking?.abort();
     checking = undefined;
     file = undefined;
-    notice = "";
-    render();
-    choose.focus();
+    filename.textContent = "";
+    workspace.replaceChildren();
+    path.textContent = "";
+    choose.classList.remove("is-dragging");
+    dialog.close();
+  }
+  dialog.oncancel = event => {
+    event.preventDefault();
+    dismiss();
   };
+  cancel.onclick = dismiss;
 
   submit.onclick = () => {
     if (!file || !workspace.value || worker || checking) return;
@@ -214,14 +271,13 @@ export function chatImportRow(host: HTMLElement, controller: WorkbenchController
       finish("failed");
     }
   };
-  render();
-  const unsubscribe = localeStore.subscribe(render);
-  return () => {
-    choose.onclick = cancel.onclick = submit.onclick = null;
-    input.onchange = workspace.onchange = null;
-    host.ondragover = host.ondrop = null;
-    unsubscribe();
-    checking?.abort();
-    if (worker) stop();
+  return {
+    show,
+    render,
+    dispose() {
+      if (dialog.open) dialog.close();
+      checking?.abort();
+      if (worker) stop();
+    },
   };
 }

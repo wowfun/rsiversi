@@ -42,7 +42,9 @@ test("only current ancestry, selected text and sanitized file names reach the Ho
   item.title = "\n\t" + "查".repeat(30);
   const source = zip([row("x")], [item], { "user.json": "PRIVATE", "chat_sessions/x_files/photo.png": "unused" });
   const run = open(source);
-  const normalized = await body(await run.next());
+  const first = await run.next();
+  assert.equal(first.value.body.type, "application/json");
+  const normalized = await body(first);
   assert.deepEqual(normalized, {
     workspace_id: "chosen", title: "查".repeat(26), created_at_ms: Date.parse(at),
     exchanges: [{

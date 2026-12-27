@@ -70,25 +70,39 @@ async function check(name, engine) {
     await waitForWorkbench(page);
     await openSidebarSettings(page);
     const importer = page.locator(".rsi-chat-import");
+    const open = importer.locator('[data-action="open-chat-import"]');
+    const dialog = importer.getByRole("dialog", { name: "Import DeepSeek chats" });
     const choose = importer.locator('[data-action="choose-chat-archive"]');
     const submit = importer.locator('[data-action="import-chat"]');
     const status = importer.getByRole("status");
     const select = importer.getByRole("combobox");
     const file = importer.locator('input[type="file"]');
     const source = archive();
-    await choose.waitFor();
-    await choose.scrollIntoViewIfNeeded();
+    await open.click();
+    await dialog.waitFor();
+    assert(await choose.evaluate(el => el === document.activeElement));
+    assert(await submit.isDisabled());
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    assert(await open.evaluate(el => el === document.activeElement));
+    await open.click();
     assert.equal(workers, 0);
-    await file.setInputFiles(source);
+    await choose.evaluate((target, {name, mimeType, bytes}) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array(bytes)], name, { type: mimeType }));
+      target.dispatchEvent(new DragEvent("drop", { bubbles:true, cancelable:true, dataTransfer }));
+    }, {name:source.name, mimeType:source.mimeType, bytes:[...source.buffer]});
+    assert.equal(await choose.locator("bdi").innerText(), source.name);
     await select.selectOption(workspace.id);
     await file.setInputFiles({ ...source, name: "wrong.txt", mimeType: "text/plain" });
     await status.filter({ hasText: /valid DeepSeek ZIP/ }).waitFor();
-    assert.equal(await importer.locator(".rsi-import-selection > bdi:first-child").innerText(), source.name);
+    assert.equal(await choose.locator("bdi").innerText(), source.name);
     await file.setInputFiles(source);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await submit.scrollIntoViewIfNeeded();
-      assert(await importer.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+        el.matches(":modal") && el.getBoundingClientRect().bottom <= innerHeight));
       assert.equal(await importer.locator("#rsi-import-path").innerText(), workspace.coordinates.path);
       for (const control of [choose, select, submit]) {
         const { height } = await control.boundingBox();
@@ -106,6 +120,7 @@ async function check(name, engine) {
     await page.route(route, async call => {
       const request = call.request();
       const body = request.postDataJSON();
+      assert.equal(request.headers()["content-type"], "application/json");
       assert.equal(body.workspace_id, workspace.id);
       assert.doesNotMatch(request.postData(), /PRIVATE_|Withdrawn/);
       sizes.push(request.postDataBuffer().byteLength);
@@ -125,6 +140,10 @@ async function check(name, engine) {
     release();
     await status.filter({ hasText: /Stopped. Saved 1/ }).waitFor();
     assert.equal(sizes.length, 1);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await open.click();
+    assert(await submit.isDisabled());
+    await select.selectOption(workspace.id);
     await file.setInputFiles(source);
     await submit.press("Space");
     await status.filter({ hasText: /Saved 2 · Skipped 1/ }).waitFor();
@@ -141,6 +160,9 @@ async function check(name, engine) {
       uncertain++;
       await call.abort("failed");
     });
+    await page.keyboard.press("Escape");
+    await open.click();
+    await select.selectOption(workspace.id);
     await file.setInputFiles(source);
     await submit.click();
     await status.filter({ hasText: /unconfirmed/ }).waitFor();
