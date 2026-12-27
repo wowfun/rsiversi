@@ -36,7 +36,6 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_store_protocol::StoreSessionInspection;
 use state::{Action, Menu, State};
-use std::collections::BTreeSet;
 use termina::event::{KeyCode, KeyEventKind, Modifiers, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
 
@@ -383,6 +382,31 @@ struct History {
     backfill: bool,
 }
 
+/// Optional feedback only. Mailbox admission and pending slots belong to the Kernel.
+#[derive(Default)]
+struct SteerNotices(std::collections::VecDeque<(SessionId, MessageId)>);
+
+impl SteerNotices {
+    fn track(&mut self, session: &SessionId, id: &MessageId) {
+        if self.0.len() == 1024 {
+            self.0.pop_front();
+        }
+        self.0.push_back((session.clone(), id.clone()));
+    }
+
+    fn remove(&mut self, session: &SessionId, id: &MessageId) -> bool {
+        let Some(index) = self
+            .0
+            .iter()
+            .position(|(owner, message)| id == message && session == owner)
+        else {
+            return false;
+        };
+        self.0.remove(index);
+        true
+    }
+}
+
 struct SavedSession {
     command: Arc<rsi_client::CommandSubmission>,
     editor: editor::Editor,
@@ -393,7 +417,6 @@ struct SavedSession {
     top: Option<(transcript::Anchor, u64)>,
     folds: std::collections::VecDeque<(String, bool)>,
     last_used: u64,
-    owned: BTreeSet<MessageId>,
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent asynchronous request lanes have separate pending flags.
@@ -420,7 +443,7 @@ struct Client {
     tasks: FuturesUnordered<Task>,
     reference_previews: Arc<reference_previews::Previews>,
     exports: Arc<std::sync::atomic::AtomicUsize>,
-    owned: BTreeSet<MessageId>,
+    steers: SteerNotices,
     submission: Submission,
     command: Arc<rsi_client::CommandSubmission>,
     cancelling: bool,
@@ -442,13 +465,12 @@ struct Client {
 }
 
 impl Client {
-    fn switch_session_draft(&mut self, header: Arc<SessionHeader>) {
+    fn switch_session_draft(&mut self, header: Arc<SessionHeader>, evict: Option<SessionId>) {
         self.live_claims = rsi_client::LiveInputClaims::default();
         let old = self.state.header.session_id().clone();
         let draft = std::mem::take(&mut self.state.editor);
         let references = std::mem::take(&mut self.state.references);
         let model = self.state.model.take();
-        let owned = std::mem::take(&mut self.owned);
         let command = std::mem::take(&mut self.command);
         let top = self.state.top.map(|anchor| {
             let display_seq = self
@@ -473,10 +495,12 @@ impl Client {
                 top,
                 folds,
                 last_used: self.generation,
-                owned,
                 command,
             },
         );
+        if let Some(evict) = evict {
+            self.drafts.remove(&evict);
+        }
         let markdown = self.state.markdown;
         self.state = State::new(header, self.state.remote);
         self.state.markdown = markdown;
@@ -489,9 +513,9 @@ impl Client {
             self.state.reasoning_effort = saved.reasoning_effort;
             self.state.top = saved.top.map(|(anchor, _)| anchor);
             self.state.folds = saved.folds;
-            self.owned = saved.owned;
             self.command = saved.command;
         }
+        self.refresh_editor_limit();
     }
 
     fn toggle_fold_at(&mut self, view: &render::View, x: u16, y: u16) -> bool {
@@ -566,7 +590,7 @@ impl Client {
             tasks: FuturesUnordered::new(),
             reference_previews: Arc::default(),
             exports: Arc::default(),
-            owned: BTreeSet::new(),
+            steers: SteerNotices::default(),
             submission: Submission::default(),
             command: Arc::default(),
             cancelling: false,
@@ -658,11 +682,6 @@ impl Client {
     }
 
     fn restore_observation(&mut self, snapshot: Option<StoreSessionInspection>) {
-        self.owned.retain(|id| {
-            snapshot
-                .as_ref()
-                .is_some_and(|row| row.pending.iter().any(|item| &item.message_id == id))
-        });
         self.state.live_turn = snapshot.and_then(|row| row.active_turn_id);
         self.turn_may_follow = self.state.live_turn.is_some();
     }
@@ -676,10 +695,13 @@ impl Client {
                 predecessor_id: message_id,
                 ..
             } => {
-                self.owned.remove(message_id);
+                self.steers
+                    .remove(self.state.header.session_id(), message_id);
             }
             AgentControlRecordBody::MessagePromoted { message_id }
-                if self.owned.contains(message_id) =>
+                if self
+                    .steers
+                    .remove(self.state.header.session_id(), message_id) =>
             {
                 self.state.info("Queued input will start the next turn");
             }
@@ -818,10 +840,9 @@ impl Client {
             return;
         }
 
-        if let Some(pending) = self.command.view().pending {
+        if let Some(request_id) = self.command.pending_request_id() {
             self.state.notice(format!(
-                "Command {} is unresolved; use Actions → Session command result",
-                pending.request_id
+                "Command {request_id} is unresolved; use Actions → Session command result"
             ));
             return;
         }
@@ -842,18 +863,6 @@ impl Client {
                 self.state.notice(
                     "No active turn in the latest snapshot; use Enter for the selected model",
                 );
-                return;
-            }
-            if self.owned.len()
-                + self
-                    .drafts
-                    .values()
-                    .map(|saved| saved.owned.len())
-                    .sum::<usize>()
-                >= 1024
-            {
-                self.state
-                    .notice("Client pending-input limit reached; wait or cancel inputs");
                 return;
             }
             let message_id = match generated_cli_message_id() {
@@ -882,16 +891,22 @@ impl Client {
                 sandbox: None,
             });
             self.state.editor.take();
-            self.state.references.clear();
-            self.state.reference_bytes = 0;
-            self.state.refresh_reference_status();
+            if !self.state.references.is_empty() {
+                self.state.references.clear();
+                self.state.reference_bytes = 0;
+                self.state.refresh_reference_status();
+                self.refresh_editor_limit();
+            }
             self.remember_prompt();
         }
         let Some(request) = self.submission.request.clone() else {
             self.state.info("No unresolved submission");
             return;
         };
-        self.owned.insert(request.message_id.clone());
+        if !retry && request.delivery == MessageDelivery::Steer {
+            self.steers
+                .track(self.state.header.session_id(), &request.message_id);
+        }
         let controller = self.controller.clone();
         let command = self.command.clone();
         self.submission.busy = true;
@@ -935,6 +950,53 @@ impl Client {
         });
         self.presented_turn = frame.and_then(|frame| frame.turn.clone());
         frame.map_or_else(render::View::default, |frame| frame.view.clone())
+    }
+
+    fn finish_submission(
+        &mut self,
+        receipt: rsi_session_protocol::Result<rsi_agent_turn_protocol::MessageReceipt>,
+    ) {
+        self.submission.busy = false;
+        match receipt {
+            Ok(receipt) => {
+                self.state.clear_info();
+                self.submission.request = None;
+                if !matches!(receipt.state, MessageState::Pending) {
+                    self.steers.remove(&receipt.session_id, &receipt.message_id);
+                }
+                self.state.slash.invalidate();
+            }
+            Err(problem) => {
+                if !matches!(problem, SessionError::MessageOutcomeUnknown { .. })
+                    && let Some(request) = &self.submission.request
+                {
+                    self.steers
+                        .remove(self.state.header.session_id(), &request.message_id);
+                    if self.state.editor.retained_bytes() == 0 && self.state.references.is_empty() {
+                        let request = self.submission.request.take().expect("current submission");
+                        for item in request.content {
+                            match item {
+                                MessageInput::Text { text } => {
+                                    self.state.editor =
+                                        editor::Editor::with_text(text, input::MAX_TEXT);
+                                }
+                                MessageInput::Reference { reference } => {
+                                    self.state.references.push(*reference);
+                                }
+                                _ => unreachable!("TUI draft contains text and frozen references"),
+                            }
+                        }
+                        self.state.refresh_references();
+                        self.refresh_editor_limit();
+                        self.state
+                            .notice(format!("Submission failed: {problem}. Draft restored."));
+                        return;
+                    }
+                    self.submission.rejected = true;
+                }
+                self.state.notice(format!("Submission failed: {problem}. Input retained in Actions → Pending / rejected submission."));
+            }
+        }
     }
 
     fn can_switch_session(&mut self) -> bool {
@@ -1325,16 +1387,7 @@ impl Client {
                     self.state.escape();
                 }
             }
-            Action::New(_) | Action::Attach(_) if self.submission.request.is_some() => self
-                .state
-                .notice("Resolve the outstanding submission before changing sessions"),
-            Action::New(_) if self.drafts.len() >= 64 => self.state.notice(
-                "64 saved Sessions retained; open an existing Session or restart this application",
-            ),
-            Action::Attach(ref id) if self.drafts.len() >= 64 && !self.drafts.contains_key(id) => {
-                self.state
-                    .notice("64 session drafts retained; open an existing saved session first");
-            }
+            Action::New(_) | Action::Attach(_) if !self.can_switch_session() => {}
             Action::New(agent_preset_id) => {
                 let coordinates = self.state.header.coordinates().clone();
                 let workspace = self.workspace.clone();
@@ -2096,7 +2149,6 @@ async fn run_inner(
             else {client.state.slash.update(&client.state.editor, Some(&client.controller));}
             if let Some(selection) = setup.chosen.take() { client.select_model(selection); dirty = true; }
             client.state.busy = client.submission.busy;
-            client.state.editor.set_retention_limit((4 * 1024 * 1024usize).saturating_sub(client.draft_reference_retention()));
             if client.history.backfill && !client.history.loading { client.history(false); }
             if client.metrics_pending && !client.metrics_loading { client.refresh_metrics(); }
             let preview_deadline = client.preview_deadline();
@@ -2334,31 +2386,13 @@ async fn run_inner(
                             client.metrics_received(*result);
                         },
                         Ok(Update::History(page)) => client.page(page),
-                        Ok(Update::Submitted(receipt)) => {
-                            client.submission.busy = false;
-                            match receipt {
-                                Ok(receipt) => {
-                                    client.state.clear_info();
-                                    client.submission.request = None;
-                                    if !matches!(receipt.state, MessageState::Pending) {
-                                        client.owned.remove(&receipt.message_id);
-                                    }
-                                    client.state.slash.invalidate();
-                                },
-                                Err(problem) => {
-                                    client.submission.rejected = !matches!(problem, SessionError::MessageOutcomeUnknown {..});
-                                    if client.submission.rejected {
-                                        if let Some(request) = &client.submission.request { client.owned.remove(&request.message_id); }
-                                        if client.state.editor.text().is_empty()
-                                            && let Some(request) = client.submission.request.take()
-                                            && let Some(MessageInput::Text { text }) = request.content.into_iter().next() { client.state.editor = editor::Editor::with_text(text, input::MAX_TEXT); }
-                                    }
-                                    client.state.notice(format!("Submission failed: {problem}. Input retained in the editor or Actions → Pending / rejected submission."));
-                                },
-                            }
-                        },
+                        Ok(Update::Submitted(receipt)) => client.finish_submission(receipt),
                         Ok(Update::Attached(attached)) => {
                             if !client.can_switch_session() { continue; }
+                            let evict = match client.draft_eviction(attached.header.session_id()) {
+                                Ok(evict) => evict,
+                                Err(problem) => { client.state.notice(problem.to_string()); continue; }
+                            };
                             let next = match surfaces.open(attached.header.session_id(), attached.inspection.as_ref().map(|snapshot| ObservationCursor { fact_seq: snapshot.durable_fact_seq, control_seq: snapshot.durable_control_seq }), client.generation + 1).await {
                                 Ok(next) => next,
                                 Err(problem) => { client.state.notice(format!("Session observation failed: {problem}")); continue; },
@@ -2373,7 +2407,7 @@ async fn run_inner(
                             observer = Some(next);
                             client.reset_attachment_tasks();
                             client.handle = attached.handle;
-                            client.switch_session_draft(attached.header);
+                            client.switch_session_draft(attached.header, evict);
                             if setup_was_active {client.state.notice(format!("Session changed. {}",setup.notice()));}
                             client.cancelling = false;
                             client.interactions = None;

@@ -87,6 +87,36 @@ async fn frozen_draft_reference_preserves_cursor_binding_and_submission_identity
     assert!(runtime.shutdown().await.is_clean());
 }
 #[tokio::test]
+async fn rejected_submissions_restore_all_references_without_overwriting_new_input() {
+    let (mut client, _, runtime, surface) = client().await;
+    let reference = frozen(&client.state.header);
+    client.action(Action::AddReference(reference.clone()));
+    for text in ["", "draft"] {
+        client.state.editor.insert(text).unwrap();
+        client.submit(MessageDelivery::NextTurn, false);
+        client.tasks.clear();
+        client.finish_submission(Err(SessionError::Capacity));
+        assert_eq!(client.state.editor.text(), text);
+        assert_eq!(client.state.references, std::slice::from_ref(&reference));
+        assert!(client.submission.request.is_none());
+    }
+    client.submit(MessageDelivery::NextTurn, false);
+    let frozen = client.submission.request.clone();
+    client.tasks.clear();
+    client.state.editor.insert("other").unwrap();
+    client.finish_submission(Err(SessionError::Capacity));
+    assert!(client.submission.rejected);
+    assert_eq!(client.state.editor.text(), "other");
+    assert!(client.state.references.is_empty());
+    let retained = client.submission.request.as_ref().unwrap();
+    let original = frozen.as_ref().unwrap();
+    assert_eq!(retained.message_id, original.message_id);
+    assert_eq!(retained.content, original.content);
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn removing_and_rejecting_oversized_reference_drafts_preserves_text() {
     let (mut client, handle, runtime, surface) = client().await;
     let reference = frozen(&client.state.header);

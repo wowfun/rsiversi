@@ -7,6 +7,7 @@ use rsi_credentials_protocol::{CredentialAvailability, CredentialStatus, SecretV
 use rsi_terminal_ui::scene::{ApplicationScene, Scene};
 use rsi_workbench_ui::{SetupCommand, SetupFeature, SetupView};
 use serde_json::json;
+use std::collections::BTreeSet;
 use termina::event::KeyEvent;
 use zeroize::{Zeroize, Zeroizing};
 

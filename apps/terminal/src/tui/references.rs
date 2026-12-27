@@ -19,9 +19,8 @@ impl State {
             .references
             .iter()
             .map(|reference| {
-                serde_json::to_vec(reference)
+                rsi_agent_session_protocol::compact_json_len(reference)
                     .expect("validated reference serialization")
-                    .len()
             })
             .sum();
         self.refresh_reference_status();
@@ -88,7 +87,12 @@ impl State {
 }
 impl Client {
     /// Other editors plus every frozen descriptor share the existing 4 MiB draft pool.
-    pub(super) fn draft_reference_retention(&self) -> usize {
+    pub(super) fn refresh_editor_limit(&mut self) {
+        let available = (4 * 1024 * 1024usize).saturating_sub(self.draft_reference_retention());
+        self.state.editor.set_retention_limit(available);
+    }
+
+    fn draft_reference_retention(&self) -> usize {
         self.state.reference_bytes
             + self
                 .drafts
@@ -216,6 +220,7 @@ impl Client {
                     .references
                     .retain(|reference| reference.snapshot.capture_id != capture_id);
                 self.state.refresh_references();
+                self.refresh_editor_limit();
                 self.state.escape();
                 self.state.info("Reference removed from draft");
                 if let Some(reference) = removed {
@@ -250,7 +255,7 @@ impl Client {
             reference: Box::new(reference.clone()),
         });
         rsi_session_protocol::validate_session_input(&content).map_err(error)?;
-        let additional = serde_json::to_vec(&reference).map_err(error)?.len();
+        let additional = rsi_agent_session_protocol::compact_json_len(&reference).map_err(error)?;
         if self.draft_reference_retention() + self.state.editor.retained_bytes() + additional
             > 4 * 1024 * 1024
         {
@@ -261,6 +266,7 @@ impl Client {
         self.state.references.push(reference);
         self.state.reference_bytes += additional;
         self.state.refresh_reference_status();
+        self.refresh_editor_limit();
         Ok(())
     }
 }

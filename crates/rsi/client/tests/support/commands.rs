@@ -218,6 +218,8 @@ async fn saved_submission(execution: Execution) {
     let fiber = controller(&context, &handle, Sink::new(false), None).await;
     let client = context.lookup_local::<SessionControllerContract>().unwrap();
     let saved = rsi_client::CommandSubmission::default();
+    assert!(saved.is_empty());
+    assert!(saved.pending_request_id().is_none());
     assert!(
         saved
             .try_slash(
@@ -237,6 +239,11 @@ async fn saved_submission(execution: Execution) {
             .is_err()
     );
     let frozen = saved.view().pending.unwrap();
+    assert!(!saved.is_empty());
+    assert_eq!(
+        saved.pending_request_id().as_ref(),
+        Some(&frozen.request_id)
+    );
     assert!(
         saved
             .try_slash(
@@ -256,6 +263,11 @@ async fn saved_submission(execution: Execution) {
     *handle.commands.reply.lock().unwrap() =
         Some(SessionCommandReceipt::draft_changed(&frozen, "a".repeat(64)).unwrap());
     saved.refresh(&client).await.unwrap();
+    assert!(saved.pending_request_id().is_none());
+    assert!(
+        !saved.is_empty(),
+        "the compact receipt still belongs to the Session"
+    );
     assert!(saved.view().pending.is_none());
     assert_eq!(
         saved.view().receipt.unwrap().request_id(),

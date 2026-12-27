@@ -221,12 +221,11 @@ Editing and submission keys follow the [interaction design](docs/tui-design.md).
 directory through the [workspace selection contract](../../crates/rsi/session-protocol/README.md).
 It uses the Host default unless a preset is supplied. If that default requires a local
 application, use `/new <native-preset-id>` in the SSH workspace.
-The initial Session inspection binds the observation cursor, active Turn and
-pending input identities. Subsequent Facts drive the visible Turn and
+The initial Session inspection binds the observation cursor and active Turn. Subsequent Facts drive the visible Turn and
 command preview. A Turn already open at attachment or overlapping another
 may have a successor that the inspection did not name. When that earliest
-Turn finishes, one inspection supplies the next target. Queue Controls
-retire claimed, replaced and discarded identities. Opening Pending inputs still requests a current list.
+Turn finishes, one inspection supplies the next target.
+Opening Pending inputs requests a current list.
 Usage refreshes at attachment, model selection, model settlement, compaction
 and Turn completion. Request usage reads the current summary on demand.
 Incomplete metrics retain their progress until a change or explicit read.
@@ -522,17 +521,29 @@ request. Pending inputs use the shared QueueItem labels: Human inputs offer Edit
 Withdraw and exact-displayed-Turn Steer; other sources offer read-only View.
 Stop without a current acknowledged Turn reports why no cancellation was sent.
 At most 12 client requests are outstanding, with reserved submission and
-cancellation capacity. The client owns at most 1,024 pending message identities.
+cancellation capacity. The Kernel admits mailbox inputs. Only locally sent
+steers need a promotion notice. The TUI remembers up to 1,024 recent
+Session and message pairs for that feedback and consumes each at most once.
+A full notice cache cannot block submission.
 Renderer failure preserves the Session and editor, displays a resident diagnostic
 without source authority, and retries at most once every 250 ms.
 
 Each draft contains at most 1 MiB UTF-8. Draft and undo/redo buffers share a 4 MiB
-budget across the current Session and at most 64 saved Sessions; insertion that
-would exceed a bound leaves the prior draft intact. Each editor retains at most
+budget across the current Session and at most 64 saved Sessions. The editor
+updates its allowance when parking or restoring a Session or changing
+references. An insertion that exceeds a bound preserves the prior draft. Each editor retains at most
 128 changes and 1 MiB of inserted/removed text. Old changes yield first; an edit
 larger than the journal resets it without rejecting otherwise valid input.
-Submission clears that editor's journal. Saved Sessions retain their own editor,
+Submission clears that editor's journal. A definite rejection restores
+the complete input, including frozen references, if the editor has no
+intervening work. A later draft or an unknown outcome keeps the exact
+request available through the pending submission action.
+Saved Sessions retain their own editor,
 model/effort display choice, receipts, source anchor and fold preferences.
+At capacity the oldest display-only state yields first. Unsaved text, undo
+or redo history, frozen references, unresolved commands and their last receipt
+survive navigation. If every slot and the current Session hold such state,
+the user can return to an existing Session before opening another.
 Recomputable folds have at most 512 entries per Session, 4,096 across current and
 saved Sessions, and 1 MiB including key and container allocation capacity. Old
 saved preferences yield before current ones; eviction never discards a draft or

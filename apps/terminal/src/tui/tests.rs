@@ -11,7 +11,7 @@ mod workspace;
 async fn queue_controls_retire_own_inputs_and_only_report_their_promotion() {
     let (mut client, _, runtime, surface) = client().await;
     let own = MessageId::new("owned").unwrap();
-    client.owned.insert(own.clone());
+    client.steers.track(client.state.header.session_id(), &own);
     client.observe_control(&AgentControlRecordBody::MessagePromoted {
         message_id: MessageId::new("other").unwrap(),
     });
@@ -20,12 +20,52 @@ async fn queue_controls_retire_own_inputs_and_only_report_their_promotion() {
         message_id: own.clone(),
     });
     assert!(client.state.status.contains("Queued input"));
+    client.state.clear_info();
+    client.observe_control(&AgentControlRecordBody::MessagePromoted {
+        message_id: own.clone(),
+    });
+    assert!(
+        client.state.status.is_empty(),
+        "a promotion is announced once"
+    );
+    client.steers.track(client.state.header.session_id(), &own);
     client.observe_control(&AgentControlRecordBody::MessageDiscarded {
         message_id: own,
         reason: rsi_agent_session_protocol::MessageDiscardReason::Cancelled,
     });
-    assert!(client.owned.is_empty());
+    assert!(client.steers.0.is_empty());
     assert!(client.tasks.is_empty());
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn steer_feedback_capacity_never_blocks_submission_and_matches_exact_session() {
+    let (mut client, _, runtime, surface) = client().await;
+    let other = SessionId::new("unrelated").unwrap();
+    for n in 0..1024 {
+        client
+            .steers
+            .track(&other, &MessageId::new(format!("id-{n}")).unwrap());
+    }
+    client.observe_control(&AgentControlRecordBody::MessagePromoted {
+        message_id: MessageId::new("id-1").unwrap(),
+    });
+    assert!(client.state.status.is_empty());
+    client.state.live_turn = Some(TurnId::new("active").unwrap());
+    client.state.editor.insert("steering").unwrap();
+    client.submit(MessageDelivery::Steer, false);
+    let own = client
+        .submission
+        .request
+        .as_ref()
+        .unwrap()
+        .message_id
+        .clone();
+    assert_eq!(client.steers.0.len(), 1024);
+    assert_eq!(client.steers.0.front().unwrap().1.as_str(), "id-1");
+    client.observe_control(&AgentControlRecordBody::MessagePromoted { message_id: own });
+    assert!(client.state.status.contains("Queued input"));
     surface.stop().await;
     assert!(runtime.shutdown().await.is_clean());
 }
@@ -767,7 +807,7 @@ async fn registered_slash_command_retains_unknown_identity_without_submitting_a_
     client.prompt_menu();
     assert_eq!(client.state.menu.take().unwrap().items[0].0, "/plan on");
     assert!(client.submission.request.is_none());
-    assert!(client.owned.is_empty());
+    assert!(client.steers.0.is_empty());
     let original = client.command.view().pending.unwrap();
     assert_eq!(original.arguments.value(), "on");
     client.submit(MessageDelivery::NextTurn, false);
@@ -1154,7 +1194,6 @@ async fn fold_retention_charges_current_keys_and_allocation_capacity_without_dis
                     .map(|index| (format!("{session}-{index}-{}", "x".repeat(700)), false))
                     .collect(),
                 last_used: session,
-                owned: BTreeSet::new(),
             },
         );
     }
@@ -1384,6 +1423,7 @@ async fn ordinary_submission_reconciliation_freezes_id_and_content_without_a_mod
     client.state.editor.insert("original input").unwrap();
     client.submit(MessageDelivery::NextTurn, false);
     let frozen = client.submission.request.clone().unwrap();
+    assert!(client.steers.0.is_empty());
     client.state.model = Some(ModelRef::new("second", "model-b").unwrap());
     client.state.editor.insert("next draft").unwrap();
     let result = client.tasks.next().await.unwrap().result.unwrap();
@@ -1479,10 +1519,9 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
             descendants: Vec::new(),
         },
     });
-    client.owned.insert(own.clone());
-    client.owned.insert(MessageId::new("stale").unwrap());
+    client.steers.track(client.state.header.session_id(), &own);
     client.restore_observation(handle.inspection.lock().unwrap().clone());
-    assert_eq!(client.owned.iter().collect::<Vec<_>>(), [&own]);
+    assert_eq!(client.steers.0.front().unwrap().1, own);
     assert_eq!(client.state.live_turn.as_ref(), Some(&turn));
     client.state.editor.insert("preserved draft").unwrap();
     client.state.menu = Some(Menu::actions());
@@ -2124,6 +2163,44 @@ async fn multiline_reserved_and_double_slash_reach_human_submission_exactly() {
 }
 
 #[tokio::test]
+async fn session_capacity_evicts_only_display_state_and_preserves_real_drafts() {
+    let (mut client, _, runtime, surface) = client().await;
+    let original = client.state.header.clone();
+    let mut wire = serde_json::to_value(original.as_ref()).unwrap();
+    client.state.editor.insert("must survive").unwrap();
+    for n in 1..=65 {
+        wire["session_id"] = serde_json::json!(format!("visit-{n}"));
+        let next: SessionHeader = serde_json::from_value(wire.clone()).unwrap();
+        let evict = client.draft_eviction(next.session_id()).unwrap();
+        client.generation += 1;
+        client.switch_session_draft(Arc::new(next), evict);
+    }
+    assert_eq!(client.drafts.len(), 64);
+    assert!(
+        !client
+            .drafts
+            .contains_key(&SessionId::new("visit-1").unwrap())
+    );
+    assert_eq!(
+        client.drafts[original.session_id()].editor.text(),
+        "must survive"
+    );
+    let another = SessionId::new("another").unwrap();
+    for saved in client.drafts.values_mut() {
+        saved.editor.insert("protected").unwrap();
+    }
+    assert_eq!(
+        client.draft_eviction(&another).unwrap().as_ref(),
+        Some(client.state.header.session_id())
+    );
+    client.state.editor.insert("current input").unwrap();
+    assert!(client.draft_eviction(&another).is_err());
+    assert_eq!(client.draft_eviction(original.session_id()).unwrap(), None);
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn gated_attachment_keeps_pretransition_input_with_its_original_session() {
     for remote in [false, true] {
         let (mut client, handle, runtime, surface) = client().await;
@@ -2142,7 +2219,7 @@ async fn gated_attachment_keeps_pretransition_input_with_its_original_session() 
         client.state.editor.insert("before attachment").unwrap();
         assert_eq!(client.state.header.session_id(), original.session_id());
         release.send(()).unwrap();
-        client.switch_session_draft(Arc::new(attachment.await));
+        client.switch_session_draft(Arc::new(attachment.await), None);
         assert!(client.state.editor.text().is_empty());
         assert_eq!(
             client.drafts[original.session_id()].editor.text(),
@@ -2151,7 +2228,7 @@ async fn gated_attachment_keeps_pretransition_input_with_its_original_session() 
         client.state.editor.insert("after attachment").unwrap();
         assert_eq!(client.state.header.session_id().as_str(), "new-attachment");
         assert_eq!(client.state.editor.text(), "after attachment");
-        client.switch_session_draft(original);
+        client.switch_session_draft(original, None);
         assert_eq!(client.state.editor.text(), "before attachment");
         assert_eq!(
             client.drafts[&SessionId::new("new-attachment").unwrap()]

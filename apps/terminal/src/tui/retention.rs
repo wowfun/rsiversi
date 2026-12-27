@@ -1,5 +1,5 @@
-//! Recomputable fold cache admission, including the currently attached Session.
-use super::Client;
+//! Draft retention and recomputable display state, including the attached Session.
+use super::{Client, SessionId, editor, error};
 use std::collections::VecDeque;
 #[cfg(test)]
 std::thread_local! { pub(super) static SCANNED_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -11,6 +11,38 @@ fn bytes(folds: &VecDeque<(String, bool)>) -> usize {
         + folds.iter().map(|(key, _)| key.capacity()).sum::<usize>()
 }
 impl Client {
+    pub(super) fn draft_eviction(&self, incoming: &SessionId) -> super::Result<Option<SessionId>> {
+        if self.drafts.len() < 64
+            || self.drafts.contains_key(incoming)
+            || incoming == self.state.header.session_id()
+        {
+            return Ok(None);
+        }
+        let display_only =
+            |editor: &editor::Editor, refs: usize, command: &rsi_client::CommandSubmission| {
+                editor.retained_bytes() == 0 && refs == 0 && command.is_empty()
+            };
+        let oldest = self
+            .drafts
+            .iter()
+            .filter(|(_, saved)| {
+                display_only(&saved.editor, saved.references.len(), &saved.command)
+            })
+            .min_by_key(|(_, saved)| saved.last_used)
+            .map(|(id, _)| id)
+            .or_else(|| {
+                display_only(
+                    &self.state.editor,
+                    self.state.references.len(),
+                    &self.command,
+                )
+                .then(|| self.state.header.session_id())
+            });
+        oldest.cloned().map(Some).ok_or_else(|| error(
+            "64 saved Sessions have drafts or command results. Open a saved Session to free a draft first."
+        ))
+    }
+
     pub(super) fn fold_retention(&self) -> (usize, usize) {
         self.drafts.values().fold(
             (self.state.folds.len(), bytes(&self.state.folds)),

@@ -125,7 +125,9 @@ Controller retirement cancels local command waits with their original unknown
 identity; admitted server work retains its own owner.
 
 `CommandSubmission` stores one unresolved bounded invocation and the last compact
-receipt per saved Session. A dropped application waiter preserves that invocation.
+receipt per saved Session. Admission can query the pending request identity
+and retention can detect an empty slot without copying command arguments
+or results. A dropped application waiter preserves that invocation.
 Its separate single-work admission prevents a new command from replacing unknown
 input; result refresh preserves it even if the current controller is unavailable.
 

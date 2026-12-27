@@ -129,7 +129,8 @@ impl Client {
     ) {
         self.submission.busy = false;
         if let Some(request) = self.submission.request.take() {
-            self.owned.remove(&request.message_id);
+            self.steers
+                .remove(self.state.header.session_id(), &request.message_id);
             if result.is_err()
                 && self.state.editor.text().is_empty()
                 && let [MessageInput::Text { text }] = &*request.content

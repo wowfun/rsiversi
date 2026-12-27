@@ -3,7 +3,7 @@ use rsi_agent_session_protocol::{
     CommandArguments, DomainRequestId, SessionCommandInvocation, SessionCommandReceipt,
 };
 use rsi_session_protocol::{Result, SessionError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// One saved Session's bounded command draft; applications retain it across surface replacement.
 #[derive(Debug)]
@@ -45,10 +45,8 @@ impl CommandSubmission {
             .work
             .try_acquire()
             .map_err(|_| SessionError::Capacity)?;
-        if let Some(pending) = self.view().pending {
-            return Err(SessionError::CommandOutcomeUnknown {
-                request_id: pending.request_id,
-            });
+        if let Some(request_id) = self.pending_request_id() {
+            return Err(SessionError::CommandOutcomeUnknown { request_id });
         }
         let view = controller.commands().await?;
         if !view.commands().iter().any(|entry| entry.name() == name) {
@@ -59,10 +57,7 @@ impl CommandSubmission {
         let invocation = controller
             .prepare_composer_command(&view, name, arguments, request_id)
             .await?;
-        self.view
-            .lock()
-            .expect("command submission poisoned")
-            .pending = Some(invocation.clone());
+        self.state().pending = Some(invocation.clone());
         let result = controller.execute_command(invocation).await;
         self.record(&result);
         result.map(Some)
@@ -72,10 +67,31 @@ impl CommandSubmission {
     /// # Panics
     /// Panics if an earlier panic poisoned the saved command state.
     pub fn view(&self) -> CommandSubmissionView {
-        self.view
-            .lock()
-            .expect("command submission poisoned")
-            .clone()
+        self.state().clone()
+    }
+
+    /// Returns only the identity needed to reconcile an unresolved command.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned the saved command state.
+    pub fn pending_request_id(&self) -> Option<DomainRequestId> {
+        self.state()
+            .pending
+            .as_ref()
+            .map(|command| command.request_id.clone())
+    }
+
+    /// Returns whether the saved Session has neither an invocation nor a receipt.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned the saved command state.
+    pub fn is_empty(&self) -> bool {
+        let view = self.state();
+        view.pending.is_none() && view.receipt.is_none()
+    }
+
+    fn state(&self) -> MutexGuard<'_, CommandSubmissionView> {
+        self.view.lock().expect("command submission poisoned")
     }
 
     /// Freezes a typed picker selection against the current Session revision.
@@ -92,10 +108,8 @@ impl CommandSubmission {
             .work
             .try_acquire()
             .map_err(|_| SessionError::Capacity)?;
-        if let Some(pending) = self.view().pending {
-            return Err(SessionError::CommandOutcomeUnknown {
-                request_id: pending.request_id,
-            });
+        if let Some(request_id) = self.pending_request_id() {
+            return Err(SessionError::CommandOutcomeUnknown { request_id });
         }
         let request = rsi_session_protocol::SelectSessionModel {
             request_id,
@@ -103,10 +117,7 @@ impl CommandSubmission {
             selection,
         };
         let invocation = request.invocation()?;
-        self.view
-            .lock()
-            .expect("command submission poisoned")
-            .pending = Some(invocation.clone());
+        self.state().pending = Some(invocation.clone());
         let result = controller.select_model(request, invocation).await;
         self.record(&result);
         result
@@ -121,8 +132,9 @@ impl CommandSubmission {
             .try_acquire()
             .map_err(|_| SessionError::Capacity)?;
         let invocation = self
-            .view()
+            .state()
             .pending
+            .clone()
             .ok_or_else(|| SessionError::Invalid("No unresolved Session command".into()))?;
         let result = controller.reconcile_command(invocation).await;
         if result.is_ok() {
@@ -131,7 +143,7 @@ impl CommandSubmission {
         result
     }
     fn record(&self, result: &Result<SessionCommandReceipt>) {
-        let mut view = self.view.lock().expect("command submission poisoned");
+        let mut view = self.state();
         match result {
             Ok(receipt) => {
                 view.pending = None;
