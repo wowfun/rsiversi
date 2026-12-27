@@ -78,6 +78,16 @@ try {
   assert(await copy.evaluate(b => b === document.activeElement));
   await first.page.keyboard.press('Tab');
   assert(await close.evaluate(b => b === document.activeElement));
+  await first.page.setViewportSize({width:390,height:844});
+  assert(await close.evaluate(button => {
+    const target = button.getBoundingClientRect();
+    const title = button.closest('header').querySelector('h2').getBoundingClientRect();
+    const style = getComputedStyle(button);
+    const ring = target.left - parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth);
+    return button.matches(':focus-visible') && target.width >= 44 && target.height >= 44 && ring >= title.right + 4;
+  }), 'Keyboard focus on the touch target must clear the preset heading');
+  await first.capture('readonly-narrow');
+  await first.page.setViewportSize({width:1440,height:900});
   await first.page.keyboard.press('Tab');
   assert(await readonly.evaluate(b => b === document.activeElement));
   await first.page.keyboard.press('End');
