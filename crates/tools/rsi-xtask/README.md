@@ -208,9 +208,20 @@ fields) while skipping numeric Base64-VLQ `"mappings"` coordinate deltas,
 falling back to raw line scanning if a `.map` file is not valid Source Map v3
 JSON. The only file exceptions in tracked source are the Web attribution
 notice and the paired fixture's checkout and launch entry points. The scanner
-itself, Agent Notes and the root lockfile are structural exceptions. Deleted
-working-tree paths have no current source to scan. Published Web assets receive
+itself, Agent Notes and the root lockfile are structural exceptions. These two
+entry points still undergo identifier checks. Product sources, documentation
+and schemas also exclude retired protocol spellings and style prefixes.
+Deleted working-tree paths have no current source to scan. Published Web assets receive
 no source exceptions, including file names, notices and Source Maps.
+
+`cargo xtask verify-standalone` copies Git sources (including nonignored
+local additions and current edits) to a temporary tree without local state,
+reference checkouts or installed dependencies. It checks the architecture
+there, installs Web dependencies from the lockfile and builds the Web
+package, CLI and Desktop with the full edition. It also checks the built
+assets and exercises negative controls for a forbidden source token and a
+compile-time read from an absent reference. It leaves the checkout and Git
+index alone.
 
 `cargo xtask verify-lockfiles` discovers tracked and nonignored untracked
 manifests and lockfiles present in the working tree, so additions and deletions

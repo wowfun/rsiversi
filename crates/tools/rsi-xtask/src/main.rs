@@ -17,6 +17,7 @@ mod persistence;
 mod protocols;
 mod repository_root;
 mod rsi_meta;
+mod standalone;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Status {
@@ -99,6 +100,7 @@ fn run() -> Result<(), String> {
                 .map_err(|error| format!("could not determine repository root: {error}"))?;
             rsi_meta::run(&repository)
         }
+        [command] if command == "verify-standalone" => standalone::run(&env::current_dir().map_err(|e| e.to_string())?),
         [command] if command == "verify-architecture" => architecture::run(&env::current_dir().map_err(|e| e.to_string())?),
         [command] if command == "code-check" => {
             let repository = env::current_dir()
@@ -106,7 +108,7 @@ fn run() -> Result<(), String> {
             code_check::run(&repository).map_err(|error| format!("code-check:\n{error}"))
         }
         _ => Err(
-            "usage: rsi-xtask verify-persistence | rsi-xtask verify-protocols | rsi-xtask verify-architecture | rsi-xtask code-check | rsi-xtask verify-agent-notes [--write] | rsi-xtask verify-lockfiles [--online] | rsi-xtask verify-docs [--structure-only] | rsi-xtask rsi-meta conformance"
+            "usage: rsi-xtask verify-persistence | rsi-xtask verify-protocols | rsi-xtask verify-architecture | rsi-xtask verify-standalone | rsi-xtask code-check | rsi-xtask verify-agent-notes [--write] | rsi-xtask verify-lockfiles [--online] | rsi-xtask verify-docs [--structure-only] | rsi-xtask rsi-meta conformance"
                 .into(),
         ),
     }

@@ -135,14 +135,14 @@ fn walk_plain(base: &Path, current: &Path, out: &mut Vec<String>) -> Result<(), 
     Ok(())
 }
 
-fn collect_scan_files(root: &Path) -> Result<Vec<String>, String> {
+pub(super) fn collect_scan_files(root: &Path, additions: bool) -> Result<Vec<String>, String> {
     if root.join(".git").exists() {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["ls-files", "-z"])
-            .output()
-            .map_err(|e| format!("git ls-files: {e}"))?;
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(root).args(["ls-files", "-z", "--cached"]);
+        if additions {
+            git.args(["--others", "--exclude-standard"]);
+        }
+        let output = git.output().map_err(|e| format!("git ls-files: {e}"))?;
         if !output.status.success() {
             return Err(format!(
                 "git ls-files failed: {}",
@@ -180,18 +180,21 @@ fn is_binary_asset_path(rel_path: &str) -> bool {
 fn contains_retired_shipped_token(rel_path: &str, text: &str) -> Option<&'static str> {
     if !(rel_path.starts_with("apps/")
         || rel_path.starts_with("crates/")
-        || rel_path.starts_with("docs/"))
+        || rel_path.starts_with("docs/")
+        || rel_path.starts_with("schemas/"))
     {
         return None;
     }
     let lower = text.to_ascii_lowercase();
-    if lower.contains("/api/remote.mux") {
-        return Some("/api/remote.mux");
-    }
-    if lower.contains("typert") {
-        return Some("typert");
-    }
-    None
+    [
+        "--dsw-",
+        "x-dsh-",
+        "dsh-resource://",
+        "/api/remote.mux",
+        "typert",
+    ]
+    .into_iter()
+    .find(|token| lower.contains(token))
 }
 
 const MAX_ARCHITECTURE_SCAN_BYTES: u64 = 4 * 1024 * 1024;
@@ -222,8 +225,9 @@ fn strip_strings_and_comments(rel_path: &str, content: &str) -> String {
                 }
                 continue;
             }
-            if i + 2 < len && ((b == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"')
-                || (b == b'\'' && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\''))
+            if i + 2 < len
+                && ((b == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"')
+                    || (b == b'\'' && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\''))
             {
                 let q = b;
                 out.extend_from_slice(b"   ");
@@ -362,8 +366,9 @@ fn strip_strings_and_comments(rel_path: &str, content: &str) -> String {
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
-    for rel in collect_scan_files(root)? {
-        let allowlisted_code = COUPLING_ALLOWLIST.contains(&rel.as_str()) && is_code_source_path(&rel);
+    for rel in collect_scan_files(root, false)? {
+        let allowlisted_code =
+            COUPLING_ALLOWLIST.contains(&rel.as_str()) && is_code_source_path(&rel);
         if is_coupling_exempt(&rel) && !allowlisted_code {
             continue;
         }
@@ -445,7 +450,7 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
     Ok(())
 }
 
-fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+pub(super) fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     use std::io::Read as _;
     let mut files = Vec::new();
     walk_plain(bundle, bundle, &mut files)?;
@@ -1229,7 +1234,8 @@ mod tests {
         run(root.path()).unwrap();
 
         fs::write(
-            root.path().join("fixtures/rsi/parity-bench/shell-process.mjs"),
+            root.path()
+                .join("fixtures/rsi/parity-bench/shell-process.mjs"),
             "const { dsh: { profile } } = JSON.parse('{}');\n",
         )
         .unwrap();
@@ -1238,5 +1244,28 @@ mod tests {
             err.contains("allowlisted source declares forbidden identifier token `dsh`"),
             "{err}"
         );
+    }
+}
+
+#[test]
+fn product_protocol_tokens_are_rejected_in_schema_and_markup() {
+    for path in [
+        "schemas/view.json",
+        "apps/web/main.css",
+        "docs/sample.md",
+        "crates/test.rs",
+    ] {
+        for token in [
+            "--dsw-",
+            "x-dsh-",
+            "dsh-resource://",
+            "/api/remote.mux",
+            "typert",
+        ] {
+            assert_eq!(
+                contains_retired_shipped_token(path, &token.to_ascii_uppercase()),
+                Some(token)
+            );
+        }
     }
 }
