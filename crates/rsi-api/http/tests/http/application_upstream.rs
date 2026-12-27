@@ -386,7 +386,7 @@ async fn separately_authenticated_browsers_forward_as_one_owner() {
             assert_eq!(credential.id, expected);
             owners.push(actor.id);
             socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
                 .await
                 .unwrap();
         }
@@ -529,7 +529,7 @@ async fn unversioned_code_revalidates_privately_and_json_remains_uncached() {
                         .contains("if-none-match: \"v1\"")
                 );
             }
-            peer.write_all(format!("HTTP/1.1 {status}\r\n{mime}ETag: \"v1\"\r\nCache-Control: no-cache\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            peer.write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\n{mime}ETag: \"v1\"\r\nCache-Control: no-cache\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
         }
     });
     let client = Harness::client();
