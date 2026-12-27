@@ -251,7 +251,19 @@ async fn project_and_personal_skills_and_markdown_work_through_both_tui_entries(
         terminal.until("Markdown rendering off").await;
         terminal.until("**MARKDOWN_ANSWER** &amp;").await;
         terminal.send(b"/new\r");
-        terminal.absent("MARKDOWN_ANSWER").await;
+        // The slash menu can cover the answer before the attachment changes.
+        terminal
+            .until_grid("empty new Session and composer", |screen| {
+                let (rows, cols) = screen.size();
+                let mut lines = screen.rows(0, cols);
+                lines
+                    .by_ref()
+                    .take(usize::from(rows - 5))
+                    .all(|row| row.trim().is_empty())
+                    && lines.nth(1).is_some_and(|row| row.contains("› ▏"))
+                    && lines.nth(1).is_some_and(|row| row.contains("setup-model"))
+            })
+            .await;
         terminal.send(b"/markdown\r");
         terminal.until("Markdown rendering on").await;
         assert_eq!(requests.lock().unwrap().len(), 1);
