@@ -5,6 +5,28 @@ use rsi_meta_profile::{
 use serde_json::json;
 
 #[test]
+fn cloning_a_linked_fragment_retains_one_copy_of_its_source() {
+    let fragment = ProfileFragment::new(
+        "shared",
+        [ProfileEntry::new(
+            "entry",
+            "service",
+            json!({"value": "x".repeat(8192)}),
+        )],
+    );
+    let digest = fragment.source_digest();
+    let copy = fragment.clone();
+    assert!(std::ptr::eq(fragment.entries(), copy.entries()));
+    drop(fragment);
+    assert_eq!(copy.id(), "shared");
+    assert_eq!(
+        copy.entries()[0].config()["value"].as_str().unwrap().len(),
+        8192
+    );
+    assert_eq!(copy.source_digest(), digest);
+}
+
+#[test]
 fn patch_fingerprint_is_available_before_its_target_fragment_and_tracks_source_changes() {
     let fragment = |target: &str, value| {
         ProfileFragment::program(

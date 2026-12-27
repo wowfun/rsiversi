@@ -906,9 +906,11 @@ fn deeply_nested_public_groups_fail_at_the_group_depth_boundary_without_overflow
         node = ProfileNode::Group(ProfileGroup::new(format!("group-{depth}"), [node]));
     }
     let program = ProfileProgram::from_profile(Profile::program([ProfileStep::Node(node)]));
+    let candidate = program.clone();
+    drop(program);
 
     assert!(matches!(
-        ProfileCompiler::new(environment(temp.path()), ProfileLimits::default()).compile(&program),
+        ProfileCompiler::new(environment(temp.path()), ProfileLimits::default()).compile(&candidate),
         Err(ProfileError::CapacityExceeded {
             resource: "group depth",
             ..

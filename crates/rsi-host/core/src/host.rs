@@ -86,10 +86,10 @@ pub(crate) const PROFILE_PLUGIN_ID: &str = "rsi.meta.profile";
 #[derive(Debug)]
 pub(crate) struct FrozenCatalog {
     pub(crate) factories: BTreeMap<PluginId, ResolvedFactory>,
-    pub(crate) fragments: Vec<ProfileFragment>,
+    pub(crate) fragments: Arc<[ProfileFragment]>,
     pub(crate) local_contracts: BTreeMap<LocalContractKey, TypeId>,
     pub(crate) local_events: BTreeMap<LocalEventKey, TypeId>,
-    pub(crate) launch_patches: Vec<ProfilePatch>,
+    pub(crate) launch_patches: Arc<[ProfilePatch]>,
 }
 
 impl ProfileResolver for FrozenCatalog {

@@ -98,7 +98,8 @@ configuration keys only: the builder records their exact Rust `TypeId` and
 rejects key or type duplication before any factory is prepared.
 
 A linked Profile fragment is an immutable ordered program segment registered
-under one fragment ID. Host also freezes an explicit platform name and JSON
+under one fragment ID. Profile inputs borrow the frozen generation through
+shared fragment and launch-patch slices. Host also freezes an explicit platform name and JSON
 compatible Rhai defines. There is no ambient inventory, dynamic library search,
 package resolver, environment lookup, or post-build catalog mutation.
 

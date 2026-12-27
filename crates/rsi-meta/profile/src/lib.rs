@@ -289,10 +289,12 @@ impl Profile {
 
 /// Immutable linked program segment supplied by a Host.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ProfileFragment {
+pub struct ProfileFragment(Arc<FragmentSource>);
+
+#[derive(Debug, PartialEq)]
+struct FragmentSource {
     id: String,
-    entries: Vec<ProfileEntry>,
-    steps: Vec<ProfileStep>,
+    document: Profile,
 }
 
 impl ProfileFragment {
@@ -311,30 +313,28 @@ impl ProfileFragment {
 
     /// Creates an ordered linked fragment of plugin leaves.
     pub fn new(id: impl Into<String>, entries: impl IntoIterator<Item = ProfileEntry>) -> Self {
-        Self {
+        Self(Arc::new(FragmentSource {
             id: id.into(),
-            entries: entries.into_iter().collect(),
-            steps: Vec::new(),
-        }
+            document: Profile::new(entries),
+        }))
     }
 
     /// Stable Host registration key.
     pub fn id(&self) -> &str {
-        &self.id
+        &self.0.id
     }
 
     /// Ordered fragment leaves.
     pub fn entries(&self) -> &[ProfileEntry] {
-        &self.entries
+        self.0.document.entries()
     }
 
     /// Creates a linked fragment from declarative nodes and strict patches.
     pub fn program(id: impl Into<String>, steps: impl IntoIterator<Item = ProfileStep>) -> Self {
-        Self {
+        Self(Arc::new(FragmentSource {
             id: id.into(),
-            entries: Vec::new(),
-            steps: steps.into_iter().collect(),
-        }
+            document: Profile::program(steps),
+        }))
     }
 }
 
@@ -442,8 +442,8 @@ pub enum ProfilePatch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileProgram {
     root: ProgramRoot,
-    linked: Vec<ProfileFragment>,
-    launch_patches: Vec<ProfilePatch>,
+    linked: Arc<[ProfileFragment]>,
+    launch_patches: Arc<[ProfilePatch]>,
     source_watch: SourceWatchPolicy,
     source_lease: Option<SourceLease>,
 }
@@ -460,7 +460,7 @@ impl PartialEq for SourceLease {
 enum ProgramRoot {
     #[cfg(not(target_family = "wasm"))]
     File(PathBuf),
-    Memory(Profile),
+    Memory(Arc<Profile>),
     Bundle(ProfileBundle),
 }
 
@@ -470,8 +470,8 @@ impl ProfileProgram {
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
         Self {
             root: ProgramRoot::File(path.into()),
-            linked: Vec::new(),
-            launch_patches: Vec::new(),
+            linked: Arc::default(),
+            launch_patches: Arc::default(),
             source_watch: true.into(),
             source_lease: None,
         }
@@ -480,9 +480,9 @@ impl ProfileProgram {
     /// Uses one immutable in-memory root document.
     pub fn from_profile(profile: Profile) -> Self {
         Self {
-            root: ProgramRoot::Memory(profile),
-            linked: Vec::new(),
-            launch_patches: Vec::new(),
+            root: ProgramRoot::Memory(Arc::new(profile)),
+            linked: Arc::default(),
+            launch_patches: Arc::default(),
             source_watch: true.into(),
             source_lease: None,
         }
@@ -492,8 +492,8 @@ impl ProfileProgram {
     pub fn from_bundle(bundle: ProfileBundle) -> Self {
         Self {
             root: ProgramRoot::Bundle(bundle),
-            linked: Vec::new(),
-            launch_patches: Vec::new(),
+            linked: Arc::default(),
+            launch_patches: Arc::default(),
             source_watch: true.into(),
             source_lease: None,
         }
@@ -501,15 +501,15 @@ impl ProfileProgram {
 
     /// Replaces the ordered linked prefix frozen by a Host.
     #[must_use]
-    pub fn with_linked_fragments(mut self, linked: Vec<ProfileFragment>) -> Self {
-        self.linked = linked;
+    pub fn with_linked_fragments(mut self, linked: impl Into<Arc<[ProfileFragment]>>) -> Self {
+        self.linked = linked.into();
         self
     }
 
     /// Replaces the immutable ordered launch-patch suffix.
     #[must_use]
-    pub fn with_launch_patches(mut self, patches: Vec<ProfilePatch>) -> Self {
-        self.launch_patches = patches;
+    pub fn with_launch_patches(mut self, patches: impl Into<Arc<[ProfilePatch]>>) -> Self {
+        self.launch_patches = patches.into();
         self
     }
 
@@ -867,16 +867,16 @@ impl ProfileCompiler {
             bundle.check_limits(&self.limits)?;
             state.bundle = Some(bundle);
         }
-        for fragment in &program.linked {
-            state.enter_layer(|| ProfileLayer::Fragment(fragment.id.clone()));
+        for fragment in program.linked.iter() {
+            state.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
             hash_fragment(&mut state.digest, fragment);
-            state.charge_identifier("fragment", &fragment.id)?;
-            for entry in &fragment.entries {
+            state.charge_identifier("fragment", fragment.id())?;
+            for entry in fragment.entries() {
                 state.charge_step()?;
                 let node = state.compile_public_entry(entry)?;
                 state.execute_node(node)?;
             }
-            for step in &fragment.steps {
+            for step in &fragment.0.document.steps {
                 state.charge_step()?;
                 state.execute_public_step(step)?;
             }
@@ -1167,11 +1167,11 @@ fn hash_marker(digest: &mut Sha256, marker: &[u8]) {
 
 fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
     hash_marker(digest, b"linked-fragment");
-    digest_component(digest, b"fragment-id", fragment.id.as_bytes());
-    for entry in &fragment.entries {
+    digest_component(digest, b"fragment-id", fragment.id().as_bytes());
+    for entry in fragment.entries() {
         hash_entry(digest, entry);
     }
-    for step in &fragment.steps {
+    for step in &fragment.0.document.steps {
         hash_step(digest, step);
     }
     hash_marker(digest, b"linked-fragment-end");

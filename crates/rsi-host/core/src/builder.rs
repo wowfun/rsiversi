@@ -462,10 +462,10 @@ impl HostBuilder {
             self.execution,
             FrozenCatalog {
                 factories: self.factories,
-                fragments: self.fragments,
+                fragments: self.fragments.into(),
                 local_contracts: self.local_contract_keys,
                 local_events: self.local_event_keys,
-                launch_patches: self.launch_patches,
+                launch_patches: self.launch_patches.into(),
             },
         ))
     }

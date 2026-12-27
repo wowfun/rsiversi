@@ -7,7 +7,11 @@ compiled source digest or live activation.
 
 Frozen source fingerprinting encodes the environment, fragments and launch
 patches without evaluating expressions or resolving patch targets. Compilation
-of the complete selected program owns those semantic checks.
+of the complete selected program owns those semantic checks. Copies of a
+linked fragment share its immutable identifier, literal configuration, and
+ordered steps. A program clone also shares its in-memory root and frozen
+linked and launch sequences. A compiler creates its own evaluated tree for the selected
+program. Patches never modify the linked source or affect another compilation.
 
 Reading live status returns the snapshot produced by that observation. During
 convergence it returns the last published status. Reading unchanged observations
