@@ -549,9 +549,11 @@ Each input event shares one text value between the draft, its actions and
 suggestions. The [Session guidance](renderers.md) and the default hint
 both yield during composition, after attaching files and during a command
 claim. The default names the task or chat context, command shortcut and file or Session
-mention. Without a workspace the hint prompts selection first. Changing
-the hint preserves the draft. It fits a single line at 320 pixels with
-the default type size and has a contrast ratio of at least 4.5 to 1 in
+mention. In a wide composer it explains how to start a task. Narrow composers
+use a shorter visual hint that fits one line at 320 pixels with the default type
+size. The accessible placeholder retains the full guidance. Without a workspace
+the hint prompts selection first. Changing the hint preserves the draft.
+The placeholder has a contrast ratio of at least 4.5 to 1 in
 each built-in theme. The blank composer reserves two lines before it grows,
 including on touchscreens. When touch targets grow, the header and blank
 composer share the extra space so the card keeps its height and the empty
@@ -3028,6 +3030,8 @@ the messages in the same scroll area. They leave the input and statistics
 controls reachable even in short windows. Chat and Trajectory reserve one compact
 row before readings arrive, keeping the docked composer in place. A 20px
 text line sits in a 24px desktop control or a 44px touch control.
+For a fine pointer the docked editor leaves 12px between its 36px minimum
+line box and the action strip. The centered empty editor starts at 52px.
 The row centers in the transcript's reading column, accounting for the
 scrollbar gutter, and keeps the context percentage visible. In narrow touch Chat the
 editor and composer actions use adjacent rows of non-overlapping `44px`

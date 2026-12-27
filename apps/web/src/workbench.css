@@ -323,15 +323,20 @@ html[data-input-modality="keyboard"] :is(
 .rsi-child-composer textarea::placeholder {
   color: light-dark(rgb(100, 108, 119), rgb(162, 167, 174));
 }
-.rsi-composer-input[data-empty]:not(:has(.rsi-quote-chip, .rsi-token-pill))::after {
-  content: attr(placeholder);
-  position: absolute;
-  inset: 0;
-  padding: inherit;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  pointer-events: none;
+.rsi-composer-input[data-empty]:not(:has(.rsi-quote-chip, .rsi-token-pill)) {
+  &::after {
+    content: attr(placeholder);
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  @container (width < 33em) {
+    &[data-compact-hint]::after { content: attr(data-compact-hint); }
+  }
 }
 
 html {
@@ -4748,9 +4753,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   margin-bottom: auto;
 }
 .rsi-new-conversation .rsi-composer-input { min-height: 52px; }
-@media (pointer: fine) {
-  .rsi-new-conversation .rsi-composer { gap: 12px; }
-}
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-scroll-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
   .rsi-new-conversation .rsi-composer-seat {
@@ -5428,7 +5430,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   --rsi-elevation-stroke-color: var(--rsi-border-l2);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   background: var(--rsi-surface-layer-2);
   box-shadow: var(--rsi-elevation-soft);
 }
@@ -5590,7 +5592,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   border: 0;
   font-size: var(--rsi-font-size);
   line-height: calc(24px + var(--rsi-content-font-delta));
-  min-height: 40px;
+  min-height: 36px;
   max-height: min(340px, 40dvh);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -6097,7 +6099,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   }
   .rsi-composer-input { min-height: 44px; font-size: max(16px, var(--rsi-font-size)); }
   .rsi-composer-bar { padding-top: 0; }
-  .rsi-composer { padding-block-end: 4px; }
+  .rsi-composer { padding-block-end: 4px; gap: 8px; }
   .rsi-pane-main:not(.rsi-new-conversation) .rsi-composer {
     padding-block-start: 4px;
     gap: 4px;

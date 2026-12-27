@@ -15915,16 +15915,18 @@ async function checkUsageControls(context, origin, locale) {
     await turn.waitFor();
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
+      const heights = await dock.evaluate(dock => {
+        const composer = dock.previousElementSibling;
+        const editor = composer.querySelector("[data-composer-input]").getBoundingClientRect();
+        const bar = composer.querySelector(".rsi-composer-bar").getBoundingClientRect();
+        const readings = dock.getBoundingClientRect();
+        return [editor.height, bar.height, readings.height, bar.top-editor.bottom, readings.top-bar.bottom,
+          composer.getBoundingClientRect().height];
+      });
       if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
-        const heights = await dock.evaluate(dock => {
-          const composer = dock.previousElementSibling;
-          const editor = composer.querySelector("[data-composer-input]").getBoundingClientRect();
-          const bar = composer.querySelector(".rsi-composer-bar").getBoundingClientRect();
-          const readings = dock.getBoundingClientRect();
-          return [editor.height, bar.height, readings.height, bar.top-editor.bottom, readings.top-bar.bottom,
-            composer.getBoundingClientRect().height];
-        });
         assert.deepEqual(heights,[44,44,44,0,0,88], "separate phone targets without external padding");
+      } else {
+        assert.deepEqual([heights[0],heights[3]],[36,12], "one docked line with clearance for the action strip");
       }
       const readings = await dock.locator("button").evaluateAll(buttons => {
         const size = matchMedia("(pointer:coarse)").matches ? 44 : 24;
@@ -18452,16 +18454,28 @@ async function checkInputHint(context, origin, locale) {
     const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
     const normal = await prompt.getAttribute("placeholder");
     assert.match(normal,locale === "en" ? /\/.*command.*@.*file.*session/ : /\/.*命令.*@.*文件.*对话/);
-    const hint = await prompt.evaluate(el => {
+    const readHint = () => prompt.evaluate(el => {
       const style = getComputedStyle(el,"::after");
       const ctx = document.createElement("canvas").getContext("2d");
       ctx.font = style.font;
       return {
-        width:ctx.measureText(el.getAttribute("placeholder")).width,
+        text:JSON.parse(style.content),
+        width:ctx.measureText(JSON.parse(style.content)).width,
+        height:el.getBoundingClientRect().height,
         available:el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
       };
     });
+    const hint = await readHint();
     assert(hint.width <= hint.available,JSON.stringify(hint));
+    assert.match(hint.text,locale === "en" ? /\/.*command.*@.*file.*session/ : /\/.*命令.*@.*文件.*对话/);
+    assert.equal(await prompt.getAttribute("aria-placeholder"), normal);
+    await page.setViewportSize({width:1440,height:900});
+    const wide = await readHint();
+    assert.match(wide.text,locale === "en" ? /task/ : /任务/);
+    assert.equal(wide.text, normal);
+    assert(wide.width <= wide.available, JSON.stringify(wide));
+    assert.equal(wide.height, 52, "an empty transcript leaves room for two lines");
+    await page.setViewportSize({width:320,height:700});
     const label = await prompt.getAttribute("aria-label");
     await page.evaluate(guide => {
       const env = window.__E2E__;
@@ -18495,6 +18509,7 @@ async function checkInputHint(context, origin, locale) {
       assert.equal(await prompt.getAttribute("aria-description"),placeholder === guide ? guide : null);
     };
     await check(guide);
+    assert.equal((await readHint()).text, guide, "an extension replaces both hint sizes");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'input-guide-'+locale+'.png')});
     const counts = () => page.evaluate(() => window.__E2E__.guides);
     const before = await counts();

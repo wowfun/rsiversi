@@ -1023,7 +1023,13 @@ export function mountWorkbenchApp(
   const hint = doc.createElement("span");
   function renderHint() {
     const text = guidance === "session" ? hint.textContent.trim() : "";
-    const placeholder = text || (guidance && t(guidance === "session" ? "composer.placeholder" : guidance));
+    const key = guidance === "session" ? "composer.placeholder" : guidance;
+    const placeholder = text || (key && t(key));
+    if (!text && (key === "composer.blank" || key === "composer.placeholder")) {
+      promptInput.dataset.compactHint = t(key + "Short");
+    } else {
+      delete promptInput.dataset.compactHint;
+    }
     if (promptInput.getAttribute("placeholder") !== placeholder) {
       promptInput.setAttribute("placeholder",placeholder);
       promptInput.setAttribute("aria-placeholder",placeholder);
