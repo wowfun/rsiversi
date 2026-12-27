@@ -226,18 +226,16 @@ impl Server {
                     .map_err(|error| sandbox_failure(&error))?;
                 Ok(Reply::Done)
             }
-            Request::FilesReadPath { request } => Ok(
-                match self
-                    .owner
-                    .capabilities
-                    .files
-                    .read_path(request, self.stop.clone())
-                    .await
-                {
+            Request::FilesPresence { workspace, query } => {
+                Ok(self.files_presence(workspace, query).await)
+            }
+            Request::FilesReadPath { request } => {
+                let files = &self.owner.capabilities.files;
+                Ok(match files.read_path(request, self.stop.clone()).await {
                     Ok(page) => Reply::PathPage { page },
                     Err(failure) => Reply::FilesFailed { failure },
-                },
-            ),
+                })
+            }
             Request::FilesOpen {
                 workspace,
                 path,

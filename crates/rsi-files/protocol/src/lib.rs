@@ -395,9 +395,68 @@ impl DirectoryPage {
     pub const JSON_ENVELOPE_BYTES: usize = 256;
 }
 
+/// A nonempty batch of non-root workspace names.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "Vec<RelativePath>")]
+pub struct PresenceQuery(Arc<[RelativePath]>);
+
+impl PresenceQuery {
+    /// Exact input order for the result array.
+    pub fn paths(&self) -> &[RelativePath] {
+        &self.0
+    }
+}
+impl TryFrom<Vec<RelativePath>> for PresenceQuery {
+    type Error = FilesError;
+    fn try_from(paths: Vec<RelativePath>) -> Result<Self> {
+        if paths.is_empty() || paths.len() > MAXIMUM_DIRECTORY_PAGE_ENTRIES {
+            return Err(FilesError::Invalid);
+        }
+        let mut bytes = 0;
+        for path in &paths {
+            bytes += path.as_bytes().len();
+            if path.as_bytes().is_empty() || bytes > MAXIMUM_FILE_PATH_BYTES {
+                return Err(FilesError::Invalid);
+            }
+        }
+        Ok(Self(paths.into()))
+    }
+}
+impl Serialize for PresenceQuery {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.paths().serialize(serializer)
+    }
+}
+
+/// A no-follow metadata observation. Opening an entry requires fresh authorization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathPresence {
+    /// Regular file.
+    File,
+    /// Directory.
+    Directory,
+    /// No such workspace name.
+    Absent,
+    /// Inaccessible, special or linked entry.
+    Unavailable,
+}
+
 /// Shared reader. Entrypoints must establish current authority before every call.
 #[async_trait]
 pub trait Files: fmt::Debug + Send + Sync + 'static {
+    /// Check names under this workspace without reading content or retaining tokens.
+    async fn presence(
+        &self,
+        _binding: FilesBinding,
+        _query: PresenceQuery,
+        _cancellation: CancellationToken,
+    ) -> Result<Vec<PathPresence>> {
+        Err(FilesError::Unsupported)
+    }
     /// Read one confined workspace version with its executable flag.
     async fn read_workspace_file(
         &self,
@@ -468,6 +527,23 @@ impl rsi_meta_contract::LocalContract for FilesContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presence_requires_a_bounded_batch_of_non_root_paths() {
+        let path = RelativePath::new(b"a").unwrap();
+        let exact = vec![path.clone(); MAXIMUM_DIRECTORY_PAGE_ENTRIES];
+        let query = PresenceQuery::try_from(exact).unwrap();
+        let encoded = serde_json::to_vec(&query).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PresenceQuery>(&encoded).unwrap(),
+            query
+        );
+        for invalid in [r"[]", r#"[""]"#, r#"["2e2e2f78"]"#] {
+            assert!(serde_json::from_str::<PresenceQuery>(invalid).is_err());
+        }
+        let max = RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES]).unwrap();
+        assert!(PresenceQuery::try_from(vec![max, path.clone()]).is_err());
+        assert!(PresenceQuery::try_from(vec![path; MAXIMUM_DIRECTORY_PAGE_ENTRIES + 1]).is_err());
+    }
     #[test]
     fn exact_paths_round_trip_and_reject_escape_before_native_work() {
         for path in [b"a/\xff".as_slice(), b"\xe4\xb8\xad\xe6\x96\x87", b""] {

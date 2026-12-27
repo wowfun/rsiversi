@@ -139,8 +139,7 @@ impl SessionFilesClient {
             |receipt: &RenameEntryReceipt| {
                 receipt.from == input.from
                     && receipt.to == input.to
-                    && receipt.version.is_some()
-                            == (receipt.kind == CreateEntryKind::File)
+                    && receipt.version.is_some() == (receipt.kind == CreateEntryKind::File)
             },
         )
         .await
@@ -158,9 +157,7 @@ impl SessionFilesClient {
             FilesOperation::Delete,
             target,
             &input,
-            |receipt: &DeleteEntryReceipt| {
-                receipt.path == input.path
-            },
+            |receipt: &DeleteEntryReceipt| receipt.path == input.path,
         )
         .await
     }
@@ -271,8 +268,7 @@ impl SessionFiles for SessionFilesClient {
                 let bytes = message.binary.ok_or_else(malformed)?;
                 let valid = match file {
                     crate::DisplayFile::Document(_) => {
-                        mime == "text/plain"
-                            && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
+                        mime == "text/plain" && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
                     }
                     crate::DisplayFile::WorkspaceBody(_) => {
                         mime == "application/octet-stream"
@@ -379,6 +375,17 @@ impl SessionFiles for SessionFilesClient {
         let page: crate::SearchPage = self.call(FilesOperation::Search, target, &options).await?;
         page.validate_for(&options).map_err(|_| malformed())?;
         Ok(page)
+    }
+    async fn presence(
+        &self,
+        target: SessionId,
+        query: rsi_files_protocol::PresenceQuery,
+    ) -> Result<Vec<rsi_files_protocol::PathPresence>> {
+        let items: Vec<_> = self.call(FilesOperation::Presence, target, &query).await?;
+        if items.len() != query.paths().len() {
+            return Err(malformed());
+        }
+        Ok(items)
     }
     async fn complete_reference(
         &self,

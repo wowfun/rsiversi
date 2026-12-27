@@ -157,6 +157,14 @@ struct Reader {
 }
 #[async_trait]
 impl Files for Reader {
+    async fn presence(
+        &self,
+        binding: FilesBinding,
+        query: PresenceQuery,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<PathPresence>> {
+        self.native.presence(binding, query, cancellation).await
+    }
     async fn read_path(
         &self,
         request: rsi_files_protocol::PathRead,
@@ -1011,6 +1019,41 @@ fn populate_search_workspace(root: &std::path::Path) {
     std::fs::create_dir_all(root.join(".hidden")).unwrap();
     std::fs::write(root.join(".hidden/config.toml"), "needle in hidden\n").unwrap();
     std::os::unix::fs::symlink(root.join("src/app.rs"), root.join("src/symlink.rs")).unwrap();
+}
+
+#[tokio::test]
+async fn workspace_presence_rechecks_authority_and_does_not_follow_links() {
+    let _serial = SERIAL.lock().await;
+    let harness = Harness::start().await;
+    populate_search_workspace(harness.temporary.path());
+    let query = PresenceQuery::try_from(
+        ["src/app.rs", "src", "src/symlink.rs", "src/missing"]
+            .map(|name| RelativePath::new(name.as_bytes()).unwrap())
+            .to_vec(),
+    )
+    .unwrap();
+    let check = || harness.client.presence(harness.target(), query.clone());
+    assert_eq!(
+        check().await.unwrap(),
+        [
+            PathPresence::File,
+            PathPresence::Directory,
+            PathPresence::Unavailable,
+            PathPresence::Absent,
+        ]
+    );
+    harness.resolver.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        check().await,
+        Err(SessionFilesError::Api(ApiError::Unauthorized))
+    );
+    harness.resolver.allowed.store(true, Ordering::SeqCst);
+    harness.reads.available.store(false, Ordering::SeqCst);
+    assert_eq!(
+        check().await,
+        Err(SessionFilesError::Files(FilesError::Unavailable))
+    );
+    harness.close().await;
 }
 
 #[tokio::test]

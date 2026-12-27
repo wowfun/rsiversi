@@ -13,6 +13,14 @@ pub struct Observed {
 
 #[async_trait::async_trait]
 impl Files for Observed {
+    async fn presence(
+        &self,
+        binding: FilesBinding,
+        query: PresenceQuery,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<PathPresence>> {
+        self.inner.presence(binding, query, cancellation).await
+    }
     async fn read_path(
         &self,
         request: rsi_files_protocol::PathRead,

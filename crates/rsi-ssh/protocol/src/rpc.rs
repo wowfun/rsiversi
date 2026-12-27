@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    /// Inspect names under one target workspace without retaining a token.
+    FilesPresence {
+        /// Absolute target workspace.
+        workspace: String,
+        /// Ordered workspace names.
+        query: rsi_files_protocol::PresenceQuery,
+    },
     /// Resolve and read one finite page on the target without retaining a token.
     FilesReadPath {
         /// Validated cwd, native path and page limits.
@@ -207,6 +214,11 @@ impl From<Failure> for rsi_process::ProcessError {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// Ordered observations for one presence query.
+    FilesPresence {
+        /// One result per input name.
+        items: Vec<rsi_files_protocol::PathPresence>,
+    },
     /// Finite file/directory page and its resolved target path.
     PathPage {
         /// Bounded reply checked against the original request.

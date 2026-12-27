@@ -82,6 +82,9 @@ for the supervisor's reap receipt, preserving the original error without that
 evidence. The supervisor retains child cleanup ownership after this wait expires;
 only an actual reaped contention exit can change the classification. Only the target's advertised digest completes initialization.
 
+For a presence batch the proxy checks the reply count against the request
+before returning the target's classifications.
+
 The Files proxy records the exact opaque caller/binding with each remote token.
 Foreign bindings reject before a request is sent. Open publication retains cleanup
 after waiter loss, and reply pages are checked by the Files protocol owner before

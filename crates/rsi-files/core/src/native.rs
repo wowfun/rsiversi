@@ -279,6 +279,41 @@ fn resolve(
     };
     Ok((resolved, open_at(root, relative, kind, cancellation)?))
 }
+pub(super) fn presence(
+    binding: &FilesBinding,
+    query: &rsi_files_protocol::PresenceQuery,
+    stop: &CancellationToken,
+) -> Result<Vec<rsi_files_protocol::PathPresence>> {
+    use rsi_files_native_fs::EntryKind;
+    use rsi_files_protocol::PathPresence;
+    use std::io::ErrorKind;
+    let root = open_absolute_directory_no_follow(binding.workspace()).map_err(io)?;
+    query
+        .paths()
+        .iter()
+        .map(|name| {
+            check(stop)?;
+            let path = native(name)?;
+            let leaf = Path::new(path.file_name().ok_or(FilesError::Invalid)?);
+            let kind = if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                open_relative_directory_no_follow(&root, parent)
+                    .and_then(|dir| dir.child_kind(leaf))
+            } else {
+                root.child_kind(leaf)
+            };
+            Ok(match kind {
+                Ok(EntryKind::File) => PathPresence::File,
+                Ok(EntryKind::Directory) => PathPresence::Directory,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    PathPresence::Absent
+                }
+                _ => PathPresence::Unavailable,
+            })
+        })
+        .collect()
+}
 pub(super) fn read_workspace_file(
     binding: &FilesBinding,
     path: RelativePath,

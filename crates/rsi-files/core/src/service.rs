@@ -241,6 +241,18 @@ fn check(cancellation: &CancellationToken) -> Result<()> {
 }
 #[async_trait]
 impl Files for LocalFiles {
+    #[cfg(any(unix, windows))]
+    async fn presence(
+        &self,
+        binding: FilesBinding,
+        query: rsi_files_protocol::PresenceQuery,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<rsi_files_protocol::PathPresence>> {
+        self.run(cancellation, move |stop| {
+            platform::presence(&binding, &query, &stop)
+        })
+        .await
+    }
     async fn read_workspace_file(
         &self,
         binding: FilesBinding,

@@ -5,6 +5,10 @@ one `PathPage`. Path resolution and reading happen on the target. No remote toke
 separate scope request or release request is needed for this finite operation.
 The client validates the complete page at the transport boundary.
 
+`FilesPresence` sends the selected absolute workspace and one bounded
+[query](../../rsi-files/protocol/README.md) to the target in one finite RPC.
+The reply carries ordered presence values and no token.
+
 Connection coordinates contain only a bounded DNS name or IP address, an explicit
 nonzero port and a bounded account name. SSH aliases, option syntax, URL syntax,
 control characters and arbitrary configuration are not accepted. Parsing performs
@@ -78,7 +82,7 @@ diagnostic does not enter the helper wire.
 cache-writer admission. Clients classify it only after the child is reaped;
 other startup failures do not imply contention or authorize replay.
 
-Helper version 5 includes ordered `extra_workspaces` in ordinary process
+Helper version 6 includes ordered `extra_workspaces` in ordinary process
 preparations and enforcement evidence. Each path obeys the target absolute
 path grammar and counts toward the preparation limit. At most 16 additional
 paths can arise when an existing Session's creation folder was removed.

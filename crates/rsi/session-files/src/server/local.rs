@@ -31,6 +31,7 @@ pub(crate) fn client(
         FilesOperation::WorkspaceBody,
         FilesOperation::Tree,
         FilesOperation::Search,
+        FilesOperation::Presence,
         FilesOperation::CompleteReference,
     ]
     .map(|op| op.spec().key())

@@ -5,6 +5,12 @@ use rsi_sandbox::{EnforcementStamp, ProcessRequest, ProcessStdio, SandboxMode};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 
+type NativePreparation = (
+    ProcessRequest,
+    Vec<(OsString, OsString)>,
+    Vec<std::path::PathBuf>,
+);
+
 /// Exact process preparation before approval or child creation.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,13 +85,7 @@ impl Preparation {
         validate_environment(&self.environment)
     }
     /// Consumes checked wire values into native target inputs, never Service paths.
-    pub fn into_native(
-        self,
-    ) -> Result<(
-        ProcessRequest,
-        Vec<(OsString, OsString)>,
-        Vec<std::path::PathBuf>,
-    )> {
+    pub fn into_native(self) -> Result<NativePreparation> {
         self.validate()?;
         Ok((
             ProcessRequest {

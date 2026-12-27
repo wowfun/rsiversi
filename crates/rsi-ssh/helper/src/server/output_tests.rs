@@ -62,8 +62,8 @@ async fn fragmented_capture_copies_each_retained_byte_once_and_preserves_offsets
         copied: AtomicUsize::new(0),
         reads: 0.into(),
         ready: false.into(),
-        sampled: Default::default(),
-        changes: Default::default(),
+        sampled: tokio::sync::Notify::new(),
+        changes: rsi_process::OutputChanges::default(),
     });
     let entry = Arc::new(Entry {
         prepared: Prepared {

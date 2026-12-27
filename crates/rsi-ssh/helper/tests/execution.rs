@@ -470,6 +470,37 @@ async fn saturated_lossless_output_does_not_block_termination_ack_or_native_reap
 }
 
 #[tokio::test]
+async fn target_presence_resolves_ordered_names_inside_the_remote_workspace() {
+    use rsi_files_protocol::{Files, FilesCaller, PathPresence, PresenceQuery, RelativePath};
+    let fixture = Fixture::new(false).await;
+    std::fs::create_dir(fixture.root.path().join("folder")).unwrap();
+    std::fs::write(fixture.root.path().join("folder/file"), b"").unwrap();
+    let files = rsi_ssh_client::RemoteFiles::new(fixture.client.clone());
+    let query = PresenceQuery::try_from(
+        ["folder/file", "missing", "folder"]
+            .map(|name| RelativePath::new(name.as_bytes()).unwrap())
+            .to_vec(),
+    )
+    .unwrap();
+    let found = bounded(files.presence(
+        fixture.binding(FilesCaller::default()),
+        query,
+        tokio_util::sync::CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        found,
+        [
+            PathPresence::File,
+            PathPresence::Absent,
+            PathPresence::Directory
+        ]
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bindings() {
     use rsi_files_protocol::{FileKind, Files, FilesCaller, FilesError, RelativePath};
     use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};

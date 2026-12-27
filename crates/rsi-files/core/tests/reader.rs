@@ -16,6 +16,54 @@ fn cancel() -> CancellationToken {
 }
 
 #[tokio::test]
+async fn presence_checks_only_real_workspace_names_without_following_links() {
+    use PathPresence::{Absent, Directory, File, Unavailable};
+    let _serial = SERIAL.lock().await;
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().canonicalize().unwrap();
+    let root = parent.join("root");
+    fs::create_dir_all(root.join("nested")).unwrap();
+    fs::write(root.join("nested/proof"), b"").unwrap();
+    fs::write(parent.join("outside"), b"").unwrap();
+    symlink(parent.join("outside"), root.join("link")).unwrap();
+    symlink(&parent, root.join("escape")).unwrap();
+    let service = LocalFiles::new().unwrap();
+    let query = PresenceQuery::try_from(
+        [
+            "nested",
+            "nested/proof",
+            "missing",
+            "link",
+            "escape/outside",
+        ]
+        .map(path)
+        .to_vec(),
+    )
+    .unwrap();
+    let result = service
+        .presence(binding(&root), query.clone(), cancel())
+        .await
+        .unwrap();
+    assert_eq!(result[..4], [Directory, File, Absent, Unavailable]);
+    assert!(matches!(result[4], Absent | Unavailable));
+    let stopped = cancel();
+    stopped.cancel();
+    assert_eq!(
+        service
+            .presence(binding(&root), query.clone(), stopped)
+            .await,
+        Err(FilesError::Cancelled),
+    );
+    assert_eq!(
+        service
+            .presence(binding(&root.join("missing")), query, cancel())
+            .await,
+        Err(FilesError::Unavailable),
+    );
+    service.close().await;
+}
+
+#[tokio::test]
 async fn missing_relative_name_is_distinct_from_unavailable_root_and_provider() {
     let _serial = SERIAL.lock().await;
     let temporary = tempfile::tempdir().unwrap();

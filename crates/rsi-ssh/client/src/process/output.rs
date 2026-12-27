@@ -24,7 +24,7 @@ impl Tail {
     pub fn spawn(mut input: ReceiveStream, maximum: usize, client: ProcessConnection) -> Arc<Self> {
         let (done, _) = watch::channel(None);
         let tail = Arc::new(Self {
-            changes: Default::default(),
+            changes: rsi_process::OutputChanges::default(),
             capture: Mutex::new(Capture {
                 bytes: VecDeque::new(),
                 next: 0,

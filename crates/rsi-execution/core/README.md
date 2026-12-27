@@ -59,6 +59,7 @@ reserving operation capacity at either check or during an idle wait; otherwise a
 would prevent revocation from draining. Accepted writes, resize and Files
 operations retain their permit independently of the waiter. Files views retain
 the pin and check admission for each access.
+A presence batch uses one operation permit on the selected execution target.
 A lease creates its default Files scope on the first authorized request for a
 Files view. Every clone shares the scope. A separately retained resource has its
 own scope and does not initialize the default. Each scope maps incoming Files

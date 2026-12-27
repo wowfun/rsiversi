@@ -221,6 +221,16 @@ impl FiniteRead for wire::List {
     }
 }
 
+impl FiniteRead for rsi_files_protocol::PresenceQuery {
+    type Body = Vec<rsi_files_protocol::PathPresence>;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        use rsi_files_protocol::Files as _;
+        read.workspace()?
+            .presence(read.binding, self.clone(), read.cancellation)
+            .await
+    }
+}
+
 impl FiniteRead for crate::TreeOptions {
     type Body = crate::TreePage;
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
@@ -568,6 +578,10 @@ impl SessionFilesApi {
             (
                 FilesOperation::Search,
                 finite::<crate::SearchOptions>(&services),
+            ),
+            (
+                FilesOperation::Presence,
+                finite::<rsi_files_protocol::PresenceQuery>(&services),
             ),
             (
                 FilesOperation::CompleteReference,

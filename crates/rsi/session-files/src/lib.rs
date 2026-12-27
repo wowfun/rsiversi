@@ -125,6 +125,12 @@ pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     async fn tree(&self, target: SessionId, options: TreeOptions) -> Result<TreePage>;
     /// Stream workspace text files for bounded line/column matches.
     async fn search(&self, target: SessionId, options: SearchOptions) -> Result<SearchPage>;
+    /// Check exact workspace names under live Session and execution authority.
+    async fn presence(
+        &self,
+        target: SessionId,
+        query: rsi_files_protocol::PresenceQuery,
+    ) -> Result<Vec<rsi_files_protocol::PathPresence>>;
     /// Complete fuzzy `@file` / `@dir` candidates under live Session and execution authority.
     async fn complete_reference(
         &self,

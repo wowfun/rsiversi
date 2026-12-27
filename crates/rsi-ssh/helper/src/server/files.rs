@@ -37,6 +37,32 @@ impl Server {
             }
         });
     }
+    pub(super) async fn files_presence(
+        &self,
+        workspace: String,
+        query: rsi_files_protocol::PresenceQuery,
+    ) -> Reply {
+        let result = async {
+            rsi_ssh_protocol::execution::validate_path(&workspace)
+                .map_err(|_| FilesError::Invalid)?;
+            let binding = FilesBinding::new(
+                lock(&self.files).caller.clone(),
+                "presence",
+                &self.connection.epoch().to_string(),
+                workspace.into(),
+            )?;
+            self.owner
+                .capabilities
+                .files
+                .presence(binding, query, self.stop.clone())
+                .await
+        }
+        .await;
+        match result {
+            Ok(items) => Reply::FilesPresence { items },
+            Err(failure) => Reply::FilesFailed { failure },
+        }
+    }
     pub(super) async fn files_open(
         &self,
         workspace: String,

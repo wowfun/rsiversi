@@ -129,12 +129,7 @@ impl RemoteFiles {
             .clone()
             .try_acquire_owned()
             .map_err(|_| FilesError::Capacity)?;
-        let workspace = binding
-            .workspace()
-            .to_str()
-            .ok_or(FilesError::Invalid)?
-            .to_owned();
-        rsi_ssh_protocol::execution::validate_path(&workspace).map_err(|_| FilesError::Invalid)?;
+        let workspace = target_workspace(&binding)?;
         let deadline = Instant::now() + rsi_files_protocol::FILE_TOKEN_LIFETIME;
         let (handle, opened) = match self
             .call(Request::FilesOpen {
@@ -176,8 +171,37 @@ impl RemoteFiles {
         })
     }
 }
+fn target_workspace(binding: &FilesBinding) -> Result<String> {
+    let workspace = binding.workspace().to_str().ok_or(FilesError::Invalid)?;
+    rsi_ssh_protocol::execution::validate_path(workspace).map_err(|_| FilesError::Invalid)?;
+    Ok(workspace.to_owned())
+}
 #[async_trait]
 impl Files for RemoteFiles {
+    async fn presence(
+        &self,
+        binding: FilesBinding,
+        query: rsi_files_protocol::PresenceQuery,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<rsi_files_protocol::PathPresence>> {
+        if cancellation.is_cancelled() {
+            return Err(FilesError::Cancelled);
+        }
+        let workspace = target_workspace(&binding)?;
+        let count = query.paths().len();
+        match self
+            .call(Request::FilesPresence { workspace, query })
+            .await?
+        {
+            Reply::FilesPresence { items } if items.len() == count => {
+                if cancellation.is_cancelled() {
+                    return Err(FilesError::Cancelled);
+                }
+                Ok(items)
+            }
+            _ => Err(self.malformed()),
+        }
+    }
     async fn read_path(
         &self,
         request: rsi_files_protocol::PathRead,

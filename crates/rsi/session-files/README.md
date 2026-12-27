@@ -16,6 +16,12 @@ body, with no durable Media import, file token or directory access.
 The maximum is 50 MiB, with 16,777,216 pixels for raster previews and 256 KiB
 for SVG. Network-share and device prefixes are outside this local-path operation.
 
+`files/presence/1` checks mentions under the selected authenticated workspace
+through one finite read. Its input is a [presence query](../../rsi-files/protocol/README.md)
+of hex-encoded paths. The body is the ordered array of `file`, `directory`,
+`absent` or `unavailable` results. Opening a result always uses normal Files
+admission and a fresh read.
+
 The Files inspector reads a selected image through `files/workspace-image/1`
 using the Session's immutable working directory and no-follow workspace Files
 binding. This path shares the transcript image MIME, pixel and byte checks.

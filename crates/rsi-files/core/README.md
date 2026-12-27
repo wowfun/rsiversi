@@ -1,5 +1,9 @@
 # rsi-files
 
+A workspace presence batch uses one blocking job and one retained root.
+Each lookup inspects just the supplied path through no-follow parent handles.
+It neither enumerates directories nor allocates file tokens.
+
 Finite `read_path` operations resolve native paths on this host, following
 symlinks once before acquiring the resolved parent/directory with retained
 handles. They share the bounded blocking-job owner and page/version mechanics

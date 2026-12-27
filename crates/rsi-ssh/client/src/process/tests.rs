@@ -62,6 +62,39 @@ fn pair() -> (ProcessConnection, Connection, Incoming) {
     (ProcessConnection::new(client).unwrap(), helper, incoming)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_presence_rejects_an_incomplete_reply() {
+    use rsi_files_protocol::{
+        Files, FilesBinding, FilesCaller, FilesError, PresenceQuery, RelativePath,
+    };
+    let (client, helper, mut incoming) = pair();
+    let files = RemoteFiles::new(client.clone());
+    let binding =
+        FilesBinding::new(FilesCaller::default(), "session", "", "/target".into()).unwrap();
+    let query = PresenceQuery::try_from(vec![RelativePath::new(b"proof").unwrap()]).unwrap();
+    let replying = async {
+        let request = incoming.next().await.unwrap();
+        let Request::FilesPresence { workspace, query } =
+            serde_json::from_slice(request.payload()).unwrap()
+        else {
+            panic!("one presence request")
+        };
+        assert_eq!(workspace, "/target");
+        assert_eq!(query.paths()[0].as_bytes(), b"proof");
+        request
+            .reply(serde_json::to_vec(&Reply::FilesPresence { items: vec![] }).unwrap())
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(
+        files.presence(binding, query, tokio_util::sync::CancellationToken::new()),
+        replying
+    );
+    assert_eq!(result, Err(FilesError::OutcomeUnknown));
+    assert!(client.transport.is_closed());
+    helper.close();
+}
+
 #[tokio::test]
 async fn finite_file_read_uses_one_rpc_without_open_or_release_and_rejects_bad_replies() {
     use rsi_files_protocol::{

@@ -38,6 +38,8 @@ pub enum FilesOperation {
     Tree,
     /// Stream workspace text files for bounded matches.
     Search,
+    /// Check the presence and kinds of specific workspace names.
+    Presence,
     /// Fuzzy-complete `@file` and `@dir` workspace references.
     CompleteReference,
     /// Create a new workspace-relative regular file or directory.
@@ -68,6 +70,7 @@ impl FilesOperation {
             Self::ReadBytes => ("read-bytes", 1),
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
+            Self::Presence => ("presence", 1),
             Self::CompleteReference => ("complete-reference", 2),
             Self::Create => ("create", 2),
             Self::Write => ("write", 2),
@@ -101,7 +104,8 @@ impl FilesOperation {
                 }
                 Self::Document | Self::ReadLines => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
                 Self::WorkspaceBody | Self::ReadBytes => crate::MAXIMUM_PREVIEW_BYTES + 1024,
-                Self::CompleteReference
+                Self::Presence
+                | Self::CompleteReference
                 | Self::Create
                 | Self::Write
                 | Self::Rename
@@ -197,6 +201,11 @@ pub(super) struct Release {
     pub token: FileToken,
 }
 impl Input for Release {
+    fn validate(&self) -> rsi_files_protocol::Result<()> {
+        Ok(())
+    }
+}
+impl Input for rsi_files_protocol::PresenceQuery {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
         Ok(())
     }

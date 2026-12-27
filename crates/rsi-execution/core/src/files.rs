@@ -227,6 +227,22 @@ impl<G: Clone + Send + 'static> BoundFiles<G> {
 }
 #[async_trait]
 impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G> {
+    async fn presence(
+        &self,
+        binding: FilesBinding,
+        query: rsi_files_protocol::PresenceQuery,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<rsi_files_protocol::PathPresence>> {
+        let permit = self.admit()?;
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
+                .presence(binding, query, cancellation)
+                .await
+        })
+        .await
+    }
     async fn read_workspace_file(
         &self,
         binding: FilesBinding,

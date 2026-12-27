@@ -1,5 +1,13 @@
 # rsi-files-protocol
 
+`Files::presence` checks existing names relative to the selected workspace
+without opening file contents. A `PresenceQuery` carries one to 256 nonempty
+`RelativePath` values totaling at most 16 KiB of native name bytes. Replies
+preserve input order and have one entry per path. Only regular files and
+directories reached without following links are positive matches. Missing
+entries are absent and links, special files and other inaccessible names are
+unavailable. A match grants no read or write authority.
+
 `Files::read_path` performs one finite read under caller-established host read
 authority. `PathRead` binds an absolute cwd, bounded native path bytes, object
 kind, offset and page maximum. Native paths may be absolute, contain parents,

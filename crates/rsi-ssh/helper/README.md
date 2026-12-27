@@ -161,6 +161,9 @@ Request waiter loss does not cancel an admitted native effect. Process release i
 settlement; prepared-plan cancellation releases its reserved streams. These mechanics
 do not grant target access or replace the systemd cgroup owner's final cleanup.
 
+Presence queries resolve only on the target under the supplied absolute
+workspace. They require no token retention or cleanup.
+
 Files requests use the same connection and native directory-handle provider.
 The server binds each handle to an opaque connection caller and exact workspace,
 retains at most the Files owner's token bound, and releases that caller when all
