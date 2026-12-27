@@ -79,17 +79,8 @@ impl LocalHttpService {
         {
             return Err(ApiError::Unauthorized);
         }
-        let _connection = self
-            .connections
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let handshake = self
-            .state
-            .unclassified
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
+        let _connection = crate::delivery::reserve_slot(&self.connections)?;
+        let handshake = crate::delivery::reserve_slot(&self.state.unclassified)?;
         serve_connection(stream, self.state.clone(), stop, handshake, None, false).await;
         Ok(())
     }

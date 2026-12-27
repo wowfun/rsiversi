@@ -10,7 +10,8 @@ An instrumented application lock reports each acquisition attempt and returns
 the standard library guard and poison result unchanged. In an ordinary build
 these types are the standard library locks themselves. One shared pool
 reservation or growth decision counts once, even when a compare-and-exchange
-retries. Starting an explicit database transaction counts once, independent
+retries. An attempted semaphore admission counts as a concurrency budget,
+including nonblocking refusals. Transferring an existing permit is free. Starting an explicit database transaction counts once, independent
 of the number of statements it contains.
 
 An active observation increments one relaxed atomic counter. Reading a

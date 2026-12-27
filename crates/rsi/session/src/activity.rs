@@ -75,6 +75,7 @@ impl LocalSessionService {
     pub(super) async fn collect_activity(&self) -> Result<SessionActivityPage> {
         self.check_origin()?;
         let collect = async {
+            rsi_counters::observe!(Budgets);
             let _permit = self
                 .activity
                 .slots

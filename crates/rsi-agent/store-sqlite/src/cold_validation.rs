@@ -37,10 +37,12 @@ impl Default for ColdValidation {
 
 impl ColdValidation {
     fn caller(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        rsi_counters::observe!(Budgets);
         self.callers.try_acquire().map_err(|_| self.refused())
     }
 
     fn job(&self) -> Result<OwnedSemaphorePermit> {
+        rsi_counters::observe!(Budgets);
         self.jobs
             .clone()
             .try_acquire_owned()
@@ -107,12 +109,14 @@ impl ProofJob {
 
     fn start(self) {
         let lane = &self.pending.owner.validation_admission;
+        rsi_counters::observe!(Budgets);
         if let Ok(permit) = lane.clone().try_acquire_owned() {
             self.dispatch(permit);
         } else {
             // Only a queued proof needs a task to wait independently of its callers.
             let lane = lane.clone();
             tokio::spawn(async move {
+                rsi_counters::observe!(Budgets);
                 match lane.acquire_owned().await {
                     Ok(permit) => self.dispatch(permit),
                     Err(_) => self.finish(Err(closed())),
@@ -305,6 +309,7 @@ impl SqliteStore {
         let job = cold.job()?;
         #[cfg(any(test, feature = "test-support"))]
         let queued = std::time::Instant::now();
+        rsi_counters::observe!(Budgets);
         let permit = self
             .inner
             .validation_admission

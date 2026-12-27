@@ -323,8 +323,8 @@ impl HttpServer {
                     };
                     let _ = socket.set_nodelay(true);
                     retry_at = None;
-                    let Ok(permit) = connections.clone().try_acquire_owned() else { shared.diagnostics.connection_failure(); continue; };
-                    let Ok(handshake) = handshakes.clone().try_acquire_owned() else { shared.diagnostics.connection_failure(); continue; };
+                    let Ok(permit) = crate::delivery::reserve_slot(&connections) else { shared.diagnostics.connection_failure(); continue; };
+                    let Ok(handshake) = crate::delivery::reserve_slot(&handshakes) else { shared.diagnostics.connection_failure(); continue; };
 
                     let state = shared.clone();
                     let tls = self.tls.clone();
@@ -633,11 +633,7 @@ impl State {
                     "asset GET requires no query or body".into(),
                 ));
             }
-            let permit = self
-                .asset_deliveries
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| ApiError::Capacity)?;
+            let permit = crate::delivery::reserve_slot(&self.asset_deliveries)?;
             connection.admit(rsi_api_protocol::ApiAdmission::new(Arc::new(permit)));
             let origin = match &self.access {
                 crate::access::Access::Remote { policy, .. } => policy.origin.as_ref(),

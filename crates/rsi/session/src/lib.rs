@@ -1355,6 +1355,7 @@ impl LocalSessionHandle {
                 .as_ref()
                 .ok_or_else(|| SessionError::NotFound("live job output".into()))?;
             let header = self.header_snapshot().await?;
+            rsi_counters::observe!(Budgets);
             let _permit = self
                 .preview_workers
                 .try_acquire()
@@ -2789,6 +2790,7 @@ impl SessionHandle for LocalSessionHandle {
                 rsi_session_export::ExportSession::Published(header)
             }
         };
+        rsi_counters::observe!(Budgets);
         let permit = self
             .export_workers
             .clone()

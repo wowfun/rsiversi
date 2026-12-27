@@ -97,9 +97,9 @@ impl UserQuestions for QuestionBroker {
             state.pending.insert(
                 key.clone(),
                 Pending {
+                    deadline,
                     request,
                     sender,
-                    deadline,
                 },
             );
             self.changes.notify(&key.0);

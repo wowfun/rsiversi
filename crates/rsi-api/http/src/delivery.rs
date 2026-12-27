@@ -15,6 +15,15 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
 };
 
+pub(crate) fn reserve_slot(
+    pool: &Arc<Semaphore>,
+) -> rsi_api_protocol::Result<OwnedSemaphorePermit> {
+    rsi_counters::observe!(Budgets);
+    pool.clone()
+        .try_acquire_owned()
+        .map_err(|_| rsi_api_protocol::ApiError::Capacity)
+}
+
 // Admission and connection activity survive codec buffering together. The permit
 // drops first so the last active stream can transfer it back to idle ownership.
 struct Retained {
@@ -315,10 +324,7 @@ impl Activity {
             self.closed.cancel();
             return None;
         };
-        let permit = state
-            .idle
-            .take()
-            .or_else(|| self.slots.clone().try_acquire_owned().ok());
+        let permit = state.idle.take().or_else(|| reserve_slot(&self.slots).ok());
         let Some(permit) = permit else {
             self.closed.cancel();
             return None;
@@ -389,7 +395,7 @@ impl Drop for ActivityLease {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active.remove(&self.id);
         if state.active.is_empty() {
-            state.idle = self.activity.slots.clone().try_acquire_owned().ok();
+            state.idle = reserve_slot(&self.activity.slots).ok();
             if state.idle.is_none() {
                 self.activity.closed.cancel();
             }

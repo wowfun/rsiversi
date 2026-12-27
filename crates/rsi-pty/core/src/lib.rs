@@ -292,6 +292,7 @@ fn native(error: rsi_process::ProcessError) -> PtyError {
     }
 }
 fn reserve(budget: &Arc<Semaphore>, bytes: usize) -> Result<OwnedSemaphorePermit> {
+    rsi_counters::observe!(Budgets);
     budget
         .clone()
         .try_acquire_many_owned(u32::try_from(bytes).map_err(|_| PtyError::Capacity)?)
@@ -338,6 +339,7 @@ impl Scope {
             .ok_or_else(unavailable)
     }
     async fn close_all(&self, retire: bool) -> Result<()> {
+        rsi_counters::observe!(Locking);
         let _closing = self.closing.lock().await;
         if retire {
             lock(&self.inner).retired = true;

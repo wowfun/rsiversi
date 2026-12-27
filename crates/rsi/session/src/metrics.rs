@@ -90,6 +90,7 @@ impl MetricsCache {
         let mut scan = entry.lock().await;
         let through = scan.reducer.summary().through_seq;
         if through < scan.watermark || watermark > through {
+            rsi_counters::observe!(Budgets);
             let _permit = self
                 .workers
                 .try_acquire()
@@ -130,6 +131,7 @@ impl MetricsCache {
         if !refresh && let Some(tree) = scan.tree.as_ref().filter(|tree| tree.complete) {
             return Ok(tree.clone());
         }
+        rsi_counters::observe!(Budgets);
         let _permit = self
             .workers
             .try_acquire()

@@ -254,6 +254,7 @@ impl EvidenceReader {
                     Entry::Loading(receiver) => receiver.clone(),
                 }
             } else {
+                rsi_counters::observe!(Budgets);
                 let permit = self
                     .workers
                     .clone()

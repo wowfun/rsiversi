@@ -836,6 +836,7 @@ impl SqliteStore {
         let _ = kind;
         #[cfg(feature = "test-support")]
         let queued = std::time::Instant::now();
+        rsi_counters::observe!(Budgets);
         let permit = admission
             .acquire_owned()
             .await
@@ -1064,6 +1065,7 @@ impl SqliteStore {
     {
         #[cfg(feature = "test-support")]
         let queued = std::time::Instant::now();
+        rsi_counters::observe!(Budgets);
         let permit = admission
             .acquire_owned()
             .await

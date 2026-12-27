@@ -123,6 +123,7 @@ impl LocalApiServer {
                     continue;
                 }
             }
+            rsi_counters::observe!(Budgets);
             let Ok(permit) = permits.clone().try_acquire_owned() else {
                 self.diagnostics.capacity_rejection();
                 continue;

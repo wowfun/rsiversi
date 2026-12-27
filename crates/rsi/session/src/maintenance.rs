@@ -339,6 +339,7 @@ impl LocalSessionService {
     ) -> Result<std::result::Result<SessionPurgeReceipt, PurgePreview>> {
         request.validate().map_err(map_store_error)?;
         self.check_origin()?;
+        rsi_counters::observe!(Budgets);
         let Ok(permit) = self.maintenance.clone().try_acquire_owned() else {
             let active = self.active_purge.lock().expect("active purge").clone();
             let Some(active) = active.filter(|active| {
@@ -366,11 +367,10 @@ impl LocalSessionService {
                 }),
             };
         };
-        *(self.active_purge.lock()).expect("active purge") =
-            Some(ActivePurge {
-                request: request.clone(),
-                origin: self.origin.clone(),
-            });
+        *(self.active_purge.lock()).expect("active purge") = Some(ActivePurge {
+            request: request.clone(),
+            origin: self.origin.clone(),
+        });
         let service = self.clone();
         let operation_id = request.operation_id.clone();
         // Actual work owns all guards even when the response waiter disappears.
@@ -466,13 +466,12 @@ impl LocalSessionService {
             Err(error) => {
                 let error = uncertain(error);
                 if matches!(error, SessionError::MaintenanceOutcomeUnknown { .. }) {
-                    *(self.pending_purge.lock()).await =
-                        Some(PendingAdmission {
-                            operation: request.operation_id.clone(),
-                            sessions: ids,
-                            closing,
-                            kernel,
-                        });
+                    *(self.pending_purge.lock()).await = Some(PendingAdmission {
+                        operation: request.operation_id.clone(),
+                        sessions: ids,
+                        closing,
+                        kernel,
+                    });
                     // A failed status read retains the owners for explicit reconciliation.
                     let _ = self.reconcile_purge_admission().await;
                 }

@@ -768,6 +768,7 @@ async fn deliver_stream(
             biased;
             () = retiring.cancelled() => break Some(ApiError::ShuttingDown),
             result = async {
+                rsi_counters::observe!(Budgets);
                 credits.acquire().await.expect("credit window never closes").forget();
                 stream.next().await
             } => result,
@@ -864,8 +865,7 @@ impl MuxWriter {
     ) -> Result<()> {
         loop {
             let (json, binary) = frame.parts();
-            let chunked = json.len() > MUX_CHUNK_BYTES
-                || binary.len() > MUX_CHUNK_BYTES;
+            let chunked = json.len() > MUX_CHUNK_BYTES || binary.len() > MUX_CHUNK_BYTES;
             for (index, message) in frame.messages()?.enumerate() {
                 if index == 0 && self.buffered != 0 {
                     // A small envelope and its optional attachment share a flush.

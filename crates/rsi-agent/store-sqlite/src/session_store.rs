@@ -431,6 +431,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<()> {
         use rsi_agent_store_protocol::BlankWrite;
         if self.inner.blanks.is_enabled() {
+            rsi_counters::observe!(Budgets);
             let _writer = self
                 .inner
                 .writer_admission

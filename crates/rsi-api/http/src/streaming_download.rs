@@ -95,11 +95,7 @@ pub(crate) async fn handle(
         return Err(ApiError::Unauthorized);
     }
     let selector = selector.ok_or_else(|| ApiError::Invalid("missing file selector".into()))?;
-    let permit = state
-        .asset_deliveries
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::Capacity)?;
+    let permit = crate::delivery::reserve_slot(&state.asset_deliveries)?;
     connection.admit(ApiAdmission::new(Arc::new(permit)));
     let revoked = device.revoked.clone();
     device.id = state.browser_principal().await?;

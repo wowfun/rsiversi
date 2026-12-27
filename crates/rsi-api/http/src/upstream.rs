@@ -675,11 +675,7 @@ impl ApplicationUpstream {
         if device.revoked.is_cancelled() || self.retired.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let permit = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
+        let permit = crate::delivery::reserve_slot(&self.slots)?;
         let mut random = [0; 32];
         getrandom::fill(&mut random).map_err(|_| ApiError::Unavailable)?;
         let id = hex::encode(random);
@@ -886,11 +882,7 @@ impl ApplicationUpstream {
                     if self.retired.is_cancelled() {
                         return Err(ApiError::ShuttingDown);
                     }
-                    let permit = self
-                        .slots
-                        .clone()
-                        .try_acquire_owned()
-                        .map_err(|_| ApiError::Capacity)?;
+                    let permit = crate::delivery::reserve_slot(&self.slots)?;
                     self.active_http
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                     let slot = Arc::new(ApplicationCallback {
