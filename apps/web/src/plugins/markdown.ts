@@ -450,21 +450,26 @@ function parse(source: string, streaming: boolean): Token[] {
   }
 }
 
+/** A settled reply may need the full grammar even when its text has not changed. */
+export function needsSettledMarkdown(text: string): boolean {
+  return (!grammarModCache && !isPlainSingleLineProse(text)) ||
+    text.includes("$") || text.includes("[^") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(text);
+}
+
 export function renderSafeMarkdown(
   container: HTMLElement, markdown: string, copy?: CopyText, files?: MarkdownFiles,
-): void {
+): Promise<HTMLElement | undefined> | void {
   container.replaceChildren();
   if (!markdown) return;
   if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
     const fallback = container.ownerDocument.createElement("p");
     fallback.textContent = markdown;
     container.append(fallback);
-    void loadMarkdownGrammar().then(() => {
-      if (container.firstChild === fallback) {
-        renderSafeMarkdown(container, markdown, copy, files);
-      }
+    return loadMarkdownGrammar().then(() => {
+      if (container.firstChild !== fallback) return;
+      renderSafeMarkdown(container, markdown, copy, files);
+      return container;
     });
-    return;
   }
   const tokens = parse(markdown, false);
   const view: Rendering = {copy, files};
@@ -507,28 +512,20 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let previous = "";
   let prior: AppendCursor | undefined;
   let references = false;
-  let waitingGrammar = false;
+  let fallback: HTMLElement | undefined;
   const definition = /(?:^|\n) {0,3}\[[^\]\n]+\]:/;
   const stream: MarkdownStream = (markdown, cursor) => {
-    if (!waitingGrammar && (cursor ? cursor === prior : markdown === previous)) return;
+    if (cursor ? cursor === prior : markdown === previous) return;
     if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
       previous = markdown;
       prior = cursor;
-      const single = container.childNodes.length === 1 && container.firstChild?.nodeName === "P"
-        ? (container.firstChild as HTMLElement)
-        : undefined;
-      if (single) {
-        single.textContent = markdown;
-      } else {
-        const p = container.ownerDocument.createElement("p");
-        p.textContent = markdown;
-        container.replaceChildren(p);
-      }
-      if (!waitingGrammar) {
-        waitingGrammar = true;
+      if (!fallback) {
+        fallback = container.childNodes.length === 1 && container.firstChild?.nodeName === "P"
+          ? container.firstChild as HTMLElement : container.ownerDocument.createElement("p");
+        if (fallback !== container.firstChild) container.replaceChildren(fallback);
         void loadMarkdownGrammar().then(() => {
-          if (!waitingGrammar) return;
-          waitingGrammar = false;
+          if (!fallback || container.firstChild !== fallback) return;
+          fallback = undefined;
           const latestMarkdown = previous;
           const latestCursor = prior;
           previous = "";
@@ -539,9 +536,10 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
           stream(latestMarkdown, latestCursor);
         });
       }
+      fallback.textContent = markdown;
       return;
     }
-    waitingGrammar = false;
+    fallback = undefined;
     const append = prior && cursor && cursor.streamId === prior.streamId && cursor.blockId === prior.blockId
       && cursor.appendSeq > prior.appendSeq && cursor.appendedFrom === previous.length;
     const from = previous.length;

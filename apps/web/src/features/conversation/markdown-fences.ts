@@ -59,8 +59,12 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
     releases.length = 0;
   }
 
-  for (const block of body.querySelectorAll<HTMLElement>(":scope > .rsi-md-codeblock")) {
-    add(block, block === current);
+  function mount() {
+    if (releases.length) return;
+    for (const block of body.querySelectorAll<HTMLElement>(":scope > .rsi-md-codeblock")) {
+      add(block, block === current);
+    }
   }
-  return {body, update, reset, add};
+  mount();
+  return {body, update, reset, add, mount};
 }

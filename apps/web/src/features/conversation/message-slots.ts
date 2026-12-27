@@ -323,7 +323,10 @@ export function createMessageSlots(
   function nativeBody(row: MessageRow) {
     if (row.entry.role === "user") updateUser(row);
     else {
-      if (row.needsMarkdown) options.renderAssistant(row);
+      if (row.needsMarkdown) {
+        releaseFences(row);
+        options.renderAssistant(row);
+      }
       updateMarkdown(row);
     }
   }

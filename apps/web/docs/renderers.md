@@ -476,7 +476,9 @@ and enforce the complete client composition contract:
   cleanup from `subscribe(listener)` for changes to an unfinished block.
   The native bar always copies the original code and remains available
   when a layer replaces the body. Closing the fence or settling a reply
-  ends the live updates. A corrected reply, unmount or view change
+  ends the live updates. Fences remain eligible on the first formatted
+  reply, including one that settles before the Markdown parser loads.
+  A corrected reply, unmount or view change
   revokes the old source. Copy and standard layer buttons are at least
   44 px on touch.
 - An open, mounted Tool result in the native transcript offers

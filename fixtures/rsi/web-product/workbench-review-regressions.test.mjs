@@ -10936,7 +10936,9 @@ async function checkFenceLayers(context, origin, locale) {
           return ctx.props.subscribe(update);
         },
       });
-      env.grow("```TS example\nlet value");
+      env.addLayer();
+      env.grow("```ts\nfirst");
+      env.grow("```ts\nfirst",false);
     },locale);
     const row=page.locator('[data-entry-id=code]');
     const pre=row.locator(".rsi-md-codeblock pre");
@@ -10944,6 +10946,15 @@ async function checkFenceLayers(context, origin, locale) {
     const size=row.locator("[data-layer=ts]");
     const line='let value = "Clipboard contents stay with this block."';
     const title=(locale==="en"?"Select code":"选择代码")+" · ";
+    await pre.waitFor();
+    assert.equal(await size.count(),1,"a fence settled before the first parse mounts its language layer");
+    assert.equal(await size.innerText(),title+"5");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("snippet@1");
+      env.fences.length=0;
+      env.grow("```TS example\nlet value");
+    });
     const source=await pre.elementHandle();
     await page.evaluate(()=>window.__E2E__.addLayer());
     assert.equal(await size.count(),1,"late language layer mounts on a streaming fence");
@@ -10986,6 +10997,11 @@ async function checkFenceLayers(context, origin, locale) {
     await size.last().waitFor();
     await grow("No code",false);
     assert((await traces()).every(([valid,n])=>!valid && !n));
+    await grow("```ts\nnext",true);
+    await grow("```ts\nnext\n```\n\nResult[^a]\n\n[^a]: Final",false);
+    assert.equal(await size.count(),1,"a settled parse restores the fence next to the footnote");
+    assert.equal(await size.innerText(),title+"4");
+    assert.match(await row.locator(".rsi-footnotes").innerText(), /Final/);
     await grow("```ts\nold",true);
     await grow("```ts\nrevised",true);
     assert.deepEqual((await traces()).slice(-2),[[false,0],[true,7]]);

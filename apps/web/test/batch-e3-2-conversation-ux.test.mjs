@@ -3203,6 +3203,27 @@ test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe"
   assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
 });
 
+test("the first Markdown load honors replacement, settlement and the latest streaming text", async () => {
+  const {doc} = createFakeDoc();
+  const cold = await import("../src/plugins/markdown.ts?first-reply");
+  const live = doc.createElement("div");
+  const stream = cold.streamMarkdown(live);
+  stream("**First");
+  stream("**Latest**");
+  const settled = doc.createElement("div");
+  const text = "Note[^x]\n\n[^x]: Complete";
+  cold.streamMarkdown(settled)(text);
+  cold.renderSafeMarkdown(settled, text);
+  const retired = doc.createElement("div");
+  cold.streamMarkdown(retired)("**Old message**");
+  cold.renderSafeMarkdown(retired, "New message");
+  assert.equal(live.textContent, "**Latest**");
+  await cold.loadMarkdownGrammar();
+  assert.equal(live.querySelector("strong").textContent, "Latest");
+  assert.equal(retired.textContent, "New message");
+  assert.match(settled.querySelector(".rsi-footnotes").textContent, /Complete/);
+});
+
 test("Markdown footnotes respect first use and keep literal references out of the note list", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");

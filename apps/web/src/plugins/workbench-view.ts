@@ -233,7 +233,7 @@ import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../models/se
 import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
-import { renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
+import { needsSettledMarkdown, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { messageFeedbackActions, openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
@@ -3321,10 +3321,15 @@ export function mountWorkbenchApp(
     if (row.entry.streaming) {
       row.stream = streamMarkdown(body, copyText, markdownFiles);
       row.stream(source, row.entry.textCursor);
-    } else if (row.closing && source.includes("`")) {
-      const mentions = fileMentions(row.closing.files, row.closing.edits, markdownFiles.root);
-      renderSafeMarkdown(body, source, copyText, {...markdownFiles, mentions});
-    } else renderSafeMarkdown(body, source, copyText, markdownFiles);
+    } else {
+      const files = row.closing && source.includes("`")
+        ? {...markdownFiles, mentions:fileMentions(row.closing.files, row.closing.edits, markdownFiles.root)}
+        : markdownFiles;
+      const pending = renderSafeMarkdown(body, source, copyText, files);
+      if (pending) void pending.then(rendered => {
+        if (rendered && row.fences?.body === rendered) row.fences.mount();
+      });
+    }
   }
 
   const buildOrUpdateArticle = (
@@ -3357,27 +3362,26 @@ export function mountWorkbenchApp(
     if (chatReply) row.el.toggleAttribute("data-empty-reply", !nextText && !entry.files?.length && !entry.historicalSurface);
     let streamedBody: HTMLElement | undefined;
     if (previous.streaming && row.bodyEl && chatReply && !localeChanged && previous.turnId === entry.turnId) {
-      const effectiveCursor =
-        entry.textCursor ??
-        (!streaming &&
-        previous.textCursor &&
-        nextText.length > previousText.length &&
-        nextText.startsWith(previousText)
-          ? {
-              ...previous.textCursor,
-              appendSeq: previous.textCursor.appendSeq + 1,
-              appendedFrom: previousText.length,
-            }
-          : undefined);
-      row.stream?.(nextText, effectiveCursor);
-      if (streaming) {
-        if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
-        return;
-      }
-      const settled = nextText;
-      if (settled.includes("$") || settled.includes("[^") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(settled)) {
-        row.stream?.fences?.reset();
-        renderSafeMarkdown(row.bodyEl, settled, copyText, markdownFiles);
+      if (!streaming && needsSettledMarkdown(nextText)) {
+        row.needsMarkdown = true;
+      } else {
+        const effectiveCursor =
+          entry.textCursor ??
+          (!streaming &&
+          previous.textCursor &&
+          nextText.length > previousText.length &&
+          nextText.startsWith(previousText)
+            ? {
+                ...previous.textCursor,
+                appendSeq: previous.textCursor.appendSeq + 1,
+                appendedFrom: previousText.length,
+              }
+            : undefined);
+        row.stream?.(nextText, effectiveCursor);
+        if (streaming) {
+          if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
+          return;
+        }
       }
       previousActions?.remove();
       streamedBody = row.bodyEl;
