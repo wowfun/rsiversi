@@ -26,13 +26,20 @@ try {
   });
   let documentReads = 0;
   let ratingReads = 0;
+  const presence = [];
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
     if (typeof payload === "string" && payload.includes("/files/read-lines/1/read")) documentReads++;
     if (typeof payload === "string" && payload.includes("/session/message-feedback/1/read")) ratingReads++;
+    if (typeof payload === "string" && payload.includes("/files/presence/1/read")) {
+      const request = JSON.parse(payload.slice(payload.indexOf("\n") + 1));
+      presence.push(request.input.map(hex => Buffer.from(hex, "hex").toString()));
+    }
   }));
   await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
   const ws = await fixtureDefaultWorkspace(page, service.home);
   await writeFile(join(ws.coordinates.path, 'sample.md'), '# Local preview\n\nThe link reached the workspace.');
+  await mkdir(join(ws.coordinates.path, "guides"));
+  await writeFile(join(ws.coordinates.path, "guides", "first draft.md"), "# Quoted file");
   const sourceText = Array.from({length:6000},(_,i) => "const row" + (i+1) + " = " + i + ";").join("\n");
   await writeFile(join(ws.coordinates.path,"example.ts"),sourceText);
   async function turn(prompt, marker) {
@@ -45,11 +52,25 @@ try {
     return reply;
   }
   const ordinary = await turn([
-    'Release notes', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
+    'Release notes', 'See @example.ts#L4900, @example.ts#L12 and @guides/ with @"guides/first draft.md". @absent.ts @../outside', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
     'Jump to [line 4900](./example.ts#L4900) or [line 12](./example.ts#L12).',
     '> The change is ready.', '', '- [x] ~~Old~~ *New*', '- [ ] Follow up',
     '', '```diff', '@@ -1 +1 @@', '-old', '+new', '```',
   ].join('\n'), 'Release notes');
+  const human = page.locator(".rsi-entry-user").filter({hasText:"Release notes"});
+  const refs = human.locator('button[data-ref-chip=file]');
+  await refs.nth(2).waitFor();
+  assert.deepEqual(await refs.allTextContents(), ["example.ts#L4900", "example.ts#L12", "first draft.md"]);
+  assert.equal(await human.locator("span[data-ref-chip=folder]").textContent(), "guides");
+  assert(await refs.first().evaluate(chip => {
+    const range = new Range();
+    range.selectNodeContents(chip.lastChild);
+    return Math.abs(range.getBoundingClientRect().top - chip.firstChild.getBoundingClientRect().top) <= 3;
+  }), "file icon and label must share a line");
+  assert((await human.innerText()).includes("@absent.ts @../outside"));
+  assert.deepEqual(presence, [["example.ts","guides","guides/first draft.md","absent.ts"]]);
+  await human.scrollIntoViewIfNeeded();
+  await page.screenshot({path:join(report,"sent-mentions.png")});
   assert.equal(await ordinary.locator('strong').textContent(), '「完成」');
   assert.equal(await ordinary.locator('del').textContent(), 'Old');
   assert.deepEqual(await ordinary.locator('input[type=checkbox]').evaluateAll(items =>
@@ -80,7 +101,7 @@ try {
   const sessionFeedback = await checkSessionFeedback(page);
   const links = ordinary.locator('button.rsi-md-file');
   const reads = documentReads;
-  await links.filter({hasText:"line 4900"}).click();
+  await refs.first().press("Enter");
   const sourceFrame = page.locator('.rsi-file-viewer .rsi-inline-preview[title="example.ts"]');
   const late = sourceFrame.locator('[data-line="4900"].is-target');
   await late.waitFor();
@@ -98,14 +119,17 @@ try {
   assert(await pre.evaluate(el => el === document.activeElement));
   await links.filter({hasText:"line 12"}).click();
   await sourceFrame.locator('[data-line="12"].is-target').waitFor();
+  await links.filter({hasText:"line 4900"}).click();
+  await late.waitFor();
   assert.equal(documentReads-reads,1);
+  assert.equal(presence.length,1);
   await page.screenshot({path:join(report,"source-view.png")});
   await links.filter({hasText:"the file"}).click();
   await page.locator('.rsi-file-viewer .rsi-inline-preview[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', sessionFeedback, coldRetraction:true, ratingReads, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

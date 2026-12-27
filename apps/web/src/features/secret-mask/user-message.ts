@@ -3,7 +3,7 @@ import { icon } from "../../primitives/icon.ts";
 import { CredentialScanner } from "./credential-scanner.ts";
 import { formatTables } from "./format-tables.ts";
 
-type RenderRun = (host: HTMLElement, kind: "text" | "secret", text: string, offset: number) => ((visible: boolean) => void) | undefined;
+export type RenderRun = (host: HTMLElement, kind: "text" | "secret", text: string, offset: number, source:string) => ((visible: boolean) => void) | undefined;
 type BindToggle = (button: HTMLButtonElement, action: () => void) => void;
 const listen: BindToggle = (button, action) => button.addEventListener("click", () => {
   if (button.checkVisibility()) action();
@@ -25,7 +25,7 @@ export function createUserText() {
 
   // Chat splits leading quotes into blocks. Trajectory renders the same text
   // in one block. Only user-selected mask positions cross that boundary.
-  function message(entry:object, paint:(part:(el:HTMLElement, text:string)=>void)=>void) {
+  function message(entry:object, paint:(part:(el:HTMLElement, text:string)=>void)=>void, run?:RenderRun) {
     let controls: {button:HTMLButtonElement; toggle:()=>void}[] | undefined;
     const bind:BindToggle = (button, toggle) => {
       const index = (controls ??= []).push({button, toggle}) - 1;
@@ -41,7 +41,7 @@ export function createUserText() {
         }
       });
     };
-    paint((el,text) => render(el,text,bind));
+    paint((el,text) => render(el,text,bind,run));
     if (!controls) return;
     return () => {
       const selected = choices?.get(entry);
@@ -62,7 +62,7 @@ export function createUserText() {
       const stop = match?.start ?? text.length;
       if (offset < stop) {
         const plain = text.slice(offset, stop);
-        if (run) run(container, "text", plain, offset);
+        if (run) run(container, "text", plain, offset, text);
         else container.append(plain);
       }
       if (!match) break;
@@ -74,7 +74,7 @@ export function createUserText() {
       value.className = "rsi-masked-value";
       range.append(value);
       container.append(range);
-      const decorate = run?.(value, "secret", masked, start);
+      const decorate = run?.(value, "secret", masked, start, text);
       if (!decorate) value.textContent = masked;
       if (!bind) continue;
       const toggle = doc.createElement("button");

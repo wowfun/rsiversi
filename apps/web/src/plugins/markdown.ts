@@ -1,6 +1,6 @@
 import type { MarkedToken, Token, Tokens } from "marked";
 import type { AppendCursor } from "../models/model-live.ts";
-import { workspaceLink } from "../features/files/file-path.ts";
+import { fileLocation, workspaceLink } from "../features/files/file-path.ts";
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { icon } from "../primitives/icon.ts";
@@ -344,14 +344,17 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
       const code = doc.createElement("code");
       code.className = "rsi-md-inline-code";
       code.textContent = token.text;
-      const path = !linked && view.files?.mentions?.get(token.text);
+      const mentions = view.files?.mentions;
+      if (linked || !mentions?.size) return code;
+      const file = mentions.has(token.text) ? {path:token.text} : fileLocation(token.text);
+      const path = mentions.get(file.path);
       if (!path) return code;
       const button = doc.createElement("button");
       button.type = "button";
       button.title = path;
       button.className = "rsi-md-file";
       button.setAttribute("aria-label", t("files.previewDelivery", {name:path}));
-      button.onclick = () => view.files!.open(path);
+      button.onclick = () => view.files!.open(path, file.line);
       button.append(code);
       return button;
     }

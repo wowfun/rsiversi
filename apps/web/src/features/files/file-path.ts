@@ -28,12 +28,17 @@ export function workspaceLink(href: string, root?: string) {
   let path: string;
   try { path = decodeURIComponent(href); }
   catch { return; }
+  const file = fileLocation(path);
+  const relative = workspaceRelative(file.path, root);
+  if (relative) return {path:relative, line:file.line};
+}
+
+/** Raw file labels and Markdown destinations share one-based source location suffixes. */
+export function fileLocation(path:string) {
   const suffix = /(?:#L|:)(\d+)(?:(?:C|:)\d+)?(?:-L?\d+)?$/.exec(path);
-  if (suffix) path = path.slice(0, suffix.index);
-  const relative = workspaceRelative(path, root);
-  if (!relative) return;
-  const line = suffix && Number(suffix[1]);
-  return {path:relative, line:line && Number.isSafeInteger(line) ? line : undefined};
+  if (!suffix) return {path};
+  const line = Number(suffix[1]);
+  return {path:path.slice(0,suffix.index), line:line && Number.isSafeInteger(line) ? line : undefined};
 }
 
 export function workspaceRelative(path:string, root?:string) {

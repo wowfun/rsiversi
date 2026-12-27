@@ -36,7 +36,7 @@ function* mentions(text:string, sent:boolean) {
       let end = literal.length;
       while (pathPunctuation.test(literal[end - 1]!)) end--;
       const label = literal.slice(0,end);
-      if (end > 1 && (sent || isUnquotedPath(label))) yield {label,start,end:start + end};
+      if (end > 1 && label !== "@@" && (sent || isUnquotedPath(label))) yield {label,start,end:start + end};
     } else if (!sent) yield {label:literal,start,end:start + literal.length};
   }
 }
