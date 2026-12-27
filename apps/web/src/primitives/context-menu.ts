@@ -173,7 +173,7 @@ export function createContextMenu(doc: Document) {
         }
       };
       popup.onpointerenter = () => clearTimeout(hoverTimer);
-      doc.body.append(popup);
+      menu.parentElement!.append(popup);
       popup.showPopover();
       child = {popup, parent, back};
       parent.setAttribute("aria-expanded","true");
@@ -219,7 +219,9 @@ export function createContextMenu(doc: Document) {
       };
       menu.onpointerleave = () => clearTimeout(hoverTimer);
     }
-    if (!menu.isConnected) doc.body.append(menu);
+    // An auto popover dismisses on pointer-up outside its DOM subtree.
+    const host = trigger.closest(":popover-open") ?? doc.body;
+    if (menu.parentElement !== host) host.append(menu);
     menu.showPopover();
     if (mount) {
       const cleanup = mount(menu, dismiss);
