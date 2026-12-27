@@ -2896,6 +2896,11 @@ Object.assign(window.__E2E__, {
       await editor.locator('[name=delivery]').selectOption("linked");
       await editor.locator('[name="destination"]').selectOption('sess_b');
       await editor.locator('[name="frequency"]').selectOption('weekly');
+      const weekdays = editor.locator('.rsi-rule-week button');
+      for (let day = 0; day < 7; day++) {
+        const control = weekdays.nth(day);
+        if (await control.getAttribute('aria-pressed') !== String(day < 5)) await control.click();
+      }
       await editor.locator('[name="time"]').fill('08:45');
       await editor.locator('[name="zone"]').fill('Asia/Shanghai');
       await page.evaluate(() => { window.__E2E__.unknownReminder = true; });
@@ -19741,6 +19746,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("open-schedules").click();
     await action("select-reminder").waitFor();
     await page.evaluate(()=>{
+      Date.now = () => new Date(2030,0,14,23,25,49).getTime();
       const env=window.__E2E__;
       const mux=env.controller.mux;
       const call=mux.call.bind(mux);
@@ -19778,7 +19784,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("title").fill("Weekly status");
     await field("task").fill("Send status");
     assert.equal(await field("delivery").inputValue(),"new_once");
-    await field("frequency").selectOption("once");
+    assert.equal(await field("frequency").inputValue(),"once");
+    assert.equal(await field("date").inputValue(),"2030-01-15");
+    assert.equal(await field("time").inputValue(),"00:25");
+    assert.equal(await field("day").inputValue(),"15");
     await action("pick-date").click();
     await editor.locator(".rsi-schedule-calendar").waitFor();
     await shot("calendar");
@@ -19803,7 +19812,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("save-reminder").click();
     await page.locator('[data-task-id="task-1"]').waitFor();
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
-    assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:95,time:"12:15",time_zone:"America/New_York"});
+    assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
     await field("frequency").selectOption("monthly");
     await field("day").fill("27");
     await action("save-reminder").click();

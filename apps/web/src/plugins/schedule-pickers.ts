@@ -10,9 +10,8 @@ export function placeSchedulePopover(trigger: HTMLElement, popover: HTMLElement)
   popover.style.left = Math.max(8, Math.min(rect.right - popover.offsetWidth, clientWidth - popover.offsetWidth - 8)) + "px";
 }
 
-export function localParts(instant: number) {
-  const date = new Date(instant);
-  const [day, clock] = new Date(instant - date.getTimezoneOffset() * 60000).toISOString().split("T");
+export function localParts(date: Date) {
+  const [day, clock] = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().split("T");
   return {date: day!, time: clock!.slice(0, 5)};
 }
 
@@ -146,7 +145,7 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
       const cell = doc.createElement("button");
       cell.type = "button";
       const date = new Date(year, month, day);
-      const value = localParts(date.getTime()).date;
+      const value = localParts(date).date;
       cell.setAttribute("aria-label", label.format(date));
       cell.setAttribute("aria-pressed", String(input.value === value));
       cell.textContent = String(day);

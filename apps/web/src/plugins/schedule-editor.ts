@@ -31,7 +31,8 @@ function defaults(controller: WorkbenchController, entry?:TaskEntry) {
   const state = controller.store.getSnapshot();
   const rule = entry?.rule;
   const timing = rule?.recurrence;
-  const local = localParts(timing?.kind === "once" ? rule!.due_ms : Date.now() + 3600000);
+  const start = new Date(rule?.due_ms ?? Date.now() + 3600000);
+  const local = localParts(start);
   const target:Destination = entry?.workspace?.target ?? (entry
     ? rule?.new_session_interval_secs ? "new" : "linked"
     : "new_once");
@@ -42,12 +43,12 @@ function defaults(controller: WorkbenchController, entry?:TaskEntry) {
     workspace:entry?.workspace?.workspace_id ?? state.activeWorkspaceId ?? state.workspaces[0]?.id ?? "",
     session:entry?.group?.position.session_id ?? state.activeSessionId ?? "",
     frequency:timing?.kind === "every" ? "interval" : timing?.kind === "weekly" && timing.weekdays_mask === 127 ? "daily"
-      : timing?.kind ?? "daily",
+      : timing?.kind ?? "once",
     date:local.date,
-    time:timing && "time" in timing ? timing.time : timing?.kind === "once" ? local.time : "09:00",
+    time:timing && "time" in timing ? timing.time : local.time,
     zone:timing && "time_zone" in timing ? timing.time_zone : Intl.DateTimeFormat().resolvedOptions().timeZone,
-    mask:timing?.kind === "weekly" ? timing.weekdays_mask : 31,
-    day:timing?.kind === "monthly" ? timing.day : 1,
+    mask:timing?.kind === "weekly" ? timing.weekdays_mask : 1 << ((start.getDay() + 6) % 7),
+    day:timing?.kind === "monthly" ? timing.day : start.getDate(),
     interval:timing?.kind === "every" ? timing.interval_ms / 60000 : 60,
     gap:rule?.new_session_interval_secs ?? 60,
     expression:timing?.kind === "cron" ? timing.expression : "0 9 * * 1-5",
