@@ -76,7 +76,7 @@ def run_ceremony(measure):
             "ceremony": ceremony, "status": "passed" if passed else "failed", "passed": passed}
 
 
-def run_all(measure, screenshots):
+def run_all(measure, screenshots, *, ceremony_passed):
     from process_family import family_comparison
     results = collect(measure, (*WORKLOADS, *("visual-" + surface for surface in REQUIRED_SURFACES)), screenshots)
     for item in results.values():
@@ -88,7 +88,7 @@ def run_all(measure, screenshots):
                                          desktop=surface.startswith("desktop_"), active=surface.endswith("_active"))
               for surface, owner in MEMORY_CASES.items()}
     missing = sorted(set(REQUIRED_SURFACES) - measured_surfaces)
-    passed = (not missing and all(item["status"] != "failed" for item in results.values())
+    passed = (ceremony_passed and not missing and all(item["status"] != "failed" for item in results.values())
               and all(case["memory_passed"] for case in memory.values()))
-    return {"workload": "all", "results": results, "missing_surfaces": missing,
+    return {"workload": "all", "ceremony_passed": ceremony_passed, "results": results, "missing_surfaces": missing,
             "process_families": memory, "status": "passed" if passed else "failed", "passed": passed}

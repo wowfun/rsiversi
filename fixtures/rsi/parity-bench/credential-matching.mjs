@@ -1,21 +1,34 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
-import { compileOwnedWorkbenchAssets } from '../../../apps/web/scripts/build-workbench.mjs';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const plugin = await readFile(join(process.argv[2], 'packages/client/ui-secret-mask/lib/client.js'), 'utf8');
-const assets = await compileOwnedWorkbenchAssets();
+const release = process.argv[3];
+const modules = new Map();
+if (release) {
+  const { sources, sourcesContent } = JSON.parse(await readFile(join(release, 'assets/workbench.js.map'), 'utf8'));
+  for (const [index, source] of sources.entries()) {
+    const name = source.split('/src/features/secret-mask/')[1];
+    if (name) modules.set(name, sourcesContent[index]);
+  }
+}
 const browser = await chromium.launch(launchBrowserOptions());
 try {
   const page = await browser.newPage();
-  await page.route('http://benchmark.invalid/**', route => {
+  await page.route('http://benchmark.invalid/**', async route => {
     const path = new URL(route.request().url()).pathname.slice(1);
     if (!path) return route.fulfill({ contentType: 'text/html', body: '<title>Paired credential matching</title>' });
-    const body = path === 'reference.js' ? plugin : assets.get(path);
-    assert(body, `unexpected resource ${path}`);
+    let body = plugin;
+    if (path !== 'reference.js') {
+      assert(/^[a-z-]+\.ts$/.test(path), `unexpected resource ${path}`);
+      const source = release ? modules.get(path) :
+        await readFile(new URL('../../../apps/web/src/features/secret-mask/' + path, import.meta.url), 'utf8');
+      assert(source, `missing matcher module ${path}`);
+      body = stripTypeScriptTypes(source);
+    }
     return route.fulfill({ contentType: 'text/javascript', body });
   });
   await page.goto('http://benchmark.invalid');
@@ -29,8 +42,8 @@ try {
       });
     } };
     await import('/reference.js');
-    const { CredentialScanner } = await import('/assets/features/secret-mask/credential-scanner.js');
-    const { formatTables } = await import('/assets/features/secret-mask/format-tables.js');
+    const { CredentialScanner } = await import('/credential-scanner.ts');
+    const { formatTables } = await import('/format-tables.ts');
     const native = new CredentialScanner(formatTables());
     const samples = [
       'Explain the folder structure.', 'https://guest:example-credentials@host.invalid/',

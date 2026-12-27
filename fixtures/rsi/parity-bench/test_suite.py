@@ -132,13 +132,13 @@ class SuiteTest(unittest.TestCase):
                 for row in case["runs"]["reference"]["memory_samples"]:
                     row.update(bytes=550, browser_bytes=547)
             return case
-        self.assertTrue(run_all(below_raw, None)["passed"])
+        self.assertTrue(run_all(below_raw, None, ceremony_passed=True)["passed"])
         def mismatched(name, output):
             case = below_raw(name, output)
             if name == "shell":
                 case["runs"]["blank"]["browser"] = "other"
             return case
-        self.assertFalse(run_all(mismatched, None)["passed"])
+        self.assertFalse(run_all(mismatched, None, ceremony_passed=True)["passed"])
 
     def test_all_runs_each_ordinary_case_once_without_operation_probes(self):
         captures = []
@@ -146,7 +146,7 @@ class SuiteTest(unittest.TestCase):
             self.assertEqual(output, Path("captures", name))
             captures.append(output)
             return complete_case(name, output)
-        report = run_all(measure, Path("captures"))
+        report = run_all(measure, Path("captures"), ceremony_passed=True)
         self.assertEqual(len(set(captures)), len(captures))
         self.assertNotIn("browser-operations", captures)
         self.assertNotIn("ceremony", report)
@@ -222,7 +222,7 @@ class SuiteTest(unittest.TestCase):
     def test_unmeasured_desktop_or_partial_family_cannot_pass_from_a_child_status(self):
         without_desktop = tuple(case for case in WORKLOADS if case != "active-desktop-memory")
         with patch("suite.WORKLOADS", without_desktop):
-            report = run_all(complete_case, None)
+            report = run_all(complete_case, None, ceremony_passed=True)
         self.assertEqual(report["process_families"]["desktop_active"]["status"], "untested")
         self.assertFalse(report["passed"])
         def incomplete(name, output):
@@ -230,7 +230,7 @@ class SuiteTest(unittest.TestCase):
             if name == "active-web-memory":
                 result["runs"]["native"]["memory_samples"].pop()
             return result
-        report = run_all(incomplete, None)
+        report = run_all(incomplete, None, ceremony_passed=True)
         self.assertFalse(report["process_families"]["web_active"]["full_family_passed"])
 
     def test_missing_surface_or_instrumentation_cannot_pass(self):
@@ -238,7 +238,7 @@ class SuiteTest(unittest.TestCase):
             if name == "visual-session-panel":
                 raise RuntimeError("panel unavailable")
             return complete_case(name, output)
-        report = run_all(unavailable, None)
+        report = run_all(unavailable, None, ceremony_passed=True)
         self.assertIn("session-panel", report["missing_surfaces"])
         self.assertFalse(report["passed"])
         def incomplete(name, output):
@@ -251,7 +251,7 @@ class SuiteTest(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
 
     def test_saved_workbench_surfaces_run_independently(self):
-        report = run_all(complete_case, Path("captures"))
+        report = run_all(complete_case, Path("captures"), ceremony_passed=True)
         self.assertEqual(len(REQUIRED_SURFACES), 36)
         self.assertEqual(len(WORKLOADS), 21)
         for surface in ("models-settings", "narrow-rail-1024", "diff-review", "sidebar-browser",
@@ -273,14 +273,14 @@ class SuiteTest(unittest.TestCase):
             if name == "visual-preset-source":
                 raise ValueError("Missing capture configurations: zh-CN-390x844-2x-dark")
             return complete_case(name, output)
-        report = run_all(measure, None)
+        report = run_all(measure, None, ceremony_passed=True)
         self.assertEqual(report["results"]["visual-agent-presets"]["status"], "passed")
         self.assertEqual(report["results"]["visual-preset-source"]["status"], "failed")
         self.assertIn("preset-source", report["missing_surfaces"])
         self.assertFalse(report["passed"])
 
     def test_plugin_tabs_and_owner_pairing_are_measured_independently(self):
-        report = run_all(complete_case, None)
+        report = run_all(complete_case, None, ceremony_passed=True)
         for surface in ("plugins", "discover", "connectors", "remote-pairing"):
             self.assertIn(surface, REQUIRED_SURFACES)
             self.assertNotIn(surface, report["missing_surfaces"])
@@ -300,10 +300,18 @@ class SuiteTest(unittest.TestCase):
             def measure(name, output):
                 return (failure if name == case else complete_case)(name, output)
             with self.subTest(case=case):
-                report = run_all(measure, None)
+                report = run_all(measure, None, ceremony_passed=True)
                 self.assertFalse(report["passed"])
                 self.assertEqual(report["results"][case]["status"], "failed")
                 self.assertEqual(report["results"]["session-scale"]["status"], "passed")
+
+    def test_matching_failed_operation_run_keeps_independent_results_without_passing(self):
+        report = run_all(complete_case, None, ceremony_passed=False)
+        self.assertFalse(report["ceremony_passed"])
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["missing_surfaces"], [])
+        self.assertTrue(all(r["status"] == "passed" for r in report["results"].values()))
 
     def test_cli_returns_failure_and_writes_result_if_build_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:

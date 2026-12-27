@@ -22,8 +22,11 @@ For release evidence use `--ceremony-only --release-binary PATH` with the
 ordinary executable alongside the counter build supplied by `--binary`.
 Default release and counter paths follow the two target directories.
 `--all` checks the sibling `ceremony.json` (or `--ceremony-report FILE`)
-for passing operation coverage, revision and matching ordinary executable
-and Web asset SHA-256 identities. The instrumented executable has its own
+for matching revision, ordinary executable and Web asset SHA-256 identities.
+Missing, stale or inconsistent evidence is a build-input failure. A matching
+report with a measured regression or incomplete coverage still allows the
+independent workload and visual measurements to run. Its failure remains
+part of the overall verdict. The instrumented executable has its own
 digest since instrumentation changes the executable. Both reports must refer
 to the same inputs. Single-workload diagnostics are independent of this pair.
 
@@ -172,8 +175,12 @@ and page details for this surface. Redacted pixels remain in the denominator
 and count as changed for the gate. Report their count and the lower bound
 separately. An interval spanning 3% cannot establish a pass.
 
-The credential workload runs both shipped matchers synchronously inside one
-browser document on the same deterministic 5,000 messages. Before timing it
+The credential workload runs both matchers synchronously inside one browser
+document on the same deterministic 5,000 messages. For release runs, the
+browser loads the type-erased credential modules from the supplied Web
+bundle's linked source map. This isolates the matcher without building a
+second client from the working tree. Standalone diagnostics without assets
+use those modules from the current checkout. Before timing it
 compares every match offset and display string. The reported median uses
 alternating measurement order after warm-up. Each product supplies nine positive,
 finite samples. A missing or invalid sample fails the timing result. This measures matching only.

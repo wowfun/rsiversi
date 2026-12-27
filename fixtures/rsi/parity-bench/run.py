@@ -69,10 +69,13 @@ def check_ceremony(path, identity):
     for key, required in identity.items():
         if report.get(key) != required:
             raise ValueError(f"ceremony report mismatched {key}")
-    if (report.get("mode") != "ceremony_only" or report.get("passed") is not True
-            or not report.get("instrumented_binary_sha256")
-            or not run_ceremony(lambda name, _: report["results"][name]["report"])["passed"]):
-        raise ValueError("ceremony report missing passing coverage")
+    if (report.get("mode") != "ceremony_only" or not report.get("instrumented_binary_sha256")
+            or not isinstance(report.get("results"), dict)):
+        raise ValueError("invalid ceremony report")
+    measured = run_ceremony(lambda name, _: report["results"][name]["report"])
+    if report.get("passed") is not measured["passed"]:
+        raise ValueError("ceremony report contradicts its coverage")
+    return measured["passed"]
 
 
 def check_binary(version, ceremony):
@@ -82,8 +85,10 @@ def check_binary(version, ceremony):
 
 def measure(name, directory, reference, binary, assets, captures, *, ceremony=False):
     if name == "credential-matching":
-        raw = subprocess.check_output(["node", str(directory / "credential-matching.mjs"), str(reference)],
-                                      cwd=directory.parents[2], text=True)
+        command = ["node", directory / "credential-matching.mjs", reference]
+        if assets:
+            command.append(assets)
+        raw = subprocess.check_output(command, cwd=directory.parents[2], text=True)
         result = json.loads(raw)
         timing = paired_timing(result["samples_ms"], 9, FEATURE_RATIO)
         result.update(timing, native_median_ms=timing["median_ms"]["native"],
@@ -167,8 +172,8 @@ def main():
                 identity["instrumented_binary_sha256"] = file_digest(binary).hex()
             identity.update(native_binary_sha256=file_digest(ordinary).hex(), web_assets_sha256=assets_digest(assets))
             if name == "all":
-                check_ceremony(args.ceremony_report or (args.output or Path("all.json")).with_name("ceremony.json"),
-                               identity)
+                companion = args.ceremony_report or (args.output or Path("all.json")).with_name("ceremony.json")
+                ceremony_passed = check_ceremony(companion, identity)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if name != "all" and not ceremony:
             parser.error(str(error))
@@ -179,8 +184,10 @@ def main():
     else:
         if ceremony:
             result = run_ceremony(run_case)
+        elif name == "all":
+            result = run_all(run_case, args.screenshots, ceremony_passed=ceremony_passed)
         else:
-            result = run_all(run_case, args.screenshots) if name == "all" else run_case(name, args.screenshots)
+            result = run_case(name, args.screenshots)
         result.update(identity)
     result["native_checkout_revision"] = checkout_revision(root)
     report = json.dumps(result, indent=2) + "\n"

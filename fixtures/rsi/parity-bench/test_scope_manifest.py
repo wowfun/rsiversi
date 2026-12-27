@@ -38,7 +38,7 @@ class ScopeTest(unittest.TestCase):
             report.update(identity, instrumented_binary_sha256="b"*64)
             path = Path(tmp) / "ceremony.json"
             path.write_text(json.dumps(report))
-            check_ceremony(path, identity)
+            self.assertTrue(check_ceremony(path, identity))
             for key in identity:
                 with self.assertRaisesRegex(ValueError, key):
                     check_ceremony(path, {**identity, key: "stale"})
@@ -46,3 +46,6 @@ class ScopeTest(unittest.TestCase):
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "coverage"):
                 check_ceremony(path, identity)
+            report["passed"] = False
+            path.write_text(json.dumps(report))
+            self.assertFalse(check_ceremony(path, identity))
