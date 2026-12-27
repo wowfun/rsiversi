@@ -1,38 +1,7 @@
 import type {SlotAuthorityHandle, SlotOutletController, SlotRegistry} from "../../kernel/slots.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
-import { formatTokenCount } from "../conversation/usage-labels.ts";
-import type {
-  LanguageModelDescriptionWire,
-  ReasoningEffortProfileWire,
-  ModelRefWire,
-} from "../../models/setup-store.ts";
-
-export interface ModelCapabilityBadge {
-  kind: "vision" | "reasoning" | "tools" | "context";
-  label: string;
-}
-
-export function deriveModelCapabilityBadges(
-  description?: LanguageModelDescriptionWire | null,
-): ModelCapabilityBadge[] {
-  const profile = description?.profile;
-  if (!profile) return [];
-  const badges: ModelCapabilityBadge[] = [];
-  if (profile.image_tool_result && profile.image_tool_result !== "none" && profile.image_tool_result !== false) {
-    badges.push({ kind: "vision", label: t("composer.model.capVision") });
-  }
-  if (Array.isArray(profile.reasoning_efforts?.supported) && profile.reasoning_efforts.supported.length > 0) {
-    badges.push({ kind: "reasoning", label: t("composer.model.capReasoning") });
-  }
-  if (profile.tool_dialect && profile.tool_dialect !== "none") {
-    badges.push({ kind: "tools", label: t("composer.model.capTools") });
-  }
-  if (typeof profile.context_window_tokens === "number" && profile.context_window_tokens > 0) {
-    badges.push({ kind: "context", label: formatTokenCount(profile.context_window_tokens) });
-  }
-  return badges;
-}
+import { modelDisplayName, type ReasoningEffortProfileWire, type ModelRefWire } from "../../models/setup-store.ts";
 
 export function filterModelCandidates(
   models: readonly ModelRefWire[],
@@ -75,14 +44,12 @@ export interface SearchableModelPicker {
   readonly container: HTMLDivElement;
   readonly searchInput: HTMLInputElement;
   readonly listbox: HTMLDivElement;
-  readonly hasSearch: () => boolean;
   update(
     models: readonly ModelRefWire[],
     selected: ModelRefWire | null,
-    latest: LanguageModelDescriptionWire | null,
     displayNames?: Readonly<Record<string, string>>,
   ): void;
-  focusInitial(coarsePointer?: boolean): void;
+  focusInitial(): void;
   reveal(): void;
   close(): void;
   dispose(): void;
@@ -92,12 +59,7 @@ export interface SearchableModelPickerOptions {
   id?: string;
   labels?: {slots: SlotRegistry; handle: SlotAuthorityHandle};
   doc: Document;
-  describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined;
-  displayNameFor?: (ref: ModelRefWire) => string;
   onSelect: (ref: ModelRefWire) => void;
-  showBadges?: boolean;
-  searchThreshold?: number;
-  showCheckmark?: boolean;
 }
 
 /**
@@ -105,16 +67,7 @@ export interface SearchableModelPickerOptions {
  * and trailing selection checkmark. Stays hidden when `models.length === 0`.
  */
 export function createSearchableModelPicker(options: SearchableModelPickerOptions): SearchableModelPicker {
-  const {
-    doc,
-    onSelect,
-    describeCached,
-    displayNameFor,
-    showBadges = true,
-    searchThreshold = 0,
-    showCheckmark = false,
-  } = options;
-  const labelFor = (entry: ModelRefWire) => displayNameFor?.(entry) || entry.model;
+  const {doc, onSelect} = options;
 
   const container = doc.createElement("div");
   container.className = "rsi-model-picker-enhanced";
@@ -154,7 +107,6 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   let allModels: readonly ModelRefWire[] = [];
   let grouped: readonly ModelRefWire[] = [];
   let selectedRef: ModelRefWire | null = null;
-  let latestDescription: LanguageModelDescriptionWire | null = null;
   let currentDisplayNames: Readonly<Record<string, string>> | undefined;
   let locale = localeStore.getSnapshot();
   let highlighted = 0;
@@ -163,11 +115,13 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   let labels: SlotOutletController[] | undefined;
   let stopWatching: (() => void) | undefined;
 
-  const showSearchInput = () => allModels.length > searchThreshold;
+  const showSearchInput = () => allModels.length > 4;
+  const labelFor = (entry: ModelRefWire) => currentDisplayNames ? modelDisplayName(currentDisplayNames, entry) : entry.model;
 
   function labelOption(index: number, entry: ModelRefWire, selected: boolean) {
-    const name = buttons[index]!.querySelector<HTMLElement>(".rsi-model-candidate-title > span")!;
-    labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected, labelFor(entry));
+    const button = buttons[index]!;
+    const name = button.querySelector<HTMLElement>(".rsi-model-candidate-title > span")!;
+    labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected, button.title);
   }
 
   // Once installed, the shared outlet notification also restores the fallback.
@@ -202,56 +156,24 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     onSelect(entry);
   }
 
-  function renderBadges(btn: Element, entry: ModelRefWire) {
-    if (!showBadges) return;
-    const badges = deriveModelCapabilityBadges(describeCached(entry));
-    if (badges.length) {
-      const badgeRow = doc.createElement("span");
-      badgeRow.className = "rsi-model-badges";
-      for (const badge of badges) {
-        const pill = doc.createElement("span");
-        pill.className = `rsi-cap-badge rsi-cap-${badge.kind}`;
-        pill.dataset.capability = badge.kind;
-        pill.textContent = badge.label;
-        badgeRow.append(pill);
-      }
-      btn.append(badgeRow);
-    }
-  }
-
-  function syncCheckmark(btn: HTMLButtonElement, active: boolean) {
-    if (!showCheckmark) return;
-    let check = btn.querySelector<HTMLSpanElement>(".rsi-model-check");
-    if (!check) {
-      check = doc.createElement("span");
-      check.className = "rsi-model-check";
-      check.setAttribute("aria-hidden", "true");
-      btn.querySelector(".rsi-model-candidate-title")!.append(check);
-    }
-    if (active) {
-      if (!check.firstChild) check.append(icon(doc, "check"));
-    } else if (check.firstChild) {
-      check.replaceChildren();
-    }
-  }
-
-  function createOption(entry: ModelRefWire, index: number) {
+  function createOption(entry: ModelRefWire, index: number, label: string) {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "rsi-model-candidate";
     btn.setAttribute("role", "option");
     btn.id = `${listbox.id}-${index}`;
-    btn.tabIndex = showSearchInput() ? -1 : 0;
     btn.dataset.deployment = entry.deployment;
     btn.dataset.model = entry.model;
-    const label = labelFor(entry);
     btn.title = label;
 
     const topRow = doc.createElement("span");
     topRow.className = "rsi-model-candidate-title";
     const name = doc.createElement("span");
     name.textContent = label;
-    topRow.append(name);
+    const check = doc.createElement("span");
+    check.className = "rsi-model-check";
+    check.setAttribute("aria-hidden", "true");
+    topRow.append(name, check);
     btn.append(topRow);
     btn.onclick = () => {
       if (buttons[index] === btn) choose(entry);
@@ -263,7 +185,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     return route?.deployment === entry.deployment && route.model === entry.model;
   }
 
-  function renderList(refresh = false, changed?: ModelRefWire): void {
+  function renderList(refresh = false): void {
     const previous = visible;
     const withSearch = showSearchInput();
     if (!withSearch && searchInput.value) searchInput.value = "";
@@ -279,6 +201,8 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     if (labels) while (labels.length > visible.length) labels.pop()!.dispose();
     if (!visible.length || !withSearch) searchInput.removeAttribute("aria-activedescendant");
     const layout = !visible.length || previous.length !== visible.length || visible.some((entry, i) => entry !== previous[i]);
+    const restoreFocus = (layout && listbox.contains(doc.activeElement)) ||
+      (!withSearch && doc.activeElement === searchInput);
     if (layout) listbox.replaceChildren();
     buttons.length = visible.length;
     container.hidden = allModels.length === 0;
@@ -309,9 +233,10 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     let group: HTMLElement;
     visible.forEach((entry, index) => {
       const fresh = entry !== previous[index];
-      if (fresh) buttons[index] = createOption(entry, index);
+      const entryLabel = labelFor(entry);
+      if (fresh) buttons[index] = createOption(entry, index, entryLabel);
       const btn = buttons[index]!;
-      btn.tabIndex = withSearch ? -1 : 0;
+      if (fresh || refresh) btn.tabIndex = withSearch ? -1 : 0;
       if (layout) {
         if (entry.deployment !== visible[index - 1]?.deployment) {
           group = doc.createElement("div");
@@ -326,17 +251,9 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
         }
         group.append(btn);
       }
-      if (fresh) {
-        renderBadges(btn, entry);
-      } else if (showBadges && (refresh || matches(changed, entry))) {
-        btn.querySelector(".rsi-model-badges")?.remove();
-        renderBadges(btn, entry);
-      }
-
       const active = matches(selectedRef, entry);
       if (active) selected = index;
       if (matches(navigated, entry)) cursor = index;
-      const entryLabel = labelFor(entry);
       const labelChanged = !fresh && btn.title !== entryLabel;
       if (labelChanged) {
         btn.title = entryLabel;
@@ -345,17 +262,20 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
           if (nameSpan) nameSpan.textContent = entryLabel;
         }
       }
-      if (fresh || labelChanged || btn.getAttribute("aria-selected") !== String(active)) {
-        if (labels) {
-          labels[index]?.dispose();
-          labelOption(index, entry, active);
-        }
+      const selectionChanged = fresh || btn.getAttribute("aria-selected") !== String(active);
+      if (labels && (selectionChanged || labelChanged)) {
+        labels[index]?.dispose();
+        labelOption(index, entry, active);
+      }
+      if (selectionChanged) {
         btn.setAttribute("aria-selected", String(active));
-        syncCheckmark(btn, active);
+        if (active) btn.querySelector(".rsi-model-check")!.append(icon(doc, "check"));
+        else if (!fresh) btn.querySelector(".rsi-model-check")!.replaceChildren();
       }
     });
     if (cursor === undefined) navigated = undefined;
     highlight(cursor ?? selected);
+    if (restoreFocus) buttons[highlighted]!.focus();
     if (doc.activeElement === searchInput) reveal();
   }
 
@@ -364,46 +284,45 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     renderList();
   });
 
+  function move(event: KeyboardEvent, from: number) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const count = visible.length;
+    highlight((from + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+    navigated = visible[highlighted];
+    if (event.target === searchInput) reveal();
+    else buttons[highlighted]!.focus();
+  }
   searchInput.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       const entry = visible[highlighted];
       if (entry) choose(entry);
-    } else if (visible.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      event.preventDefault();
-      const count = visible.length;
-      highlight((highlighted + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
-      navigated = visible[highlighted];
-      reveal();
-    }
+    } else if (visible.length) move(event, highlighted);
+  });
+  listbox.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const from = buttons.indexOf(event.target as HTMLButtonElement);
+    if (from >= 0) move(event, from);
   });
 
   return {
-    hasSearch: showSearchInput,
     reveal,
     container,
     searchInput,
     listbox,
-    focusInitial(coarsePointer = false) {
-      if (showSearchInput() && !coarsePointer) {
-        searchInput.focus();
-        reveal();
-        return;
-      }
-      const target = buttons[highlighted] ?? buttons[0];
-      target?.focus();
+    focusInitial() {
+      if (showSearchInput() && !doc.defaultView?.matchMedia?.("(pointer: coarse)").matches) searchInput.focus();
+      else buttons[highlighted]?.focus();
       reveal();
     },
-    update(models, selected, latest, displayNames) {
+    update(models, selected, displayNames) {
       if (!labels && !stopWatching && options.labels?.slots.activeSessionId) attachLabels();
       const language = localeStore.getSnapshot();
-      const namesChanged = displayNames !== currentDisplayNames;
-      const refresh = language !== locale || models !== allModels || namesChanged;
-      if (!refresh && latest === latestDescription && selected === selectedRef) return;
-      const changed = latest !== latestDescription ? latest?.model : undefined;
+      const refresh = language !== locale || models !== allModels || displayNames !== currentDisplayNames;
+      if (!refresh && selected === selectedRef) return;
       locale = language;
-      latestDescription = latest;
       currentDisplayNames = displayNames;
       if (models !== allModels) {
         const groups = new Map<string, ModelRefWire[]>();
@@ -416,7 +335,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
         allModels = models;
       }
       selectedRef = selected;
-      renderList(refresh, changed);
+      renderList(refresh);
     },
     close() {
       stopWatching?.();
@@ -432,7 +351,6 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       buttons.length = 0;
       navigated = undefined;
       selectedRef = null;
-      latestDescription = null;
       currentDisplayNames = undefined;
       listbox.replaceChildren();
       container.replaceChildren();
@@ -480,7 +398,6 @@ export function createModelMenu(opts: ModelMenuOptions) {
     labelSlot, optionsSlot, panesSlot, reportFailure, chooseEffort,
   } = opts;
   const doc = menu.ownerDocument;
-  const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
 
   const rootPane = doc.createElement("div");
   rootPane.className = "rsi-model-pane-root";
@@ -632,7 +549,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       }
     } else if (kind === "model") {
       menu.setAttribute("aria-label", t("composer.model.rowLabel"));
-      picker.focusInitial(Boolean(coarsePointer?.matches));
+      picker.focusInitial();
     } else if (kind === "effort") {
       menu.setAttribute("aria-label", t("composer.effort.label"));
       const checked = effortPane.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)');
@@ -735,17 +652,25 @@ export function createModelMenu(opts: ModelMenuOptions) {
     delete trigger.dataset.selectionFocus;
   });
 
-  trigger.addEventListener("keydown", event => {
-    if (event.defaultPrevented || event.isComposing || !menu.matches(":popover-open")) return;
+  function moveMenuFocus(event: KeyboardEvent) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane : currentPane === "model" ? picker.listbox : null;
+    const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane :
+      currentPane === "model" && event.currentTarget === trigger ? picker.listbox : null;
     if (!scope) return;
     const rows = Array.from(scope.querySelectorAll<HTMLElement>(
       'button[role="menuitem"]:not([hidden]):not(:disabled), button[role="menuitemradio"]:not([hidden]):not(:disabled), button[role="option"]:not([hidden]):not(:disabled)',
     ));
     if (!rows.length) return;
     event.preventDefault();
-    (event.key === "ArrowDown" ? rows[0] : rows.at(-1))!.focus();
+    const index = rows.findIndex(el => el === doc.activeElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const next = index < 0 ? (step > 0 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
+    rows[next]!.focus();
+  }
+
+  trigger.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || !menu.matches(":popover-open")) return;
+    moveMenuFocus(event);
   });
 
   menu.addEventListener("keydown", event => {
@@ -770,20 +695,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       setPane("root", origin);
       return;
     }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (currentPane === "model" && picker.hasSearch()) return;
-      const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane : currentPane === "model" ? picker.listbox : null;
-      if (!scope) return;
-      const rows = Array.from(scope.querySelectorAll<HTMLElement>(
-        'button[role="menuitem"]:not([hidden]):not(:disabled), button[role="menuitemradio"]:not([hidden]):not(:disabled), button[role="option"]:not([hidden]):not(:disabled)',
-      ));
-      if (!rows.length) return;
-      event.preventDefault();
-      const idx = rows.findIndex(el => el === doc.activeElement);
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      const next = idx < 0 ? (step > 0 ? 0 : rows.length - 1) : (idx + step + rows.length) % rows.length;
-      rows[next]!.focus();
-    }
+    moveMenuFocus(event);
   });
 
   return {

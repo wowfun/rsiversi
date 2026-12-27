@@ -63,6 +63,13 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const modelText = doc.createElement("span");
   model.append(modelText, icon(doc, "chevron-down"));
   model.setAttribute("aria-expanded", "false");
+  const menu = doc.createElement("div");
+  menu.className = "rsi-model-menu rsi-child-model-menu";
+  menu.popover = "auto";
+  model.popoverTargetElement = menu;
+  const reset = action(doc, t("childChat.model"));
+  reset.onclick = () => choose(null);
+  menu.append(reset);
   const cancel = action(doc, t("composer.cancel"));
   const submit = action(doc, t("composer.send"), "arrow-up");
   submit.type = "submit";
@@ -72,16 +79,11 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   right.append(cancel, submit);
   const actions = doc.createElement("div");
   actions.className = "rsi-child-composer-bar";
-  actions.append(plus, pickerInput, model, right);
+  actions.append(plus, pickerInput, model, menu, right);
   card.append(attachments.element, input, actions);
   form.append(card);
 
   let picker: ReturnType<typeof createSearchableModelPicker> | undefined;
-  function closePicker() {
-    picker?.dispose();
-    picker = undefined;
-    model.setAttribute("aria-expanded", "false");
-  }
   function updateSubmit() {
     const {files, uploading} = draft.media.getSnapshot();
     submit.disabled = !!draft.submitting || !!uploading || !files.every(isPublished) ||
@@ -89,14 +91,21 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   }
   function render() {
     const busy = !!draft.submitting;
-    if (busy) closePicker();
     input.readOnly = model.disabled = plus.disabled = busy;
     if (input.value !== draft.text) input.value = draft.text;
     const setup = controller.setup.store.getSnapshot();
     modelText.textContent = draft.messageModel
       ? modelDisplayName(setup.modelDisplayNames, draft.messageModel) : t("childChat.modelShort");
     model.title = draft.messageModel ? modelRouteKey(draft.messageModel) : t("childChat.model");
-    model.hidden = !setup.configuredModels.length;
+    reset.hidden = !draft.messageModel;
+    model.hidden = !setup.configuredModels.length && reset.hidden;
+    if (picker) {
+      if (model.hidden || busy) menu.hidePopover();
+      else {
+        picker.update(setup.configuredModels, draft.messageModel, setup.modelDisplayNames);
+        if (picker.container.hidden) reset.focus();
+      }
+    }
     cancel.hidden = !view.runningTurn;
     updateSubmit();
   }
@@ -108,31 +117,30 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   };
   function choose(ref: ModelRefWire | null) {
     draft.messageModel = ref;
-    closePicker();
+    menu.hidePopover();
     render();
-    model.focus();
+    (model.hidden ? input : model).focus();
   }
-  model.onclick = () => {
-    if (picker) return closePicker();
-    const setup = controller.setup;
-    const {configuredModels, latestDescription, modelDisplayNames} = setup.store.getSnapshot();
+  menu.addEventListener("beforetoggle", event => {
+    model.setAttribute("aria-expanded", String(event.newState === "open"));
+    if (event.newState === "closed") {
+      picker?.dispose();
+      picker = undefined;
+      return;
+    }
+    const {configuredModels, modelDisplayNames} = controller.setup.store.getSnapshot();
     picker = createSearchableModelPicker({
       doc, id: "rsi-side-model-" + view.targetSessionId,
-      describeCached: ref => setup.cachedDescription(modelRouteKey(ref)),
-      displayNameFor: ref => modelDisplayName(setup.store.getSnapshot().modelDisplayNames, ref),
       onSelect: choose,
     });
-    picker.update(configuredModels, draft.messageModel, latestDescription, modelDisplayNames);
-    if (draft.messageModel) {
-      const reset = action(doc, t("childChat.model"));
-      reset.onclick = () => choose(null);
-      picker.container.append(reset);
-    }
-    card.insertBefore(picker.container, actions);
-    model.setAttribute("aria-expanded", "true");
-    picker.searchInput.focus();
-    picker.reveal();
-  };
+    picker.update(configuredModels, draft.messageModel, modelDisplayNames);
+    menu.prepend(picker.container);
+  });
+  menu.addEventListener("toggle", event => {
+    if (event.newState !== "open" || !picker) return;
+    if (picker.container.hidden) reset.focus();
+    else picker.focusInitial();
+  });
   input.oninput = () => {
     draft.text = input.value;
     updateSubmit();
@@ -148,7 +156,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     if (event.key === "Escape" && picker) {
       event.preventDefault();
       event.stopPropagation();
-      closePicker();
+      menu.hidePopover();
       model.focus();
     } else if (event.target === input && event.key === "Enter" && !event.shiftKey &&
       (event.ctrlKey || event.metaKey || controller.preferences.store.getSnapshot().web.submit_key === "enter")) {
@@ -169,7 +177,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   return {form, render, dispose() {
     unwatchMedia();
     unwatchSetup();
-    closePicker();
+    if (picker) menu.hidePopover();
     form.remove();
   }};
 }

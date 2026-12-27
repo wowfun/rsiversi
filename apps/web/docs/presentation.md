@@ -2103,7 +2103,12 @@ removable quote without overwriting or sending the parent's draft.
 
 An activation-owned subagent or a root opened beside another conversation
 supports follow-up messages. Its side composer offers file attachments and a
-model override for one message. The prompt identifies the follow-up target
+model override for one message. The override uses the main composer's
+grouped model list, search threshold, selected checkmark and keyboard
+navigation. It opens in a bounded popover so the message, send button and
+conversation stay in place. A pending override remains visible and clearable
+even if the catalog becomes empty. Without an override the button names
+the agent's own model choice generically. The prompt identifies the follow-up target
 and shares the main composer's hint contrast in both themes.
 Long model labels truncate before the attachment and send controls.
 Interaction cards belong to their displayed
@@ -2315,16 +2320,16 @@ deployment and model start highlighted. Otherwise the first match does. Arrow
 navigation stays
 with that exact pair across catalog updates. If it leaves the results the
 highlight returns to the current selection or the first match. Keep the
-active option in view and its badges inside its hit area. Enter in model
+active option in view. Enter in model
 search selects the highlighted route or does nothing with no match. It
 never sends the draft. IME composition keeps its own confirmation keys.
 Model choices are at least 34 CSS pixels high. The choice list scrolls
 independently. When the menu fits above the trigger, its effort and scope
 settings remain fully visible without scrolling the surrounding menu.
 The picker reuses visible options while changing effort, scope or selection.
-Updating a cached profile refreshes its badges without replacing unrelated
-options. Filtering the current catalog uses no Host requests.
-On touchscreens the search field uses at least 16 px type, and both the
+Filtering the current catalog uses no Host requests. On touchscreens the
+list opens with the active option focused so search summons the keyboard
+only on request. The search field uses at least 16 px type, and both the
 field and each choice offer a 44 px minimum target height.
 
 The model and permission menus open above their buttons when space allows.

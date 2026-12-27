@@ -419,8 +419,6 @@ test("finding #31: pressing Tab in model search does not select the highlighted 
   const picker = createSearchableModelPicker({
     doc,
     onSelect: ref => selected.push(ref),
-    describeCached: () => null,
-    searchThreshold: 4,
   });
   picker.update(
     [
@@ -431,7 +429,6 @@ test("finding #31: pressing Tab in model search does not select the highlighted 
       { deployment: "lab", model: "epsilon" },
       { deployment: "lab", model: "zeta" },
     ],
-    null,
     null,
   );
 

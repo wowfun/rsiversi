@@ -19721,7 +19721,10 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await page.evaluate(() => {
       const env=window.__E2E__;
       env.childPaneProbe=env.continuations=true;
-      env.controller.setup.store.setState(s => ({...s,configuredModels:[{deployment:"lab",model:"reasoner"}]}));
+      env.controller.setup.store.setState(s => ({...s,
+        configuredModels:[{deployment:"lab",model:"fast"},{deployment:"lab",model:"reasoner"}],
+        modelDisplayNames:{"lab / reasoner":"Release reasoning"},
+      }));
     });
     const panel=page.locator('[data-action="toggle-session-panel"]');
     if (await panel.getAttribute("aria-expanded")==="true") await panel.click();
@@ -19767,8 +19770,67 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await switchTo(pane,'sess_child_1');
     await input.waitFor();
     assert.equal(await input.inputValue(), "Review the changes");
-    await editor.locator('[aria-expanded=false]').click();
-    await editor.getByRole('option').click();
+    const trigger = editor.locator(".rsi-child-model-trigger");
+    const options = editor.getByRole("option");
+    const beforePicker = await input.boundingBox();
+    await trigger.click();
+    assert.equal(await editor.getByRole("combobox").count(),0,"Short catalogs open without a search field");
+    await options.first().and(editor.locator(":focus")).waitFor();
+    await page.keyboard.press("ArrowUp");
+    assert(await options.last().evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    assert.equal(await trigger.textContent(),"Release reasoning");
+    assert(await trigger.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s,
+      configuredModels:[...s.configuredModels, ...["a","b","c"].map(model => ({deployment:"local",model}))],
+    })));
+    await trigger.click();
+    const selected = editor.getByRole("option",{selected:true});
+    assert.equal(await selected.textContent(),"Release reasoning");
+    assert(await selected.locator(".rsi-model-check svg").isVisible());
+    const search = editor.getByRole("combobox");
+    assert(await search.isVisible());
+    await (compact ? selected : search).and(editor.locator(":focus")).waitFor();
+    assert.deepEqual(await input.boundingBox(),beforePicker,"Opening the picker keeps the draft in place");
+    assert(await options.last().evaluate(el => {
+      const target = el.getBoundingClientRect();
+      const bounds = el.closest('[role=listbox]').getBoundingClientRect();
+      return target.top >= bounds.top && target.bottom <= bounds.bottom + 1;
+    }),"Five choices fit without clipping the last row");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      `child-model-${locale}-${compact?"touch":"wide"}.png`)});
+    if (compact) {
+      await page.setViewportSize({width:320,height:260});
+      const rect = await editor.locator(".rsi-model-menu:popover-open").boundingBox();
+      assert(rect.y >= 0 && rect.y + rect.height <= 260,JSON.stringify(rect));
+      assert(await search.evaluate(el => el.getBoundingClientRect().height >= 44));
+      await page.setViewportSize({width:390,height:844});
+    }
+    await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s,
+      configuredModels:s.configuredModels.slice(0,2),
+    })));
+    assert.equal(await editor.getByRole("combobox").count(),0);
+    assert(await selected.evaluate(el => el === document.activeElement),"Catalog shrink retains the focused selection");
+    await page.keyboard.press("Escape");
+    assert(await trigger.evaluate(el => el === document.activeElement));
+    const routes = await page.evaluate(() => {
+      const store = window.__E2E__.controller.setup.store;
+      const {configuredModels} = store.getSnapshot();
+      store.setState(s => ({...s,configuredModels:[]}));
+      return configuredModels;
+    });
+    assert(await trigger.isVisible(),"A pending override stays clearable with an empty catalog");
+    await trigger.click();
+    const reset = editor.locator(".rsi-model-menu:popover-open button");
+    await reset.and(editor.locator(":focus")).waitFor();
+    await page.keyboard.press("Enter");
+    assert(await trigger.isHidden());
+    assert(await input.evaluate(el => el === document.activeElement));
+    await page.evaluate(configuredModels => window.__E2E__.controller.setup.store.setState(
+      s => ({...s,configuredModels})),routes);
+    await trigger.click();
+    assert.equal(await editor.getByRole("option",{selected:true}).count(),0);
+    await options.last().click();
     await input.press("Enter");
     const lastCall = name => page.evaluate(name=>window.__E2E__.rpcLog.findLast(c=>c.path.includes("/session/"+name+"/")).req, name);
     const submission = await lastCall("submit");

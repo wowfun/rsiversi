@@ -507,11 +507,6 @@ export function mountWorkbenchApp(
   const searchableModelPicker = createSearchableModelPicker({
     doc,
     labels: labelSlot && {slots, handle:labelSlot},
-    describeCached: ref => controller.setup.cachedDescription(modelRouteKey(ref)),
-    displayNameFor: ref => modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, ref),
-    showBadges: false,
-    searchThreshold: 4,
-    showCheckmark: true,
     onSelect: ref => {
       const sameRoute = currentRoutableModel?.deployment === ref.deployment && currentRoutableModel.model === ref.model;
       modelActions.close(true, true);
@@ -3153,7 +3148,7 @@ export function mountWorkbenchApp(
       modelButton.title = (activeRouteKey || caption) + detail;
       if (effortModel && !desc) void controller.setup.describeModel(effortModel);
       if (!open) return;
-      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.latestDescription, setupSnap.modelDisplayNames);
+      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.modelDisplayNames);
       modelActions.update({
         route: effortModel,
         routeLabel: caption,
