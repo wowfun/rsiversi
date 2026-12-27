@@ -2803,13 +2803,21 @@ Performance & usage defaults to Detailed. The `conversation.composer.dock`
 places related readings below the composer. Built-in `activity`, `usage`
 and `context` have orders 0, 1 and 2. Each yields to a contribution with
 the same ID and order. Other contributions keep their own positions.
+Detailed activity shows turns and model attempts, including retries.
+The token reading shows the total in tok and adds the cache hit rate
+only when reported. Zero cache reads and an absent reading remain distinct.
+Compact mode keeps the speed and cache rate when available. Each detailed
+control has a full accessible label. On narrow layouts the activity
+button prioritizes turns and speed, keeping the model attempt count in
+the breakdown. Narrow touch targets remain separate from Send.
 An empty conversation has no statistics row. Its optional workspace
 cards share the centered width of the composer. Transcript cards follow
 the messages in the same scroll area. They leave the input and statistics
 controls reachable even in short windows. Chat and Trajectory reserve one compact
-`22px` row (`4px` top and bottom clearance) for readings so their arrival leaves
-the docked composer in place across desktop and narrow viewports. The row aligns with the transcript's reading column,
-including the scrollbar gutter, and keeps the context percentage visible. In narrow touch Chat the
+row before readings arrive, keeping the docked composer in place. A 20px
+text line sits in a 24px desktop control or a 44px touch control.
+The row centers in the transcript's reading column, accounting for the
+scrollbar gutter, and keeps the context percentage visible. In narrow touch Chat the
 editor and composer actions use adjacent rows of non-overlapping `44px`
 targets above the compact readings strip. The rounded surface stops before the readings.
 Trajectory floats the full-width composer seat gradient mask (`36px` fade into `--rsi-bg`)

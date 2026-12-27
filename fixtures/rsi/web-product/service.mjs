@@ -40,7 +40,7 @@ function text(content) {
   if (Array.isArray(content)) return content.map(part => part.text ?? "").join("\n");
   return "";
 }
-export const fixtureUsage = { prompt_tokens: 20, completion_tokens: 30 };
+export const fixtureUsage = { prompt_tokens: 20, completion_tokens: 30, prompt_tokens_details: {cached_tokens:0} };
 export const reviewedToolReply = "The tool result has been reviewed. The conversation can continue.";
 
 function sse(delta, finish = "stop") {

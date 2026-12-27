@@ -78,7 +78,9 @@ itself negotiates the service connection.
   Verify the distinct activity and token controls on narrow screens. They
   keep their click targets, icons and activation handlers across updates.
   With two completed turns, check the most recent input against the context
-  window and the cumulative counts under Session usage. After a live turn,
+  window and the cumulative counts under Session usage. Compare model attempts
+  independently of turns, and distinguish an unknown cache rate from 0%.
+  After a live turn,
   verify these scopes and the accessible context reading across restart.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.

@@ -183,12 +183,17 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
     }
   }
 
-  function updateButton(button: HTMLButtonElement, source: Source, label: string, extra = "") {
+  function updateButton(button: HTMLButtonElement, source: Source, label: string, extra = "", detail = "") {
     const suffix = extra && " · " + extra;
-    const description = headingFor(source) + " · " + label + suffix;
+    const description = headingFor(source) + " · " + label + detail + suffix;
     if (button.title !== description) {
       const amount = button.lastElementChild!;
       amount.textContent = label;
+      if (detail) {
+        const attempts = doc.createElement("small");
+        attempts.textContent = detail;
+        amount.append(attempts);
+      }
       if (suffix) {
         const secondary = doc.createElement("span");
         secondary.textContent = suffix;
@@ -265,10 +270,12 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
     const compact = mode === "compact";
     let primary = "";
     let rate = "";
+    let detail = "";
     if (data && id === "activity") {
       rate = speedText(data);
       if (!compact && data.attempts && isCount(data.timing?.turns)) {
         primary = t(data.timing.turns === 1 ? "stats.turn" : "stats.turns", {n:data.timing.turns});
+        detail = " " + t(data.attempts === 1 ? "stats.attempt" : "stats.attemptCount", {n:data.attempts});
       }
     } else if (data?.tokens) {
       rate = cacheText(data.tokens);
@@ -288,7 +295,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
       host.removeAttribute("title");
       host.replaceChildren(button);
     }
-    updateButton(button, id, label, primary && rate);
+    updateButton(button, id, label, primary && rate, detail);
   }
 
   const plugin = "rsi.chat.statistics";

@@ -5410,15 +5410,17 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 
 /* Composer statistics and the shared, on-demand token breakdown. */
 .rsi-stat-dock {
+  container: statistics / inline-size;
   align-self: center;
   flex: none;
   z-index: 2;
   width: var(--rsi-column-width);
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 12px;
   min-height: 24px;
+  line-height: 20px;
   margin-block-end: max(4px, env(safe-area-inset-bottom));
   color: var(--rsi-text-muted);
   font-size: 12px;
@@ -5438,15 +5440,18 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 .rsi-stat > span {
   display: flex;
   flex-wrap: wrap;
-  line-height: 1.5;
+  line-height: inherit;
   max-height: 1lh;
 }
-.rsi-stat > span > span { flex: none; white-space: pre; }
+.rsi-stat > span > :is(small, span) { flex: none; white-space: pre; font: inherit; }
+@container statistics (width < 450px) {
+  .rsi-stat > span > small:not(:last-child) { display: none; }
+}
 .rsi-stat .rsi-icon { width: 14px; height: 14px; }
 .rsi-stat {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   width: fit-content;
   max-width: 100%;
   min-height: 24px;
@@ -5529,22 +5534,8 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
     min-height: 44px;
     min-width: 44px;
   }
-  .rsi-stat-dock {
-    min-height: 22px;
-    padding-top: 4px;
-    margin-block-end: max(4px, env(safe-area-inset-bottom));
-  }
-  .rsi-stat {
-    position: relative;
-    min-height: 22px;
-    min-width: 0;
-    padding-block: 1px;
-  }
-  .rsi-stat::before {
-    content: "";
-    position: absolute;
-    inset: -10px -4px;
-  }
+  .rsi-stat-dock, .rsi-stat { min-height: 44px; }
+  .rsi-stat { min-width: 44px; }
 }
 
 .rsi-composer-input,
@@ -6078,7 +6069,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 
 @media (pointer: coarse) and (width < 768px) {
   .rsi-composer-bar { margin-inline: -6px; }
-  .rsi-stat-dock { justify-content: space-between; }
   .rsi-composer-bar .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
   .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) {
     margin-block-end: 0;
@@ -6086,9 +6076,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
     gap: 0;
     & > :not(.rsi-composer-input, .rsi-composer-bar) { margin-block: 4px; }
     & .rsi-composer-input { padding-top: 4px; }
-  }
-  .rsi-stat-dock {
-    margin-block-end: max(4px, env(safe-area-inset-bottom));
   }
   .rsi-pane-left:not(.is-rail, [hidden], [inert]) ~ .rsi-pane-main {
     & .rsi-new-conversation .rsi-empty-state {
@@ -6099,16 +6086,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
       padding-top: 11px;
       padding-bottom: 1px;
       box-shadow: var(--rsi-elevation-stroke), 0 3px 10px 0 rgba(0, 0, 0, 0.03), 0 0 12px 0 rgba(0, 0, 0, 0.02);
-    }
-    & .rsi-stat-dock {
-      min-height: 22px;
-      padding-top: 4px;
-      margin-block-end: max(4px, env(safe-area-inset-bottom));
-    }
-    & .rsi-stat-dock .rsi-stat {
-      min-height: 22px;
-      min-width: 0;
-      padding-block: 1px;
     }
   }
 

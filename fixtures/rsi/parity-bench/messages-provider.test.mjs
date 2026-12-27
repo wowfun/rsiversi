@@ -18,6 +18,7 @@ test('a visual turn completes only after its offered tool returns successfully',
     const frames = (await response.text()).split('\n').filter(line => line.startsWith('data: '));
     const data = frames.map(line => JSON.parse(line.slice(6)));
     assert.equal(data[0].message.usage.input_tokens, fixtureUsage.prompt_tokens);
+    assert.equal(data[0].message.usage.cache_read_input_tokens, fixtureUsage.prompt_tokens_details.cached_tokens);
     assert.equal(data.at(-2).usage.output_tokens, fixtureUsage.completion_tokens);
     return data;
   };

@@ -59,11 +59,11 @@ try {
     if (tokens.cache_read_tokens != null && tokens.input_tokens > 0) {
       const ratio = tokens.cache_read_tokens / tokens.input_tokens * 100;
       const label = (await session.textContent()).split(' · ').at(-1);
-      assert.match(label, /^\d+(?:\.\d+)?% cached$/);
+      assert.match(label, /^Cache hit \d+(?:\.\d+)?%$/);
       if (ratio < 100 && Math.round(ratio) === 100) {
-        const observed = parseFloat(label);
+        const observed = parseFloat(label.slice("Cache hit ".length));
         assert.ok(observed < 100 && Math.abs(observed - ratio) <= .05);
-      } else assert.equal(label, Math.round(ratio) + '% cached');
+      } else assert.equal(label, 'Cache hit ' + Math.round(ratio) + '%');
     }
     const expected = [total, tokens.input_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens,
       tokens.output_tokens, tokens.reasoning_tokens].filter(n => n != null).map(n => n.toLocaleString('en'));

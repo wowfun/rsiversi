@@ -15224,7 +15224,8 @@ async function checkUsageControls(context, origin, locale) {
     await page.setViewportSize({width:390, height:844});
     await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
-    assert.equal(await usage.textContent(), locale === "en" ? "240 tokens · 80% cached" : "240 Token · 命中 80%");
+    assert.equal(await activity.textContent(), locale === "en" ? "2 turns 2 attempts · 40 tok/s" : "2 轮 2 次调用 · 40 Token/秒");
+    assert.equal(await usage.textContent(), locale === "en" ? "240 tok · Cache hit 80%" : "240 tok · 缓存命中 80%");
     await page.setViewportSize({width:320,height:260});
     const cardClose = page.locator('.rsi-surface-strip').getByRole('button',{name:/Workspace A Card$/});
     await cardClose.focus();

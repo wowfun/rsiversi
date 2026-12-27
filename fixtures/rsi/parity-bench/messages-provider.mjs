@@ -64,7 +64,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
       send({ type: 'message_start', message: { id: 'fixture-' + requests.length, type: 'message',
-        role: 'assistant', model: body.model, content: [], usage: { input_tokens: inputTokens, output_tokens: 0 } } });
+        role: 'assistant', model: body.model, content: [], usage: { input_tokens: inputTokens, output_tokens: 0, cache_read_input_tokens: fixtureUsage.prompt_tokens_details.cached_tokens } } });
       if (toolCalls.length > 0) {
         for (let idx = 0; idx < toolCalls.length; idx++) {
           const item = toolCalls[idx];

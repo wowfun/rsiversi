@@ -112,7 +112,8 @@ providers. Live provider acceptance runs separately.
 shared task and verifies its subject in the restored panel. `deliverables`
 uses the presentation tool for the seeded file and checks the restored card
 before opening its text preview. Both providers use the same tool arguments,
-completion text and reported token counts for each paired visual turn. Missing
+completion text and reported token counts for each paired visual turn. Both
+report an explicit zero for cached input on these scripted turns. Missing
 tools, repeated calls or absent task and file projections fail the capture.
 `todo-and-plan` submits a single checklist with three distinct states,
 enters plan mode with `/plan` and expands the saved checklist. Every view

@@ -835,6 +835,12 @@ test("Context meter follows only its session and updates independently of token 
   const ring = meter.firstChild;
   statistics.update("sess_1", {...metrics, tokens:{input_tokens:1,output_tokens:2}}, "detailed");
   assert.equal(meter.firstChild, ring);
+  const usage = statistics.dock.querySelector("[data-composer-stat=usage]");
+  assert.equal(usage.textContent, "3 tok");
+  statistics.update("sess_1", {...metrics, attempts:3, timing:{turns:1},
+    tokens:{input_tokens:1,output_tokens:2,cache_read_tokens:0}}, "detailed");
+  assert.equal(usage.textContent,"3 tok · Cache hit 0%");
+  assert.equal(statistics.dock.querySelector("[data-composer-stat=activity]").textContent,"1 turn 3 attempts");
   for (const [used, reading] of [[0,"0%"], [1,"<1%"], [127_999,">99%"], [128_000,"100%"]]) {
     statistics.update("sess_1", {...metrics, context:{used,window:128_000}}, "compact");
     assert.equal(meter.textContent, reading);
