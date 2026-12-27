@@ -41,6 +41,16 @@ async function compose(page, session, target, screenshot) {
   }
 }
 
+async function result(file) {
+  let text;
+  await waitUntil(async () => {
+    try { text = await readFile(file, 'utf8'); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return !!text;
+  }, 'PowerShell result ' + file);
+  return text;
+}
+
 export async function checkIme(page, workspace, report) {
   const session = await page.context().newCDPSession(page);
   try {
@@ -59,14 +69,32 @@ export async function checkIme(page, workspace, report) {
     await terminal.click();
     const shell = await compose(page, session, terminal, join(report, 'terminal-preedit.png'));
     assert(Math.abs(shell.caret.dx) < 1 && Math.abs(shell.caret.dy) < 1);
-    await terminal.pressSequentially("')");
+    await session.send('Input.insertText', {text:"'); $initial = [Console]::WindowWidth"});
     await terminal.press('Enter');
-    const file = join(workspace,'terminal-ime.txt');
-    await waitUntil(async () => {
-      try { return (await readFile(file)).length > 0; }
-      catch (e) { if (e.code !== 'ENOENT') throw e; return false; }
-    }, 'PowerShell IME result');
-    assert.equal(await readFile(file,'utf8'), '你好');
+    assert.equal(await result(join(workspace,'terminal-ime.txt')), '你好');
+
+    await tabs.first().press('Shift+F10');
+    await page.locator('[data-menu-action=split]').click();
+    await page.locator('#rsi-inspector-secondary .rsi-terminal-view[data-read-only=false]').waitFor();
+    const divider = page.locator('.rsi-dock-split-divider');
+    await divider.press('End');
+    await page.locator('.rsi-dock-split-divider[aria-valuenow="80"]').waitFor();
+    const close = page.locator('#rsi-inspector-secondary-selected [data-action="close-terminal"]');
+    assert(await close.evaluate(button => {
+      const r = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }));
+    await terminal.click();
+    await page.keyboard.press('Control+f');
+    await page.locator('#rsi-inspector-content .rsi-terminal-search input').press('Escape');
+    assert(await terminal.locator('.rsi-term-ime').evaluate(field => document.activeElement === field));
+    await session.send('Input.insertText', {
+      text:'[IO.File]::WriteAllText((Join-Path $PWD "terminal-size.txt"), "$initial $([Console]::WindowWidth)")',
+    });
+    await page.keyboard.press('Enter');
+    const columns = (await result(join(workspace,'terminal-size.txt'))).split(' ').map(Number);
+    assert(columns[0] > columns[1] && columns[1] > 0, JSON.stringify(columns));
+    await page.screenshot({path:join(report,'terminal-split.png')});
     for (const left of [1,0]) {
       await page.locator('[data-action="close-terminal"]:visible').last().click();
       await page.waitForFunction(n => document.querySelectorAll('[data-terminal-tab]').length === n, left);
@@ -89,7 +117,7 @@ export async function checkIme(page, workspace, report) {
     assert.equal(await page.locator('.rsi-entry-user').count(),0);
     await page.screenshot({path:join(report, 'composer-commit.png')});
     await draft.fill('');
-    await writeFile(join(report, 'ime.json'), JSON.stringify({shell, composer, mentions:50, lines:14},null,2));
+    await writeFile(join(report, 'ime.json'), JSON.stringify({shell, columns, composer, mentions:50, lines:14},null,2));
   } catch (error) {
     await page.screenshot({path:join(report, 'ime-error.png')});
     throw error;

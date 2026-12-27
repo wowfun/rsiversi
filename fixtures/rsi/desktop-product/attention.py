@@ -46,7 +46,7 @@ def verify(script, click, enter, until, screenshot, report, requests):
         """, [approval, tool]))
         if tool == SHELL:
             assert script('return document.querySelector(arguments[0]).textContent',
-                          [approval + ' pre']) == COMMAND
+                          [approval + ' pre.rsi-terminal-command']) == COMMAND
             screenshot('attention-native-approval.png')
         click(approval + ' [data-action="approve-tool"]')
 

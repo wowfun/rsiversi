@@ -317,8 +317,9 @@ the same published conversation across restart.
 
 `--attention` exercises a real question and a shell approval through the
 active Desktop composer with a deterministic provider on WebKitGTK and WebView2.
-It checks the submitted answer, the exact Bash or PowerShell command before
-approval, the output returned to the provider, and removal of both settled cards.
+It checks the submitted answer, the exact Bash or PowerShell command in
+the command preview independently of execution options, the output returned
+to the provider, and removal of both settled cards.
 The provider handles two calls and two replies. Desktop restart reopens the saved
 conversation without another invocation.
 
@@ -446,6 +447,10 @@ appear as a submitted transcript row.
 On Windows, `--ime` checks the real WebView2 controls with the Chromium
 input domain. It cancels one preedit, commits the next into a fresh
 PowerShell tab and checks the resulting UTF-8 file and caret position.
+With two live shells it moves the divider to 80%, checks direct access to
+the secondary tab’s close button and opens and dismisses terminal Find.
+The original PowerShell process must then receive text through the restored
+input field and report a smaller console width over ConPTY.
 It repeats the composition beside fifty inline mentions in a fourteen-line
 draft, checking the text and selection before the normal scripted turn.
 This isolates input to the launched window. It does not exercise Windows'

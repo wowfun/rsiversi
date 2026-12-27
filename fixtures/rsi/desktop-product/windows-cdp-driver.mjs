@@ -452,7 +452,7 @@ async function verifySession(page) {
     await page.locator('[data-composer-input]').fill(prompt);
     await page.locator('[data-action="send-prompt"]').click();
     const prepared = approval.filter({hasText:shell});
-    assert.equal(await prepared.locator('pre').textContent(), command);
+    assert.equal(await prepared.locator('pre.rsi-terminal-command').textContent(), command);
     await page.screenshot({path:join(reportDir, 'attention-native-approval.png')});
     await approve(prepared);
     await page.locator('.rsi-entry-assistant').filter({hasText:expectedReply}).nth(1).waitFor();
