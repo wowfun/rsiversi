@@ -28,6 +28,7 @@ rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 serde.workspace = true
 serde_json.workspace = true
+smallvec.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "time", "rt-multi-thread"] }
 tokio-rustls.workspace = true
 tokio-util.workspace = true

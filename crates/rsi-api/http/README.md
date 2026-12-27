@@ -62,9 +62,10 @@ its body slices. Only subscriptions count outstanding frames to distinguish
 a stalled batch from an idle wait. A completed unclassified response can
 hand its permit directly back to the idle connection. Transport close
 releases completed admissions, including upgrades. Escaped frames keep their
-admissions until the last reader drops them. Operation leases are released
-outside the connection lock. A successfully authenticated multiplexed socket
-has its own scratch reservation. Releasing the handshake slot there requires
+admissions until the last reader drops them. A single flush can release
+several operations. Their leases drop outside the connection lock. The common
+single-operation flush needs no heap storage for that handoff. A successfully
+authenticated multiplexed socket has its own scratch reservation. Releasing the handshake slot there requires
 no additional operation lease. Individual calls still take their declared
 operation admissions.
 

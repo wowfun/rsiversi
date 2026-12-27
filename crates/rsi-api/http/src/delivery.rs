@@ -296,7 +296,7 @@ impl Activity {
 
     fn release(&self, close: bool) {
         // A lease may run application code on drop, outside the connection lock.
-        let mut released = Vec::new();
+        let mut released = smallvec::SmallVec::<[ApiAdmission; 1]>::new();
         let mut state = self.lock();
         if state.socket_closed {
             return;
@@ -409,6 +409,35 @@ mod tests {
         assert!(activity.expired().now_or_never().is_some());
         drop((io, activity));
         assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_flush_releases_completed_operations_without_renewing_the_other_stream() {
+        let slots = Arc::new(Semaphore::new(3));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let slow = activity.start().unwrap();
+        let bytes = http_body_util::Full::new(Bytes::from_static(b"stalled"))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let pending = slow.response(http::Response::new(bytes));
+        tokio::time::advance(std::time::Duration::from_secs(29)).await;
+
+        let calls = Arc::new(Semaphore::new(2));
+        for _ in 0..2 {
+            let other = activity.start().unwrap();
+            other.admit(ApiAdmission::new(Arc::new(
+                calls.clone().try_acquire_owned().unwrap(),
+            )));
+        }
+        assert_eq!(calls.available_permits(), 0);
+        activity.release(false);
+        assert_eq!(calls.available_permits(), 2);
+        assert!(activity.expired().now_or_never().is_none());
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(activity.expired().now_or_never().is_some());
+        drop(pending);
+        activity.release(true);
+        assert_eq!(slots.available_permits(), 3);
     }
 
     #[tokio::test]
