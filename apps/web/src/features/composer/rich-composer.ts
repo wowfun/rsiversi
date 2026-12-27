@@ -1,3 +1,4 @@
+import {formatMention, inlineMentions, mentionPath} from "./mentions.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import { workspacePathHex } from "../files/file-path.ts";
@@ -120,56 +121,6 @@ export function detectComposerTrigger(
     end: caret + tail.length,
     leading: text.search(/\S/) === start,
   };
-}
-
-const pathPunctuation = /[.,;:!?，。；：！？]/u;
-
-function isUnquotedPath(path: string): boolean {
-  return path.includes(".") || path.includes("/");
-}
-
-/** A native path in the active cwd can use the same spelling as a tree selection. */
-export function mentionPath(path:string, cwd?:string):string {
-  if (!cwd) return path;
-  if (cwd.includes("\\") || /^[A-Za-z]:/.test(cwd)) {
-    path = path.replaceAll("\\","/");
-    cwd = cwd.replaceAll("\\","/");
-  }
-  const base = cwd.endsWith("/") ? cwd.slice(0,-1) : cwd;
-  if (path === base) return ".";
-  return path.startsWith(base+"/") ? path.slice(base.length+1) : path;
-}
-
-export function formatMention(path: string, quoted = false): string | undefined {
-  if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return;
-  if (quoted || !isUnquotedPath(path) || /[\s)\]}]/u.test(path) || pathPunctuation.test(path.at(-1)!)) {
-    return '@"' + path + '"';
-  }
-  return "@" + path;
-}
-
-function* inlineMentions(text: string) {
-  if (!text.includes("@") && !text.includes("$")) return;
-  const seen = new Set<string>();
-  const pattern = /(?:^|[\s([{])(@(?:"([^"\r\n]*)"|[^\s")\]}]+)|\$[a-zA-Z0-9][\w-]{0,63}(?=$|[\s.,;:!?)\]}，。；：！？]))/gu;
-  for (const match of text.matchAll(pattern)) {
-    const literal = match[1]!;
-    const quoted = match[2];
-    let label = literal;
-    if (quoted !== undefined) {
-      if (!quoted) continue;
-      label = "@" + quoted;
-    } else if (literal.startsWith("@")) {
-      let end = literal.length;
-      while (pathPunctuation.test(literal[end - 1]!)) end--;
-      label = literal.slice(0, end);
-      if (!isUnquotedPath(label)) continue;
-    }
-    if (seen.has(label)) continue;
-    seen.add(label);
-    const start = match.index + match[0].length - literal.length;
-    yield {label, start, end:start + label.length + (quoted === undefined ? 0 : 2)};
-  }
 }
 
 export interface RichComposerController {
