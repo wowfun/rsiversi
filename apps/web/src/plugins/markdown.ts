@@ -54,21 +54,6 @@ export function sanitizeImageSrc(rawSrc: string): string | null {
   }
 }
 
-/** Reads a bounded prefix from the existing message, skipping code-block controls. */
-export function renderedMarkdownPrefix(container: Element, limit: number): string {
-  const walker = container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  let previousBlock: Element | null = null;
-  let text = "";
-  for (let node = walker.nextNode(); node && text.length < limit; node = walker.nextNode()) {
-    const block = node.parentElement?.closest("p, li, th, td, pre, h2, h3, h4, h5");
-    if (!block) continue;
-    if (previousBlock && previousBlock !== block) text += " ";
-    text += (node as Text).substringData(0, limit - text.length);
-    previousBlock = block;
-  }
-  return text;
-}
-
 function replaceFailedImage(this: HTMLImageElement): void {
   const label = this.ownerDocument.createElement("span");
   label.className = "rsi-md-image-alt";
@@ -91,7 +76,7 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
 
 const SINGLE_LINE_PROSE_EXCLUDED = /[\n\r\\`*_[\]<>&~@:$]|^(?: {2}|[ \t#>+-]|[0-9]+[.)])|www\./i;
 
-function isPlainSingleLineProse(source: string): boolean {
+export function isPlainSingleLineProse(source: string): boolean {
   return !SINGLE_LINE_PROSE_EXCLUDED.test(source);
 }
 

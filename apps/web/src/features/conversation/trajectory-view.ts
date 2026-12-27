@@ -6,7 +6,10 @@ import { jsonTree } from "../../primitives/json-tree.ts";
 import { recordedCode } from "../../primitives/syntax-highlight.ts";
 
 import { mergeRequests, renderRequest, type LedgerEntry as Entry } from "./trajectory-request.ts";
-import { renderedMarkdownPrefix, renderSafeMarkdown } from "../../plugins/markdown.ts";
+import type { MarkedToken, Token } from "marked";
+import { isPlainSingleLineProse, loadMarkdownGrammar } from "../../plugins/markdown.ts";
+
+const {lexMarkdown, decodeHtmlEntities} = await loadMarkdownGrammar();
 
 type RecordBody = {show(open:boolean):void;dispose():void; updateStream():void; tool?:HTMLDetailsElement};
 type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
@@ -360,7 +363,6 @@ export function createTrajectoryView(
   let calls: boolean | undefined;
   const mounted = new Map<HTMLElement,LedgerRow>();
   const expanded = new WeakSet<Entry>();
-  const markdown = doc.createElement("div");
   let active:LedgerRow | undefined;
   function inspect(row:LedgerRow) {
     const previous = active;
@@ -476,7 +478,7 @@ export function createTrajectoryView(
         row.update(data);
         return row.article;
       }
-      const view = createRow(doc, entry, inherited, controller, present, summarize, markdown, expanded, inspect);
+      const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect);
       view.update(data);
       if (calls !== undefined) view.setToolOpen(calls);
       mounted.set(view.article,view);
@@ -561,32 +563,58 @@ async function showFact(
   }
 }
 
-function recordPreview(entry:Entry, summarize:Summarize, scratch:HTMLElement) {
-  const limit = 240;
-  let prefix:string;
-  let continued:boolean;
-  if (entry.role === "user") {
-    ({prefix,continued} = summarize(entry.text,limit));
-  } else {
-    let source = entry.text;
-    if (entry.role !== "request") {
-      if (entry.imported && entry.isError) source = t("history." + entry.imported);
-      else if (!source && entry.notice) source = entry.notice.kind === "system_prompt"
-        ? t("trajectory.initialSystemPrompt") : noticeLabel(entry);
-      else if (!source) source = entry.reasoning ?? "";
-      else {
-        source = source.slice(0,1024);
-        if (/[\x60*_[\]#|\\]/.test(source) || /^\s*(?:-\s|>)/m.test(source)) {
-          renderSafeMarkdown(scratch,source);
-          source = renderedMarkdownPrefix(scratch,limit + 1);
-          scratch.replaceChildren();
-        }
-      }
+function tokenText(tokens:Token[]):string {
+  let text = "";
+  for (const token of tokens as MarkedToken[]) {
+    switch (token.type) {
+      case "def": case "checkbox": break;
+      case "space": case "hr": case "br": text += " "; break;
+      case "code": text += token.text + " "; break;
+      case "codespan": case "escape": case "html": text += token.text; break;
+      case "text":
+        text += token.tokens ? tokenText(token.tokens) : token.text.includes("&")
+          ? decodeHtmlEntities(token.text) : token.text;
+        break;
+      case "list": text += tokenText(token.items); break;
+      case "table":
+        for (const cell of token.header) text += tokenText(cell.tokens) + " ";
+        for (const row of token.rows) for (const cell of row) text += tokenText(cell.tokens) + " ";
+        break;
+      case "paragraph": case "heading": case "blockquote": case "list_item":
+        text += tokenText(token.tokens) + " ";
+        break;
+      default: text += tokenText(token.tokens);
     }
-    prefix = source.slice(0,limit);
-    continued = source.length > limit;
   }
-  return prefix.replace(/[\uD800-\uDBFF]$/u,"").replace(/\s+/gu," ").trim() + (continued ? "…" : "");
+  return text;
+}
+
+const previewLimit = 240;
+function compact(source:string, continued:boolean) {
+  const line = source.replace(/\s+/gu," ").trim();
+  const prefix = line.slice(0,previewLimit).replace(/[\uD800-\uDBFF]$/u,"").trimEnd();
+  return continued || line.length > previewLimit ? prefix + "…" : prefix;
+}
+
+export function trajectoryPreview(text:string) {
+  const source = text.slice(0,1024);
+  const content = isPlainSingleLineProse(source) ? source : tokenText(lexMarkdown(source,true));
+  return compact(content,source.length < text.length);
+}
+
+function recordPreview(entry:Entry, summarize:Summarize) {
+  if (entry.role === "user") {
+    const {prefix,continued} = summarize(entry.text,previewLimit);
+    return compact(prefix,continued);
+  }
+  let source = entry.text;
+  if (entry.role !== "request") {
+    if (entry.imported && entry.isError) source = t("history." + entry.imported);
+    else if (!source && entry.notice) source = entry.notice.kind === "system_prompt"
+      ? t("trajectory.initialSystemPrompt") : noticeLabel(entry);
+    else return trajectoryPreview(source || entry.reasoning || "");
+  }
+  return compact(source.slice(0,previewLimit),source.length > previewLimit);
 }
 
 function resizeHandle(doc:Document, body:HTMLElement) {
@@ -633,7 +661,7 @@ interface LedgerRow {
 
 function createRow(
   doc:Document, entry:Entry, inherited:boolean, controller:WorkbenchController, present:Present,
-  summarize:Summarize, markdown:HTMLElement, expanded:WeakSet<Entry>, inspect:(row:LedgerRow)=>void,
+  summarize:Summarize, expanded:WeakSet<Entry>, inspect:(row:LedgerRow)=>void,
 ):LedgerRow {
   const article = doc.createElement("article");
   article.className = "rsi-entry rsi-entry-" + entry.role;
@@ -688,7 +716,7 @@ function createRow(
     label.textContent = roleLabel(entry) + (entry.role !== "request" && entry.imported ? " · " + t("history.imported") : "");
     badge.append(glyph,label);
     preview = doc.createElement("span");
-    preview.textContent = recordPreview(entry,summarize,markdown);
+    preview.textContent = recordPreview(entry,summarize);
     toggle.append(badge,preview);
     main.append(toggle);
     show(entry.role !== "request" && expanded.has(entry));
@@ -715,7 +743,7 @@ function createRow(
   const row:LedgerRow = {
     article,entry,
     updateStream() {
-      const next = recordPreview(entry,summarize,markdown);
+      const next = recordPreview(entry,summarize);
       if (preview!.textContent !== next) preview!.textContent = next;
       content?.updateStream();
     },

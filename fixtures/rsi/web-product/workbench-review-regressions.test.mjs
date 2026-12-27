@@ -16199,13 +16199,14 @@ https://operator:${password}@example.invalid  `;
   assert(await page.getByText(locale === 'en' ? 'No matching records' : '没有匹配的记录', {exact:true}).isVisible());
   await page.evaluate(() => {
     window.__E2E__.controller.store.setState(state => ({ ...state, liveEntries: [
-      {id:'live-filter', role:'assistant', text:'**Still running**: [status](https://example.invalid/private)\n\n```js\nlet x = 1;\n```', reasoning:'the needle', streaming:true},
+      {id:'live-filter', role:'assistant', text:'**Still running**: [status](https://example.invalid/private) ![diagram](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)\n\n```js\nlet x = 1;\n```', reasoning:'the needle', streaming:true},
       {id:'tool-filter', role:'tool', text:'', toolName:'read', toolResult:{content:[{type:'text',text:'another needle'}]}},
     ] }));
   });
   assert(await page.locator('[data-entry-id="live-filter"]').isVisible());
   assert.equal(await page.locator('[data-entry-id="live-filter"] .rsi-record-toggle span').last().innerText(),
-    'Still running: status let x = 1;');
+    'Still running: status diagram let x = 1;');
+  assert.equal(await page.locator('[data-entry-id="live-filter"] :is(img, a)').count(), 0);
   const toolOutput = page.locator('[data-entry-id="tool-filter"] pre');
   assert.equal(await toolOutput.count(), 0, 'filtering must leave the tool output disclosure unmounted');
   assert(await page.locator('[data-entry-id="tool-filter"]').isVisible());
@@ -16434,7 +16435,7 @@ async function checkLiveReasoning(page, locale, touch) {
 
 async function checkStreamingMarkdown(page) {
   const observed = await page.evaluate(async () => {
-    const {loadMarkdownGrammar, renderSafeMarkdown, renderedMarkdownPrefix} = await import('/document/assets/plugins/markdown.js');
+    const {loadMarkdownGrammar, renderSafeMarkdown} = await import('/document/assets/plugins/markdown.js');
     await loadMarkdownGrammar();
     const store = window.__E2E__.controller.store;
     const prefix = '# Heading\r\n\n```js\r\nanswer()\r\n```\r\n';
@@ -16549,7 +16550,7 @@ async function checkStreamingMarkdown(page) {
     const tableResult = table && {
       heads: [...table.querySelectorAll('th')].map(th => [th.scope, getComputedStyle(th).textAlign]),
       rows: [...table.tBodies[0].rows].map(row => [...row.cells].map(cell => cell.textContent)),
-      preview: renderedMarkdownPrefix(table, 25), wideFocusable: table.parentElement.tabIndex === 0,
+      preview: Array.from(table.querySelectorAll("th,td"), el => el.textContent).join(" ").slice(0,25), wideFocusable: table.parentElement.tabIndex === 0,
       focused: firstLink === document.activeElement, newLinks,
     };
     const ended = show(tableSource + '# Next').lastElementChild?.textContent;

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {jsonFields} from "../src/primitives/json-tree.ts";
 import {changedLines, mergeRequests, throughput} from "../src/features/conversation/trajectory-request.ts";
-import {matchesTrajectory, trajectoryRows} from "../src/features/conversation/trajectory-view.ts";
+import {matchesTrajectory, trajectoryRows, trajectoryPreview} from "../src/features/conversation/trajectory-view.ts";
 
 test("a turn can span many settlements, with no elapsed times across a missing or reversed clock", () => {
   const entries = [100,120,118,undefined,150,200].map((timestampMs, i)=>({
@@ -25,6 +25,22 @@ test("search includes source labels without visiting structured tool results", (
   const entry = {role:"system",text:"",notice:{kind:"context",source:"skill_catalog"}};
   assert(matchesTrajectory(entry,/available skills/i));
   assert(!matchesTrajectory({role:"tool",text:"",toolResult:{get value(){throw Error("untouched");}}},/nothing/));
+});
+
+test("Trajectory uses GFM text and image descriptions without constructing a document", () => {
+  assert.equal(trajectoryPreview("**Chat**: [go](https://invalid/) ![a *diagram*](https://private/) &amp; `&lt;`"),
+    "Chat: go a diagram & &lt;");
+  assert.equal(trajectoryPreview("# 見出し\n\n> one  \ntwo\n\n- [x] **done**\n- <em>literal</em>"),
+    "見出し one two done <em>literal</em>");
+  assert.equal(trajectoryPreview("A | B\n---|---\n1 | 2\n\n```ts\nconst x = 3;\n```"),
+    "A B 1 2 const x = 3;");
+});
+
+test("Trajectory bounds input separately from the one-line output and never splits an emoji", () => {
+  assert.equal(trajectoryPreview("a".repeat(239)+"🍎z"), "a".repeat(239)+"…");
+  assert.equal(trajectoryPreview("[short]("+"a".repeat(1015)+")trailing"), "short…");
+  assert.equal(trajectoryPreview("abc"+" ".repeat(500)+"def"), "abc def");
+  assert.equal(trajectoryPreview("a".repeat(240)), "a".repeat(240));
 });
 
 test("the JSON field iterator leaves offscreen siblings and child values untouched", () => {
