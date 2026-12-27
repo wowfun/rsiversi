@@ -27,7 +27,7 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(html, /<script type="module" src="\/app\.js"><\/script>/);
   assert.match(html, /href="\/launcher\.css"/);
   assert.match(html, /href="\/assets\/workbench\.css"/);
-  assert.match(html, /href="\/assets\/workbench\.js"/);
+  assert.doesNotMatch(html, /(?:href|src)="\/assets\/workbench\.js"/);
   assert.match(html, /href="\/logo\.svg"/);
   assert.doesNotMatch(html, /style=/i);
   assert.match(css, /:root/);

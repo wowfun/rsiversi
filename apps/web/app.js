@@ -138,8 +138,6 @@ function takeFragment() {
 }
 const fragment = takeFragment();
 const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
-let preloadedWorkbench =
-  ticket && location.protocol !== "https:" ? import("/assets/workbench.js") : null;
 
 const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
 let inlineBootstrap = null;
@@ -195,8 +193,7 @@ async function enterWorkbench(bootstrap) {
   let plugin;
   let preconnected = null;
   try {
-    const pendingMod = preloadedWorkbench ?? import("/assets/workbench.js");
-    preloadedWorkbench = null;
+    const pendingMod = import("/assets/workbench.js");
     if (bootstrap?.device_id && bootstrap?.host_epoch && typeof WebSocket === "function") {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const subprotocol = `rsi-mux-v2.${bootstrap.device_id}.${bootstrap.host_epoch}`;

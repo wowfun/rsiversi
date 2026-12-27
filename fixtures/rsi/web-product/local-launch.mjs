@@ -50,6 +50,8 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
+      const workbenchLoads = target => target.evaluate(() =>
+        performance.getEntriesByName(new URL('/assets/workbench.js', location.href).href, 'resource').length);
 
       const identity = target => target.evaluate(async () => {
         const response = await fetch('/api/v2/browser-bootstrap', {
@@ -62,6 +64,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
 
       await connectWithLocalLaunch(page, link);
       await fixtureDefaultWorkspace(page, env.HOME);
+      assert.equal(await workbenchLoads(page), 1);
       const first = await identity(page);
       await page.reload();
       await waitForWorkbench(page);
@@ -83,6 +86,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const stale = await context.newPage();
       await stale.goto(link);
       await stale.locator('#session-recovery').waitFor({ state: 'visible' });
+      assert.equal(await workbenchLoads(stale), 0);
       assert.match(await stale.locator('#error').textContent(), /rsi web/);
       assert.equal(rejectedExchanges, 1);
       assert.equal(rejectedRecoveries, 0);
@@ -93,6 +97,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       assert.ok(button.y + button.height < label.y, 'session action needs space for its focus ring');
       await stale.keyboard.press('Enter');
       await waitForWorkbench(stale);
+      assert.equal(await workbenchLoads(stale), 1);
       assert.equal(rejectedRecoveries, 0);
       await stale.close();
       await context.unroute('**/api/v2/browser-bootstrap');
@@ -120,6 +125,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const waiting = await stranger.newPage();
       await waiting.goto(new URL(link).origin);
       await waiting.locator('#login-panel').waitFor({ state: 'visible' });
+      assert.equal(await workbenchLoads(waiting), 0);
       const denied = await stranger.newPage();
       const recoveries = [];
       denied.on('request', request => {
