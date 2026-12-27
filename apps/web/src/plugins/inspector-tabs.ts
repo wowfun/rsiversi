@@ -202,7 +202,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
             }),
           }),
         );
-      } else {
+      } else if (entry) {
         container.append(fallback);
       }
       return button;
@@ -224,12 +224,17 @@ export function mountInspectorStart(options: InspectorStartOptions) {
     });
     terminal.onclick = openTerminal;
 
+    const tools = doc.createElement("div");
+    tools.className = "rsi-guide-tools";
     if (browserEnabled()) {
-      const browser = card("guide-browser", "browser", "guide.browser", "guide.browserHint");
+      const browser = card("guide-browser", "browser", "guide.browser");
+      browser.title = t("guide.browserHint");
       browser.onclick = () => addBrowser();
+      tools.append(browser);
     }
-
     const more = card("guide-more", "more", "guide.more");
+    tools.append(more);
+    container.append(tools);
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", "false");
     more.setAttribute("aria-label", t("guide.more"));
@@ -238,9 +243,6 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         { id: "review", label: t("dock.review"), onSelect: () => select({ kind: "builtin", tab: "review" }) },
         { id: "tasks", label: t("dock.tasks"), onSelect: () => select({ kind: "builtin", tab: "tasks" }) },
       ];
-      if (browserEnabled()) {
-        actions.push({ id: "browser", label: t("dock.newBrowser"), onSelect: addBrowser });
-      }
       for (const [key, item] of plugins) {
         actions.push({
           id: key,
