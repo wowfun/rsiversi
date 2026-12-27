@@ -1966,6 +1966,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-counters",
  "rsi-execution",
+ "rsi-execution-protocol",
  "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",

@@ -26,6 +26,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ambient-authority"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -127,6 +133,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-primitives"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b5f74729fd2f44701d1a8eb47e906cdb3ccd9ec0f02baad85a744b791940b18"
+dependencies = [
+ "ambient-authority",
+ "fs-set-times",
+ "io-extras",
+ "io-lifetimes 3.0.2",
+ "ipnet",
+ "maybe-owned",
+ "rustix",
+ "rustix-linux-procfs",
+ "windows-sys 0.61.2",
+ "winx",
+]
+
+[[package]]
+name = "cap-std"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
+dependencies = [
+ "cap-primitives",
+ "io-extras",
+ "io-lifetimes 3.0.2",
+ "rustix",
+]
+
+[[package]]
 name = "cc"
 version = "1.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -211,12 +247,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dyn-clone"
-version = "1.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
 name = "email_address"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -286,6 +316,17 @@ checksum = "e076045bb43dac435333ed5f04caf35c7463631d0dae2deb2638d94dd0a5b872"
 dependencies = [
  "lazy_static",
  "num",
+]
+
+[[package]]
+name = "fs-set-times"
+version = "0.20.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
+dependencies = [
+ "io-lifetimes 2.0.4",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -629,6 +670,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-extras"
+version = "0.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
+dependencies = [
+ "io-lifetimes 3.0.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "io-lifetimes"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06432fb54d3be7964ecd3649233cddf80db2832f47fec34c01f65b3d9d774983"
+
+[[package]]
+name = "io-lifetimes"
+version = "3.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
+
+[[package]]
 name = "ipnet"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -751,6 +814,12 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
+
+[[package]]
+name = "maybe-owned"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "memchr"
@@ -1193,13 +1262,14 @@ dependencies = [
  "jsonschema",
  "rsi-ai-protocol",
  "rsi-approval-protocol",
+ "rsi-counters",
  "rsi-execution-protocol",
  "rsi-media-protocol",
  "rsi-meta-contract",
  "rsi-sandbox",
  "rsi-tools-protocol",
  "rsi-workspace-path",
- "schemars",
+ "rsi-workspace-protocol",
  "serde",
  "serde_json",
  "sha2",
@@ -1244,7 +1314,6 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-meta-contract",
  "rsi-tools-protocol",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1255,10 +1324,6 @@ dependencies = [
 [[package]]
 name = "rsi-api-contract-build"
 version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "rsi-api-protocol"
@@ -1271,9 +1336,9 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "rsi-api-contract-build",
+ "rsi-counters",
  "rsi-credentials-protocol",
  "rsi-meta-contract",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1304,7 +1369,6 @@ dependencies = [
  "rsi-meta",
  "rsi-meta-contract",
  "rsi-workspace-path",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1312,12 +1376,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-counters"
+version = "0.0.1"
+
+[[package]]
 name = "rsi-credentials-protocol"
 version = "0.0.1"
 dependencies = [
  "async-trait",
  "rsi-meta-contract",
- "schemars",
  "serde",
  "thiserror",
  "zeroize",
@@ -1345,9 +1412,18 @@ version = "0.0.1"
 dependencies = [
  "rsi-api-protocol",
  "rsi-workspace-path",
- "schemars",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "rsi-files-native-fs"
+version = "0.0.1"
+dependencies = [
+ "cap-std",
+ "hex",
+ "libc",
+ "rustix",
 ]
 
 [[package]]
@@ -1357,6 +1433,7 @@ dependencies = [
  "async-trait",
  "hex",
  "rsi-api-protocol",
+ "rsi-files-native-fs",
  "rsi-meta-contract",
  "rsi-workspace-path",
  "serde",
@@ -1423,7 +1500,6 @@ dependencies = [
  "rsi-credentials-protocol",
  "rsi-execution",
  "rsi-tools-protocol",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1438,7 +1514,6 @@ dependencies = [
  "bytes",
  "rsi-api-protocol",
  "rsi-meta-contract",
- "schemars",
  "serde",
  "thiserror",
 ]
@@ -1522,7 +1597,7 @@ dependencies = [
  "async-trait",
  "rsi-meta-contract",
  "rsi-workspace-path",
- "schemars",
+ "rustix",
  "serde",
  "thiserror",
 ]
@@ -1549,7 +1624,6 @@ dependencies = [
  "hex",
  "rsi-api-protocol",
  "rsi-meta-contract",
- "schemars",
  "serde",
  "sha2",
  "thiserror",
@@ -1570,7 +1644,6 @@ dependencies = [
  "rsi-sandbox",
  "rsi-spill",
  "rsi-workspace-path",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1582,6 +1655,23 @@ dependencies = [
 [[package]]
 name = "rsi-workspace-path"
 version = "0.0.1"
+
+[[package]]
+name = "rsi-workspace-protocol"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "hex",
+ "rsi-api-protocol",
+ "rsi-execution-protocol",
+ "rsi-meta",
+ "rsi-workspace-path",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "rustc-hash"
@@ -1600,6 +1690,16 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustix-linux-procfs"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
+dependencies = [
+ "once_cell",
+ "rustix",
 ]
 
 [[package]]
@@ -1650,31 +1750,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "schemars"
-version = "1.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "schemars_derive",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars_derive"
-version = "1.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d98c67716b46af2f0b8cf752abc930f6f9aecfbf671ecfb531db8a31dbe4e2ba"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_derive_internals",
- "syn 3.0.3",
-]
-
-[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1704,17 +1779,6 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.3",
-]
-
-[[package]]
-name = "serde_derive_internals"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2232,6 +2296,15 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
+dependencies = [
+ "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -2302,6 +2375,16 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winx"
+version = "0.36.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
+dependencies = [
+ "bitflags",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "wit-bindgen"
