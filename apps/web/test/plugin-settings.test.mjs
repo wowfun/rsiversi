@@ -346,12 +346,25 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
 
   const retryBtn = host.find(el => el.dataset.action === "retry-retrieval-providers");
   assert.ok(retryBtn, "must render retry button when provider discovery fails");
+  const search = host.find(el => el.name === "web_search");
+  const enable = search.find(el => el.value === "true");
+  assert.equal(enable.disabled, true, "a failed read cannot offer a provider");
   retryBtn.click();
   await flush();
 
   assert.equal(providerCalls, 2);
-  assert.ok(host.find(el => el.dataset.retrievalProvider === "exa"));
+  const hint = host.find(el => el.dataset.retrievalProvider === "exa");
+  assert.equal(search.getAttribute("aria-describedby"), hint.id);
+  assert.equal(enable.disabled, false);
   assert.ok(host.find(el => el.dataset.retrievalProvider === "local"));
+  search.value = "true";
+  search.dispatchEvent({ type: "change" });
+  const discard = host.find(el => el.dataset.action === "discard-plugin-settings");
+  assert.equal(discard.hidden, false);
+  discard.click();
+  assert.equal(search.value, "false");
+  assert.equal(discard.hidden, true);
+  assert.equal(providerCalls, 2);
 
   const resetFetch = host.find(el => el.dataset.action === "reset-field-web_fetch");
   assert.equal(resetFetch.hidden, false);

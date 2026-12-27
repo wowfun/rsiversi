@@ -32,7 +32,7 @@ async function exercise(locale) {
   await connectWithDeviceReceipt(page,service.origin,receipt);
   const api = (domain,name,op,payload) => rsiApi(page,
     domain === 'settings' ? protocols.settings : protocols.configuration,domain,name,
-    name === 'set_fields' || name === 'describe' ? 2 : 1,op,payload);
+    name === 'describe' ? 3 : name === 'set_fields' ? 2 : 1,op,payload);
   async function read(namespace) {
     const response = await api('settings','read','read',{namespace});
     assert.equal(response.status,200);
@@ -89,6 +89,10 @@ async function exercise(locale) {
   await back();
   await open('shell');
   const shell = await read('rsi.shell');
+  await input('timeout_ms').fill('4111');
+  await detail.locator('[data-action=discard-plugin-settings]').click();
+  assert.equal(await input('timeout_ms').inputValue(),String(shell.value.timeout_ms));
+  assert.deepEqual(await read('rsi.shell'),shell);
   await input('timeout_ms').fill('0');
   assert(!(await input('timeout_ms').evaluate(el => el.checkValidity())));
   await input('timeout_ms').fill('3271');

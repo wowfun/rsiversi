@@ -14,7 +14,7 @@ import {
   resetSettingField,
   settingsError,
   type Configuration,
-  type RetrievalProviders,
+  type RetrievalProviderInfo,
 } from "./plugin-configuration.ts";
 
 export const pluginPages = ["subagent", "search", "loop", "shell", "titles", "mcp", "diagnostics"] as const;
@@ -107,13 +107,6 @@ function sameModelRef(a: ModelRefWire | undefined, b: ModelRefWire | undefined):
   return a.deployment === b.deployment && a.model === b.model;
 }
 
-function sameModelList(a: readonly ModelRefWire[] | undefined, b: readonly ModelRefWire[] | undefined): boolean {
-  if (!a || !b) return a === b;
-  if (a.length !== b.length) return false;
-  const set = new Set(b.map(routeKey));
-  return a.every(item => set.has(routeKey(item)));
-}
-
 function options(
   panel: HTMLElement,
   mux: MuxClient,
@@ -174,10 +167,9 @@ function options(
     controls.append(limitsSection);
   }
 
-  let searchHintEl: HTMLElement | undefined;
   let searchFieldBoxEl: HTMLElement | undefined;
-  let fetchHintEl: HTMLElement | undefined;
   let retrievalStatusEl: HTMLElement | undefined;
+  const providerFields = new Map<string,{option:HTMLOptionElement; hint:HTMLElement}>();
 
   const inputs: (HTMLInputElement | HTMLSelectElement)[] = isRetrieval
     ? (["web_search", "web_fetch"] as const).map(name => {
@@ -197,23 +189,21 @@ function options(
         sel.setAttribute("aria-labelledby", headingId);
         const offOpt = element("option", t("pluginSettings.search.disabled"));
         offOpt.value = "false";
-        const onOpt = element("option", t(isSearch ? "pluginSettings.search.provider.exa" : "pluginSettings.search.provider.local"));
+        const onOpt = element("option", t("pluginSettings.search.providersLoading"));
         onOpt.value = "true";
+        onOpt.disabled = true;
         sel.append(offOpt, onOpt);
-        const hintEl = element(
-          "p",
-          t(isSearch ? "pluginSettings.search.searchDefaultHint" : "pluginSettings.search.fetchDefaultHint"),
-          "rsi-plugin-hint",
-        );
-        const selWrap = element("div", "", "rsi-plugin-select-wrap");
+        const hintEl = element("p", "", "rsi-plugin-hint");
+        hintEl.id = sel.id + "-hint";
+        sel.setAttribute("aria-describedby", hintEl.id);
+        providerFields.set(name, {option:onOpt, hint:hintEl});
+        const selWrap = element("label", "", "rsi-plugin-select-wrap");
         selWrap.append(sel, icon(doc, "chevron-down"));
         if (isSearch) {
-          searchHintEl = hintEl;
           searchFieldBoxEl = fieldBox;
           retrievalStatusEl = element("div", "", "rsi-plugin-status-slot");
           fieldBox.append(selWrap, hintEl, retrievalStatusEl);
         } else {
-          fetchHintEl = hintEl;
           fieldBox.append(selWrap, hintEl);
         }
         sec.append(head, fieldBox);
@@ -249,10 +239,13 @@ function options(
           if (isSubagent) {
             const labelGroup = element("div", "", "rsi-plugin-label-group");
             const helpBody = element("p", t("pluginSettings." + name + ".help"), "rsi-plugin-help-body");
+            helpBody.id = id + "-hint";
             helpBody.hidden = true;
+            input.setAttribute("aria-describedby", helpBody.id);
             const helpBtn = element("button", "", "rsi-plugin-help-btn");
             helpBtn.type = "button";
             helpBtn.setAttribute("aria-label", labelText);
+            helpBtn.setAttribute("aria-controls", helpBody.id);
             helpBtn.setAttribute("aria-expanded", "false");
             helpBtn.append(icon(doc, "role-info"));
             helpBtn.addEventListener("click", () => {
@@ -266,14 +259,9 @@ function options(
             limitsGrid!.append(wrap);
           } else {
             head.append(lbl, meta);
-            const hintKey = "pluginSettings." + name + ".hint";
-            const customHint = t(hintKey);
-            const hintText = customHint !== hintKey
-              ? customHint
-              : max === undefined
-                ? t("pluginSettings.minimum", { min })
-                : t("pluginSettings.range", { min, max });
-            const hint = element("p", hintText, "rsi-plugin-hint");
+            const hint = element("p", t("pluginSettings." + name + ".hint"), "rsi-plugin-hint");
+            hint.id = id + "-hint";
+            input.setAttribute("aria-describedby",hint.id);
             wrap.append(head, input, hint);
             controls.append(wrap);
           }
@@ -305,10 +293,13 @@ function options(
     const defLbl = element("label", defLabelText);
     defLbl.htmlFor = "rsi-subagent-default-model";
     defHead.append(defLbl, makeOverrideMeta("default_model", defLabelText));
-    defCopy.append(defHead, element("p", t("pluginSettings.subagent.defaultModelHint"), "rsi-plugin-hint"));
+    const modelHint=element("p", t("pluginSettings.subagent.defaultModelHint"), "rsi-plugin-hint");
+    modelHint.id = "rsi-subagent-default-hint";
+    defCopy.append(defHead, modelHint);
     defaultModelSelect = element("select", "", "rsi-select rsi-subagent-select");
     defaultModelSelect.id = "rsi-subagent-default-model";
     defaultModelSelect.name = "default_model";
+    defaultModelSelect.setAttribute("aria-describedby",modelHint.id);
     defaultModelSelect.addEventListener("change", () => {
       const value = defaultModelSelect!.value;
       if (!value) {
@@ -330,10 +321,9 @@ function options(
     const policyLbl = element("label", policyLabelText);
     policyLbl.htmlFor = "rsi-subagent-model-policy";
     policyHead.append(policyLbl, makeOverrideMeta("allowed_models", policyLabelText));
-    allowPolicySelect = element("select", "", "rsi-select rsi-subagent-select rsi-subagent-policy-select");
+    allowPolicySelect = element("select", "", "rsi-select rsi-subagent-select");
     allowPolicySelect.id = "rsi-subagent-model-policy";
     allowPolicySelect.name = "allowed_models_mode";
-    allowPolicySelect.dataset.policy = draftAllowPolicy;
     for (const [val, key] of [
       ["inherit", "pluginSettings.subagent.policyInherit"],
       ["disallow", "pluginSettings.subagent.policyDisallow"],
@@ -349,7 +339,10 @@ function options(
       syncSaveState();
     });
     policyTop.append(policyHead, allowPolicySelect);
-    policyWrap.append(policyTop, element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint"));
+    const policyHint=element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint");
+    policyHint.id="rsi-subagent-policy-hint";
+    allowPolicySelect.setAttribute("aria-describedby",policyHint.id);
+    policyWrap.append(policyTop,policyHint);
 
     catalogFeedback = element("div", "", "rsi-plugin-status-slot");
     allowlistBox = element("fieldset", "", "rsi-subagent-allowlist");
@@ -365,61 +358,53 @@ function options(
   const save = element("button", t("pluginSettings.save"), "rsi-btn rsi-btn-primary rsi-plugin-save");
   save.type = "submit";
   const actions = element("div", "", "rsi-inline-row rsi-plugin-actions");
-  actions.append(save, reload);
+  const discard = button(t("pluginSettings.discard"), () => {
+    if (!accepted || busy) return;
+    notice.textContent = "";
+    show(accepted);
+    inputs[0]?.focus();
+  }, "rsi-btn-ghost");
+  discard.dataset.action = "discard-plugin-settings";
+  discard.hidden = true;
+  actions.append(save, discard, reload);
   form.append(controls, actions, notice);
   panel.append(form);
 
-  let retrievalState: "idle" | "loading" | "ready" | "error" = "idle";
-  let retrievalProviders: RetrievalProviders | undefined;
-  function renderRetrievalProviders() {
-    if (!isRetrieval || !retrievalStatusEl) return;
-    retrievalStatusEl.replaceChildren();
-    if (retrievalState === "loading") {
-      const msg = element("p", t("pluginSettings.search.providersLoading"), "rsi-plugin-hint");
-      msg.setAttribute("role", "status");
-      retrievalStatusEl.append(msg);
+  function provider(name:string, info:RetrievalProviderInfo | undefined) {
+    const {option,hint} = providerFields.get(name)!;
+    option.disabled = !info;
+    if (!info) {
+      option.textContent = t("pluginSettings.unsupported");
       return;
     }
-    if (retrievalState === "error") {
-      const row = element("div", "", "rsi-inline-row rsi-plugin-provider-error");
-      row.setAttribute("role", "alert");
-      const msg = element("span", t("pluginSettings.search.providersFailed"));
-      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => void loadRetrievalProviders(), "rsi-btn-ghost");
-      retryBtn.dataset.action = "retry-retrieval-providers";
-      row.append(msg, retryBtn);
-      retrievalStatusEl.append(row);
-      return;
-    }
-    if (!retrievalProviders) return;
-    const exa = retrievalProviders.search.find(p => p.id === "exa") ?? retrievalProviders.search[0];
-    if (exa && searchHintEl) {
-      searchHintEl.dataset.retrievalProvider = exa.id;
-      searchHintEl.textContent = exa.id === "exa"
-        ? t("pluginSettings.search.searchDefaultHint")
-        : exa.description || t("pluginSettings.search.searchDefaultHint");
-    }
-    const local = retrievalProviders.fetch.find(p => p.id === "local") ?? retrievalProviders.fetch[0];
-    if (local && fetchHintEl) {
-      fetchHintEl.dataset.retrievalProvider = local.id;
-      fetchHintEl.textContent = local.id === "local"
-        ? t("pluginSettings.search.fetchDefaultHint")
-        : local.description || t("pluginSettings.search.fetchDefaultHint");
-    }
+    const known = info.id === "exa" || info.id === "local";
+    option.textContent = known ? t("pluginSettings.search.provider."+info.id) : info.title;
+    hint.dataset.retrievalProvider = info.id;
+    hint.textContent = known ? t(name === "web_search"
+      ? "pluginSettings.search.searchDefaultHint" : "pluginSettings.search.fetchDefaultHint") : info.description;
   }
+
   async function loadRetrievalProviders() {
-    if (!isRetrieval) return;
-    retrievalState = "loading";
-    renderRetrievalProviders();
+    if (!retrievalStatusEl) return;
+    const loading=element("p", t("pluginSettings.search.providersLoading"), "rsi-plugin-hint");
+    loading.setAttribute("role", "status");
+    retrievalStatusEl.replaceChildren(loading);
     try {
       const providers = await readRetrievalProviders(mux, signal);
       if (signal.aborted) return;
-      retrievalProviders = providers;
-      retrievalState = "ready";
+      provider("web_search",providers.search[0]);
+      provider("web_fetch",providers.fetch[0]);
+      retrievalStatusEl.replaceChildren();
     } catch {
       if (signal.aborted) return;
-      retrievalState = "error";
+      for (const {option} of providerFields.values()) option.textContent = t("pluginSettings.unsupported");
+      const row = element("div", "", "rsi-inline-row rsi-plugin-provider-error");
+      row.setAttribute("role", "alert");
+      const retry = button(t("pluginSettings.subagent.catalogRetry"), () => void loadRetrievalProviders(), "rsi-btn-ghost");
+      retry.dataset.action = "retry-retrieval-providers";
+      row.append(element("span", t("pluginSettings.search.providersFailed")), retry);
+      retrievalStatusEl.replaceChildren(row);
     }
-    renderRetrievalProviders();
   }
 
   const dismiss = isRetrieval && searchFieldBoxEl
@@ -478,7 +463,6 @@ function options(
 
     // Policy select
     allowPolicySelect.value = draftAllowPolicy;
-    allowPolicySelect.dataset.policy = draftAllowPolicy;
 
     // Catalog feedback
     catalogFeedback.replaceChildren();
@@ -520,7 +504,6 @@ function options(
             cb.type = "checkbox";
             cb.dataset.subagentModel = `${route.deployment}/${route.model}`;
             cb.checked = draftAllowedSet.has(key);
-            cb.disabled = !writable || busy;
             cb.addEventListener("change", () => {
               if (cb.checked) draftAllowedSet.set(key, route);
               else draftAllowedSet.delete(key);
@@ -589,14 +572,12 @@ function options(
           resetFields.push("allowed_models");
         }
       } else if (draftAllowPolicy === "disallow") {
-        if (!sameModelList([], acceptedAllowed)) setFields.allowed_models = [];
-      } else {
-        const nextAllowed = [...draftAllowedSet.values()];
-        if (nextAllowed.length === 0) {
-          invalid = true;
-        } else if (!sameModelList(nextAllowed, acceptedAllowed)) {
-          setFields.allowed_models = nextAllowed;
-        }
+        if (acceptedAllowed?.length !== 0) setFields.allowed_models = [];
+      } else if (!draftAllowedSet.size) {
+        invalid = true;
+      } else if (draftAllowedSet.size !== acceptedAllowed?.length ||
+          acceptedAllowed.some(route => !draftAllowedSet.has(routeKey(route)))) {
+        setFields.allowed_models = [...draftAllowedSet.values()];
       }
     }
     return { setFields, resetFields, invalid };
@@ -610,9 +591,12 @@ function options(
     const { setFields, resetFields, invalid } = pendingMutations();
     const hasChanges = Object.keys(setFields).length > 0 || resetFields.length > 0;
     save.disabled = busy || !writable || !reload.hidden || invalid || !hasChanges;
+    discard.hidden = !writable || !reload.hidden || !(hasChanges || invalid);
+    discard.disabled = busy;
   }
 
   function setFieldsDisabled(disabled: boolean) {
+    discard.disabled = busy;
     controls.disabled = !isRetrieval && disabled;
     for (const input of inputs) input.disabled = disabled;
     if (defaultModelSelect) defaultModelSelect.disabled = disabled;
@@ -625,10 +609,10 @@ function options(
     const savedAllowed = readAllowedList(snapshot.value.allowed_models);
     if (savedAllowed === undefined) {
       draftAllowPolicy = "inherit";
-      draftAllowedSet = new Map();
+      draftAllowedSet.clear();
     } else if (savedAllowed.length === 0) {
       draftAllowPolicy = "disallow";
-      draftAllowedSet = new Map();
+      draftAllowedSet.clear();
     } else {
       draftAllowPolicy = "allowlist";
       draftAllowedSet = new Map(savedAllowed.map(route => [routeKey(route), route]));
