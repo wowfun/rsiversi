@@ -19,7 +19,12 @@ The Files navigator and diff renderer load on first use. The tab host owns
 pending focus and line requests during the import. Closing or replacing
 a tab discards its pending mount before it can start a watch or move focus.
 Each mounted preview applies theme changes to its own active renderer.
-Source Map v3 files accompany both assets. The development profile exposes
+Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
+by relative basename `sha256-<64 lowercase hex digits>.map` in the same
+directory. The name commits to the final, unmodified map bytes, including
+the source text. Both public and authenticated routes resolve the same link.
+The [asset provider](../../../crates/rsi/web-assets/README.md) verifies those
+bytes on demand. The development profile exposes
 individual source modules for browser inspection. Both builds resolve the QR
 encoder locally: the development build serves the pinned ESM distribution
 beside the workbench modules and the release build emits a lazy ESM chunk

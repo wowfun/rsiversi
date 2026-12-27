@@ -60,6 +60,11 @@ pub(super) fn cold(path: &str) -> bool {
         )
 }
 
+fn named_map_digest(name: &str) -> Option<[u8; 32]> {
+    let stem = name.strip_suffix(".map")?.rsplit('/').next()?;
+    hex::FromHex::from_hex(stem.strip_prefix("sha256-")?).ok()
+}
+
 impl AssetFile {
     pub(super) fn open(
         directory: &Arc<AssetDirectory>,
@@ -70,30 +75,26 @@ impl AssetFile {
     ) -> AssetResult<Self> {
         let file = open_file(directory, name).map_err(io_error)?;
         let (size, stamp) = asset_metadata(&file)?;
+        let source = || Source::Directory {
+            directory: Arc::clone(directory),
+            name: name.to_owned(),
+        };
+        // A filename supplies an expectation, never a verified stamp for a hard link.
+        if defer && let Some(digest) = named_map_digest(name) {
+            return Ok(Self::deferred(source(), size, digest, pool));
+        }
         if let Some(stamp) = stamp {
             if !defer {
                 if let Some(admitted) = pool.lookup_resident_stamp(stamp) {
                     return Ok(Self::Resident(admitted));
                 }
             } else if let Some(digest) = pool.lookup_digest_stamp(stamp) {
-                let asset = Self::deferred(
-                    Source::Directory {
-                        directory: Arc::clone(directory),
-                        name: name.to_owned(),
-                    },
-                    size,
-                    digest,
-                    pool,
-                );
+                let asset = Self::deferred(source(), size, digest, pool);
                 pool.record_stamp(stamp, &asset);
                 return Ok(asset);
             }
         }
-        let source = defer.then(|| Source::Directory {
-            directory: Arc::clone(directory),
-            name: name.to_owned(),
-        });
-        let admitted = Self::admit(file, size, source, pool, stop)?;
+        let admitted = Self::admit(file, size, defer.then(source), pool, stop)?;
         if let Some(stamp) = stamp {
             pool.record_stamp(stamp, &admitted);
         }

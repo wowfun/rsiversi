@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
@@ -119,9 +120,7 @@ async function buildWithNativeStrip(srcRoot) {
       { in: "viewers/local-preview.js", out: "local-preview" },
     ],
   });
-  for (const file of vendor.outputFiles) {
-    outputFiles.set(relative(webDir, file.path).split("\\").join("/"), file.contents);
-  }
+  collectOutputs(outputFiles, vendor.outputFiles);
   for (const [rel, tsSource] of rawModules) {
     // Keep the inspectable module graph while embedding the native descriptor
     // and inlining the lazy zh-CN dictionary chunk for zero-latency dev/test boots.
@@ -156,6 +155,27 @@ async function buildWithNativeStrip(srcRoot) {
   };
 }
 
+function collectOutputs(files, outputs) {
+  for (const { path, contents } of outputs) {
+    const bytes = Buffer.from(contents.buffer, contents.byteOffset, contents.byteLength);
+    files.set(relative(webDir, path).split("\\").join("/"), bytes);
+  }
+}
+
+function linkSourceMaps(files) {
+  for (const [path, bytes] of files) {
+    if (!path.endsWith(".js.map") && !path.endsWith(".css.map")) continue;
+    const owner = path.slice(0, -4);
+    const name = `sha256-${hash("sha256", bytes)}.map`;
+    const link = owner.endsWith(".css")
+      ? `/*# sourceMappingURL=${name} */\n`
+      : `//# sourceMappingURL=${name}\n`;
+    files.set(owner, Buffer.concat([files.get(owner), Buffer.from(link)]));
+    files.delete(path);
+    files.set(posix.join(posix.dirname(path), name), bytes);
+  }
+}
+
 export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersion } = {}) {
   const srcRoot = join(webDir, "src");
   const cssRelPath = "assets/workbench.css";
@@ -177,11 +197,9 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   const workers = await build({
     absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "viewers/preview-layout.js", "workers/chat-import.js"],
     entryNames: "[name]", outdir: "assets",
-    bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
+    bundle: true, minify: true, sourcemap: "external", format: "iife", write: false,
   });
-  for (const file of workers.outputFiles) {
-    files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
-  }
+  collectOutputs(files, workers.outputFiles);
   files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
   const licenseTexts = names => Promise.all(names.map(async name =>
     name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));
@@ -206,15 +224,12 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       minify: true,
       metafile: true,
       define: { "__RSI_RELEASE_BUNDLE__": "true", "__RSI_PREVIEW_FRAME__": "false" },
-      sourcemap: "linked",
+      sourcemap: "external",
       external: ["*.woff2"],
       write: false,
     });
     entryRelPath = "assets/workbench.js";
-    const rawMap = new Map();
-    for (const file of output.outputFiles) {
-      rawMap.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
-    }
+    collectOutputs(files, output.outputFiles);
     const outputs = output.metafile?.outputs ?? {};
     const shellChunks = [];
     const shellSet = new Set();
@@ -268,7 +283,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
         format: "esm",
         bundle: true,
         minify: true,
-        sourcemap: "linked",
+        sourcemap: "external",
         write: false,
         plugins: [
           {
@@ -292,11 +307,10 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
                 return { path: args.path, external: true };
               });
               pb.onLoad({ filter: /.*/, namespace: "shell-mem" }, args => {
-                let code = rawMap.get(args.path).toString("utf8");
-                const mapBytes = rawMap.get(`${args.path}.map`);
+                let code = files.get(args.path).toString("utf8");
+                const mapBytes = files.get(`${args.path}.map`);
                 if (mapBytes) {
-                  const inlineUrl = `//# sourceMappingURL=data:application/json;base64,${mapBytes.toString("base64")}`;
-                  code = code.replace(/\/\/# sourceMappingURL=.*$/m, () => inlineUrl);
+                  code += `//# sourceMappingURL=data:application/json;base64,${mapBytes.toString("base64")}\n`;
                 }
                 return { contents: code, loader: "js" };
               });
@@ -306,14 +320,12 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       });
 
       for (const chunkPath of shellSet) {
-        rawMap.delete(chunkPath);
-        rawMap.delete(`${chunkPath}.map`);
+        files.delete(chunkPath);
+        files.delete(`${chunkPath}.map`);
       }
-      for (const file of merged.outputFiles) {
-        rawMap.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
-      }
+      collectOutputs(files, merged.outputFiles);
 
-      for (const [relPath, buf] of [...rawMap.entries()]) {
+      for (const [relPath, buf] of files) {
         if (!relPath.startsWith("assets/chunks/") || !relPath.endsWith(".js")) continue;
         let code = buf.toString("utf8");
         let touched = false;
@@ -352,13 +364,9 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
             importedSpecs.length > 0
               ? `import{${importedSpecs.join(",")}}from"../workbench.js";`
               : "";
-          rawMap.set(relPath, Buffer.from(prefix + code, "utf8"));
+          files.set(relPath, Buffer.from(prefix + code, "utf8"));
         }
       }
-    }
-
-    for (const [relPath, buf] of rawMap) {
-      files.set(relPath, buf);
     }
   } else {
     const modules = await buildWithNativeStrip(srcRoot);
@@ -369,6 +377,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   }
 
   files.set(cssRelPath, Buffer.concat([files.get(cssRelPath), terminalColors()]));
+  linkSourceMaps(files);
   const indexHtml = [
     "<!doctype html>",
     releaseVersion

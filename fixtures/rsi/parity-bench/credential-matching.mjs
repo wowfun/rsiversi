@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
@@ -9,7 +10,12 @@ const plugin = await readFile(join(process.argv[2], 'packages/client/ui-secret-m
 const release = process.argv[3];
 const modules = new Map();
 if (release) {
-  const { sources, sourcesContent } = JSON.parse(await readFile(join(release, 'assets/workbench.js.map'), 'utf8'));
+  const shell = await readFile(join(release, 'assets/workbench.js'), 'utf8');
+  const link = /\/\/# sourceMappingURL=(sha256-([0-9a-f]{64})\.map)\s*$/.exec(shell);
+  assert(link, 'missing linked credential source map');
+  const bytes = await readFile(join(release, 'assets', link[1]));
+  assert.equal(hash('sha256', bytes), link[2], 'credential source map digest mismatch');
+  const { sources, sourcesContent } = JSON.parse(bytes);
   for (const [index, source] of sources.entries()) {
     const name = source.split('/src/features/secret-mask/')[1];
     if (name) modules.set(name, sourcesContent[index]);

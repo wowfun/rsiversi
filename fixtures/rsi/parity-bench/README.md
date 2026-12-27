@@ -181,7 +181,9 @@ separately. An interval spanning 3% cannot establish a pass.
 The credential workload runs both matchers synchronously inside one browser
 document on the same deterministic 5,000 messages. For release runs, the
 browser loads the type-erased credential modules from the supplied Web
-bundle's linked source map. This isolates the matcher without building a
+bundle's linked source map. The fixture resolves the shell's relative
+`sourceMappingURL` and checks the digest in that name before loading source.
+This isolates the matcher without building a
 second client from the working tree. Standalone diagnostics without assets
 use those modules from the current checkout. Before timing it
 compares every match offset and display string. The reported median uses

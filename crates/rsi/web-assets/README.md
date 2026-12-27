@@ -80,8 +80,13 @@ bytes retain their leases until delivery ends. The plugin remains RestartRequire
 
 Workbench source maps, sandboxed HTML preview and plugin frames, fonts,
 plain-text notices, lazy code-split chunks, PDF and spreadsheet workers,
-math and optional import scripts defer byte retention until first use. Admission streams a bounded
-digest for directory sources and validates archive entries against their header.
+math and optional import scripts defer byte retention until first use.
+Directory admission checks the file type and size of each entry. For a
+[content-addressed source map](../../../apps/web/docs/runtime.md) the basename
+supplies the expected digest. That claim cannot enter the shared file-stamp
+cache. A mismatched map fails on first request without exposing its bytes.
+All other directory assets, including maps without a complete digest in the
+name, are hashed at admission. Archives validate every entry against the header.
 Leased `web_assets` workbenches use the package's declared paths, lengths and
 digests directly. They skip directory discovery and opening cold files during
 staging. The selected generation retains the lease through a cold lookup.

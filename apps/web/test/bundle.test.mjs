@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -54,6 +55,24 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   ]) {
     assert.ok(jsAssets.includes(required), `missing expected JS asset ${required} in ${JSON.stringify(jsAssets)}`);
   }
+  const maps = new Map();
+  const linked = new Set();
+  for (const path of [...jsAssets, "assets/workbench.css"]) {
+    const code = files.get(path).toString();
+    const link = path.endsWith(".css")
+      ? /\/\*# sourceMappingURL=(sha256-[0-9a-f]{64}\.map) \*\/\s*$/
+      : /\/\/# sourceMappingURL=(sha256-[0-9a-f]{64}\.map)\s*$/;
+    const name = link.exec(code)?.[1];
+    assert.ok(name, `missing relative map link in ${path}`);
+    const mapPath = posix.join(posix.dirname(path), name);
+    linked.add(mapPath);
+    const bytes = files.get(mapPath);
+    assert.equal(name, `sha256-${hash("sha256", bytes)}.map`);
+    const map = JSON.parse(bytes);
+    assert.equal(map.version, 3);
+    maps.set(path, map);
+  }
+  assert.deepEqual(linked, new Set([...files.keys()].filter(path => path.endsWith(".map"))));
   const chunkAssets = jsAssets.filter(path => path.startsWith("assets/chunks/"));
   for (const prefix of ["katex-", "local-preview-", "models-settings-", "workspace-files-"]) {
     assert.ok(
@@ -77,26 +96,26 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const license = "chat-import-LICENSE.txt";
   assert.ok(notices.includes(license));
   assert.deepEqual(files.get("assets/" + license), await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
-  const archive = JSON.parse(files.get("assets/chat-import.js.map"));
+  const archive = maps.get("assets/chat-import.js");
   assert.ok(archive.sources.some(path => path.includes("unzipit/")));
-  const shell = JSON.parse(files.get("assets/workbench.js.map"));
+  const shell = maps.get("assets/workbench.js");
   assert.ok(!shell.sources.some(path => /(?:unzipit|katex|dompurify|fflate|saxes)\//.test(path)));
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
-  const viewer = JSON.parse(files.get(`${inlinePreview}.map`));
+  const viewer = maps.get(inlinePreview);
   assert.ok(!viewer.sources.some(path => /dompurify\/|preview-frame\.js$/.test(path)));
   const parser = chunkAssets.find(path => path.startsWith("assets/chunks/markdown-grammar-"));
-  const grammar = JSON.parse(files.get(`${parser}.map`));
+  const grammar = maps.get(parser);
   assert.ok(grammar.sources.some(path => path.includes("marked/")), "the parser entry carries the lexer in a single request");
   assert.ok(!shell.sources.some(path => /(?:marked|entities)\//.test(path)));
   const katexChunk = chunkAssets.find(path => path.startsWith("assets/chunks/katex-"));
-  const math = JSON.parse(files.get(`${katexChunk}.map`));
+  const math = maps.get(katexChunk);
   assert.ok(math.sources.some(path => path.includes("katex/")));
   assert.match(files.get("assets/markdown-LICENSE.txt").toString(), /katex/i);
-  const preview = JSON.parse(files.get("assets/preview-layout.js.map"));
+  const preview = maps.get("assets/preview-layout.js");
   for (const library of ["pdf-parser.js","openxml-sheet.js"]) assert.ok(preview.sources.some(path => path.includes(library)));
-  const xlsMap = JSON.parse(files.get("assets/preview-xls.js.map"));
+  const xlsMap = maps.get("assets/preview-xls.js");
   assert.equal(xlsMap.version, 3);
   assert.ok(xlsMap.sources.some(path => path.includes("xlsx/")));
   assert.ok(!xlsMap.sources.some(path => /openxml-|delimited-|pdf-parser|fflate|saxes/.test(path)));
@@ -104,7 +123,6 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   for (const name of ["dompurify", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
   for (const path of ["assets/workbench.js", "assets/workbench.css"]) {
     assert.ok(files.get("index.html").toString().includes(`/document/${path}`));
-    assert.equal(JSON.parse(files.get(`${path}.map`).toString()).version, 3);
   }
 
   const out = await mkdtemp(join(tmpdir(), "rsi-web-open-build-"));
@@ -117,6 +135,13 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     assert.equal((await stat(join(out, "document/assets/workbench.js"))).isFile(), true);
     assert.equal((await stat(join(out, "assets/workbench.js"))).isFile(), true);
     assert.equal((await stat(join(out, "assets/workbench.css"))).isFile(), true);
+    for (const path of linked) {
+      const [publicMap, documentMap] = await Promise.all([
+        readFile(join(out, path)), readFile(join(out, "document", path)),
+      ]);
+      assert.deepEqual(publicMap, documentMap);
+      assert.deepEqual(publicMap, files.get(path));
+    }
   } finally {
     await rm(out, { recursive: true, force: true });
   }

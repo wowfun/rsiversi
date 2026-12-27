@@ -1411,6 +1411,57 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
 }
 
 #[tokio::test]
+async fn only_digest_named_directory_maps_can_defer_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
+    let original = br#"{"version":3}"#;
+    let forged = br#"{"version":9}"#;
+    let digest = format!("{:x}", Sha256::digest(original));
+    let map = format!("sha256-{digest}.map");
+    let path = dir.path().join(&map);
+    std::fs::write(&path, forged).unwrap();
+    std::fs::hard_link(&path, dir.path().join("ordinary.map")).unwrap();
+    let malformed = format!("sha256-{}x.map", &digest[..63]);
+    let script = format!("sha256-{digest}.js");
+    std::fs::write(dir.path().join(&malformed), forged).unwrap();
+    std::fs::write(dir.path().join(&script), forged).unwrap();
+
+    let graph = Arc::new(
+        WebModuleGraph::new(ProtocolDescriptor {
+            name: "rsi.desktop.bridge".into(),
+            version: 11,
+        })
+        .unwrap(),
+    );
+    graph
+        .stage_workbench(WorkbenchSource::Directory(dir.path()), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    let url = format!("/document/{map}");
+    assert!(graph.get_asset(&url).await.is_err());
+    std::fs::remove_file(dir.path().join(&script)).unwrap();
+    for name in [script.as_str(), &malformed, "ordinary.map"] {
+        let asset = graph
+            .get_asset(&format!("/document/{name}"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.bytes.as_bytes(), forged);
+    }
+    std::fs::write(&path, original).unwrap();
+    let asset = graph.get_asset(&url).await.unwrap().unwrap();
+    assert_eq!(asset.bytes.as_bytes(), original);
+
+    let mut tree = pack_workbench_tree(&[("index.html", b"<html></html>"), (&map, original)]);
+    *tree.last_mut().unwrap() ^= 1;
+    assert!(matches!(
+        graph.stage_workbench(WorkbenchSource::Archive(&tree_file(&tree)), None, &[], false),
+        Err(AssetError::Invalid(reason)) if reason.contains("digest mismatch")
+    ));
+}
+
+#[tokio::test]
 async fn cold_preview_rejects_replacement_then_shares_a_verified_generation() {
     use rsi_web_assets::SharedAssetPool;
     let dir = tempfile::tempdir().unwrap();
