@@ -8672,10 +8672,11 @@ async function checkRemoteSections(context, origin, locale) {
     assert.equal(await streams(),0);
     const remote=page.locator('[data-settings-tab="remote-connection"]');
     await remote.click();
+    const main=page.locator('[data-remote="main"]');
+    await main.waitFor();
     const covered=await streams();
     console.info("covered devices",covered);
     assert.equal(covered,0);
-    const main=page.locator('[data-remote="main"]');
     const end=page.locator('[data-remote="end"]');
     assert.deepEqual(await page.locator("[data-remote]").evaluateAll(els=>els.map(el=>el.dataset.remote)),["main","end"]);
     await main.focus();
@@ -13032,11 +13033,13 @@ async function checkEmptySessionLayout(context, origin, locale) {
       'The empty Session row belongs directly above the composer');
     const frame = page.locator('[data-slot="conversation.hero.frame"]');
     assert.equal(await frame.locator(':scope > .rsi-conversation-body').count(), 1);
-    await prompt.evaluate(el => el.setSelectionRange(3, 8, 'backward'));
-    const checkSelection = () => prompt.evaluate((el,original) => [
-      el === original && el === document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection,
-    ],original);
-    const focused = [true,3,8,'backward'];
+    await prompt.evaluate(el => el.setSelectionRange(8, 3));
+    const checkSelection = () => prompt.evaluate((el,original) => {
+      const selection = document.getSelection();
+      return [el === original && el === document.activeElement, selection.toString(),
+        selection.anchorOffset, selection.focusOffset];
+    },original);
+    const focused = [true,"p thi",8,3];
     await page.evaluate(() => {
       window.__frames = [];
       window.__E2E__.slots.forGeneration('frame@1','home').register({

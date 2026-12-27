@@ -312,13 +312,24 @@ function wrapperLayers(entries: readonly RegisteredSlotContribution[], key?: str
 
 function placeChild(host: HTMLElement, child: Node) {
   if (child.parentNode === host) return;
+  const doc = host.ownerDocument;
+  const active = child.isConnected ? doc.activeElement : null;
+  const focus = active && child.contains(active) && active instanceof HTMLElement ? active : null;
+  // Even an atomic move can keep the editor focused while collapsing its DOM selection.
+  const selection = focus?.isContentEditable ? doc.getSelection() : null;
+  const anchor = selection?.anchorNode;
+  const end = selection?.focusNode;
+  const anchorOffset = selection?.anchorOffset ?? 0;
+  const focusOffset = selection?.focusOffset ?? 0;
   if (child.isConnected && host.isConnected && host.moveBefore) {
     host.moveBefore(child, null);
-    return;
+  } else {
+    host.append(child);
+    focus?.focus({ preventScroll: true });
   }
-  const focus = child.isConnected ? host.ownerDocument.activeElement : null;
-  host.append(child);
-  if (focus && child.contains(focus) && focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+  if (selection && anchor && end && focus?.contains(anchor) && focus.contains(end)) {
+    selection.setBaseAndExtent(anchor, anchorOffset, end, focusOffset);
+  }
 }
 
 function resolveFallbackNode(fallback: Node | (() => Node | null) | undefined): Node | null {

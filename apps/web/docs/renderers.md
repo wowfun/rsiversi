@@ -723,7 +723,10 @@ and enforce the complete client composition contract:
     layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
     wildcard within the same contribution `id`) and rendering `children`
     unchanged when no layers apply. A node provided as `children` then
-    sits directly in the outlet and stays in place on updates. During a layer's render,
+    sits directly in the outlet and stays in place on updates. Moving that
+    node between live wrappers preserves editor focus and both endpoints of
+    a selection inside the focused editable, including direction.
+    During a layer's render,
     `renderChildren(host)` designates the placement for its inner content.
     The next layer mounts there once the wrapper returns. A wrapper that
     throws is skipped. It cannot start a second copy of the inner controls
@@ -961,6 +964,12 @@ and enforce the complete client composition contract:
     Wheel and Shift+Page navigation address the same ring without copying
     history. Fresh input returns to the live cursor. Font changes remeasure
     the same line box and cell width used for rendering and pointer hits.
+  - Changing a pane's height keeps the prompt and newest output in view,
+    moving older primary rows through scrollback. Changing width reflows
+    completed primary lines, joining only automatic wraps. Hard breaks, cell
+    styles, wide glyphs and combining marks survive a split and restore.
+    The active cursor line and alternate screen are addressed by cell and
+    clip to their new grid. A one-column grid cannot display wide glyphs.
   - Ignore application strings (OSC, DCS, APC, PM and SOS) through their
     terminator or cancellation even when split across writes. No string
     content becomes visible text or terminal input. The [Host output
