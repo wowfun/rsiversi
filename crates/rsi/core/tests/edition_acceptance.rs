@@ -347,8 +347,10 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
 }
 
 #[cfg(all(target_os = "linux", not(feature = "full")))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_keeps_schedule() {
+async fn seed_full_sessions(
+    paths: &HostPaths,
+    workspace: &std::path::Path,
+) -> [rsi_agent_session_protocol::SessionId; 3] {
     use rsi_agent_session_protocol::{
         AgentPresetId, FrozenAgentSettings, SessionFact, SessionFactBody, SessionHeader, SessionId,
         SessionProtectionScope, TurnId,
@@ -358,15 +360,8 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_
     use rsi_ai_protocol::ModelRef;
     use rsi_execution::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
     use rsi_sandbox::SandboxMode;
-    use rsi_session_protocol::CreateSession;
     use std::sync::Arc;
 
-    let root = tempfile::tempdir().unwrap();
-    let paths = temp_paths(&root);
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
-
-    // Seed durable Agent Store as if authored by a `full` build.
     let store_dir = paths.state().join("agent");
     let store = SqliteSessionStore::open(&store_dir).unwrap();
     let now = 1_750_000_000_000_u64;
@@ -378,46 +373,15 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_
         false,
     )
     .unwrap();
-    let seed_fact = |timestamp: u64| {
-        Arc::new(
-            SessionFact::new(
-                1,
-                timestamp,
-                SessionFactBody::TurnAccepted {
-                    reasoning_effort: None,
-                    turn_id: TurnId::new("turn-1").unwrap(),
-                    text: "seed".into(),
-                    model: None,
-                    sandbox: SandboxMode::WorkspaceWrite,
-                    require_approval: false,
-                },
-            )
-            .unwrap(),
-        )
-    };
-
-    // 0. Standard-preset persisted control Session (proves the fixture model deployment
-    // is genuinely registered and accepted on submit).
     let control_id = SessionId::new("std-control-001").unwrap();
     let control_header = SessionHeader::new_local(
         control_id.clone(),
-        now.saturating_sub(1),
+        now - 1,
         workspace.to_str().unwrap(),
         AgentPresetId::new("standard").unwrap(),
         settings.clone(),
     )
     .unwrap();
-    store
-        .append(AppendBatch {
-            session_id: control_id.clone(),
-            expected_seq: 0,
-            header: Some(control_header),
-            facts: vec![seed_fact(now.saturating_sub(1))],
-        })
-        .await
-        .unwrap();
-
-    // 1. Protected deploy-check Session
     let protected_id = SessionId::new("dc-protected-001").unwrap();
     let protected_header = SessionHeader::new_local(
         protected_id.clone(),
@@ -429,17 +393,6 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_
     .unwrap()
     .with_protection(SessionProtectionScope::new("deploy-check", "source:preview").unwrap())
     .unwrap();
-    store
-        .append(AppendBatch {
-            session_id: protected_id.clone(),
-            expected_seq: 0,
-            header: Some(protected_header),
-            facts: vec![seed_fact(now)],
-        })
-        .await
-        .unwrap();
-
-    // 2. Remote SSH Session
     let ssh_id = SessionId::new("ssh-session-001").unwrap();
     let ssh_target = ExecutionTargetId::parse("b".repeat(32)).unwrap();
     let ssh_coords = ExecutionCoordinates::new(
@@ -455,18 +408,35 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_
         settings,
     )
     .unwrap();
-    store
-        .append(AppendBatch {
-            session_id: ssh_id.clone(),
-            expected_seq: 0,
-            header: Some(ssh_header),
-            facts: vec![seed_fact(now + 2)],
-        })
-        .await
+    for header in [control_header, protected_header, ssh_header] {
+        let fact = SessionFact::new(
+            1,
+            header.created_at_ms(),
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: TurnId::new("turn-1").unwrap(),
+                text: "seed".into(),
+                model: None,
+                sandbox: SandboxMode::WorkspaceWrite,
+                require_approval: false,
+            },
+        )
         .unwrap();
-    drop(store);
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header),
+                facts: vec![Arc::new(fact)],
+            })
+            .await
+            .unwrap();
+    }
+    [control_id, protected_id, ssh_id]
+}
 
-    // Seed minimal default model & active fixture provider so `standard` submit succeeds.
+#[cfg(all(target_os = "linux", not(feature = "full")))]
+async fn boot_core_with_fixture(paths: HostPaths) -> RunningRsi {
     std::fs::create_dir_all(paths.config()).unwrap();
     std::fs::write(
         paths.config().join("settings.json"),
@@ -510,7 +480,7 @@ max_output_reserve_tokens = 16384
         path: Some(profile_path),
     };
     let composition = StandardComposition::new(
-        paths.clone(),
+        paths,
         BTreeMap::from([(
             "RSI_OPENAI_COMPATIBLE_API_KEY".into(),
             rsi_credentials_protocol::SecretValue::new("fixture-secret").unwrap(),
@@ -518,10 +488,23 @@ max_output_reserve_tokens = 16384
         None,
         ApplicationCatalogMetadata::default(),
     );
-    let running = RunningRsi::boot_host_profile(composition, &fixture_profile)
+    RunningRsi::boot_host_profile(composition, &fixture_profile)
         .await
-        .unwrap();
-    // Verify rsi-schedule controller is active in slim `core` independently of deploy-check.
+        .unwrap()
+}
+
+#[cfg(all(target_os = "linux", not(feature = "full")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_keeps_schedule() {
+    use rsi_agent_session_protocol::{AgentPresetId, SessionId};
+    use rsi_session_protocol::CreateSession;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = temp_paths(&root);
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let [control_id, protected_id, ssh_id] = seed_full_sessions(&paths, &workspace).await;
+    let running = boot_core_with_fixture(paths).await;
     assert!(
         running
             .inspect(rsi_meta::InspectionRequest::default())
@@ -537,20 +520,7 @@ max_output_reserve_tokens = 16384
 
     let control_handle = service.attach(&control_id).await.unwrap();
     let control_err = control_handle
-        .submit(rsi_session_protocol::SubmitInput {
-            origin: rsi_session_protocol::SubmissionOrigin::User,
-            attribution: None,
-            reasoning_effort: None,
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-            message_id: rsi_agent_session_protocol::MessageId::new("msg-ctrl-1").unwrap(),
-            content: vec![rsi_session_protocol::SessionInput::Text {
-                text: "control check".into(),
-            }]
-            .try_into()
-            .unwrap(),
-            model: None,
-            sandbox: None,
-        })
+        .submit(input("msg-ctrl-1", "control check"))
         .await
         .expect_err("seed-only standard session lacks a committed executable generation");
     assert!(
@@ -559,7 +529,6 @@ max_output_reserve_tokens = 16384
     );
     drop(control_handle);
 
-    // Protected deploy-check Session MUST be denied fail-closed (no policy plugin in `core`).
     assert!(
         matches!(
             service.attach(&protected_id).await,
@@ -570,7 +539,6 @@ max_output_reserve_tokens = 16384
         "protected deploy-check Session must remain denied fail-closed under core edition"
     );
 
-    // Remote SSH Session MUST NOT fall back to Local (explicit ApiError::Unavailable).
     assert_eq!(
         service.attach(&ssh_id).await.unwrap_err(),
         rsi_session_protocol::SessionError::Api(rsi_api_protocol::ApiError::Unavailable),
@@ -610,26 +578,28 @@ max_output_reserve_tokens = 16384
         created.header().await.unwrap().session_id().as_str(),
         "core-normal-001"
     );
-    // Control case 2: newly created `standard` session accepts submission with `fixture/fixture-model`.
     created
-        .submit(rsi_session_protocol::SubmitInput {
-            origin: rsi_session_protocol::SubmissionOrigin::User,
-            attribution: None,
-            reasoning_effort: None,
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-            message_id: rsi_agent_session_protocol::MessageId::new("msg-std-ok-1").unwrap(),
-            content: vec![rsi_session_protocol::SessionInput::Text {
-                text: "ordinary standard session works".into(),
-            }]
-            .try_into()
-            .unwrap(),
-            model: None,
-            sandbox: None,
-        })
+        .submit(input("msg-std-ok-1", "ordinary standard session works"))
         .await
         .expect("standard session submit must succeed with registered fixture model");
     drop((created, service));
     assert!(running.shutdown().await.is_clean());
+}
+
+#[cfg(all(target_os = "linux", not(feature = "full")))]
+fn input(id: &str, text: &str) -> rsi_session_protocol::SubmitInput {
+    rsi_session_protocol::SubmitInput {
+        origin: rsi_session_protocol::SubmissionOrigin::User,
+        attribution: None,
+        reasoning_effort: None,
+        delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        message_id: rsi_agent_session_protocol::MessageId::new(id).unwrap(),
+        content: vec![rsi_session_protocol::SessionInput::Text { text: text.into() }]
+            .try_into()
+            .unwrap(),
+        model: None,
+        sandbox: None,
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "full"))]

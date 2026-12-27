@@ -783,7 +783,7 @@ pub(crate) fn measure_compact_json(value: &impl Serialize, maximum: usize) -> st
 
 fn measure_description(value: &impl Serialize) -> rsi_host::Result<usize> {
     measure_compact_json(value, MAXIMUM_FACTORY_DESCRIPTION_BYTES)
-        .map_err(|_| HostError::Bootstrap("factory description exceeds its byte limit".into()))
+        .map_err(|()| HostError::Bootstrap("factory description exceeds its byte limit".into()))
 }
 
 fn bounded_json(value: &impl Serialize) -> rsi_host::Result<Vec<u8>> {

@@ -285,9 +285,9 @@ fn validate(journal: &Journal, paths: &HostPaths) -> Result<()> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || !(journal.selection.config || journal.selection.state)
         || journal.entries.len()
-                > HomeKind::Config.reset_entries().len()
-                    + HomeKind::Data.reset_entries().len()
-                    + HomeKind::State.reset_entries().len()
+            > HomeKind::Config.reset_entries().len()
+                + HomeKind::Data.reset_entries().len()
+                + HomeKind::State.reset_entries().len()
     {
         return Err(error("pending reset does not describe these homes"));
     }
@@ -707,8 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn state_reset_archives_both_deploy_check_and_legacy_automation_and_resumes_interrupted_journal()
-     {
+    fn state_reset_archives_deploy_check_and_legacy_automation() {
         let root = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
             std::env::temp_dir().canonicalize().unwrap(),
         ))
@@ -754,16 +753,18 @@ mod tests {
                 .any(|p| p.join("automation.sqlite3").is_file()),
             "retired state/automation must also be archived on state reset"
         );
+    }
 
-        // Verify partial journal containing both ledger dirs resumes cleanly.
-        let root2 = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+    #[test]
+    fn interrupted_reset_resumes_both_deploy_check_and_legacy_automation() {
+        let root = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
             std::env::temp_dir().canonicalize().unwrap(),
         ))
         .unwrap();
-        let paths2 = paths(root2.path());
-        let config = Home::open(paths2.config()).unwrap();
-        let data = Home::open(paths2.data()).unwrap();
-        let state = Home::open(paths2.state()).unwrap();
+        let home_paths = paths(root.path());
+        let config = Home::open(home_paths.config()).unwrap();
+        let data = Home::open(home_paths.data()).unwrap();
+        let state = Home::open(home_paths.state()).unwrap();
         let dc = Home::open(&state.path.join("deploy-check")).unwrap();
         dc.create("ledger.db", b"dc").unwrap();
         drop(dc);
@@ -771,16 +772,16 @@ mod tests {
         auto.create("legacy.db", b"auto").unwrap();
         drop(auto);
         let authorities = [
-            Home::open(&paths2.config().join("session-host")).unwrap(),
-            Home::open(&paths2.state().join("session-host")).unwrap(),
-            Home::open(&paths2.data().join("session-host")).unwrap(),
+            Home::open(&home_paths.config().join("session-host")).unwrap(),
+            Home::open(&home_paths.state().join("session-host")).unwrap(),
+            Home::open(&home_paths.data().join("session-host")).unwrap(),
         ];
         let journal = Journal {
             format: 2,
             id: "c".repeat(32),
-            config: paths2.config().into(),
-            data: paths2.data().into(),
-            state: paths2.state().into(),
+            config: home_paths.config().into(),
+            data: home_paths.data().into(),
+            state: home_paths.state().into(),
             selection: ResetSelection {
                 config: false,
                 state: true,
@@ -818,9 +819,9 @@ mod tests {
         assert!(!state.path.join("deploy-check").exists());
         assert!(state.path.join("automation").exists());
         drop((authorities, config, data, state));
-        let resumed = maintain_product_homes(&paths2, None).unwrap();
+        let resumed = maintain_product_homes(&home_paths, None).unwrap();
         assert_eq!(resumed.len(), 1);
-        assert!(!paths2.state().join("automation").exists());
+        assert!(!home_paths.state().join("automation").exists());
         assert_eq!(
             std::fs::read(resumed[0].backups[1].join("legacy.db")).unwrap(),
             b"auto"

@@ -168,5 +168,5 @@ fn invalid(message: &str) -> rsi_host::HostError {
 
 fn encoded_len(value: &impl Serialize) -> rsi_host::Result<usize> {
     crate::addon::measure_compact_json(value, MAXIMUM_ADDON_DISCOVERY_BYTES)
-        .map_err(|_| invalid("discovery entry exceeds 256 KiB"))
+        .map_err(|()| invalid("discovery entry exceeds 256 KiB"))
 }

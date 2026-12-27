@@ -178,6 +178,25 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
             "deploy-check"
         ]
     );
+    assert_preset_tools(catalog);
+    assert!(
+        !paths.cache().exists(),
+        "preview never materializes presets"
+    );
+    let copy = rsi_agent_presets::AgentPresetId::new("my-ptc").unwrap();
+    catalog
+        .copy(&target_preset, copy.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog.document(&copy).unwrap().content,
+        view.content.unwrap()
+    );
+    assert_eq!(catalog.compile(&copy).unwrap().leaves(), first.leaves());
+    assert!(manager.shutdown().await.is_clean());
+}
+
+fn assert_preset_tools(catalog: &rsi_agent_presets::AgentPresetCatalog) {
     let creator = catalog
         .compile_shared(&rsi_agent_presets::AgentPresetId::new("creator").unwrap())
         .unwrap();
@@ -213,21 +232,6 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
             assert!(has("rsi.output.read"));
         }
     }
-    assert!(
-        !paths.cache().exists(),
-        "preview never materializes presets"
-    );
-    let copy = rsi_agent_presets::AgentPresetId::new("my-ptc").unwrap();
-    catalog
-        .copy(&target_preset, copy.clone(), None)
-        .await
-        .unwrap();
-    assert_eq!(
-        catalog.document(&copy).unwrap().content,
-        view.content.unwrap()
-    );
-    assert_eq!(catalog.compile(&copy).unwrap().leaves(), first.leaves());
-    assert!(manager.shutdown().await.is_clean());
 }
 
 #[test]

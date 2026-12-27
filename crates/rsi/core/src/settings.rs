@@ -375,7 +375,11 @@ fn settings_meta(error: &SettingsError) -> rsi_meta::MetaError {
 #[cfg(test)]
 mod tests {
     use super::validate_settings;
+    use rsi_meta::{FiberHandle, ResolvedFactory, Runtime, UpdateMode};
+    use rsi_session_protocol::AgentSettingsContract;
+    use rsi_settings_protocol::SettingsContract;
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn prices_are_checked_even_before_a_default_model_is_selected() {
@@ -433,72 +437,27 @@ mod tests {
         assert!(validate_settings(&value).is_err());
     }
 
-    #[tokio::test]
-    async fn defaults_read_current_validated_settings_and_retire_with_their_scope() {
-        use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
-        use rsi_session_protocol::AgentSettingsContract;
-        use rsi_settings_protocol::SettingsContract;
-        use std::sync::Arc;
-
-        let runtime = Runtime::default();
-        let provider = runtime.root().apply(ResolvedFactory::linked("settings-memory", "test", UpdateMode::Replayable,
-            Arc::new(rsi_settings_testkit::MemorySettingsProviderFactory::new(json!({
-                "rsi.agent": { "default_model": {"deployment": "fixture", "model": "old"} }
-            })))), serde_json::Value::Null).await.unwrap();
-        let settings_fiber = runtime
-            .root()
-            .apply(
-                ResolvedFactory::linked(
-                    "settings",
-                    "test",
-                    UpdateMode::Replayable,
-                    Arc::new(rsi_settings::SettingsFactory),
-                ),
-                serde_json::Value::Null,
+    async fn install_settings(runtime: &Runtime, initial: serde_json::Value) -> [FiberHandle; 3] {
+        let root = runtime.root();
+        let install = |id: &'static str, factory| {
+            root.apply(
+                ResolvedFactory::linked(id, "test", UpdateMode::Replayable, factory),
+                json!(null),
             )
-            .await
-            .unwrap();
-        let defaults_fiber = runtime
-            .root()
-            .apply(
-                ResolvedFactory::linked(
-                    "defaults",
-                    "test",
-                    UpdateMode::Replayable,
-                    Arc::new(super::AgentSettingsFactory),
-                ),
-                serde_json::Value::Null,
-            )
-            .await
-            .unwrap();
-        let defaults = runtime
-            .root()
-            .lookup_local::<AgentSettingsContract>()
-            .unwrap();
-        let old = defaults.current().unwrap();
-        let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
-        let scope = settings.scope("rsi.agent").unwrap();
-        let shell = settings.scope("rsi.shell").unwrap();
-        let child = settings.scope("rsi.subagent").unwrap();
-        let team = settings.scope("rsi.team").unwrap();
-        assert!(!defaults.team_default_enabled().unwrap());
-        assert!(
-            team.replace(0, json!({"default_enabled": 1}))
+        };
+        let memory = rsi_settings_testkit::MemorySettingsProviderFactory::new(initial);
+        [
+            install("settings-memory", Arc::new(memory)).await.unwrap(),
+            install("settings", Arc::new(rsi_settings::SettingsFactory))
                 .await
-                .is_err()
-        );
-        team.replace(0, json!({"default_enabled": true}))
-            .await
-            .unwrap();
-        assert!(defaults.team_default_enabled().unwrap());
-        assert_eq!(shell.get().unwrap().value["timeout_ms"], 120_000);
-        assert!(shell.replace(0, json!({"output_bytes":0})).await.is_err());
-        let updated = shell
-            .replace(0, json!({"output_bytes":1024}))
-            .await
-            .unwrap();
-        assert_eq!(updated.value["timeout_ms"], 120_000);
-        assert_eq!(updated.revision, 1);
+                .unwrap(),
+            install("defaults", Arc::new(super::AgentSettingsFactory))
+                .await
+                .unwrap(),
+        ]
+    }
+
+    async fn check_subagent_defaults(child: &dyn rsi_settings_protocol::SettingsScope) {
         assert!(child.replace(0, json!({"max_live":-1})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":9})).await.is_err());
         assert!(child.replace(0, json!({"max_depth":0})).await.is_ok());
@@ -550,6 +509,47 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn defaults_read_current_validated_settings_and_retire_with_their_scope() {
+        let runtime = Runtime::default();
+        let [provider, settings_fiber, defaults_fiber] = install_settings(
+            &runtime,
+            json!({
+                "rsi.agent": { "default_model": {"deployment": "fixture", "model": "old"} }
+            }),
+        )
+        .await;
+        let defaults = runtime
+            .root()
+            .lookup_local::<AgentSettingsContract>()
+            .unwrap();
+        let old = defaults.current().unwrap();
+        let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+        let scope = settings.scope("rsi.agent").unwrap();
+        let shell = settings.scope("rsi.shell").unwrap();
+        let child = settings.scope("rsi.subagent").unwrap();
+        let team = settings.scope("rsi.team").unwrap();
+        assert!(!defaults.team_default_enabled().unwrap());
+        assert!(
+            team.replace(0, json!({"default_enabled": 1}))
+                .await
+                .is_err()
+        );
+        team.replace(0, json!({"default_enabled": true}))
+            .await
+            .unwrap();
+        assert!(defaults.team_default_enabled().unwrap());
+        assert_eq!(shell.get().unwrap().value["timeout_ms"], 120_000);
+        assert!(shell.replace(0, json!({"output_bytes":0})).await.is_err());
+        let updated = shell
+            .replace(0, json!({"output_bytes":1024}))
+            .await
+            .unwrap();
+        assert_eq!(updated.value["timeout_ms"], 120_000);
+        assert_eq!(updated.revision, 1);
+        check_subagent_defaults(child.as_ref()).await;
         assert_eq!(scope.get().unwrap().revision, 0);
         scope
             .replace(
@@ -576,48 +576,9 @@ mod tests {
 
     #[tokio::test]
     async fn unconfigured_defaults_stay_active_and_become_ready_without_reactivation() {
-        use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
-        use rsi_session_protocol::AgentSettingsContract;
-        use rsi_settings_protocol::SettingsContract;
-        use std::sync::Arc;
         let runtime = Runtime::default();
         let root = runtime.root();
-        root.apply(
-            ResolvedFactory::linked(
-                "settings-memory",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(rsi_settings_testkit::MemorySettingsProviderFactory::new(
-                    json!({}),
-                )),
-            ),
-            json!(null),
-        )
-        .await
-        .unwrap();
-        root.apply(
-            ResolvedFactory::linked(
-                "settings",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(rsi_settings::SettingsFactory),
-            ),
-            json!(null),
-        )
-        .await
-        .unwrap();
-        let fiber = root
-            .apply(
-                ResolvedFactory::linked(
-                    "defaults",
-                    "test",
-                    UpdateMode::Replayable,
-                    Arc::new(super::AgentSettingsFactory),
-                ),
-                json!(null),
-            )
-            .await
-            .unwrap();
+        let [_, _, fiber] = install_settings(&runtime, json!({})).await;
         assert_eq!(fiber.snapshot().state, rsi_meta::FiberState::Active);
         let defaults = root.lookup_local::<AgentSettingsContract>().unwrap();
         let error = defaults.current().unwrap_err().to_string();

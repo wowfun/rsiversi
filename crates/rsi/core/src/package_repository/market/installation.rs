@@ -242,6 +242,7 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt as _;
 
     fn request(id: &str) -> Install {
         Install {
@@ -268,7 +269,6 @@ mod tests {
             progress.begin(&request("two")),
             Err(Failure::Busy)
         ));
-        use futures_util::FutureExt as _;
         assert!(
             progress
                 .status(query(Some(Phase::Installing)))

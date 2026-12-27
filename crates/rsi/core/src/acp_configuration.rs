@@ -268,7 +268,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use rsi_ai_protocol::{LanguageModelPage, ModelsError};
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -298,7 +298,7 @@ mod tests {
                     .map(|n| ModelRef::new("fixture", format!("{n:05}")).unwrap())
                     .collect(),
                 has_more: end < self.count,
-                display_names: Default::default(),
+                display_names: BTreeMap::new(),
             })
         }
     }
@@ -337,12 +337,12 @@ mod tests {
             LanguageModelPage {
                 models,
                 has_more: true,
-                display_names: Default::default(),
+                display_names: BTreeMap::new(),
             },
             LanguageModelPage {
                 models: vec![cursor],
                 has_more: true,
-                display_names: Default::default(),
+                display_names: BTreeMap::new(),
             },
         ])));
         assert!(matches!(directory(&pages).await, Err(Failure::Backend)));
@@ -352,7 +352,7 @@ mod tests {
         let pages = Pages(Mutex::new(VecDeque::from([LanguageModelPage {
             models: vec![a.clone(), b.clone()],
             has_more: false,
-            display_names: Default::default(),
+            display_names: BTreeMap::new(),
         }])));
         let choices = directory(&pages).await.unwrap();
         assert_eq!(choices.len(), 2);
