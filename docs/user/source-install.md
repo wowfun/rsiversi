@@ -197,7 +197,7 @@ stops the shared service. Continue with [your first conversation](first-conversa
 
 The installer is for first installation only; running it again does not upgrade
 the core. By default the installers and `build.mjs core` produce the slim
-**`core` edition** (omitting LSP, Workflow Program, Extension Agent, and Linux
+**`core` edition** (omitting LSP, Extension Agent, and Linux
 Browser, Deploy Check, and SSH targets). Check your active edition and compiled
 capabilities via **Plugins → Enhancements** in Web or in your installed package
 manifest (`package.json`).

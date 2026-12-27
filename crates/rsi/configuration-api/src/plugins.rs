@@ -424,9 +424,9 @@ mod tests {
     #[test]
     fn preset_targets_decode_at_the_id_boundary() {
         let raw = |id: &str| serde_json::json!({"kind":"preset", "id":id});
-        let target: PluginStatusTarget = serde_json::from_value(raw("workflow")).unwrap();
-        assert_eq!(serde_json::to_value(target).unwrap(), raw("workflow"));
-        assert!(serde_json::from_value::<PluginStatusTarget>(raw("../workflow")).is_err());
+        let target: PluginStatusTarget = serde_json::from_value(raw("ptc")).unwrap();
+        assert_eq!(serde_json::to_value(target).unwrap(), raw("ptc"));
+        assert!(serde_json::from_value::<PluginStatusTarget>(raw("../ptc")).is_err());
     }
     #[test]
     fn partial_update_has_a_primary_failure_without_claiming_compensation() {
