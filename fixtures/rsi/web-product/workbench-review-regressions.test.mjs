@@ -10112,6 +10112,7 @@ async function checkInspectorPeers(context, origin, locale) {
     });
     const input=page.locator('.rsi-dock-secondary input[type="search"]');
     await input.fill("note");
+    assert.equal(await page.locator('.rsi-dock-header [data-action="close-inspector"]:visible').count(),1);
     await page.locator("#rsi-e2e-dock-input").fill("Keep this");
     await input.focus();
     const observed=await page.evaluate(async()=>{
@@ -15207,11 +15208,27 @@ async function checkSettledRowStyles(page) {
   const viewport = await trace(() => page.setViewportSize({width:1180, height:710}));
   const prompt = page.locator("[data-composer-input]");
   const composer = await trace(() => prompt.fill("A longer draft\n".repeat(6)));
+  await page.evaluate(() => {
+    const {dock} = window.__E2E__.app;
+    dock.selectRightTab({kind:"builtin",tab:"files"});
+    dock.selectRightTab({kind:"builtin",tab:"review"},{mode:"background-lazy"});
+  });
+  await page.locator("#rsi-file-navigator").waitFor();
+  await settle();
+  nodes.clear();
+  record((await cdp.send("DOM.getDocument", {depth:-1})).root);
+  const reorder = await trace(() => page.evaluate(() => {
+    const {dock} = window.__E2E__.app;
+    const prior = dock.store.getSnapshot().openTabs;
+    dock.moveTab({kind:"builtin",tab:"files"},{kind:"builtin",tab:"review"});
+    if (prior === dock.store.getSnapshot().openTabs) throw new Error("Expected a tab reorder");
+  }));
   const last = page.locator('[data-entry-id="a89"]');
   const control = await trace(() => last.evaluate(el => el.style.color = "purple"));
   await cdp.detach();
   assert(control > 0, "The trace must detect a style change inside a settled row");
-  assert.deepEqual({viewport, composer}, {viewport:0, composer:0});
+  assert.deepEqual({viewport, composer, reorder}, {viewport:0, composer:0, reorder:0});
+  await page.evaluate(() => window.__E2E__.app.dock.toggleRight());
   await last.evaluate(el => el.style.removeProperty("color"));
   await prompt.fill("");
   await settle();

@@ -1543,7 +1543,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   .rsi-dock-header [data-dock-action="split"][aria-pressed="false"] { display: none; }
 }
 .rsi-pane-right > .rsi-dock-header { grid-column: 1; grid-row: 1; min-width: 0; }
-.rsi-pane-right:has(> .rsi-dock-secondary) > .rsi-dock-header:not(.rsi-dock-secondary-header) > .rsi-dock-chrome {
+.rsi-dock-header > [data-dock-action="split"][aria-pressed="true"] + .rsi-dock-chrome {
   display: none;
 }
 .rsi-pane-right > .rsi-dock-secondary-header { grid-column: 3; }
@@ -13679,13 +13679,14 @@ button.rsi-history-notice { cursor: pointer; }
   background: var(--rsi-surface);
 }
 .rsi-card-page > article { max-width: 760px; padding: 16px; margin-inline: auto; }
-.rsi-workbench-panes:has(> .rsi-card-page[data-placement="page"]) > .rsi-pane-main,
-.rsi-workbench-panes:has(> .rsi-card-page[data-placement="sidebar-left"]) > .rsi-pane-left,
-.rsi-workbench-panes:has(> .rsi-card-page[data-placement="sidebar-right"]) > :is(.rsi-pane-right, .rsi-inspector-divider) {
+.rsi-card-page[data-placement="page"] + .rsi-pane-main,
+.rsi-pane-left:has(~ .rsi-card-page[data-placement="sidebar-left"]),
+:is(.rsi-pane-right, .rsi-inspector-divider):has(~ .rsi-card-page[data-placement="sidebar-right"]) {
   display: none;
 }
 @media (max-width: 800px) {
-  .rsi-workbench-panes:has(> .rsi-card-page) > :not(.rsi-card-page) { display: none; }
+  .rsi-workbench-panes > :has(~ .rsi-card-page),
+  .rsi-workbench-panes > .rsi-card-page ~ * { display: none; }
   .rsi-card-page { flex: 1; }
 }
 @media (pointer: coarse) {

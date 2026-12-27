@@ -505,7 +505,8 @@ composer, statistics and width handles follow the same horizontal position.
 User bubbles occupy at most 70.2% of the chosen reading width, capped at
 82% of the available column. Within a responsive layout, resizing the
 window or growing the composer reflows settled messages without resolving
-their styles again. Header controls respond to the local Session toggle.
+their styles again. Reordering inspector tabs also leaves settled message
+styles untouched. Header controls respond to the local Session toggle.
 The composer and text-entry inputs across the workbench omit unnecessary focus
 borders and outlines while preserving validation borders and keyboard focus rings
 on non-text interactive controls. The message
@@ -1049,7 +1050,9 @@ write or submit another prompt by proposing a card.
 The user can dismiss any proposal, including an unavailable action.
 `create_personalized_page` offers a right sidebar, Session tab, global page
 or a written placement request. A simple page renders the proposal's Markdown
-without executing code. A written request is editable before sending.
+without executing code. It replaces only the selected pane on desktop and
+fills the workbench on compact screens. Closing it restores that pane and
+returns focus to Open page. A written request is editable before sending.
 `enable_official_plugin` and pages naming an installable package resolve only
 against a signed index selected by the operator. The card shows the actual
 repository, package and dependencies before installation. Installation uses

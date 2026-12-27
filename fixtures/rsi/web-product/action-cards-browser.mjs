@@ -108,18 +108,31 @@ export async function checkActionCards(context, origin, locale, compact) {
     await first.locator('textarea').fill('Beside the calendar');
     await draftPage.click();
     assert.match(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().draft.text),/Beside the calendar/);
-    await first.locator('select').selectOption(compact ? 'page' : 'sidebar-left');
-    await button(first,'create-page').press('Enter');
+    const placements = compact ? ['page','sidebar-right'] : ['sidebar-left','page','sidebar-right'];
     const view = page.locator('.rsi-card-page');
-    await view.getByRole('heading',{name:'Spring'}).waitFor();
-    assert.equal(await view.getAttribute('data-placement'),compact ? 'page' : 'sidebar-left');
-    assert.ok(await view.evaluate(el => el.contains(document.activeElement) && el.scrollWidth <= el.clientWidth));
-    await shot('page');
-    await page.keyboard.press('Escape');
-    await view.waitFor({state:'hidden'});
-    assert.ok(await button(first,'open-page').evaluate(el => el === document.activeElement));
-    await button(first,'undo-card').click();
-    await button(first,'create-page').waitFor();
+    const panes = () => page.evaluate(() => ['left','main','right'].filter(name =>
+      document.querySelector('.rsi-pane-'+name).getClientRects().length));
+    for (const slot of placements) {
+      const replaced = slot === 'page' ? 'main' : slot.slice('sidebar-'.length);
+      if (!compact && replaced === 'right') {
+        await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:'builtin',tab:'guide'}));
+      }
+      const before = await panes();
+      if (!compact) assert(before.includes(replaced));
+      await first.locator('select').selectOption(slot);
+      await button(first,'create-page').press('Enter');
+      await view.getByRole('heading',{name:'Spring'}).waitFor();
+      assert.equal(await view.getAttribute('data-placement'),slot);
+      assert.deepEqual(await panes(),compact ? [] : before.filter(name => name !== replaced));
+      assert.ok(await view.evaluate(el => el.contains(document.activeElement) && el.scrollWidth <= el.clientWidth));
+      await shot(slot === placements[0] ? 'page' : 'page-'+slot);
+      await page.keyboard.press('Escape');
+      await view.waitFor({state:'hidden'});
+      assert.deepEqual(await panes(),before);
+      assert.ok(await button(first,'open-page').evaluate(el => el === document.activeElement));
+      await button(first,'undo-card').click();
+      await button(first,'create-page').waitFor();
+    }
     assert.equal(await page.evaluate(() => window.__E2E__.reads),2);
     await button(second,'review-plugin').press('Enter');
     const dialog = page.locator('.rsi-market-review');
