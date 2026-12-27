@@ -157,20 +157,29 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   if (!workspace) option(delivery,"linked",t("schedule.existing"));
   delivery.value=initial.target;
   const destination=field("select","destination");
-  const conversations=new Map<string,string>();
-  for (const item of state.sessions) if (!item.archived && !item.draftKind) {
-    conversations.set(item.sessionId,item.title || item.cwd);
+  function loadConversations() {
+    const {sessions}=controller.store.getSnapshot();
+    if (linked) {
+      const current=sessions.find(item=>item.sessionId===linked);
+      option(destination,linked,current?.title || current?.cwd || linked);
+      return;
+    }
+    const conversations=new Map<string,string>();
+    for (const item of sessions) if (!item.archived && !item.draftKind) {
+      conversations.set(item.sessionId,item.title || item.cwd);
+    }
+    for (const page of source.pages) for (const group of page) {
+      const id=group.position.session_id;
+      if (!group.archived && !conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
+    }
+    for (const [id,label] of conversations) option(destination,id,label).selected=id===initial.session;
   }
-  for (const page of source.pages) for (const group of page) {
-    const id=group.position.session_id;
-    if (!group.archived && !conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
-  }
-  if (linked && !conversations.has(linked)) conversations.set(linked,linked);
-  for (const [id,label] of conversations) option(destination,id,label).selected=id===initial.session;
 
   const folder=field("select","workspace");
-  for (const item of state.workspaces) option(folder,item.id,item.name).selected=item.id===initial.workspace;
-  if (initial.workspace && !Array.from(folder.options).some(item=>item.value===initial.workspace)) folder.selectedIndex=-1;
+  if (!linked) {
+    for (const item of state.workspaces) option(folder,item.id,item.name);
+    if (initial.workspace) folder.value=initial.workspace;
+  }
   const host=doc.createElement("div");
   const controls=doc.createElement("div");
   controls.className="rsi-schedule-destination";
@@ -200,8 +209,8 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   const gap=field("input","gap");
   gap.type="number"; gap.min="60"; gap.max="604800"; gap.value=String(initial.gap);
   const frequency=field("select","frequency");
-  for (const kind of ["once","interval","daily","weekly","monthly","cron","rrule"]) option(frequency,kind,t("schedule."+kind));
-  frequency.value=initial.frequency;
+  for (const kind of ["once","interval","daily","weekly","weekdays","monthly","cron","rrule"]) option(frequency,kind,t("schedule."+kind));
+  frequency.value=initial.frequency==="weekly" && initial.mask===31 ? "weekdays" : initial.frequency;
   const date=field("input","date","dateOnly");
   date.value=initial.date;
   schedulePicker(date,"date");
@@ -212,16 +221,19 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   week.setAttribute("role","group");
   week.setAttribute("aria-label",t("schedule.week"));
   let mask=initial.mask;
-  const weekday=new Intl.DateTimeFormat(localeStore.getSnapshot(),{weekday:"short"});
-  for (let n=0;n<7;n++) {
-    const day=button("weekday",weekday.format(new Date(2024,0,n+1)));
-    day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
-    day.onclick=()=>{
-      mask^=1<<n;
+  function loadWeekdays() {
+    const weekday=new Intl.DateTimeFormat(localeStore.getSnapshot(),{weekday:"short"});
+    for (let n=0;n<7;n++) {
+      const day=button("weekday",weekday.format(new Date(2024,0,n+1)));
       day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
-      changed();
-    };
-    week.append(day);
+      day.onclick=()=>{
+        mask^=1<<n;
+        day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
+        frequency.value=mask===31 ? "weekdays" : "weekly";
+        changed();
+      };
+      week.append(day);
+    }
   }
   rows.append(week);
   const monthly=field("input","day");
@@ -244,15 +256,18 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   }
   function reveal() {
     const kind=frequency.value;
-    show(destination,!!linked || delivery.value==="linked");
+    const showDestination=!!linked || delivery.value==="linked";
+    if (showDestination && !destination.length) loadConversations();
+    show(destination,showDestination);
     destination.disabled=!!linked || delivery.value!=="linked";
-    host.parentElement!.hidden=folder.disabled=!!linked || delivery.value==="linked";
+    host.parentElement!.hidden=folder.disabled=showDestination;
     show(gap,delivery.value==="new");
     show(date,kind==="once");
     show(interval,kind==="interval");
-    week.hidden=kind!=="weekly";
+    week.hidden=kind!=="weekly" && kind!=="weekdays";
+    if (!week.hidden && !week.childElementCount) loadWeekdays();
     show(monthly,kind==="monthly");
-    show(time,["once","daily","weekly","monthly"].includes(kind));
+    show(time,["once","daily","weekly","weekdays","monthly"].includes(kind));
     show(expression,kind==="cron");
     show(rrule,kind==="rrule");
     show(zone,!time.disabled || !expression.disabled);
@@ -262,7 +277,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     return {
       title:title.value,task:prompt.value,target:delivery.value as Destination,
       session:destination.value,workspace:folder.value,
-      frequency:frequency.value,date:date.value,time:time.value,zone:zone.value,
+      frequency:frequency.value==="weekdays" ? "weekly" : frequency.value,date:date.value,time:time.value,zone:zone.value,
       mask,day:monthly.valueAsNumber,interval:interval.valueAsNumber,gap:gap.valueAsNumber,
       expression:expression.value,rrule:rrule.value,
     };
@@ -282,16 +297,22 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   let dirty=!!source.draft;
 
   function refresh(current=values()) {
-    const different=Object.keys(changes(original,current)).length>0 || !!workspace && current.workspace!==original.workspace;
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace);
     fields.disabled=busy || !!retry;
-    save.textContent=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
-    save.disabled=busy || !available || !retry && (missing || !!entry && !different);
+    const label=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
+    if (save.textContent!==label) save.textContent=label;
+    const unchanged=entry && (!workspace || current.workspace===original.workspace) &&
+      !Object.keys(changes(original,current)).length;
+    save.disabled=busy || !available || !retry && (missing || !!unchanged);
     discard.disabled=busy || !!entry && !dirty;
   }
-  function changed() {
-    reveal();
+  function changed(event?:Event) {
+    if (event?.target===frequency && frequency.value==="weekdays") {
+      mask=31;
+      week.replaceChildren();
+    }
+    if (event?.target===frequency || event?.target===delivery) reveal();
     dirty=true;
     const current=values();
     source.retain({values:current,original,entry,retry});

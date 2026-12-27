@@ -1878,7 +1878,9 @@ Manual setup opens the inline detail aside. New tasks start as a single
 delivery one hour from now, to the minute, in the local time zone. The
 default destination creates a conversation on first delivery and reuses
 it. Switching to weekly or monthly starts with that local weekday or
-day of the month. Rules and Records share a
+day of the month. Weekdays selects Monday through Friday. Only choosing
+an existing conversation needs the list of available conversations.
+Rules and Records share a
 selection. Each selected task keeps its unsaved title, instruction,
 destination and timing while switching rows. Discard restores the last
 observed rule. Choose an existing conversation, Create and reuse, or Create

@@ -2895,12 +2895,7 @@ Object.assign(window.__E2E__, {
       await task.fill('Daily briefing');
       await editor.locator('[name=delivery]').selectOption("linked");
       await editor.locator('[name="destination"]').selectOption('sess_b');
-      await editor.locator('[name="frequency"]').selectOption('weekly');
-      const weekdays = editor.locator('.rsi-rule-week button');
-      for (let day = 0; day < 7; day++) {
-        const control = weekdays.nth(day);
-        if (await control.getAttribute('aria-pressed') !== String(day < 5)) await control.click();
-      }
+      await editor.locator('[name="frequency"]').selectOption('weekdays');
       await editor.locator('[name="time"]').fill('08:45');
       await editor.locator('[name="zone"]').fill('Asia/Shanghai');
       await page.evaluate(() => { window.__E2E__.unknownReminder = true; });
@@ -19834,6 +19829,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("title").fill("Weekly status");
     await field("task").fill("Send status");
     assert.equal(await field("delivery").inputValue(),"new_once");
+    assert.equal(await field("destination").locator("option").count(),0);
+    await field("delivery").selectOption("linked");
+    assert(await field("destination").locator("option").count()>0);
+    await field("delivery").selectOption("new_once");
     assert.equal(await field("frequency").inputValue(),"once");
     assert.equal(await field("date").inputValue(),"2030-01-15");
     assert.equal(await field("time").inputValue(),"00:25");
@@ -19861,6 +19860,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await shot("weekly");
     await action("save-reminder").click();
     await page.locator('[data-task-id="task-1"]').waitFor();
+    assert.equal(await field("destination").locator("option").count(),0);
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
     await field("frequency").selectOption("monthly");
