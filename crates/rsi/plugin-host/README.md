@@ -48,9 +48,12 @@ only the public export configuration.
   pass `RESERVED_NATIVE_PREFIXES` validation (including `/modules` and `/assets`
   so `/document/` subpaths cannot be shadowed) prior to child registration.
 - `PluginHttpIngress` binds each incoming request or WebSocket upgrade atomically
-  once (`ResolvedPluginDispatch`). Dynamic route changes preserve unchanged
-  bindings and revoke removed or changed routes. The Host splits WebSocket
-  reading and writing so server pushes can proceed during a pending
+  once (`ResolvedPluginDispatch`).
+  Initial registration takes the intersection with admitted prefixes. Later
+  `plugin.routes.update` calls reject the whole update on any unauthorized
+  prefix. Both publish route bindings and ingress capabilities together. Unchanged routes retain their IDs and rate windows. Removing or
+  changing access revokes the old binding.
+  The Host splits WebSocket reading and writing so server pushes can proceed during a pending
   `plugin_host.ws_open` or `plugin_host.ws_frame` call. Replies and pushes
   share a 64-frame queue per socket. Each upgrade owns its registration until
   disconnect, cancellation or revocation. Route changes and generation drain
@@ -61,10 +64,11 @@ only the public export configuration.
   via `plugin.stream.emit` / `plugin.stream.end`, max 64 concurrent streams, 64
   queued events per stream) for [`rsi-plugin-host-api`](../plugin-host-api/README.md)
   and explicit per-item host-mediated credential reads (`plugin.credentials.read`,
-  requiring both an active owner `request_id` and pre-validated membership in
-  `PluginHostConfig.authorized_credentials`, empty by default; note this enforces
-  cooperative least-privilege and non-owner denial at the Host API boundary,
-  while the OS process trust boundary remains documented in `SAFETY.md`).
+  requiring an active owner `request_id` and membership in
+  `PluginHostConfig.authorized_credentials`, empty by default). Request completion,
+  device revocation or peer disconnection cancels a pending credential read.
+  These checks apply at the Host API boundary. See `SAFETY.md` for the OS
+  process trust boundary.
 - `PluginHostConfig` optionally declares `public_read_endpoints` and
   `public_observe_topics` (both empty by default) for non-owner read-only
   admission in `rsi-plugin-host-api`; every unlisted endpoint or topic defaults

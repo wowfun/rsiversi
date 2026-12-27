@@ -73,7 +73,7 @@ impl PluginWsHub {
         )
     }
 
-    /// Number of currently tracked active WebSockets.
+    /// Number of active sockets.
     #[must_use]
     pub fn active_count(&self) -> usize {
         self.sockets

@@ -430,7 +430,6 @@ fn publish_generation(
         config.admitted_public_routes,
         config.admitted_authenticated_prefixes,
         activated.authenticated_prefixes,
-        Some(Arc::clone(&reverse_router)),
         session_turn_ingress,
     ));
     reverse_router.attach_ingress(&ingress);

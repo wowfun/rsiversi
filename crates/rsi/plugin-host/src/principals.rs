@@ -98,6 +98,10 @@ impl RequestScopedHandle {
         self.is_owner
     }
 
+    pub(crate) async fn revoked(&self) {
+        read_cancelled(&self.cancelled, self.origin.revoked_token()).await;
+    }
+
     /// Invokes a reverse-call operation, enforcing owner-only configuration write fences.
     pub async fn invoke(
         &self,

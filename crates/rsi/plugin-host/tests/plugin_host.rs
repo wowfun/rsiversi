@@ -16,6 +16,7 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_store_protocol::{AppendBatch, MAXIMUM_STORE_FACT_PAGE_BYTES};
 use rsi_agent_store_sqlite::SqliteStore;
+use rsi_agent_turn_protocol::MessageReceipt;
 use rsi_ai_deepseek::DeepSeekFieldSource as _;
 use rsi_ai_protocol::{
     AiCapability, ContentDelta, ContentStart, FinishReason, ImageToolResultCapability,
@@ -39,6 +40,9 @@ use rsi_plugin_host::{
     ScopedReaderHandle, expect_reply_message,
 };
 use rsi_sandbox::SandboxMode;
+use rsi_session_protocol::{
+    IngressTurnPolicy, IngressTurnSubmission, SessionError, SessionTurnIngress,
+};
 use rsi_tools_protocol::{
     ToolCall, ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity, ToolRuntime,
 };
@@ -1956,58 +1960,54 @@ async fn captured_plugin_tools_retain_leases_across_stage_seal() {
     let _ = plugin_conn.shutdown().await;
 }
 
+#[derive(Debug, Default)]
+struct MockSessionTurnIngress {
+    calls: AtomicUsize,
+    last_origin: std::sync::Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl SessionTurnIngress for MockSessionTurnIngress {
+    async fn submit_ingress_turn(
+        &self,
+        origin: CallOrigin,
+        policy: &IngressTurnPolicy,
+        submission: IngressTurnSubmission,
+    ) -> rsi_session_protocol::Result<MessageReceipt> {
+        let CallOrigin::Ingress(ing) = origin else {
+            return Err(SessionError::Api(ApiError::Unauthorized));
+        };
+        if ing.revoked.is_cancelled()
+            || policy.allowed_workspaces.is_empty()
+            || !policy.allowed_workspaces.contains(&submission.workspace)
+            || policy.max_sandbox == SandboxMode::DangerFullAccess
+        {
+            return Err(SessionError::Api(ApiError::Unauthorized));
+        }
+        if let (Some(required), Some(requested)) =
+            (&policy.required_preset, &submission.agent_preset_id)
+            && required != requested
+        {
+            return Err(SessionError::Api(ApiError::Unauthorized));
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_origin.lock().unwrap() =
+            Some(format!("ingress:{}:{}", ing.host_id, ing.ingress_id));
+        Ok(MessageReceipt {
+            session_id: submission.session_id,
+            message_id: submission.message_id,
+            accepted_control_seq: 1,
+            observed_fact_seq: 0,
+            state: rsi_agent_turn_protocol::MessageState::Pending,
+        })
+    }
+}
+
 #[tokio::test]
 async fn ingress_capability_enforces_rust_boundary_containment_and_attribution() {
     use rsi_agent_session_protocol::{AgentPresetId, MessageId, SessionId};
-    use rsi_agent_turn_protocol::MessageReceipt;
     use rsi_plugin_host::{IngressCapabilityHandle, SubmitIngressTurnGrant};
-    use rsi_session_protocol::{
-        IngressTurnPolicy, IngressTurnSubmission, SessionError, SessionInput, SessionTurnIngress,
-        ValidatedSessionInput,
-    };
-
-    #[derive(Debug, Default)]
-    struct MockSessionTurnIngress {
-        calls: AtomicUsize,
-        last_origin: std::sync::Mutex<Option<String>>,
-    }
-
-    #[async_trait]
-    impl SessionTurnIngress for MockSessionTurnIngress {
-        async fn submit_ingress_turn(
-            &self,
-            origin: CallOrigin,
-            policy: &IngressTurnPolicy,
-            submission: IngressTurnSubmission,
-        ) -> rsi_session_protocol::Result<MessageReceipt> {
-            let CallOrigin::Ingress(ing) = origin else {
-                return Err(SessionError::Api(ApiError::Unauthorized));
-            };
-            if ing.revoked.is_cancelled()
-                || policy.allowed_workspaces.is_empty()
-                || !policy.allowed_workspaces.contains(&submission.workspace)
-                || policy.max_sandbox == SandboxMode::DangerFullAccess
-            {
-                return Err(SessionError::Api(ApiError::Unauthorized));
-            }
-            if let (Some(required), Some(requested)) =
-                (&policy.required_preset, &submission.agent_preset_id)
-                && required != requested
-            {
-                return Err(SessionError::Api(ApiError::Unauthorized));
-            }
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_origin.lock().unwrap() =
-                Some(format!("ingress:{}:{}", ing.host_id, ing.ingress_id));
-            Ok(MessageReceipt {
-                session_id: submission.session_id,
-                message_id: submission.message_id,
-                accepted_control_seq: 1,
-                observed_fact_seq: 0,
-                state: rsi_agent_turn_protocol::MessageState::Pending,
-            })
-        }
-    }
+    use rsi_session_protocol::{SessionInput, ValidatedSessionInput};
 
     let mock_session = Arc::new(MockSessionTurnIngress::default());
     let route_revoked = CancellationToken::new();
@@ -2129,10 +2129,33 @@ async fn ingress_capability_enforces_rust_boundary_containment_and_attribution()
     ));
 }
 
+#[derive(Debug)]
+struct EchoHttp;
+#[async_trait]
+impl HostPeer for EchoHttp {
+    async fn request(
+        &self,
+        _method: &str,
+        payload: Value,
+        _cancellation: CancellationToken,
+    ) -> Result<Value, RequestFailure> {
+        Ok(json!({
+            "status": 200,
+            "headers": [["content-type", "application/json"]],
+            "body_base64": base64::engine::general_purpose::STANDARD.encode(payload.to_string()),
+        }))
+    }
+
+    async fn shutdown(&self) -> rsi_extension::Result<()> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
     use rsi_api_http::{ApplicationHandler as _, validate_authenticated_prefix};
-    use rsi_plugin_host::{PluginBodyStore, PluginWsHub};
+    use rsi_extension::Handler as _;
+    use rsi_plugin_host::{HostReverseRouter, PluginBodyStore, PluginWsHub};
 
     // Reserved native prefixes (including `/modules` and `/assets` under `/document/`) are always rejected;
     // non-reserved prefixes like `/sidebar` succeed.
@@ -2158,52 +2181,56 @@ async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
     }
     assert!(validate_authenticated_prefix("/sidebar").is_ok());
 
-    #[derive(Debug)]
-    struct EchoHttp;
-    #[async_trait]
-    impl HostPeer for EchoHttp {
-        async fn request(
-            &self,
-            _method: &str,
-            payload: Value,
-            _cancellation: CancellationToken,
-        ) -> Result<Value, RequestFailure> {
-            Ok(json!({
-                "status": 200,
-                "headers": [["content-type", "application/json"]],
-                "body_base64": base64::engine::general_purpose::STANDARD.encode(payload.to_string()),
-            }))
-        }
-
-        async fn shutdown(&self) -> rsi_extension::Result<()> {
-            Ok(())
-        }
-    }
-
     let generation = HostGeneration::new("gen-swap-1", Arc::new(EchoHttp), 1, vec![]);
     let mut initial = BTreeMap::new();
     initial.insert("hook".into(), PluginRouteAccess::PublicWebhook);
     initial.insert("stable".into(), PluginRouteAccess::OwnerOnly);
-    let ingress = PluginHttpIngress::with_admission(
+    let session = Arc::new(MockSessionTurnIngress::default());
+    let bodies = Arc::new(PluginBodyStore::default());
+    let sockets = Arc::new(PluginWsHub::default());
+    let router = HostReverseRouter::new(bodies.clone(), sockets.clone());
+    let ingress = Arc::new(PluginHttpIngress::with_admission(
         "default",
         generation,
-        Arc::new(PluginBodyStore::default()),
-        Arc::new(PluginWsHub::default()),
-        initial,
+        bodies,
+        sockets,
+        initial.clone(),
         vec![rsi_plugin_host::AdmittedPublicRoute {
             slug: "hook".into(),
             grant: rsi_plugin_host::SubmitIngressTurnGrant {
                 ingress_id: "swap-hook".into(),
                 allowed_workspaces: std::collections::BTreeSet::from(["/ws".to_owned()]),
-                max_turns_per_hour: 4,
+                max_turns_per_hour: 1,
                 agent_preset: None,
                 max_sandbox: SandboxMode::WorkspaceWrite,
             },
         }],
-        vec!["/sidebar".into()],
-        vec!["/sidebar".into()],
-        None,
-        None,
+        vec!["/sidebar".into(), "/sidebar/extra".into()],
+        vec![
+            "/sidebar".into(),
+            "/sidebar/extra".into(),
+            "/outside".into(),
+        ],
+        Some(session.clone()),
+    ));
+    router.attach_ingress(&ingress);
+    let extra = ingress.resolve_dispatch("/sidebar/extra/path").unwrap();
+    assert_eq!(
+        (extra.plugin_slug.as_str(), extra.subpath.as_str()),
+        ("/sidebar/extra", "/path")
+    );
+    assert!(!ingress.owns_authenticated_prefix("/sidebars"));
+    assert!(!ingress.owns_authenticated_prefix("/outside"));
+    assert_eq!(
+        ingress.update_routes(BTreeMap::new(), vec!["/outside".into()]),
+        Err(ApiError::Unauthorized)
+    );
+    assert_eq!(
+        ingress
+            .resolve_dispatch("/sidebar/extra/path")
+            .unwrap()
+            .bound_route_id,
+        extra.bound_route_id
     );
 
     assert!(ingress.owns_authenticated_prefix("/sidebar/ws/main"));
@@ -2223,12 +2250,46 @@ async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
     assert!(!dispatch_v1.route_revoked.is_cancelled());
     assert!(!stable_v1.route_revoked.is_cancelled());
 
-    // Concurrently hot-swap route snapshot to generation 2 (changing `hook` to OwnerOnly, keeping `stable` unchanged).
+    let submit = |route: &rsi_plugin_host::ResolvedPluginDispatch, message: &str| {
+        router.call(
+            "plugin.ingress.submit",
+            json!({
+                "host_generation": route.host_generation,
+                "route_generation": route.route_generation,
+                "bound_route_id": route.bound_route_id,
+                "ingress_id": route.ingress_id,
+                "workspace": "/ws",
+                "session_id": "sess-hook",
+                "message_id": message,
+                "text": "review",
+            }),
+            CancellationToken::new(),
+        )
+    };
+    submit(dispatch_v1, "first").await.unwrap();
+    assert!(
+        ingress
+            .update_routes(BTreeMap::new(), vec!["/api".into()])
+            .is_err()
+    );
+    assert!(!dispatch_v1.route_revoked.is_cancelled());
+    assert_eq!(
+        ingress
+            .update_routes(initial.clone(), vec!["/sidebar".into()])
+            .unwrap(),
+        2
+    );
+    assert!(extra.route_revoked.is_cancelled());
+    assert!(!dispatch_v1.route_revoked.is_cancelled());
+    let capped = submit(dispatch_v1, "second").await.unwrap_err();
+    assert!(capped.to_string().contains("capacity"), "{capped}");
+
+    // Changing access revokes only the affected binding.
     let mut swapped = BTreeMap::new();
     swapped.insert("hook".into(), PluginRouteAccess::OwnerOnly);
     swapped.insert("stable".into(), PluginRouteAccess::OwnerOnly);
     let next_gen = ingress.update_routes(swapped, vec![]).unwrap();
-    assert_eq!(next_gen, 2);
+    assert_eq!(next_gen, 3);
     assert!(
         dispatch_v1.route_revoked.is_cancelled(),
         "hot-swap must immediately revoke changed bound route token"
@@ -2244,8 +2305,17 @@ async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
     assert_eq!(stable_v2.route_generation, stable_v1.route_generation);
     assert!(!ingress.owns_authenticated_prefix("/sidebar/ws/main"));
 
+    ingress.update_routes(initial, vec![]).unwrap();
+    let rebound = ingress
+        .resolve_dispatch("/plugins-http/default/hook/events")
+        .unwrap();
+    assert_ne!(rebound.bound_route_id, dispatch_v1.bound_route_id);
+    assert!(submit(dispatch_v1, "stale").await.is_err());
+    submit(&rebound, "third").await.unwrap();
+    assert_eq!(session.calls.load(Ordering::SeqCst), 2);
+
     // Dispatching the stale `dispatch_v1` binding fails closed instead of silently forwarding!
-    let (parts, _) = http::Request::builder()
+    let (parts, ()) = http::Request::builder()
         .method(http::Method::POST)
         .uri("/plugins-http/default/hook/events")
         .body(())
@@ -2524,7 +2594,6 @@ async fn host_generation_drops_cleanly_without_arc_cycle_after_attach_ingress() 
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        Some(Arc::clone(&router)),
         None,
     ));
     router.attach_ingress(&ingress);

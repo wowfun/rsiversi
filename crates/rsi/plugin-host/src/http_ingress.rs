@@ -276,7 +276,6 @@ pub struct HostReverseRouter {
     ws_hub: Arc<PluginWsHub>,
     stream_hub: Arc<PluginStreamHub>,
     request_handles: Arc<RequestHandleTable>,
-    ingress_handles: Mutex<BTreeMap<String, IngressCapabilityHandle>>,
     ingress: Mutex<Option<Weak<PluginHttpIngress>>>,
     credentials: Option<Arc<dyn CredentialsResolve>>,
     authorized_credentials: BTreeSet<CredentialRef>,
@@ -302,7 +301,6 @@ impl HostReverseRouter {
             ws_hub,
             stream_hub: Arc::new(PluginStreamHub::default()),
             request_handles: Arc::new(RequestHandleTable::default()),
-            ingress_handles: Mutex::new(BTreeMap::new()),
             ingress: Mutex::new(None),
             credentials,
             authorized_credentials,
@@ -330,22 +328,202 @@ impl HostReverseRouter {
         &self.request_handles
     }
 
-    /// Installs or replaces the admission-bound ingress capability handles for active public routes.
-    pub fn replace_ingress_handles(&self, handles: BTreeMap<String, IngressCapabilityHandle>) {
-        *self
-            .ingress_handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = handles;
-    }
-
-    /// Looks up an active admission-bound ingress capability handle by `ingress_id`.
-    #[must_use]
-    pub fn ingress_handle(&self, ingress_id: &str) -> Option<IngressCapabilityHandle> {
-        self.ingress_handles
+    fn ingress(&self) -> rsi_extension::Result<Arc<PluginHttpIngress>> {
+        self.ingress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(ingress_id)
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ExtensionError::Remote("plugin HTTP ingress unavailable".into()))
+    }
+
+    async fn send_ws(
+        &self,
+        payload: Value,
+        cancellation: CancellationToken,
+    ) -> rsi_extension::Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WsSendReq {
+            ws_id: String,
+            text: Option<String>,
+            binary_base64: Option<String>,
+        }
+        let req: WsSendReq = decode_request(payload)?;
+        let cmd = match (req.text, req.binary_base64) {
+            (Some(text), None) => WsServerCommand::Text(text),
+            (None, Some(b64)) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|_| ExtensionError::Protocol)?;
+                WsServerCommand::Binary(bytes)
+            }
+            _ => return Err(ExtensionError::Protocol),
+        };
+        self.ws_hub
+            .send_frame(&req.ws_id, cmd, cancellation)
+            .await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn close_ws(
+        &self,
+        payload: Value,
+        cancellation: CancellationToken,
+    ) -> rsi_extension::Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WsCloseReq {
+            ws_id: String,
+            #[serde(default = "default_ws_close_code")]
+            code: u16,
+            #[serde(default)]
+            reason: String,
+        }
+        let req: WsCloseReq = decode_request(payload)?;
+        self.ws_hub
+            .send_frame(
+                &req.ws_id,
+                WsServerCommand::Close(req.code, req.reason),
+                cancellation,
+            )
+            .await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn submit_ingress(
+        &self,
+        payload: Value,
+        cancellation: &CancellationToken,
+    ) -> rsi_extension::Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct IngressSubmitReq {
+            host_generation: String,
+            route_generation: u64,
+            bound_route_id: u64,
+            ingress_id: String,
+            workspace: String,
+            session_id: SessionId,
+            message_id: MessageId,
+            text: String,
+            agent_preset_id: Option<AgentPresetId>,
+        }
+        let req: IngressSubmitReq = decode_request(payload)?;
+        let handle = self
+            .ingress()?
+            .current_snapshot()
+            .ingress_handles
+            .get(&req.bound_route_id)
             .cloned()
+            .ok_or_else(|| ExtensionError::Remote("unauthorized ingress capability".into()))?;
+        if !handle.matches_binding(
+            &req.host_generation,
+            req.route_generation,
+            req.bound_route_id,
+            &req.ingress_id,
+        ) {
+            return Err(ExtensionError::Remote(
+                "ingress capability binding revoked or mismatched".into(),
+            ));
+        }
+        let content = ValidatedSessionInput::try_from(vec![SessionInput::Text { text: req.text }])
+            .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+        let submission = IngressTurnSubmission {
+            workspace: req.workspace,
+            session_id: req.session_id,
+            message_id: req.message_id,
+            content,
+            agent_preset_id: req.agent_preset_id,
+            attribution: None,
+        };
+        let receipt = handle
+            .submit_turn(submission, Some(cancellation))
+            .await
+            .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+        Ok(json!({ "ok": true, "receipt": receipt }))
+    }
+
+    async fn call_host(
+        &self,
+        payload: Value,
+        cancellation: &CancellationToken,
+    ) -> rsi_extension::Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ReverseCallReq {
+            request_id: String,
+            operation: OperationKey,
+            shape: CallShape,
+            payload: Value,
+        }
+        let req: ReverseCallReq = decode_request(payload)?;
+        let handle = self
+            .request_handles
+            .get(&req.request_id)
+            .ok_or_else(|| ExtensionError::Remote("unknown or revoked request handle".into()))?;
+        let call = OperationCall {
+            key: req.operation,
+            shape: req.shape,
+        };
+        let bytes = serde_json::to_vec(&req.payload).map_err(|_| ExtensionError::Protocol)?;
+        let output = handle
+            .invoke(&call, &bytes, Some(cancellation))
+            .await
+            .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+        let msg = crate::principals::expect_reply_message(output)
+            .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+        let body: Value = serde_json::from_slice(msg.json.as_bytes())
+            .map_err(|_| ExtensionError::Remote("invalid JSON reply from reverse call".into()))?;
+        let mut reply = json!({ "ok": true });
+        reply["result"] = body;
+        Ok(reply)
+    }
+
+    async fn read_credential(
+        &self,
+        payload: Value,
+        peer: &CancellationToken,
+    ) -> rsi_extension::Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CredReadReq {
+            owner: String,
+            slot: String,
+            request_id: String,
+        }
+        let req: CredReadReq = decode_request(payload)?;
+        let handle = self
+            .request_handles
+            .get(&req.request_id)
+            .ok_or_else(|| ExtensionError::Remote("unknown or revoked request handle".into()))?;
+        if !handle.is_owner() {
+            return Err(ExtensionError::Remote(
+                "non-owner request cannot read host credentials".into(),
+            ));
+        }
+        let reference = CredentialRef::new(req.owner, req.slot)
+            .map_err(|e| ExtensionError::Remote(e.to_string()))?;
+        if !self.authorized_credentials.contains(&reference) {
+            return Err(ExtensionError::Remote(format!(
+                "credential `{}` is not authorized for this plugin host",
+                reference.account()
+            )));
+        }
+        let store = self
+            .credentials
+            .as_ref()
+            .ok_or_else(|| ExtensionError::Remote("host credentials store unavailable".into()))?;
+        let resolved = tokio::select! {
+            biased;
+            () = peer.cancelled() => return Err(ExtensionError::Cancelled),
+            () = handle.revoked() => return Err(ExtensionError::Cancelled),
+            result = store.resolve(&reference) => result.map_err(|e| ExtensionError::Remote(e.to_string()))?,
+        };
+        Ok(json!({
+            "secret": resolved.secret.expose_secret(),
+            "source": resolved.source,
+        }))
     }
 }
 
@@ -359,54 +537,8 @@ impl Handler for HostReverseRouter {
     ) -> rsi_extension::Result<Value> {
         match method {
             "plugin.body.read" => self.body_store.read_fragment(&payload),
-            "plugin.ws.send" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct WsSendReq {
-                    ws_id: String,
-                    #[serde(default)]
-                    text: Option<String>,
-                    #[serde(default)]
-                    binary_base64: Option<String>,
-                }
-                let req: WsSendReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let cmd = match (req.text, req.binary_base64) {
-                    (Some(text), None) => WsServerCommand::Text(text),
-                    (None, Some(b64)) => {
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(b64)
-                            .map_err(|_| ExtensionError::Protocol)?;
-                        WsServerCommand::Binary(bytes)
-                    }
-                    _ => return Err(ExtensionError::Protocol),
-                };
-                self.ws_hub
-                    .send_frame(&req.ws_id, cmd, cancellation)
-                    .await?;
-                Ok(json!({ "ok": true }))
-            }
-            "plugin.ws.close" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct WsCloseReq {
-                    ws_id: String,
-                    #[serde(default = "default_ws_close_code")]
-                    code: u16,
-                    #[serde(default)]
-                    reason: String,
-                }
-                let req: WsCloseReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                self.ws_hub
-                    .send_frame(
-                        &req.ws_id,
-                        WsServerCommand::Close(req.code, req.reason),
-                        cancellation,
-                    )
-                    .await?;
-                Ok(json!({ "ok": true }))
-            }
+            "plugin.ws.send" => self.send_ws(payload, cancellation).await,
+            "plugin.ws.close" => self.close_ws(payload, cancellation).await,
             "plugin.routes.update" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -416,69 +548,14 @@ impl Handler for HostReverseRouter {
                     #[serde(default)]
                     prefixes: Vec<String>,
                 }
-                let req: RoutesUpdateReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let ingress = self
-                    .ingress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                    .ok_or_else(|| {
-                        ExtensionError::Remote("plugin HTTP ingress unavailable".into())
-                    })?;
-                let route_gen = ingress
+                let req: RoutesUpdateReq = decode_request(payload)?;
+                let route_gen = self
+                    .ingress()?
                     .update_routes(req.routes, req.prefixes)
                     .map_err(|e| ExtensionError::Remote(e.to_string()))?;
                 Ok(json!({ "route_generation": route_gen }))
             }
-            "plugin.ingress.submit" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct IngressSubmitReq {
-                    host_generation: String,
-                    route_generation: u64,
-                    bound_route_id: u64,
-                    ingress_id: String,
-                    workspace: String,
-                    session_id: SessionId,
-                    message_id: MessageId,
-                    text: String,
-                    #[serde(default)]
-                    agent_preset_id: Option<AgentPresetId>,
-                }
-                let req: IngressSubmitReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self.ingress_handle(&req.ingress_id).ok_or_else(|| {
-                    ExtensionError::Remote("unauthorized ingress capability".into())
-                })?;
-                if !handle.matches_binding(
-                    &req.host_generation,
-                    req.route_generation,
-                    req.bound_route_id,
-                    &req.ingress_id,
-                ) {
-                    return Err(ExtensionError::Remote(
-                        "ingress capability binding revoked or mismatched".into(),
-                    ));
-                }
-                let content =
-                    ValidatedSessionInput::try_from(vec![SessionInput::Text { text: req.text }])
-                        .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                let submission = IngressTurnSubmission {
-                    workspace: req.workspace,
-                    session_id: req.session_id,
-                    message_id: req.message_id,
-                    content,
-                    agent_preset_id: req.agent_preset_id,
-                    attribution: None,
-                };
-                let receipt = handle
-                    .submit_turn(submission, Some(&cancellation))
-                    .await
-                    .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                Ok(json!({ "ok": true, "receipt": receipt }))
-            }
+            "plugin.ingress.submit" => self.submit_ingress(payload, &cancellation).await,
             "plugin.stream.emit" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -486,8 +563,7 @@ impl Handler for HostReverseRouter {
                     stream_id: String,
                     event: Value,
                 }
-                let req: StreamEmitReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
+                let req: StreamEmitReq = decode_request(payload)?;
                 self.stream_hub
                     .emit(
                         &req.stream_id,
@@ -503,8 +579,7 @@ impl Handler for HostReverseRouter {
                 struct StreamEndReq {
                     stream_id: String,
                 }
-                let req: StreamEndReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
+                let req: StreamEndReq = decode_request(payload)?;
                 let _ = self
                     .stream_hub
                     .emit(&req.stream_id, PluginStreamEvent::End, cancellation)
@@ -512,80 +587,17 @@ impl Handler for HostReverseRouter {
                 self.stream_hub.unregister(&req.stream_id);
                 Ok(json!({ "ok": true }))
             }
-            "plugin.credentials.read" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct CredReadReq {
-                    owner: String,
-                    slot: String,
-                    request_id: String,
-                }
-                let req: CredReadReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self.request_handles.get(&req.request_id).ok_or_else(|| {
-                    ExtensionError::Remote("unknown or revoked request handle".into())
-                })?;
-                if !handle.is_owner() {
-                    return Err(ExtensionError::Remote(
-                        "non-owner request cannot read host credentials".into(),
-                    ));
-                }
-                let reference = CredentialRef::new(req.owner, req.slot)
-                    .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                if !self.authorized_credentials.contains(&reference) {
-                    return Err(ExtensionError::Remote(format!(
-                        "credential `{}` is not authorized for this plugin host",
-                        reference.account()
-                    )));
-                }
-                let store = self.credentials.as_ref().ok_or_else(|| {
-                    ExtensionError::Remote("host credentials store unavailable".into())
-                })?;
-                let resolved = store
-                    .resolve(&reference)
-                    .await
-                    .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                Ok(json!({
-                    "secret": resolved.secret.expose_secret(),
-                    "source": resolved.source,
-                }))
-            }
-            "plugin.host.reverse_call" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct ReverseCallReq {
-                    request_id: String,
-                    operation: OperationKey,
-                    shape: CallShape,
-                    payload: Value,
-                }
-                let req: ReverseCallReq =
-                    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)?;
-                let handle = self.request_handles.get(&req.request_id).ok_or_else(|| {
-                    ExtensionError::Remote("unknown or revoked request handle".into())
-                })?;
-                let call = OperationCall {
-                    key: req.operation,
-                    shape: req.shape,
-                };
-                let bytes =
-                    serde_json::to_vec(&req.payload).map_err(|_| ExtensionError::Protocol)?;
-                let output = handle
-                    .invoke(&call, &bytes, Some(&cancellation))
-                    .await
-                    .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                let msg = crate::principals::expect_reply_message(output)
-                    .map_err(|e| ExtensionError::Remote(e.to_string()))?;
-                let body: Value = serde_json::from_slice(msg.json.as_bytes()).map_err(|_| {
-                    ExtensionError::Remote("invalid JSON reply from reverse call".into())
-                })?;
-                Ok(json!({ "ok": true, "result": body }))
-            }
+            "plugin.credentials.read" => self.read_credential(payload, &cancellation).await,
+            "plugin.host.reverse_call" => self.call_host(payload, &cancellation).await,
             _ => Err(ExtensionError::Remote(format!(
                 "unsupported method: {method}"
             ))),
         }
     }
+}
+
+fn decode_request<T: serde::de::DeserializeOwned>(payload: Value) -> rsi_extension::Result<T> {
+    serde_json::from_value(payload).map_err(|_| ExtensionError::Protocol)
 }
 
 const fn default_ws_close_code() -> u16 {
@@ -654,21 +666,46 @@ struct PagedFragmentReply {
     data: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct BoundRouteEntry {
     bound_route_id: u64,
     route_generation: u64,
     access: PluginRouteAccess,
     ingress_id: Option<String>,
-    grant: Option<SubmitIngressTurnGrant>,
-    ingress_handle: Option<IngressCapabilityHandle>,
     revoked: CancellationToken,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct RouteSnapshot {
+    generation: u64,
+    last_id: u64,
     slug_routes: BTreeMap<String, BoundRouteEntry>,
     authenticated_prefixes: BTreeMap<String, BoundRouteEntry>,
+    ingress_handles: BTreeMap<u64, Arc<IngressCapabilityHandle>>,
+}
+
+impl RouteSnapshot {
+    fn bind(&mut self, access: PluginRouteAccess) -> BoundRouteEntry {
+        self.last_id += 1;
+        BoundRouteEntry {
+            bound_route_id: self.last_id,
+            route_generation: self.generation,
+            access,
+            ingress_id: None,
+            revoked: CancellationToken::new(),
+        }
+    }
+
+    fn prefix(&self, path: &str) -> Option<(&str, &BoundRouteEntry)> {
+        self.authenticated_prefixes
+            .iter()
+            .filter(|(prefix, _)| {
+                path.strip_prefix(prefix.as_str())
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            })
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(prefix, entry)| (prefix.as_str(), entry))
+    }
 }
 
 const fn max_body_bytes(access: PluginRouteAccess) -> usize {
@@ -689,16 +726,12 @@ pub struct PluginHttpIngress {
     generation: Arc<HostGeneration>,
     body_store: Arc<PluginBodyStore>,
     ws_hub: Arc<PluginWsHub>,
-    admitted_public_routes: BTreeMap<String, AdmittedPublicRoute>,
+    admitted_public_routes: BTreeMap<String, SubmitIngressTurnGrant>,
     admitted_authenticated_prefixes: BTreeSet<String>,
-    route_id_seq: AtomicU64,
-    route_gen_seq: AtomicU64,
-    update_lock: Mutex<()>,
-    snapshot: RwLock<Arc<RouteSnapshot>>,
+    snapshot: RwLock<RouteSnapshot>,
     http_slots: Semaphore,
     ws_slots: Semaphore,
     webhook_limiter: WebhookRateLimiter,
-    reverse_router: Option<Arc<HostReverseRouter>>,
     session_turn_ingress: Option<Arc<dyn SessionTurnIngress>>,
 }
 
@@ -751,7 +784,6 @@ impl PluginHttpIngress {
             Vec::new(),
             Vec::new(),
             None,
-            None,
         )
     }
 
@@ -770,20 +802,19 @@ impl PluginHttpIngress {
         admitted_public: Vec<AdmittedPublicRoute>,
         admitted_prefixes: Vec<String>,
         initial_prefixes: Vec<String>,
-        reverse_router: Option<Arc<HostReverseRouter>>,
         session_turn_ingress: Option<Arc<dyn SessionTurnIngress>>,
     ) -> Self {
         let host_id = host_id.into();
         let plugins_http_prefix = format!("/plugins-http/{host_id}/");
-        let admitted_public_routes: BTreeMap<String, AdmittedPublicRoute> = admitted_public
+        let admitted_public_routes: BTreeMap<String, SubmitIngressTurnGrant> = admitted_public
             .into_iter()
-            .map(|r| (r.slug.clone(), r))
+            .map(|r| (r.slug, r.grant))
             .collect();
         let admitted_authenticated_prefixes: BTreeSet<String> = admitted_prefixes
             .into_iter()
             .filter(|p| validate_authenticated_prefix(p).is_ok())
             .collect();
-        let active_initial_prefixes: Vec<String> = initial_prefixes
+        let active_initial_prefixes = initial_prefixes
             .into_iter()
             .filter(|p| admitted_authenticated_prefixes.contains(p))
             .collect();
@@ -796,20 +827,13 @@ impl PluginHttpIngress {
             ws_hub,
             admitted_public_routes,
             admitted_authenticated_prefixes,
-            route_id_seq: AtomicU64::new(0),
-            route_gen_seq: AtomicU64::new(0),
-            update_lock: Mutex::new(()),
-            snapshot: RwLock::new(Arc::new(RouteSnapshot {
-                slug_routes: BTreeMap::new(),
-                authenticated_prefixes: BTreeMap::new(),
-            })),
+            snapshot: RwLock::default(),
             http_slots: Semaphore::new(MAXIMUM_PLUGIN_HTTP_CONCURRENCY),
             ws_slots: Semaphore::new(MAXIMUM_PLUGIN_WS_CONCURRENCY),
             webhook_limiter: WebhookRateLimiter::default(),
-            reverse_router,
             session_turn_ingress,
         };
-        let _ = ingress.update_routes(initial_routes, active_initial_prefixes);
+        ingress.publish_routes(initial_routes, active_initial_prefixes);
         ingress
     }
 
@@ -825,211 +849,123 @@ impl PluginHttpIngress {
         &self.ws_hub
     }
 
-    /// Current monotonic route table generation.
-    #[must_use]
-    pub fn route_generation(&self) -> u64 {
-        self.route_gen_seq.load(Ordering::Acquire)
-    }
-
-    /// Atomically diffs and swaps the route table under serialization, preserving unchanged
-    /// routes (and their live capability tokens/rate-limit windows) while revoking only removed
-    /// or policy-changed entries.
+    /// Publishes one generation of bound routes and their post-response capabilities.
+    /// Unchanged bindings retain their revocation tokens and rate windows.
     pub fn update_routes(
         &self,
         requested_routes: BTreeMap<String, PluginRouteAccess>,
         requested_prefixes: Vec<String>,
     ) -> Result<u64> {
-        for prefix in &requested_prefixes {
-            validate_authenticated_prefix(prefix)?;
-            if !self.admitted_authenticated_prefixes.contains(prefix) {
-                return Err(ApiError::Unauthorized);
-            }
+        let prefixes: BTreeSet<_> = requested_prefixes.into_iter().collect();
+        if !prefixes.is_subset(&self.admitted_authenticated_prefixes) {
+            return Err(ApiError::Unauthorized);
         }
-
-        let _update_guard = self
-            .update_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = self.current_snapshot();
-        let next_gen = self.route_gen_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut slug_routes = BTreeMap::new();
-        let mut ingress_handles = BTreeMap::new();
-        let mut preserved_ids = BTreeSet::new();
-
-        for (slug, access) in requested_routes {
-            let (effective_access, ingress_id, grant) = match access {
-                PluginRouteAccess::PublicWebhook => {
-                    let Some(admitted) = self.admitted_public_routes.get(&slug) else {
-                        // Child metadata `auth: 'anonymous'` NEVER auto-exposes an unadmitted route!
-                        continue;
-                    };
-                    (
-                        PluginRouteAccess::PublicWebhook,
-                        Some(admitted.grant.ingress_id.clone()),
-                        Some(admitted.grant.clone()),
-                    )
-                }
-                other => (other, None, None),
-            };
-            if let Some(existing) = previous.slug_routes.get(&slug)
-                && existing.access == effective_access
-                && existing.ingress_id == ingress_id
-                && existing.grant == grant
-            {
-                preserved_ids.insert(existing.bound_route_id);
-                if let (Some(id), Some(handle)) = (
-                    existing.ingress_id.as_ref(),
-                    existing.ingress_handle.as_ref(),
-                ) {
-                    ingress_handles.insert(id.clone(), handle.clone());
-                }
-                slug_routes.insert(slug, existing.clone());
-                continue;
-            }
-            let bound_route_id = self.route_id_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let revoked = CancellationToken::new();
-            let ingress_handle = if let (Some(grant_val), Some(session_ingress)) =
-                (grant.as_ref(), self.session_turn_ingress.as_ref())
-            {
-                let handle = IngressCapabilityHandle::new(
-                    Arc::clone(session_ingress),
-                    self.host_id.clone(),
-                    self.generation.id().to_owned(),
-                    next_gen,
-                    bound_route_id,
-                    grant_val.clone(),
-                    revoked.clone(),
-                    self.generation.retired_token(),
-                );
-                ingress_handles.insert(grant_val.ingress_id.clone(), handle.clone());
-                Some(handle)
-            } else {
-                None
-            };
-            slug_routes.insert(
-                slug,
-                BoundRouteEntry {
-                    bound_route_id,
-                    route_generation: next_gen,
-                    access: effective_access,
-                    ingress_id,
-                    grant,
-                    ingress_handle,
-                    revoked,
-                },
-            );
-        }
-
-        let mut authenticated_prefixes = BTreeMap::new();
-        for prefix in requested_prefixes {
-            if let Some(existing) = previous.authenticated_prefixes.get(&prefix) {
-                preserved_ids.insert(existing.bound_route_id);
-                authenticated_prefixes.insert(prefix, existing.clone());
-                continue;
-            }
-            let bound_route_id = self.route_id_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            authenticated_prefixes.insert(
-                prefix,
-                BoundRouteEntry {
-                    bound_route_id,
-                    route_generation: next_gen,
-                    access: PluginRouteAccess::OwnerOnly,
-                    ingress_id: None,
-                    grant: None,
-                    ingress_handle: None,
-                    revoked: CancellationToken::new(),
-                },
-            );
-        }
-
-        let new_snap = Arc::new(RouteSnapshot {
-            slug_routes,
-            authenticated_prefixes,
-        });
-        {
-            let mut guard = self
-                .snapshot
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *guard = new_snap;
-        }
-        // Immediately revoke only removed or policy-changed route entries while leaving unchanged
-        // routes and their in-flight requests/async ingress tokens intact.
-        for entry in previous.slug_routes.values() {
-            if !preserved_ids.contains(&entry.bound_route_id) {
-                entry.revoked.cancel();
-            }
-        }
-        for entry in previous.authenticated_prefixes.values() {
-            if !preserved_ids.contains(&entry.bound_route_id) {
-                entry.revoked.cancel();
-            }
-        }
-        if let Some(router) = &self.reverse_router {
-            router.replace_ingress_handles(ingress_handles);
-        }
-        Ok(next_gen)
+        Ok(self.publish_routes(requested_routes, prefixes))
     }
 
-    fn current_snapshot(&self) -> Arc<RouteSnapshot> {
+    fn publish_routes(
+        &self,
+        requested_routes: BTreeMap<String, PluginRouteAccess>,
+        prefixes: BTreeSet<String>,
+    ) -> u64 {
+        let mut table = self
+            .snapshot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        table.generation += 1;
+        let generation = table.generation;
+        let RouteSnapshot {
+            slug_routes,
+            authenticated_prefixes,
+            ingress_handles,
+            ..
+        } = &mut *table;
+        let mut retired = Vec::new();
+        for (_, route) in slug_routes.extract_if(.., |slug, route| {
+            requested_routes.get(slug) != Some(&route.access)
+        }) {
+            ingress_handles.remove(&route.bound_route_id);
+            retired.push(route.revoked);
+        }
+        for (_, route) in
+            authenticated_prefixes.extract_if(.., |prefix, _| !prefixes.contains(prefix))
+        {
+            retired.push(route.revoked);
+        }
+        for (slug, access) in requested_routes {
+            if table.slug_routes.contains_key(&slug) {
+                continue;
+            }
+            let route = if access == PluginRouteAccess::PublicWebhook {
+                let Some(grant) = self.admitted_public_routes.get(&slug) else {
+                    continue;
+                };
+                let mut route = table.bind(access);
+                route.ingress_id = Some(grant.ingress_id.clone());
+                if let Some(session) = &self.session_turn_ingress {
+                    let capability = IngressCapabilityHandle::new(
+                        Arc::clone(session),
+                        self.host_id.clone(),
+                        self.generation.id().to_owned(),
+                        generation,
+                        route.bound_route_id,
+                        grant.clone(),
+                        route.revoked.clone(),
+                        self.generation.retired_token(),
+                    );
+                    table
+                        .ingress_handles
+                        .insert(route.bound_route_id, Arc::new(capability));
+                }
+                route
+            } else {
+                table.bind(access)
+            };
+            table.slug_routes.insert(slug, route);
+        }
+        for prefix in prefixes {
+            if !table.authenticated_prefixes.contains_key(&prefix) {
+                let route = table.bind(PluginRouteAccess::OwnerOnly);
+                table.authenticated_prefixes.insert(prefix, route);
+            }
+        }
+        drop(table);
+        for token in retired {
+            token.cancel();
+        }
+        generation
+    }
+
+    fn current_snapshot(&self) -> std::sync::RwLockReadGuard<'_, RouteSnapshot> {
         self.snapshot
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
     }
 
-    /// Resolves `path` atomically against the current immutable `RouteSnapshot`.
+    /// Resolves the longest admitted prefix or exact plugin slug against one generation.
     pub fn resolve_dispatch(&self, path: &str) -> Result<ResolvedPluginDispatch> {
-        let snap = self.current_snapshot();
-        if let Some(rest) = path.strip_prefix(&self.plugins_http_prefix) {
-            let (slug, tail) = match rest.split_once('/') {
-                Some((slug, tail)) => (slug, tail),
-                None => (rest, ""),
-            };
+        let table = self.current_snapshot();
+        let (slug, entry, tail) = if let Some(rest) = path.strip_prefix(&self.plugins_http_prefix) {
+            let end = rest.find('/').unwrap_or(rest.len());
+            let (slug, tail) = rest.split_at(end);
             if slug.is_empty() {
                 return Err(ApiError::Invalid("missing plugin slug".into()));
             }
-            let entry = snap
+            let entry = table
                 .slug_routes
                 .get(slug)
                 .ok_or(ApiError::UnknownOperation)?;
-            return Ok(ResolvedPluginDispatch {
-                bound_route_id: entry.bound_route_id,
-                host_generation: self.generation.id().to_owned(),
-                route_generation: entry.route_generation,
-                plugin_slug: slug.to_owned(),
-                subpath: format!("/{tail}"),
-                access: entry.access,
-                ingress_id: entry.ingress_id.clone(),
-                route_revoked: entry.revoked.clone(),
-            });
-        }
-        // Longest-prefix match against operator-admitted extra authenticated prefixes (e.g. `/sidebar`).
-        let mut best: Option<(&str, &BoundRouteEntry)> = None;
-        for (pfx, entry) in &snap.authenticated_prefixes {
-            if path == pfx
-                || path
-                    .strip_prefix(pfx.as_str())
-                    .is_some_and(|tail| tail.starts_with('/'))
-            {
-                if best.is_none_or(|(b, _)| pfx.len() > b.len()) {
-                    best = Some((pfx.as_str(), entry));
-                }
-            }
-        }
-        let (pfx, entry) = best.ok_or(ApiError::UnknownOperation)?;
-        let tail = path.strip_prefix(pfx).unwrap_or("");
-        let subpath = if tail.is_empty() {
-            "/".to_owned()
+            (slug, entry, tail)
         } else {
-            tail.to_owned()
+            let (prefix, entry) = table.prefix(path).ok_or(ApiError::UnknownOperation)?;
+            (prefix, entry, &path[prefix.len()..])
         };
         Ok(ResolvedPluginDispatch {
             bound_route_id: entry.bound_route_id,
             host_generation: self.generation.id().to_owned(),
             route_generation: entry.route_generation,
-            plugin_slug: pfx.to_owned(),
-            subpath,
+            plugin_slug: slug.to_owned(),
+            subpath: if tail.is_empty() { "/" } else { tail }.to_owned(),
             access: entry.access,
             ingress_id: entry.ingress_id.clone(),
             route_revoked: entry.revoked.clone(),
@@ -1229,13 +1165,7 @@ impl PluginHttpIngress {
 #[async_trait]
 impl ApplicationHandler for PluginHttpIngress {
     fn owns_authenticated_prefix(&self, path: &str) -> bool {
-        let snap = self.current_snapshot();
-        snap.authenticated_prefixes.keys().any(|pfx| {
-            path == pfx
-                || path
-                    .strip_prefix(pfx.as_str())
-                    .is_some_and(|tail| tail.starts_with('/'))
-        })
+        self.current_snapshot().prefix(path).is_some()
     }
 
     fn bind_public_route(&self, _method: &Method, path: &str) -> Option<BoundApplicationRoute> {
