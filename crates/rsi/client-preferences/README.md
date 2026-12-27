@@ -37,12 +37,14 @@ panel layout belongs to the document's separate device store, not this namespace
 Web always supports Ctrl/Command+Enter and Shift+Enter, and suppresses submission
 during composition. Questions and forms retain their own input semantics.
 
-Registration migrates the raw legacy section through the Settings owner. Either
-legacy boolean becomes the new defaults, retaining appearance and unrelated
-valid fields. Registration preserves inherited fields in current sparse settings.
-Malformed legacy values fail; read-only legacy stores require writable migration.
-New API writes reject `enter_submit`. Migration never exposes raw provider access
-to the GUI.
+The Profile owns four independent `display` fields. With no explicit
+`transcript_view`, Web uses `detailed` and Desktop uses `standard`. Choosing
+`compact`, `standard`, `detailed` or `verbose` sets the same view on all
+devices. `collapse_timing` defaults to `completion` and also accepts
+`next-input`. `folded_replies` defaults to `all` and also accepts `final`.
+`performance_usage` defaults to `detailed` and also accepts `compact`.
+[Settings registration](../../rsi-settings/protocol/README.md) rejects unknown
+fields, including `web.enter_submit`, without changing the document.
 
 Enter submits by default, with Shift+Enter inserting a newline. While busy the
 primary action uses the chosen delivery; Ctrl/Command+Enter chooses its opposite.

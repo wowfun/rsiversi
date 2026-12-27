@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
-    MigrateWith, SettingsAccess, SettingsContract, SettingsError, SettingsSpec, ValidateWith,
+    SettingsAccess, SettingsContract, SettingsError, SettingsSpec, ValidateWith,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,23 +49,66 @@ pub enum BusySubmit {
     Steer,
 }
 
-fn migrate(raw: Option<&Value>) -> rsi_settings_protocol::Result<Option<Value>> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let mut value = raw.clone();
-    if let Some(web) = value.get_mut("web").and_then(Value::as_object_mut)
-        && let Some(old) = web.remove("enter_submit")
-    {
-        if !old.is_boolean() {
-            return Err(SettingsError::InvalidInput(
-                "Legacy enter_submit must be a boolean".into(),
-            ));
-        }
-        web.entry("submit_key").or_insert(json!("enter"));
-        web.entry("busy_submit").or_insert(json!("queue"));
-    }
-    Ok(Some(value))
+/// Work details shared by all windows in one Profile.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayPreferences {
+    /// Without an explicit choice each carrier uses its own initial mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_view: Option<TranscriptView>,
+    /// When to fold work that has finished.
+    pub collapse_timing: CollapseTiming,
+    /// Assistant messages that stay visible above folded work.
+    pub folded_replies: FoldedReplies,
+    /// Level of detail for timing and token counts.
+    pub performance_usage: PerformanceUsage,
+}
+
+/// Grouping of steps inside a conversation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptView {
+    /// Group active and settled steps.
+    Compact,
+    /// Also preview the first line of reasoning.
+    Standard,
+    /// Show live steps inline.
+    Detailed,
+    /// Keep every step inline.
+    Verbose,
+}
+
+/// Point at which a turn takes on the historical layout.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CollapseTiming {
+    /// When the turn settles.
+    #[default]
+    Completion,
+    /// When the next user input arrives.
+    NextInput,
+}
+
+/// Assistant replies shown outside collapsed steps.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FoldedReplies {
+    /// Keep every reply.
+    #[default]
+    All,
+    /// Only show the last reply.
+    Final,
+}
+
+/// Presentation of model usage.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PerformanceUsage {
+    /// Summary.
+    Compact,
+    /// Full breakdown.
+    #[default]
+    Detailed,
 }
 
 /// Preferred color scheme; System follows the displaying device.
@@ -133,6 +176,8 @@ pub struct Preferences<Family = String> {
     pub link_opening: Option<LinkOpening>,
     /// Web document composer behavior.
     pub web: Composer,
+    /// Chat display choices.
+    pub display: DisplayPreferences,
     /// Shared visual presentation.
     pub appearance: Appearance<Family>,
 }
@@ -169,6 +214,7 @@ impl Default for Preferences {
                 busy_submit: BusySubmit::Queue,
             },
             appearance: Appearance::default(),
+            display: DisplayPreferences::default(),
         }
     }
 }
@@ -236,7 +282,13 @@ impl PluginFactory for ClientPreferencesFactory {
             "terminal_font_size":size(MAX_TERMINAL_FONT_SIZE),"text_font_family":{"type":"string"},
             "code_font_family":{"type":"string"},"terminal_font_family":{"type":"string"}
         },"required":["theme","content_font_size","code_font_size","terminal_font_size","text_font_family","code_font_family","terminal_font_family"],"additionalProperties":false});
-        let registration = plan.local::<SettingsContract>()?.register_migrating(SettingsSpec {
+        let display = json!({"type":"object","properties":{
+            "transcript_view":{"enum":["compact","standard","detailed","verbose"]},
+            "collapse_timing":{"enum":["completion","next-input"]},
+            "folded_replies":{"enum":["all","final"]},
+            "performance_usage":{"enum":["compact","detailed"]}
+        },"required":["collapse_timing","folded_replies","performance_usage"],"additionalProperties":false});
+        let registration = plan.local::<SettingsContract>()?.register(SettingsSpec {
             namespace: NAMESPACE.into(),
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
             base: json!({}),
@@ -247,14 +299,14 @@ impl PluginFactory for ClientPreferencesFactory {
                     "coding_tools":{"type":"boolean"},
                     "action_cards_enabled":{"type":"boolean"},
                     "link_opening":{"enum":["sidebar","new-tab"]},
-                    "web":composer,"appearance":appearance
-                },"required":["web","appearance"],"additionalProperties":false}),
+                    "web":composer,"appearance":appearance,"display":display
+                },"required":["web","appearance","display"],"additionalProperties":false}),
                 applies: rsi_settings_protocol::SettingsApply::Live,
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],
             },
             validator: Arc::new(ValidateWith(|value: &Value| Preferences::<&str>::parse(value).map(|_| ()))),
-        }, Arc::new(MigrateWith(migrate))).await.map_err(|error| MetaError::Activation(error.to_string()))?;
+        }).map_err(|error| MetaError::Activation(error.to_string()))?;
         plan.defer(
             "withdraw client preferences",
             Box::new(move || {

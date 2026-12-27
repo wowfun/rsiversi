@@ -13,8 +13,8 @@ section transaction and clear the section when its last field is removed.
 Registration runs the namespace validator once per proposed value, outside the
 registry mutex. Writes and recovered publications use the immutable declaration
 of the registration that admitted them. Raw sections in the registry have
-already passed the section limit. Ordinary registration rechecks namespace availability
-and its raw snapshot. Migration holds a namespace reservation through publication. A raw
+already passed the section limit. Registration rechecks namespace availability
+and its raw snapshot. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
 An asynchronous namespace read takes its registered identity, revision and
@@ -43,9 +43,7 @@ same commit. CAS captures it after checking registration identity; later registr
 reload stale activation-time state. Dropping a registration lease makes all
 escaped scopes stale and defers namespace handoff until any in-flight commit
 has converged. A publication guard fences uncertain state on provider panic or
-task cancellation while releasing in-flight ownership. Migration uses the same
-reconciliation rule and never converts an uncertain write into a successful
-registration or automatically replays it.
+task cancellation while releasing in-flight ownership.
 Final namespace destruction runs outside the registry lock, both on immediate
 withdrawal and after a retained commit converges. Validators may own dependent leases.
 Meta withdrawal removes service discovery and does not revoke an escaped typed
@@ -65,13 +63,6 @@ retains only the requested page plus one lookahead name; describing one namespac
 captures its version, defaults, metadata and provider writability under the same
 registry lock. It neither acquires a registration lease nor changes a revision.
 
-An owner may register asynchronously with a pure raw-section migration. The
-registry serializes migration with writes, reserves the namespace against other
-registrations, validates the transformed merged value before provider CAS, and
-publishes only after persistence. Failed migration publishes no namespace. A
-transient CAS conflict follows the protocol's [bounded migration retry](../protocol/README.md)
-and refreshes only the migrating namespace; unrelated published scopes are unchanged. A
-read-only provider rejects a migration requiring a write. Once persistence starts,
-the registry finishes updating its raw cache even if the caller disappears;
-no registration lease survives a dropped result. Namespace owners cannot bypass
-the registry to modify its provider.
+Registration reads the existing section without writing it. If validation fails,
+the namespace stays unpublished and the raw section remains untouched. Only
+explicit edits to an active registration can change a section.

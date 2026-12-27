@@ -50,7 +50,6 @@ fn service() -> (Service, Arc<Provider>) {
             inner: Mutex::new(ServiceInner {
                 raw: SettingsDocument::new(),
                 pending: HashMap::new(),
-                migrations: HashSet::new(),
                 next_registration: 0,
                 namespaces: HashMap::new(),
             }),
@@ -179,18 +178,20 @@ async fn failed_recovery_fences_only_target_and_survives_lease_retirement() {
     }
 }
 #[tokio::test]
-async fn invalid_observation_stays_pending_and_migration_never_fabricates_registration() {
+async fn invalid_observation_after_retirement_keeps_registration_fenced() {
     let (service, provider) = service();
     provider.publish.store(true, Ordering::SeqCst);
     provider.fail_reads.store(true, Ordering::SeqCst);
-    let migration = Arc::new(rsi_settings_protocol::MigrateWith(|_: Option<&Value>| {
-        Ok(Some(json!({"value":1})))
-    }));
+    let target = service.register(spec("target")).unwrap();
     assert!(matches!(
-        service.register_migrating(spec("target"), migration).await,
+        target.scope.replace(0, json!({"value":1})).await,
         Err(SettingsError::OutcomeUnknown(_))
     ));
-    assert!(service.list(None, 10).await.unwrap().namespaces.is_empty());
+    drop(target);
+    assert!(matches!(
+        service.register(spec("target")),
+        Err(SettingsError::RecoveryRequired(_))
+    ));
     provider.fail_reads.store(false, Ordering::SeqCst);
     provider.raw.lock().unwrap().insert(
         "target".into(),

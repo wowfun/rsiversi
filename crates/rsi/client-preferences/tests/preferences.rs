@@ -62,7 +62,8 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         .replace(
             NAMESPACE,
             &smallest.version(),
-            json!({"locale":"zh-CN","desktop_tray":true,"coding_tools":false,
+            json!({"display":{"transcript_view":"standard","collapse_timing":"next-input","folded_replies":"final","performance_usage":"compact"},
+            "locale":"zh-CN","desktop_tray":true,"coding_tools":false,
                 "action_cards_enabled":false,"link_opening":"new-tab","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
                 "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
                 "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
@@ -81,6 +82,16 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     assert_eq!(
         next.web.submit_key,
         rsi_client_preferences::SubmitKey::ModEnter
+    );
+    assert!(frozen.display.transcript_view.is_none());
+    assert_eq!(
+        next.display,
+        rsi_client_preferences::DisplayPreferences {
+            transcript_view: Some(rsi_client_preferences::TranscriptView::Standard),
+            collapse_timing: rsi_client_preferences::CollapseTiming::NextInput,
+            folded_replies: rsi_client_preferences::FoldedReplies::Final,
+            performance_usage: rsi_client_preferences::PerformanceUsage::Compact,
+        }
     );
     assert_eq!(next.desktop_tray, Some(true));
     assert_eq!(next.coding_tools, Some(false));
@@ -115,28 +126,36 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     assert!(runtime.shutdown().await.is_clean());
 }
 #[tokio::test]
-async fn malformed_stored_preferences_do_not_publish_a_namespace_owner() {
-    let runtime = setup(json!({"rsi.client":{"web":{"enter_submit":"no"}}})).await;
-    let failed = runtime.root().apply(factory(), Value::Null).await.unwrap();
-    assert!(
-        matches!(failed.snapshot().state, FiberState::Failed(reason) if reason.contains("boolean"))
-    );
-    let access = runtime
-        .root()
-        .lookup_local::<SettingsAccessContract>()
-        .unwrap();
-    assert!(matches!(
-        access.read(NAMESPACE).await,
-        Err(SettingsError::UnknownNamespace(_))
-    ));
-    assert!(runtime.shutdown().await.is_clean());
+async fn retired_or_invalid_preferences_leave_the_raw_section_untouched() {
+    for sparse in [
+        json!({"web":{"enter_submit":true}}),
+        json!({"web":{"enter_submit":false},"appearance":{"theme":"dark"}}),
+        json!({"web":{"enter_submit":"no"}}),
+        json!({"display":{"transcript_view":"expanded"}}),
+    ] {
+        let runtime = setup(json!({"rsi.client":sparse})).await;
+        let failed = runtime.root().apply(factory(), Value::Null).await.unwrap();
+        assert!(matches!(failed.snapshot().state, FiberState::Failed(_)));
+        let access = runtime
+            .root()
+            .lookup_local::<SettingsAccessContract>()
+            .unwrap();
+        assert!(matches!(
+            access.read(NAMESPACE).await,
+            Err(SettingsError::UnknownNamespace(_))
+        ));
+        let provider = runtime
+            .root()
+            .lookup_local::<rsi_settings_protocol::SettingsProviderContract>()
+            .unwrap();
+        assert_eq!(*provider.load().await.unwrap()[NAMESPACE], sparse);
+        assert!(runtime.shutdown().await.is_clean());
+    }
 }
 
 #[tokio::test]
-async fn legacy_keys_migrate_once_preserving_appearance_and_new_preferences() {
+async fn sparse_choices_keep_unrelated_preferences_and_inherit_defaults() {
     for web in [
-        json!({"enter_submit":true}),
-        json!({"enter_submit":false}),
         json!({}),
         json!({"submit_key":"mod_enter","busy_submit":"steer"}),
     ] {
@@ -182,7 +201,7 @@ async fn legacy_keys_migrate_once_preserving_appearance_and_new_preferences() {
 
 #[tokio::test]
 async fn registering_current_preferences_keeps_inherited_fields_out_of_storage() {
-    let sparse = json!({"web":{"busy_submit":"steer"},"appearance":{"theme":"dark"}});
+    let sparse = json!({"display":{"collapse_timing":"next-input"},"web":{"busy_submit":"steer"},"appearance":{"theme":"dark"}});
     let runtime = setup(json!({"rsi.client":sparse})).await;
     let owner = runtime.root().apply(factory(), Value::Null).await.unwrap();
     assert_eq!(owner.snapshot().state, FiberState::Active);
@@ -222,6 +241,10 @@ async fn optional_preferences_start_sparse_and_invalid_edits_leave_the_version_u
     for value in [
         json!({"web":{"enter_submit":"yes"}}),
         json!({"web":{"unknown":true}}),
+        json!({"display":{"transcript_view":"normal"}}),
+        json!({"display":{"collapse_timing":"now"}}),
+        json!({"display":{"folded_replies":true}}),
+        json!({"display":{"performance_usage":"verbose"}}),
         json!({"other":false}),
         json!({"appearance":{"theme":"automatic"}}),
         json!({"appearance":{"content_font_size":9}}),
