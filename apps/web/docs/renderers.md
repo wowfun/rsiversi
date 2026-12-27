@@ -917,7 +917,11 @@ and enforce the complete client composition contract:
     keep their original spelling without resolving references. Invalid mappings
     stay visible as verbatim YAML. The source viewer
     uses a shared nine-category tokenizer with line state across chunks
-    and CSS Custom Highlight ranges owned by each mounted viewer. Find
+    and CSS Custom Highlight ranges owned by each mounted viewer. Initial
+    paint expands one viewport of source rows. The rest stays selectable
+    text until scrolling, a direct line jump or Find reveals it. The same
+    line-number gutter is reserved before and after expansion so wrapped
+    rows stay anchored as their syntax becomes visible. Find
     handles case-sensitive, whole-word and regex options. It stores 10,001
     offset pairs in a Uint32Array, steps beyond the prefix on demand and
     labels larger sets 10,000+. Standalone .diff and .patch files keep

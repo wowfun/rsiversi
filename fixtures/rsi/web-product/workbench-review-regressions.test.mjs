@@ -284,6 +284,36 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await find.getAttribute("aria-invalid"),"true");
     await find.press("Escape");
     assert.equal(await source.evaluate(el=>document.activeElement===el),true);
+
+    const layout = await page.evaluate(() => {
+      const line = "const value = '" + "a".repeat(56) + "';";
+      const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n");
+      window.showTestDocument(0,"wrapped.ts",text);
+      const pane = document.querySelector("#source-0");
+      pane.querySelector(".preview-bar button").click();
+      const chunks = pane.querySelectorAll(".code-chunk");
+      const chunk = chunks[2];
+      const height = chunk.getBoundingClientRect().height;
+      const eager = pane.querySelectorAll(".code-line").length;
+      chunk.scrollIntoView({block:"start"});
+      return {height,eager};
+    });
+    const chunk = source.locator(".code-chunk").nth(2);
+    await chunk.locator(".code-line").first().waitFor();
+    const after = await chunk.evaluate(el=>el.getBoundingClientRect().height);
+    assert(Math.abs(layout.height - after) < 2, JSON.stringify({layout,after}));
+    assert(layout.eager < 100);
+    await source.press("Control+f");
+    await find.fill("nearest match");
+    const centered = await source.evaluate(pre => {
+      const hit = [...CSS.highlights.get("source-match")][0];
+      const bounds = hit.getBoundingClientRect();
+      const view = pre.parentElement.getBoundingClientRect();
+      return hit.startContainer.parentElement.dataset.line === "412" &&
+        bounds.top >= view.top && bounds.bottom <= view.bottom;
+    });
+    assert(centered);
+    await find.press("Escape");
     await page.evaluate(()=>{
       window.showTestDocument(0,"note.md","---\ntitle: 'Release notes'\nlabels: &tags\n  - qa\n  - dev\ncopy: *tags\n---\n# Ready\n\n- [x] one\n- [ ] two\n\n| abc | status |\n|---|---|\n| 1 | ~~fixed~~ |\n\n<em>raw</em>\n\n```ts\nconst x = 1;\n```");
       const edits = ("-"+"const old = 1;".repeat(20)+"\n").repeat(80)+("+"+"const data = 2;".repeat(20)+"\n").repeat(80);

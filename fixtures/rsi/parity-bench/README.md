@@ -584,8 +584,10 @@ The fixture measures from the captured click to a browser frame with the
 expected content. It observes the opaque viewer from inside the test browser.
 The two documents share a timestamp origin through `performance.timeOrigin`.
 Automation round trips and subsequent content checks are outside the interval.
-Preview errors and loading notices cannot complete a sample. Readback checks
-compare every cell on both worksheets and in the CSV, including empty
+Preview errors and loading notices cannot complete a sample. After the
+first code rows appear, the native check counts actual CSS syntax ranges
+inside that file and requires more than 100 plus the expected text.
+Readback checks compare every cell on both worksheets and in the CSV, including empty
 fields, using in-page selection and copy without the OS clipboard.
 Both XLSX sheets specify 15 pt default row height. A visible first cell
 is required, including drawn body text for the canvas-based reference.

@@ -351,8 +351,8 @@ then restores the original and verifies Repeat query recovers.
 
 The `--file-previews` scenario opens code, Markdown, SVG and HTML in the
 workspace Files inspector through WebDriver. Each preview opens in its
-own tab. It checks the main document bridge, a watched code refresh, wrap
-across live theme changes, rendered Markdown and exact source, SVG decode
+own tab. It checks the main document bridge, a watched code refresh, CSS
+syntax ranges inside the source where supported, wrap across live theme changes, rendered Markdown and exact source, SVG decode
 and zoom. The HTML tab opens a static, script-disabled child. Explicit
 Preview replaces it with a script-enabled, opaque child. Neither child
 nor its local viewer can reach native operations. Source shows the

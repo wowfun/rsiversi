@@ -4,9 +4,9 @@ import {createSourceSearch,sourcePages} from "../viewers/source-view.js";
 
 test("chunk boundaries preserve CRLF, terminating newlines and the last empty row",()=>{
   assert.deepEqual(sourcePages(""),{starts:[0],lines:1});
-  assert.deepEqual(sourcePages("α\r\n".repeat(160)),{starts:[0,480],lines:161});
-  assert.deepEqual(sourcePages("x\n".repeat(319)+"y"),{starts:[0,320],lines:320});
-  assert.deepEqual(sourcePages("\n".repeat(6000)).starts.at(-1),5920);
+  assert.deepEqual(sourcePages("α\r\n".repeat(64)),{starts:[0,192],lines:65});
+  assert.deepEqual(sourcePages("x\n".repeat(127)+"y"),{starts:[0,128],lines:128});
+  assert.deepEqual(sourcePages("\n".repeat(6000)).starts.at(-1),5952);
 });
 
 test("literal find uses original UTF-16 offsets, ignores case and wraps either way",()=>{

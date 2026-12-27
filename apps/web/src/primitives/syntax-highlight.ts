@@ -373,10 +373,9 @@ export function createCodeHighlights() {
   const marks: Marks = new Map();
   const enabled = globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
   function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
-    if (!enabled || text.length > maxLineLength) return 0;
+    if (!enabled || text.length > maxLineLength) return;
     const tokens = tokenizeLine(text, lang, carry);
     for (const token of tokens) mark(marks,"rsi-tok-" + token.kind,tokenRange(source,offset,token));
-    return tokens.length;
   }
   function compare(source: Text, text: string, offset: number, other: string, side: "old" | "new") {
     if (!enabled) return;

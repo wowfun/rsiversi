@@ -653,7 +653,7 @@ function installNativePreviewClock() {
     const canvas = root.querySelector('[data-page-index="1"][data-rendered="1"] canvas');
     if (canvas) return canvas.width > 0 && canvas.getBoundingClientRect().width > 0;
     const target =
-      root.querySelector('.ooxml-page, [role="gridcell"], article.md-body pre code, pre.code-pre[data-highlighted]') ||
+      root.querySelector('.ooxml-page, [role="gridcell"], article.md-body pre code, pre.code-pre .code-line') ||
       root.querySelector('iframe.html-sandbox-host[data-loaded]');
     if (target) return target.getBoundingClientRect().width > 0;
     return Boolean(image && image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0);
@@ -702,7 +702,7 @@ function installNativePreviewClock() {
           subtree: true,
           childList: true,
           attributes: true,
-          attributeFilter: ['hidden', 'data-preview-name', 'data-rendered', 'data-highlighted'],
+          attributeFilter: ['hidden', 'data-preview-name', 'data-rendered'],
         });
         document.addEventListener('load', checkInline, true);
       }
@@ -1147,9 +1147,13 @@ async function waitNativeFormatReady(page, mode, roundIdx) {
     return check;
   }
   if (mode === 'code') {
-    await root.locator('pre.code-pre[data-highlighted]').waitFor({ state: 'visible' });
+    await root.locator('pre.code-pre .code-line').first().waitFor({ state: 'visible' });
     const check = await root.locator('pre.code-pre').evaluate((pre, expected) => {
-      const count = Number(pre.dataset.highlighted || '0');
+      let count = 0;
+      for (const [name, color] of CSS.highlights) {
+        if (!name.startsWith('rsi-tok-')) continue;
+        for (const range of color) if (pre.contains(range.startContainer)) count++;
+      }
       const text = pre.textContent || '';
       return count > 100 && text.includes(expected);
     }, `CODE_ROUND_${roundIdx}`);

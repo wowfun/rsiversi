@@ -84,7 +84,15 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
 
     with open_file('sample.rs'):
         assert script("return document.querySelector('pre.code-pre')?.textContent") == code
-        highlights = script("return Number(document.querySelector('pre').dataset.highlighted || 0)")
+        highlights = script("""
+            const pre = document.querySelector('pre.code-pre');
+            let count = 0;
+            for (const [name, color] of CSS.highlights ?? []) {
+                if (!name.startsWith('rsi-tok-')) continue;
+                for (const range of color) if (pre.contains(range.startContainer)) count++;
+            }
+            return count;
+        """)
         if script("return Boolean(CSS.highlights && window.Highlight && window.StaticRange)"):
             assert highlights > 0
         click('.rsi-file-viewer .rsi-inline-preview .preview-bar button')

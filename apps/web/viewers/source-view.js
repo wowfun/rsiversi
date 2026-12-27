@@ -1,4 +1,4 @@
-const PAGE = 160;
+const PAGE = 64;
 
 /** UTF-16 offsets into the original source, including a final empty line. */
 export function sourcePages(text) {
@@ -124,7 +124,6 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       carries.push(carry);
     }
     const carry = {...carries[page]};
-    let marked = 0;
     while (number < end) {
       const row = doc.createElement("span");
       row.className = "code-line";
@@ -134,14 +133,11 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       const node = doc.createTextNode(content.slice(start,stop));
       row.append(node);
       rows.append(row);
-      if (paint) marked += paint.paint(node,node.data,0,lang,carry);
+      if (paint) paint.paint(node,node.data,0,lang,carry);
       start = stop;
     }
     chunk.replaceChildren(rows);
-    if (paint) {
-      carries[page+1] = carry;
-      if (marked) pre.dataset.highlighted = String(Number(pre.dataset.highlighted || 0) + marked);
-    }
+    if (paint) carries[page+1] = carry;
   }
   for (let i = 0; i < starts.length; i++) {
     const chunk = doc.createElement("span");
