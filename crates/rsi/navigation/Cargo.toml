@@ -14,6 +14,7 @@ parity-counters = [
 ]
 
 [dependencies]
+rsi-agent-schedule = { path = "../../rsi-agent/schedule" }
 rsi-counters.workspace = true
 async-stream.workspace = true
 getrandom.workspace = true

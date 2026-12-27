@@ -29,8 +29,6 @@ pub enum ConversationEntryRole {
 pub enum ContextSource {
     /// Admitted Session command.
     Command,
-    /// Program completion.
-    Program,
     /// Unattended application input.
     Application,
     /// Automatic continuation.
@@ -523,7 +521,6 @@ impl ConversationEntryView {
         let message_id = match source {
             Source::Human { message_id, .. } => message_id,
             Source::Command { .. } => return source_notice(ContextSource::Command),
-            Source::Program { .. } => return source_notice(ContextSource::Program),
             Source::Application { .. } => return source_notice(ContextSource::Application),
             Source::Continuation { .. } => return source_notice(ContextSource::Continuation),
             Source::Agent { .. } => return source_notice(ContextSource::Agent),

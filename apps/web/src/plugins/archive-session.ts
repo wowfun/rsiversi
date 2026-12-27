@@ -8,6 +8,12 @@ import {
 } from "../models/navigation.ts";
 import type { ConversationLabel, WorkbenchController } from "../models/session-store.ts";
 
+function archiveActivityLabel(entry: ArchiveActivity) {
+  if (entry.kind === "turn") return t("archive.turn");
+  const key = {job:"archive.jobs", subagent:"archive.agents", schedule:"archive.schedules"} as const;
+  return t(key[entry.kind], {names: entry.items.map(item => item.label || item.id).join(", ")});
+}
+
 function button(doc: Document, label: string) {
   const el = doc.createElement("button");
   el.type = "button";
@@ -106,8 +112,7 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     const list = doc.createElement("ul");
     for (const entry of activity) {
       const row = doc.createElement("li");
-      row.textContent = entry.kind === "turn" ? t("archive.turn") :
-        t(entry.kind === "job" ? "archive.jobs" : "archive.agents", {names: entry.items.map(item => item.label || item.id).join(", ")});
+      row.textContent = archiveActivityLabel(entry);
       list.append(row);
     }
     const error = doc.createElement("p");
@@ -149,10 +154,7 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     for (const conflict of conflicts) {
       for (const entry of conflict.activity) {
         const row = doc.createElement("li");
-        row.textContent = entry.kind === "turn" ? t("archive.turn") :
-          t(entry.kind === "job" ? "archive.jobs" : "archive.agents", {
-            names: entry.items.map(item => item.label || item.id).join(", "),
-          });
+        row.textContent = archiveActivityLabel(entry);
         list.append(row);
       }
     }

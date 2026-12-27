@@ -44,21 +44,34 @@ pub enum WorkspaceMoveOutcome {
 }
 
 impl Document {
-    pub(super) fn membership(
-        &self,
-        workspace: Option<WorkspaceId>,
-        session: &SessionId,
-    ) -> Option<WorkspaceId> {
-        workspace.filter(|id| {
-            self.workspace_orders
-                .get(id)
-                .is_some_and(|account| account.members.contains(session))
-        })
+    pub(super) fn account_member(&self, session: &SessionId) -> Option<&(Arc<WorkspaceId>, usize)> {
+        if self.counts.order_members == 0 {
+            return None;
+        }
+        self.members
+            .get_or_init(|| {
+                let mut members = HashMap::with_capacity(self.counts.order_members);
+                for (workspace, account) in &self.workspace_orders {
+                    let workspace = Arc::new(workspace.clone());
+                    for (rank, id) in account.members.iter().enumerate() {
+                        members.insert(id.clone(), (workspace.clone(), rank));
+                    }
+                }
+                members
+            })
+            .get(session)
     }
+
+    pub(super) fn membership(&self, session: &SessionId) -> Option<&WorkspaceId> {
+        self.account_member(session)
+            .map(|(workspace, _)| workspace.as_ref())
+    }
+
     pub(super) fn validate_orders(&self) -> Result<usize> {
         let mut known = HashSet::new();
         for order in self.workspace_orders.values() {
-            if order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS || order.members.iter().any(|id| !known.insert(id))
+            if order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS
+                || order.members.iter().any(|id| !known.insert(id))
             {
                 return Err(ApiError::Invalid(
                     "invalid Workspace Session account order".into(),
@@ -176,12 +189,14 @@ impl Navigation {
         Ok(())
     }
 
+    /// Registration of an explicitly enrolled Session, independent of its current main folder.
+    pub fn workspace_of(&self, session: &SessionId) -> Option<WorkspaceId> {
+        self.document().membership(session).cloned()
+    }
+
     /// Tests membership in this registration's committed account.
     pub fn workspace_contains(&self, workspace: &WorkspaceId, session: &SessionId) -> bool {
-        self.document()
-            .workspace_orders
-            .get(workspace)
-            .is_some_and(|account| account.members.contains(session))
+        self.document().membership(session) == Some(workspace)
     }
 
     /// Enrolls the Session in the registration for its execution directory.
@@ -220,8 +235,7 @@ impl Navigation {
                 if first {
                     let permit = owner.writer.acquire().await;
                     let batch = std::mem::take(
-                        &mut *(owner.pending_attaches.lock())
-                            .expect("attachment queue poisoned"),
+                        &mut *(owner.pending_attaches.lock()).expect("attachment queue poisoned"),
                     );
                     match permit {
                         Ok(_permit) => owner.commit_attaches(batch).await,
@@ -235,6 +249,24 @@ impl Navigation {
                 result.await.unwrap_or(Err(ApiError::ShuttingDown))
             })
         })
+    }
+
+    async fn has_initial_registration(&self, session: &SessionId, workspace: &WorkspaceId) -> bool {
+        let Ok(page) = self
+            .store
+            .read_controls(
+                session,
+                0,
+                1,
+                rsi_agent_session_protocol::MAXIMUM_DOMAIN_CONTROL_BYTES,
+            )
+            .await
+        else {
+            return false;
+        };
+        matches!(page.records.first().map(rsi_agent_session_protocol::AgentControlRecord::body),
+            Some(rsi_agent_session_protocol::AgentControlRecordBody::DomainStateCommitted { commit })
+                if commit.source().workspace_environment() == Some(workspace))
     }
 
     async fn commit_attaches(&self, batch: Vec<PendingAttach>) {
@@ -282,7 +314,13 @@ impl Navigation {
                     item.fail(error.clone());
                     continue;
                 }
-                Ok(coordinates) if *coordinates != item.coordinates => {
+                Ok(coordinates)
+                    if *coordinates != item.coordinates
+                        && (coordinates.location() != item.coordinates.location()
+                            || !self
+                                .has_initial_registration(&item.session, &item.workspace)
+                                .await) =>
+                {
                     item.fail(ApiError::Invalid(
                         "Session belongs to another directory".into(),
                     ));
@@ -380,7 +418,7 @@ impl Navigation {
                     let Some(header) = owner.metadata_header(id).await? else {
                         return Ok(WorkspaceMoveOutcome::InvalidMember);
                     };
-                    if header.coordinates() != &record.coordinates {
+                    if header.coordinates().location() != record.coordinates.location() {
                         return Ok(WorkspaceMoveOutcome::InvalidMember);
                     }
                     // The retained authority must cover the commit, not only the membership read.

@@ -154,6 +154,9 @@ pub struct NavigationEntry {
     pub working_directory: Option<String>,
     /// Exact registered workspace, or absent for unregistered historical roots.
     pub workspace: Option<WorkspaceId>,
+    /// Earliest armed task visible to the Host owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<rsi_session_protocol::ScheduleMark>,
     /// Host-owned navigation metadata.
     pub metadata: SessionMetadata,
 }
@@ -231,6 +234,11 @@ pub enum ArchiveActivity {
     /// Owned subagents.
     Subagent {
         /// Running subagents.
+        items: Vec<ArchiveItem>,
+    },
+    /// Active reminders retained until the Session is restored.
+    Schedule {
+        /// Reminders waiting on the destination.
         items: Vec<ArchiveItem>,
     },
     /// Running jobs.

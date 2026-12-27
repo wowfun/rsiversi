@@ -596,14 +596,18 @@ async fn registration_lookup_failure_stops_unpolled_account_groups() {
     for number in 400..420 {
         append_member(&current, number, &format!("/group-{number}")).await;
     }
-    let domain = TestDomain::new(current.domain.spec().clone()).await;
-    seed_members(
-        &current,
-        &domain,
-        &WorkspaceId::from_bytes([7; 32]),
-        vec![SessionId::new("row-001").unwrap()],
-    )
-    .await;
+    let mut document = Document::default();
+    for number in 400..420 {
+        document.workspace_orders.insert(
+            WorkspaceId::from_bytes([(number - 400) as u8; 32]),
+            WorkspaceAccount {
+                members: vec![SessionId::new(format!("row-{number}")).unwrap()],
+                updated_at_ms: 1,
+            },
+        );
+    }
+    document.validate().unwrap();
+    current.state.lock().unwrap().document = Arc::new(document);
     let workspaces = Arc::new(Workspaces {
         fail: true,
         ..Default::default()
@@ -889,4 +893,63 @@ async fn archive_workspace_commits_all_enrolled_sessions_atomically_and_wakes_ob
     assert_eq!(again.archived_count, 0);
     assert_eq!(again.revision, receipt.revision);
     owner.close().await;
+}
+
+#[tokio::test]
+async fn editing_the_main_folder_preserves_existing_members_and_order_by_id() {
+    let mut current = owner().await;
+    let mut record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/unregistered",
+        )
+        .unwrap(),
+    );
+    let id = record.id.clone();
+    let first = SessionId::new("row-001").unwrap();
+    let last = SessionId::new("row-002").unwrap();
+    let domain = TestDomain::new(current.domain.spec().clone()).await;
+    seed_members(&current, &domain, &id, vec![first.clone(), last.clone()]).await;
+    let updated = ExecutionCoordinates::new(
+        rsi_agent_session_protocol::ExecutionLocation::Local,
+        "/new-main",
+    )
+    .unwrap();
+    record.coordinates = updated.clone();
+    record.environment_revision += 1;
+    let editable = Arc::get_mut(&mut current).unwrap();
+    editable.domain = domain.domain.clone();
+    editable.workspace = Arc::new(Workspaces {
+        records: [(id.clone(), record)].into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        exact(&current, vec![first.clone(), last.clone()]).await,
+        [Some(id.clone()), Some(id.clone())]
+    );
+    current
+        .insert_workspace_session_before(
+            CallOrigin::Local,
+            id.clone(),
+            last.clone(),
+            Some(first.clone()),
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(account(&current, &id).await, [last, first]);
+    let seed = current
+        .order_seed(&CallOrigin::Local, OrderScope::All)
+        .unwrap()
+        .await
+        .unwrap();
+    let OrderMembership::Available { groups, .. } = seed.membership else {
+        panic!("bounded fixture")
+    };
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.coordinates == updated && g.workspace.as_ref() == Some(&id))
+    );
+    current.close().await;
 }

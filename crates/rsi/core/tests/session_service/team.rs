@@ -114,7 +114,13 @@ async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>) -> V
             .attach(&id)
             .await
             .unwrap();
-        assert_eq!(member.team_task(task(2)).await.unwrap(), None);
+        assert_eq!(
+            member
+                .team_tasks(vec![task(2)].try_into().unwrap())
+                .await
+                .unwrap()[0],
+            None
+        );
         let mut events = member.observe(ObservationCursor::default()).await.unwrap();
         let mut claimed = None;
         loop {
@@ -185,9 +191,19 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
         .await
         .unwrap();
     assert_eq!(board(&handle).await, claimed);
-    assert_eq!(handle.team_task(task(1)).await.unwrap(), None);
     assert_eq!(
-        handle.team_task(task(2)).await.unwrap().as_deref(),
+        handle
+            .team_tasks(vec![task(1)].try_into().unwrap())
+            .await
+            .unwrap()[0],
+        None
+    );
+    assert_eq!(
+        handle
+            .team_tasks(vec![task(2)].try_into().unwrap())
+            .await
+            .unwrap()[0]
+            .as_deref(),
         Some("Check the integration")
     );
     assert_eq!(handle.execute_command(enable).await.unwrap(), original);
@@ -197,8 +213,10 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
             "team_task_update",
             json!({"task_id":1,"expected_revision":2,"action":"reassign","owner":"team-lead"}),
         ),
-        ("team_leave", json!({})),
-        ("team_leave", json!({})),
+        (
+            "team_task_update",
+            json!({"task_id":1,"expected_revision":3,"action":"release"}),
+        ),
         ("team_task_list", json!({})),
     ]);
     run_message_to_terminal(&handle, "release").await;
@@ -217,14 +235,24 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
     pending["tasks"][0]["revision"] = 4.into();
     assert_eq!(board(&handle).await, pending);
     assert_eq!(
-        handle.team_task(task(4)).await.unwrap().as_deref(),
+        handle
+            .team_tasks(vec![task(4)].try_into().unwrap())
+            .await
+            .unwrap()[0]
+            .as_deref(),
         Some("Check the integration")
     );
     handle
         .execute_command(mode(&handle, false).await)
         .await
         .unwrap();
-    assert_eq!(handle.team_task(task(4)).await.unwrap(), None);
+    assert_eq!(
+        handle
+            .team_tasks(vec![task(4)].try_into().unwrap())
+            .await
+            .unwrap()[0],
+        None
+    );
     run_message_to_terminal(&handle, "ordinary-again").await;
     assert_eq!(provider.offered.lock().unwrap().last(), Some(&0));
     assert_eq!(board(&handle).await["total"], 1);
@@ -248,27 +276,39 @@ async fn contend_for_shared_task(
     let pending = board(handle).await;
     assert_eq!(pending["tasks"][0]["revision"], 1);
     assert_eq!(
-        handle.team_task(task(1)).await.unwrap().as_deref(),
+        handle
+            .team_tasks(vec![task(1)].try_into().unwrap())
+            .await
+            .unwrap()[0]
+            .as_deref(),
         Some("Check the integration")
     );
     assert_eq!(
         handle
-            .team_task(TeamTaskRead {
-                id: 2.try_into().unwrap(),
-                ..task(1)
-            })
+            .team_tasks(
+                vec![
+                    TeamTaskRead {
+                        id: 2.try_into().unwrap(),
+                        ..task(1)
+                    },
+                    task(1),
+                    task(2)
+                ]
+                .try_into()
+                .unwrap()
+            )
             .await
             .unwrap(),
-        None
+        [None, Some("Check the integration".into()), None]
     );
     assert_eq!(pending["total"], 1, "{pending}");
     {
         let mut calls = provider.root.lock().unwrap();
         for name in ["alpha", "beta"] {
             calls.push_back((
-                "spawn_agent",
+                "subagent",
                 json!({
-                    "task_name":name,"message":"claim-shared-task","fork_turns":"none"
+                    "task_name":name,"message":"claim-shared-task"
                 }),
             ));
         }
@@ -282,7 +322,7 @@ async fn contend_for_shared_task(
     assert!(
         provider.offered.lock().unwrap()[1..]
             .iter()
-            .all(|n| *n == 5)
+            .all(|n| *n == 4)
     );
     (pending, claimed)
 }

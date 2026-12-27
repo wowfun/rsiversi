@@ -53,6 +53,8 @@ pub struct SessionActivity {
     pub fact_seq: u64,
     /// Current-owner classification.
     pub status: ActivityStatus,
+    /// Running descendants visible in the same bounded cut.
+    pub running_subagents: u8,
     /// At most 32 current exact interaction targets.
     pub requests: Vec<ActivityRequest>,
     /// More live interactions were omitted.

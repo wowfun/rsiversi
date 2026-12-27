@@ -1,6 +1,8 @@
 # rsi-navigation-api
 
-Complete groups carry their execution coordinates and optional current registration
+A registered group uses its current main directory for all-coordinate ordering.
+An exact-coordinate group uses the requested directory. Complete groups carry
+their execution coordinates and optional current registration
 ID together. A member carries its registration only after explicit enrollment.
 One coordinate can have a registered group and a separate unattached group. Clients consume
 this mapping instead of deriving registration identities from paths.
@@ -22,7 +24,12 @@ page limit and the row limit. If even the first row cannot fit, it carries
 the longest prefix of complete targets that fits. Native request identifiers
 follow the [Session routing contract](../session-protocol/README.md).
 A page reports truncation if the source or the page omitted candidates or
-interaction targets. Pending interactions
+interaction targets. A waiting row's `waiting_kind` names the first pending
+interaction (`approval` or `question`). An external permission is an approval.
+A native root with active descendants carries `running_subagents`, the count
+visible to this caller in the resident cut. The field is omitted for zero.
+A root with active descendants remains visible while idle.
+Pending interactions
 sort before running work, unknown ownership and unread idle activity. Reading
 positions use lossless decimal epoch and sequence coordinates. An external
 sequence counts settled live prompts in its replay epoch. A caller can
@@ -36,7 +43,7 @@ clients. Equivalent visible pages produce no frame. A 256 KiB page cap can
 truncate rows. A mark returns one position and reserves 512 bytes of response
 capacity. Polling never opens a Session or starts a peer.
 
-Authenticated callers can read visible Sessions and edit their titles and pins. Only the local operator and the current managed Host browser can change archive membership. Query pages advertise this capability. An archive request with active work returns the running turn, jobs and subagents for confirmation. Explicit stop-and-archive publishes the archive before stopping work. Restoration preserves the title. Titles
+Authenticated callers can read visible Sessions and edit their titles and pins. Only the local operator and the current managed Host browser can change archive membership. Query pages advertise this capability. An archive request with active work returns the running turn, jobs, subagents and active scheduled tasks for confirmation. A `schedule` activity lists the affected reminder IDs and display titles. Archive holds future deliveries until restoration. Explicit stop-and-archive publishes the archive before stopping work. Restoration preserves the title. Titles
 are at most 256 UTF-8 bytes. A listed Session without a user title can show its
 first-prompt label. A complete metadata replacement sets the supplied title
 explicitly. Clearing a title restores the first-prompt label in subsequent
@@ -44,7 +51,9 @@ directory reads. The rename operation takes the Session, the title the editor
 observed (or null), and its new title. The writer compares the visible title,
 including the first-prompt fallback, and changes only that title. Concurrent
 workspace, pin and archive changes are preserved. A conflicting title leaves
-the edit unapplied. Renaming to the current title succeeds without a write.
+the edit unapplied. Renaming to the current title succeeds without a write unless the user
+confirms a fallback while an automatic title is pending. That action pins
+the confirmed text against the outstanding attempt.
 The response is `applied` or `conflict`.
 The pin operation takes only the Session and the desired pin
 state. It preserves the stored title and account order. Repeating an applied
@@ -104,8 +113,8 @@ read. Missing-Header metadata stays durable but is omitted from listings; it may
 be explicitly cleared under revision CAS.
 other read failures remain errors. Queries never clean up metadata. Ordinary
 pages exclude pins. Query, pin and summary rows include `working_directory`
-when a local Session has a recorded directory change. Workspace membership
-and the `path` field use the original coordinates. External rows must contain valid machine/path coordinates,
+when a local Session has a recorded directory change. Workspace membership follows the registered identity across main-folder changes.
+The `path` field uses the original coordinates. External rows must contain valid machine/path coordinates,
 canonical nonzero decimal timestamps and strict descending activity keys.
 
 Workspace filters explicitly select all, one registered identity, or unregistered
@@ -134,3 +143,9 @@ the same Store transaction; they are not assembled from later summary pages.
 Each member also includes its exact decimal last-activity timestamp. On first manual
 use, clients order all members by descending activity/identity before applying the
 move; they never seed manual order from just the visible page.
+
+A visible active conversation in the Host owner's list or summary read
+can carry `schedule`, the earliest armed task's identity, optional explicit
+title, source (Workspace or Session) and UTC deadline. The clock mark grants
+no ability to mutate a task. Archived conversations and inactive tasks have
+no mark. It is absent on a Host without the scheduling service.

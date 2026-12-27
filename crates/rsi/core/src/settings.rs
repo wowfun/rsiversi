@@ -20,9 +20,18 @@ use rsi_session_protocol::{AgentSettingsContract, AgentSettingsSource, SessionEr
 #[derive(Debug)]
 struct Service {
     scope: Arc<dyn rsi_settings_protocol::SettingsScope>,
+    team: Arc<dyn rsi_settings_protocol::SettingsScope>,
 }
 
 impl AgentSettingsSource for Service {
+    fn team_default_enabled(&self) -> rsi_session_protocol::Result<bool> {
+        let settings = self
+            .team
+            .get()
+            .map_err(|e| SessionError::Backend(e.to_string()))?;
+        Ok(settings.value["default_enabled"] == true)
+    }
+
     fn current(&self) -> rsi_session_protocol::Result<FrozenAgentSettings> {
         let snapshot = self
             .scope
@@ -100,8 +109,12 @@ impl PluginFactory for AgentSettingsFactory {
         let subagent = settings
             .register(subagent_settings())
             .map_err(|error| settings_meta(&error))?;
+        let team = settings
+            .register(team_settings())
+            .map_err(|e| settings_meta(&e))?;
         let service = Service {
             scope: registration.scope.clone(),
+            team: team.scope.clone(),
         };
         let service: Arc<dyn AgentSettingsSource> = Arc::new(service);
         let supply = plan
@@ -112,7 +125,7 @@ impl PluginFactory for AgentSettingsFactory {
             Box::new(move || {
                 Box::pin(async move {
                     drop(supply);
-                    drop((registration, shell, subagent));
+                    drop((registration, shell, subagent, team));
                     Ok(())
                 })
             }),
@@ -164,6 +177,32 @@ fn limits(
                 }
             }
             Ok(())
+        })),
+    }
+}
+
+fn team_settings() -> SettingsSpec {
+    SettingsSpec {
+        namespace: "rsi.team".into(),
+        defaults: json!({"default_enabled":false}),
+        base: json!({}),
+        metadata: rsi_settings_protocol::SettingsMetadata {
+            applies: rsi_settings_protocol::SettingsApply::Live,
+            description: "Enable shared tasks for new root sessions and independent forks.".into(),
+            schema: json!({"type":"object","additionalProperties":false,"required":["default_enabled"],
+                "properties":{"default_enabled":{"type":"boolean","default":false}}}),
+            sensitive_fields: vec![],
+        },
+        validator: Arc::new(ValidateWith(|value: &Value| {
+            if value.as_object().is_some_and(|fields| fields.len() == 1)
+                && value["default_enabled"].is_boolean()
+            {
+                Ok(())
+            } else {
+                Err(SettingsError::InvalidInput(
+                    "expected a boolean Team default_enabled".into(),
+                ))
+            }
         })),
     }
 }
@@ -441,6 +480,17 @@ mod tests {
         let scope = settings.scope("rsi.agent").unwrap();
         let shell = settings.scope("rsi.shell").unwrap();
         let child = settings.scope("rsi.subagent").unwrap();
+        let team = settings.scope("rsi.team").unwrap();
+        assert!(!defaults.team_default_enabled().unwrap());
+        assert!(
+            team.replace(0, json!({"default_enabled": 1}))
+                .await
+                .is_err()
+        );
+        team.replace(0, json!({"default_enabled": true}))
+            .await
+            .unwrap();
+        assert!(defaults.team_default_enabled().unwrap());
         assert_eq!(shell.get().unwrap().value["timeout_ms"], 120_000);
         assert!(shell.replace(0, json!({"output_bytes":0})).await.is_err());
         let updated = shell

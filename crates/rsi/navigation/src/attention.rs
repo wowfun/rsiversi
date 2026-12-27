@@ -108,6 +108,7 @@ fn native_entry(
     id: ConversationIdentity,
     record: Record,
     status: Status,
+    running_subagents: u8,
     targets: Vec<Target>,
 ) -> Entry {
     Entry {
@@ -117,6 +118,8 @@ fn native_entry(
             sequence: record.completed.to_string(),
         },
         reading: record.reading(),
+        waiting_kind: targets.first().map(Target::waiting_kind),
+        running_subagents: std::num::NonZeroU8::new(running_subagents),
         status,
         targets,
     }
@@ -130,7 +133,7 @@ fn page_fits(entries: &[Entry]) -> bool {
     use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
     use rsi_session_protocol::ActivityRequest::{Approval, Question};
 
-    let mut bytes = 128 + entries.len() * (320 + MAXIMUM_AGENT_IDENTIFIER_BYTES);
+    let mut bytes = 128 + entries.len() * (384 + MAXIMUM_AGENT_IDENTIFIER_BYTES);
     for entry in entries
         .iter()
         .take_while(|row| row.status == Status::Waiting)
@@ -194,6 +197,7 @@ impl Attention {
                 match row.status {
                     ActivityStatus::Running => Status::Running,
                     ActivityStatus::Unknown => Status::Unknown,
+                    ActivityStatus::Idle if row.running_subagents != 0 => Status::Running,
                     ActivityStatus::Idle if record.reading().unread() => Status::Unread,
                     ActivityStatus::Idle => continue,
                 }
@@ -204,6 +208,7 @@ impl Attention {
                 id,
                 record,
                 status,
+                row.running_subagents,
                 row.requests
                     .into_iter()
                     .map(|request| Target::Native { request })
@@ -239,9 +244,7 @@ impl Attention {
             let id = ConversationIdentity::External(row.snapshot.id);
             let epoch = row.snapshot.epoch;
             let sequence = revision(&row.sequence)?;
-            let saved = records
-                .get(&id)
-                .filter(|record| record.epoch == epoch);
+            let saved = records.get(&id).filter(|record| record.epoch == epoch);
             let reading = Reading {
                 manual: saved.is_some_and(|record| record.manual),
                 unseen: sequence > saved.map_or(0, |record| record.read),
@@ -258,6 +261,8 @@ impl Attention {
                     sequence: row.sequence,
                 },
                 status,
+                waiting_kind: targets.first().map(Target::waiting_kind),
+                running_subagents: None,
                 targets,
             });
         }
@@ -305,12 +310,10 @@ impl Attention {
             for session in visible {
                 let id = ConversationIdentity::Native(session);
                 if let Some(record) = records.get(&id).filter(|r| r.reading().unread()) {
-                    cold.push(native_entry(id, *record, Status::Unread, Vec::new()));
+                    cold.push(native_entry(id, *record, Status::Unread, 0, Vec::new()));
                 }
             }
-            if batch.len() < 64
-                || cold.len() > MAXIMUM_ENTRIES
-            {
+            if batch.len() < 64 || cold.len() > MAXIMUM_ENTRIES {
                 break;
             }
             after = batch
@@ -379,10 +382,7 @@ impl Attention {
                     .await
                     .map_err(|_| ApiError::Unavailable)?
                     .into_iter()
-                    .find(|row| {
-                        &row.snapshot.id == id
-                            && row.snapshot.epoch == epoch
-                    })
+                    .find(|row| &row.snapshot.id == id && row.snapshot.epoch == epoch)
                     .ok_or_else(|| ApiError::Invalid("attention source changed".into()))?;
                 revision(&row.sequence)?
             }
@@ -398,12 +398,10 @@ impl Attention {
                 "attention position is in the future".into(),
             ));
         }
-        let mut record = previous
-            .filter(|r| r.epoch == epoch)
-            .unwrap_or(Record {
-                epoch,
-                ..Record::default()
-            });
+        let mut record = previous.filter(|r| r.epoch == epoch).unwrap_or(Record {
+            epoch,
+            ..Record::default()
+        });
         record.mark(request.action, through);
         let retained =
             (record.completed != 0 || record.read != 0 || record.manual).then_some(record);

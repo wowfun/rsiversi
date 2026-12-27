@@ -54,6 +54,32 @@ pub enum Target {
         request: String,
     },
 }
+/// First action available to a person opening a waiting conversation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingKind {
+    /// A native or external permission.
+    Approval,
+    /// A question from the root agent.
+    Question,
+}
+
+impl Target {
+    /// Status label for this broker target.
+    #[must_use]
+    pub fn waiting_kind(&self) -> WaitingKind {
+        match self {
+            Self::Native {
+                request: ActivityRequest::Question { .. },
+            } => WaitingKind::Question,
+            Self::Native {
+                request: ActivityRequest::Approval { .. },
+            }
+            | Self::External { .. } => WaitingKind::Approval,
+        }
+    }
+}
+
 /// Presentation priority; no member implies external-effect settlement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +120,12 @@ pub struct Entry {
     pub position: Position,
     /// Current presentation priority.
     pub status: Status,
+    /// First exact pending human action, only when waiting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_kind: Option<WaitingKind>,
+    /// Visible running descendants in the current authorized roster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_subagents: Option<std::num::NonZeroU8>,
     /// Reading state, independent of the current running/waiting priority.
     pub reading: Reading,
     /// At most 32 pending interaction identities.
@@ -121,6 +153,14 @@ impl Page {
             entry.position.coordinates()?;
             if !seen.insert(&entry.position.conversation)
                 || entry.targets.len() > 32
+                || entry.waiting_kind != entry.targets.first().map(Target::waiting_kind)
+                || entry.running_subagents.is_some_and(|count| {
+                    count.get() > 64
+                        || matches!(
+                            entry.position.conversation,
+                            ConversationIdentity::External(_)
+                        )
+                })
                 || (entry.status == Status::Waiting) == entry.targets.is_empty()
             {
                 return Err(ApiError::Invalid("invalid attention targets".into()));

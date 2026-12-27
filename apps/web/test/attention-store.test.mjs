@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {AttentionStore} from "../src/models/attention-store.ts";
 import {MuxCallError} from "../src/kernel/mux-client.ts";
 
-const path = "/api/v2/rsi-navigation-api/23/attention/";
+const path = "/api/v2/rsi-navigation-api/24/attention/";
 const position = {conversation:{kind:"native", id:"s"}, epoch:"0", sequence:"9"};
 const entry = {position, status:"unread", reading:{manual:false, unseen:true, failed:false}, targets:[]};
 const page = {host_epoch:"live", entries:[entry], truncated:false};
@@ -126,4 +126,19 @@ test("missing rows on a truncated page cannot supply positions, and invalid nati
   h.stream.onItem({...page, entries:[entry, entry]});
   assert.equal(h.stops, 1);
   assert.equal(h.attention.action("s"), undefined);
+});
+
+test("a replacement carries the first human action and the visible subagent count", () => {
+  const {stream, attention, errors} = harness();
+  const waiting = {...entry, status:"waiting", waiting_kind:"question", running_subagents:2};
+  stream.onItem({...page, entries:[waiting]});
+  assert.equal(attention.get("s").waiting_kind, "question");
+  assert.equal(attention.get("s").running_subagents, 2);
+  stream.onItem({...page, entries:[{...waiting, waiting_kind:"approval"}]});
+  assert.equal(attention.get("s").waiting_kind, "approval");
+  stream.onItem(page);
+  assert.equal(attention.get("s").running_subagents, undefined);
+  stream.onItem({...page, entries:[{...waiting, running_subagents:65}]});
+  assert.equal(attention.get("s"), undefined);
+  assert.equal(errors.length, 1);
 });

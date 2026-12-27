@@ -39,7 +39,8 @@ impl Navigation {
         devices.owns_managed_slot(slot, origin)
     }
 
-    pub(super) fn require_archive_owner(&self, origin: &CallOrigin) -> Result<()> {
+    /// Admit the local operator or managed browser owner.
+    pub fn require_archive_owner(&self, origin: &CallOrigin) -> Result<()> {
         if self.can_archive(origin)? {
             Ok(())
         } else {
@@ -47,7 +48,7 @@ impl Navigation {
         }
     }
 
-    fn service<C: rsi_meta::LocalContract>(&self) -> Option<Arc<C::Service>> {
+    pub(super) fn service<C: rsi_meta::LocalContract>(&self) -> Option<Arc<C::Service>> {
         self.archive_host.as_ref()?.0.lookup_local::<C>()
     }
 
@@ -109,6 +110,21 @@ impl Navigation {
         }
         if running(&tree.session) {
             activity.push(ArchiveActivity::Turn);
+        }
+        if let Some(schedules) = self.service::<rsi_agent_schedule::ScheduleControllerContract>() {
+            let items: Vec<_> = schedules
+                .archive_activity(session)
+                .await
+                .map_err(|_| ApiError::Unavailable)?
+                .into_iter()
+                .map(|(id, label)| ArchiveItem {
+                    id: id.to_string(),
+                    label,
+                })
+                .collect();
+            if !items.is_empty() {
+                activity.push(ArchiveActivity::Schedule { items });
+            }
         }
         Ok(activity)
     }

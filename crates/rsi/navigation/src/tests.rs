@@ -45,8 +45,8 @@ async fn archive_membership_follows_subagent_ancestors_and_stops_at_independent_
         parent_header_fingerprint: parent.fingerprint().to_owned(),
         point: ForkPoint::before(&TurnId::new("turn").unwrap()),
         resolved_after_seq: 0,
-        resolved_terminal_seq: 0,
-        resolved_terminal_control_seq: 0,
+        resolved_fact_seq: 0,
+        resolved_control_seq: 0,
         requested_turns: ForkTurnSelection::None,
         effective_turns: 0,
     };
@@ -136,8 +136,8 @@ async fn navigation_query_excludes_delegated_subagents_and_keeps_independent_for
         parent_header_fingerprint: parent.fingerprint().to_owned(),
         point: ForkPoint::before(&TurnId::new("turn").unwrap()),
         resolved_after_seq: 0,
-        resolved_terminal_seq: 0,
-        resolved_terminal_control_seq: 0,
+        resolved_fact_seq: 0,
+        resolved_control_seq: 0,
         requested_turns: ForkTurnSelection::None,
         effective_turns: 0,
     };
@@ -223,6 +223,7 @@ async fn navigation_query_excludes_delegated_subagents_and_keeps_independent_for
 async fn archive_selection_includes_both_partitions_only_when_requested() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 1,
@@ -399,12 +400,20 @@ impl WorkspaceRegistry for Workspaces {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn order_seed(
         &self,
@@ -439,6 +448,9 @@ impl WorkspaceRegistry for Workspaces {
         self.reads.peak.fetch_max(active, SeqCst);
         tokio::task::yield_now().await;
         self.reads.active.fetch_sub(1, SeqCst);
+        if self.fail {
+            return Err(WorkspaceError::Storage("injected lookup failure".into()));
+        }
         self.records
             .get(id)
             .cloned()
@@ -666,7 +678,7 @@ async fn provisional_members_remain_discoverable_in_pages_pins_and_exact_order()
 }
 
 #[tokio::test]
-async fn pages_pins_summaries_and_order_resolve_shared_coordinates_only_with_members() {
+async fn pages_pins_summaries_and_order_resolve_only_enrolled_registrations() {
     for enrolled in [false, true] {
         check_membership_lookups(enrolled).await;
     }
@@ -808,31 +820,31 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
         ..Default::default()
     });
     Arc::get_mut(&mut owner).unwrap().workspace = workspaces.clone();
-    let selected = coordinates
+    let ids = coordinates
         .iter()
-        .map(Some)
-        .chain([None, Some(&coordinates[0])]);
+        .map(fixture_workspace_id)
+        .collect::<Vec<_>>();
+    let selected = ids.iter().map(Some).chain([None, Some(&ids[0])]);
     let document = account_document(fixture_workspace_id(&coordinates[0]), true);
     let lookups = owner.workspace_lookups(&document, selected.clone().enumerate());
     assert_eq!(workspaces.calls.load(SeqCst), 0);
     let rows = lookups
-        .map(|(_, workspace)| workspace)
+        .map(|(_, workspace)| workspace.map(|record| record.map(|record| record.id.clone())))
         .try_collect::<Vec<_>>()
         .await
         .unwrap();
     assert_eq!(
         rows,
         selected
-            .map(|coordinates| coordinates.and_then(|coordinates| {
-                let id = fixture_workspace_id(coordinates);
-                workspaces.records.contains_key(&id).then_some(id)
-            }))
+            .map(|id| id
+                .filter(|id| workspaces.records.contains_key(*id))
+                .cloned())
             .collect::<Vec<_>>()
     );
     assert_eq!(workspaces.calls.swap(0, SeqCst), 12);
     assert_eq!(workspaces.reads.peak.load(SeqCst), 4);
     let prepared = std::sync::atomic::AtomicUsize::new(0);
-    let input = coordinates.iter().map(Some).inspect(|_| {
+    let input = ids.iter().map(Some).inspect(|_| {
         prepared.fetch_add(1, SeqCst);
     });
     let mut lookups = owner.workspace_lookups(&document, input.enumerate());
@@ -1112,6 +1124,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
     let store = Arc::new(rsi_agent_testkit::MemoryStore::new());
     let owner = owner_with_store(store.clone()).await;
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: BTreeMap::new(),
         counts: Counts::default(),
         revision: 1,
@@ -1227,6 +1240,7 @@ fn metadata_bounds_reject_durable_and_external_oversize_or_control_titles() {
         .collect();
     assert!(
         Document {
+            members: Default::default(),
             workspace_orders: BTreeMap::new(),
             counts: Counts::default(),
             revision: 1,
@@ -1249,6 +1263,7 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         .map(|id| (SessionId::new(id).unwrap(), metadata.clone().into()))
         .into();
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 3,
@@ -1369,6 +1384,7 @@ fn legacy_metadata_and_pin_capacity_have_explicit_durable_semantics() {
 async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 64,
@@ -1846,6 +1862,7 @@ async fn missing_unpinned_metadata_can_be_cleared_with_revision_cas() {
     Arc::get_mut(&mut owner).unwrap().domain = domain.domain.clone();
     let missing = SessionId::new("gone").unwrap();
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: BTreeMap::new(),
         counts: Counts::default(),
         revision: 7,
@@ -2555,6 +2572,7 @@ async fn purge_cleanup_requires_completion_preserves_other_records_and_retries_c
         pinned: true,
     };
     owner.state.lock().unwrap().document = Arc::new(Document {
+        members: Default::default(),
         workspace_orders: [(
             workspace.clone(),
             WorkspaceAccount {

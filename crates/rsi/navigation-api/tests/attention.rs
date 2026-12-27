@@ -57,11 +57,25 @@ fn attention_wire_preserves_coordinates_and_rejects_backend_and_request_ambiguit
                 .is_ok_and(|position| position.coordinates().is_ok())
         );
     }
-    let page = json!({"host_epoch":rsi_api_protocol::HostEpoch::generate().unwrap(),"truncated":false,"entries":[{"position":position,"status":"waiting","reading":{"manual":false,"unseen":false,"failed":false},"targets":[{"kind":"external","generation":"1","request":"permission-exact"}]}]});
+    let page = json!({"host_epoch":rsi_api_protocol::HostEpoch::generate().unwrap(),"truncated":false,"entries":[{"position":position,"status":"waiting","waiting_kind":"approval","reading":{"manual":false,"unseen":false,"failed":false},"targets":[{"kind":"external","generation":"1","request":"permission-exact"}]}]});
     serde_json::from_value::<Page>(page.clone())
         .unwrap()
         .validate()
         .unwrap();
+    for (field, value) in [
+        ("waiting_kind", json!("question")),
+        ("waiting_kind", json!(null)),
+        ("running_subagents", json!(1)),
+    ] {
+        let mut wrong = page.clone();
+        wrong["entries"][0][field] = value;
+        assert!(
+            serde_json::from_value::<Page>(wrong)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
     let mut wrong = page.clone();
     wrong["entries"][0]["position"]["conversation"]["kind"] = json!("native");
     wrong["entries"][0]["position"]["epoch"] = json!("0");
@@ -111,10 +125,17 @@ fn native_requests_follow_their_owning_identity_bound() {
             "host_epoch": rsi_api_protocol::HostEpoch::generate().unwrap(),
             "truncated":false, "entries":[{
                 "position":{"conversation":{"kind":"native","id":"session"},"epoch":"0","sequence":"0"},
-                "status":"waiting","reading":{"manual":false,"unseen":false,"failed":false},
+                "status":"waiting","waiting_kind":kind,"reading":{"manual":false,"unseen":false,"failed":false},
                 "targets":[{"kind":"native","request":{"kind":kind,"turn":"turn","request":id}}]
             }]
         })).unwrap();
         assert_eq!(page.validate().is_ok(), valid, "{kind}, {} bytes", id.len());
+        if valid {
+            let mut page = page;
+            page.entries[0].running_subagents = std::num::NonZeroU8::new(64);
+            page.validate().unwrap();
+            page.entries[0].running_subagents = std::num::NonZeroU8::new(65);
+            assert!(page.validate().is_err());
+        }
     }
 }

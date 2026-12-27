@@ -55,6 +55,8 @@ struct Document {
     workspace_orders: BTreeMap<WorkspaceId, WorkspaceAccount>,
     #[cfg_attr(test, serde(skip))]
     counts: Counts,
+    #[cfg_attr(test, serde(skip))]
+    members: std::sync::OnceLock<std::collections::HashMap<SessionId, (Arc<WorkspaceId>, usize)>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,9 +236,7 @@ impl Document {
             if previous.is_some_and(|row| row.pinned) {
                 counts.pins -= 1;
             }
-            let mut metadata = previous
-                .map(|row| row.metadata.clone())
-                .unwrap_or_default();
+            let mut metadata = previous.map(|row| row.metadata.clone()).unwrap_or_default();
             metadata.archived = true;
             metadata.pinned = false;
             records.push((
@@ -482,7 +482,7 @@ impl Navigation {
                 {
                     return Err(ApiError::Unauthorized);
                 }
-                Some(record.coordinates)
+                (record.environment_revision == 1).then_some(record.coordinates)
             }
             _ => None,
         };
@@ -575,7 +575,10 @@ impl Navigation {
                     .or_else(|| candidate.activity?.prompt_title.as_deref()),
                 coordinates.map(ExecutionCoordinates::path),
             )
-            .then_some((candidate, coordinates))
+            .then(|| {
+                let workspace = coordinates.and_then(|_| document.membership(candidate.id));
+                (candidate, workspace)
+            })
         });
         let mut rows = self.workspace_lookups(&document, candidates);
         let mut missing = Vec::new();
@@ -583,9 +586,7 @@ impl Navigation {
         let mut batch = Vec::new();
         while entries.len() < max_entries {
             let mut slots = max_entries - entries.len();
-            while slots != 0
-                && batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ
-            {
+            while slots != 0 && batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ {
                 let Some((candidate, registered)) = rows.next().await else {
                     scanned = page.sessions.len();
                     break;
@@ -593,7 +594,10 @@ impl Navigation {
                 if let Some(index) = candidate.index {
                     scanned = index + 1;
                 }
-                let workspace = document.membership(registered?, candidate.id);
+                let workspace = registered?.and_then(|record| {
+                    (record.coordinates.location() == candidate.activity?.coordinates.location())
+                        .then(|| record.id.clone())
+                });
                 if filter.workspace.matches(workspace.as_ref()) {
                     slots -= usize::from(candidate.index.is_some());
                     batch.push((candidate, workspace));
@@ -648,11 +652,19 @@ impl Navigation {
         }
         drop(rows);
         available.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        let pins = available
+        let mut pins: Vec<_> = available
             .into_iter()
             .map(|(_, row)| row)
             .chain(missing.into_iter().rev())
             .collect();
+        if can_archive {
+            self.mark_schedules(entries.iter_mut().chain(pins.iter_mut().filter_map(
+                |pin| match pin {
+                    PinnedEntry::Available { entry } => Some(entry),
+                    PinnedEntry::Missing { .. } => None,
+                },
+            )));
+        }
         let more = scanned < page.sessions.len() || page.has_more;
         let newest = match page.newest {
             Some(key) => {
@@ -717,32 +729,37 @@ impl Navigation {
     }
     async fn workspace_for(
         &self,
-        coordinates: &ExecutionCoordinates,
-    ) -> Result<Option<WorkspaceId>> {
-        self.workspace
-            .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(
-                coordinates,
-            ))
-            .await
-            .map(|record| record.map(|record| record.id))
-            .map_err(|_| ApiError::Unavailable)
+        id: &WorkspaceId,
+    ) -> Result<Option<Arc<rsi_workspace_protocol::WorkspaceRecord>>> {
+        match self.workspace.get(id).await {
+            Ok(record) => Ok(Some(Arc::new(record))),
+            Err(WorkspaceError::Unknown(_)) => Ok(None),
+            Err(_) => Err(ApiError::Unavailable),
+        }
     }
-    // Shared futures retain one result per coordinate without starting unpolled lookups.
+
+    // One registration read per account, shared across page entries and pins.
     fn workspace_lookups<'a, T: Send + 'a>(
         &'a self,
         document: &Document,
-        rows: impl Iterator<Item = (T, Option<&'a ExecutionCoordinates>)> + Send + 'a,
-    ) -> stream::BoxStream<'a, (T, Result<Option<WorkspaceId>>)> {
+        rows: impl Iterator<Item = (T, Option<&'a WorkspaceId>)> + Send + 'a,
+    ) -> stream::BoxStream<
+        'a,
+        (
+            T,
+            Result<Option<Arc<rsi_workspace_protocol::WorkspaceRecord>>>,
+        ),
+    > {
         if document.counts.order_members == 0 {
             return stream::iter(rows.map(|(row, _)| (row, Ok(None)))).boxed();
         }
         let mut distinct = BTreeMap::new();
         stream::iter(rows)
-            .map(move |(row, coordinates)| {
-                let read = coordinates.map(|coordinates| {
+            .map(move |(row, id)| {
+                let read = id.map(|id| {
                     distinct
-                        .entry(coordinates)
-                        .or_insert_with(|| self.workspace_for(coordinates).boxed().shared())
+                        .entry(id)
+                        .or_insert_with(|| self.workspace_for(id).boxed().shared())
                         .clone()
                 });
                 async move {
@@ -1383,6 +1400,18 @@ impl Navigation {
         }
     }
 }
+impl Navigation {
+    fn mark_schedules<'a>(&self, rows: impl Iterator<Item = &'a mut NavigationEntry>) {
+        if let Some(owner) = self.service::<rsi_agent_schedule::ScheduleControllerContract>() {
+            owner.mark_tasks(
+                &mut rows
+                    .filter(|entry| !entry.metadata.archived)
+                    .map(|entry| (&entry.session, &mut entry.schedule)),
+            );
+        }
+    }
+}
+
 fn navigation_entry(
     row: &rsi_agent_store_protocol::StoreActivityRow,
     blank: bool,
@@ -1401,6 +1430,7 @@ fn navigation_entry(
             .as_ref()
             .map(|change| change.coordinates.path().into()),
         workspace,
+        schedule: None,
         metadata: SessionMetadata {
             title: metadata
                 .title

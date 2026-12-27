@@ -14,6 +14,8 @@ interface Position {
 export interface AttentionEntry {
   position: Position;
   status: "running" | "waiting" | "unknown" | "unread";
+  waiting_kind?: "approval" | "question";
+  running_subagents?: number;
   reading: {manual:boolean; unseen:boolean; failed:boolean};
 }
 
@@ -95,6 +97,10 @@ export class AttentionStore {
       if (position?.conversation?.kind !== "native" || typeof id !== "string" || !id || next.has(id)
           || position.epoch !== "0" || !sequence(position.sequence)
           || !["running","waiting","unknown","unread"].includes(row.status)
+          || (row.status === "waiting" ? row.waiting_kind !== "approval" && row.waiting_kind !== "question"
+                                       : row.waiting_kind !== undefined)
+          || (row.running_subagents !== undefined && (!Number.isInteger(row.running_subagents)
+              || row.running_subagents < 1 || row.running_subagents > 64))
           || typeof reading?.manual !== "boolean" || typeof reading.unseen !== "boolean"
           || typeof reading.failed !== "boolean") return false;
       next.set(id, row);

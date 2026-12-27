@@ -26,7 +26,7 @@ identities in bounded Store batches. Each batch observes protection and first-Tu
 state together. The reader holds all granted protection leases through publication.
 The complete order seed supplies the caller-visible position in each account.
 Exact summaries carry the same current registration in requested order. Both
-join by execution directory and explicit membership. With no enrolled Session
+join by registration identity, execution location and explicit membership. With no enrolled Session
 in the metadata revision, pages, pins, seeds and summaries skip the registration
 join. Explicit Workspace filters still require an authorized registration.
 Catalog discovery is independent of the maximum size of one atomic reorder
@@ -70,6 +70,10 @@ through the observed cut. Both use the caller's current Session visibility.
 Reading a zero cut or clearing its last manual flag retains no per-conversation
 entry unless the Host has a completion or a read position to remember.
 
+The [attention contract](../navigation-api/README.md) projects the first
+pending interaction kind and active descendant count from the authorized
+Session activity cut, without opening child transcripts or resolving a tree.
+
 Pending targets precede running, unknown and unread idle activity. Two
 nonqueued request slots bound concurrent attention operations. A finite read
 starts on first poll and retires on abandonment or shutdown. An accepted mark
@@ -101,7 +105,7 @@ Publication follows durability. Readers retain immutable snapshots; a concurrent
 reader can require a copy of the in-memory index at publication, but an uncontended
 edit does not clone that index. Failed writes publish no part of the change.
 Navigation reads the authoritative immutable Header directly from the Session Store. It admits metadata writes using the execution location and protection grant of the actual caller.
-Unpublished drafts cannot acquire Host navigation metadata. The Host owner may archive or restore. Ordinary device metadata edits preserve archive membership. Archiving checks the Session and its owned activity under the navigation writer. An idle archive sets the archive flag and clears the pin in one revision. When the owner confirms stopping active work, archive membership is durable before cancellation begins. A stop failure leaves the archive in place. Restoring clears only the archive flag. Both preserve the latest title. The extension receives caller-visible archives in archive order. A single-Session Web action receives only that Session's resulting metadata. Repeated intents leave the revision unchanged. A local operator may clear a stale archive after its Session is gone.
+Unpublished drafts cannot acquire Host navigation metadata. The Host owner may archive or restore. Ordinary device metadata edits preserve archive membership. Archiving checks the Session and its owned activity under the navigation writer. Active linked reminders and reusable Workspace tasks appear in that confirmation. The Schedule timer observes archive changes to hold delivery until restoration. An idle archive sets the archive flag and clears the pin in one revision. When the owner confirms stopping active work, archive membership is durable before cancellation begins. A stop failure leaves the archive in place. Restoring clears only the archive flag. Both preserve the latest title. The extension receives caller-visible archives in archive order. A single-Session Web action receives only that Session's resulting metadata. Repeated intents leave the revision unchanged. A local operator may clear a stale archive after its Session is gone.
 
 Every endpoint forwards its actual origin. Each finite request captures admitted
 location visibility and retains the grant gates until settlement. Store queries
@@ -119,7 +123,9 @@ Unprotected non-blank rows (`!row.protected && row.durable_fact_seq > 0`) are
 admitted directly from the activity snapshot without a second `session_access`
 Header read, while protected or zero-Fact rows still pass `visible_batch` for
 protection View leases and inherited-history blank checks.
-An exact registered workspace uses the coordinate/activity index. Search covers
+An unchanged registration uses the coordinate/activity index. Registrations
+with folder edits can have members in several directories, so their filtered
+queries intersect visible activity with the registration account. Search covers
 title, canonical workspace path and exact SessionId without loading transcript
 content. Continuation uses the last scanned row, even when there are no matches;
 changing metadata, Host generation or query parameters invalidates the cursor.
@@ -133,8 +139,8 @@ user title restores the automatic label. Publishing the label uses the same
 Session visibility and protection grants as publishing its directory entry.
 Workspace grouping resolves exact registered identities without filesystem access
 or registration side effects. Each page, pin list or exact-summary request shares
-one lookup per distinct coordinate, with at most four lookups in flight. Results
-retain input order. Coordinate selection and lookup preparation advance with
+one lookup per enrolled registration, with at most four lookups in flight. Results
+retain input order. Account selection and lookup preparation advance with
 the four in-flight slots. An ordinary page reads access for at most its remaining
 match capacity at a time. It reuses a granted entry when publishing the newest key.
 The [wire contract](../navigation-api/README.md)
@@ -218,3 +224,9 @@ requires a new `RSI_NAVIGATION_CAPTURE` directory; it never replaces an existing
 corpus. The retained gate requires current-version writer evidence, validates its
 actual codecs, and opens older versions through the real Domain to verify explicit
 refusal without writes. No old schema is inferred from the current structs.
+
+Membership survives changes to a registration's main directory. The account
+identifies the registration by ID and the Session's original directory remains
+visible in its summary. Enrollment from another directory requires the original
+Session binding on the same execution location. Registration deletion detaches
+its existing members.

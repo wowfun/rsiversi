@@ -63,7 +63,13 @@ impl Navigation {
                             }
                         }
                         let groups = owner
-                            .order_accounts(&document, &groups, &created, &mut selected)
+                            .order_accounts(
+                                &document,
+                                &groups,
+                                &created,
+                                &mut selected,
+                                scope.coordinates(),
+                            )
                             .await?;
                         super::finish_scope(&origin, &leases)?;
                         OrderMembership::Available {
@@ -113,51 +119,41 @@ impl Navigation {
         coordinates: &[rsi_agent_session_protocol::ExecutionCoordinates],
         created: &[u64],
         selected: &mut [OrderMember],
+        scope: Option<&rsi_agent_session_protocol::ExecutionCoordinates>,
     ) -> Result<Vec<rsi_navigation_api::OrderGroup>> {
-        let mut visible = vec![false; coordinates.len()];
-        for member in selected.iter() {
-            visible[usize::from(member.group)] = true;
-        }
+        let mut groups = Vec::new();
+        let mut indices = std::collections::HashMap::new();
+        let mut ranks = Vec::with_capacity(selected.len());
         let mut registrations = self.workspace_lookups(
             document,
-            coordinates
-                .iter()
-                .enumerate()
-                .filter_map(|(i, coordinate)| visible[i].then_some((i, Some(coordinate)))),
+            selected.iter_mut().enumerate().map(|(index, member)| {
+                let account = document.account_member(&member.session);
+                (
+                    (index, member, account.map(|(_, rank)| *rank)),
+                    account.map(|(id, _)| id.as_ref()),
+                )
+            }),
         );
-        let mut positions = std::collections::HashMap::new();
-        while let Some((index, registration)) = registrations.next().await {
-            if let Some((workspace, account)) = registration?
-                .as_ref()
-                .and_then(|id| document.workspace_orders.get_key_value(id))
-            {
-                positions.extend(
-                    account
-                        .members
-                        .iter()
-                        .enumerate()
-                        .map(|(rank, id)| (id, (index, workspace, rank))),
-                );
-            }
-        }
-        let mut groups = Vec::new();
-        let mut indices = vec![[None; 2]; coordinates.len()];
-        let mut ranks = Vec::with_capacity(selected.len());
-        for (index, member) in selected.iter_mut().enumerate() {
-            let coordinate = usize::from(member.group);
-            let account = positions
-                .get(&member.session)
-                .filter(|(i, _, _)| *i == coordinate);
-            let rank = account.map(|(_, _, rank)| *rank);
-            let group =
-                *indices[coordinate][usize::from(account.is_some())].get_or_insert_with(|| {
-                    let group = u16::try_from(groups.len()).expect("bounded order membership");
-                    groups.push(rsi_navigation_api::OrderGroup {
-                        coordinates: coordinates[coordinate].clone(),
-                        workspace: account.map(|(_, workspace, _)| (*workspace).clone()),
-                    });
-                    group
+        while let Some(((index, member, rank), registration)) = registrations.next().await {
+            let coordinate = &coordinates[usize::from(member.group)];
+            let registration = registration?
+                .filter(|record| record.coordinates.location() == coordinate.location());
+            let rank = rank.filter(|_| registration.is_some());
+            let key = match &registration {
+                Some(record) => (0, Some(record.id.clone())),
+                None => (member.group, None),
+            };
+            let group = *indices.entry(key).or_insert_with(|| {
+                let group = u16::try_from(groups.len()).expect("bounded order membership");
+                groups.push(rsi_navigation_api::OrderGroup {
+                    coordinates: scope
+                        .or_else(|| registration.as_ref().map(|r| &r.coordinates))
+                        .unwrap_or(coordinate)
+                        .clone(),
+                    workspace: registration.map(|r| r.id.clone()),
                 });
+                group
+            });
             member.group = group;
             ranks.push((
                 group,
@@ -166,6 +162,7 @@ impl Navigation {
                 std::cmp::Reverse(index),
             ));
         }
+        drop(registrations);
         ranks.sort_unstable();
         for account in ranks.chunk_by(|a, b| a.0 == b.0) {
             for (position, (_, _, _, std::cmp::Reverse(index))) in account.iter().enumerate() {
@@ -241,12 +238,17 @@ impl Navigation {
                         .iter_mut()
                         .flatten()
                         .zip(rows.iter().flatten())
-                        .map(|(entry, row)| (entry, Some(&row.coordinates))),
+                        .map(|(entry, row)| (entry, document.membership(&row.session_id))),
                 );
                 while let Some((entry, workspace)) = admitted.next().await {
-                    entry.workspace = document.membership(workspace?, &entry.session);
+                    entry.workspace = workspace?
+                        .filter(|r| r.coordinates.location() == &entry.location)
+                        .map(|r| r.id.clone());
                 }
                 drop(admitted);
+                if owner.can_archive(&origin)? {
+                    owner.mark_schedules(entries.iter_mut().flatten());
+                }
                 super::finish_scope(&origin, &leases)?;
                 Ok(SummaryPage {
                     metadata_revision,

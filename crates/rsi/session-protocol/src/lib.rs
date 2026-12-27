@@ -5,6 +5,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
+pub use rsi_agent_schedule::ScheduleMark;
 pub use rsi_agent_session_protocol::SessionId;
 use rsi_agent_session_protocol::{
     AgentMessage, AgentPresetId, CancelReason, FrozenAgentSettings,
@@ -22,8 +23,6 @@ use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 
-mod workflow;
-pub use workflow::*;
 mod activity;
 mod evidence;
 /// Read-only conversation artifacts and stream verification.
@@ -39,7 +38,9 @@ mod model_selection;
 pub use model_selection::{
     ModelAvailability, ModelSelectionRead, SelectSessionModel, SessionModelView,
 };
-pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, SessionReads};
+pub use reads::{
+    SessionFileGrant, SessionReadContract, SessionReadFence, SessionReadLease, SessionReads,
+};
 
 mod recorded_tool;
 pub use recorded_tool::{RecordedToolContract, RecordedToolRead, RecordedToolResult};
@@ -101,6 +102,11 @@ pub const MAXIMUM_SESSION_INPUT_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 pub trait AgentSettingsSource: fmt::Debug + Send + Sync + 'static {
     /// Reads one current snapshot; stale or unavailable registration is an error.
     fn current(&self) -> Result<FrozenAgentSettings>;
+
+    /// Samples the initial mode only for a new root with Team mounted.
+    fn team_default_enabled(&self) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Nominal Local contract for fresh Agent defaults.
@@ -210,6 +216,29 @@ pub struct TeamTaskRead {
     pub id: std::num::NonZeroU32,
     /// Current revision of this task, independent of other activity.
     pub revision: std::num::NonZeroU32,
+}
+
+/// Description keys requested together from a single board snapshot.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "Vec<TeamTaskRead>")]
+pub struct TeamTaskBatch(Vec<TeamTaskRead>);
+
+impl TeamTaskBatch {
+    /// Ordered task keys, including any repeats.
+    pub fn keys(&self) -> &[TeamTaskRead] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<TeamTaskRead>> for TeamTaskBatch {
+    type Error = SessionError;
+
+    fn try_from(keys: Vec<TeamTaskRead>) -> Result<Self> {
+        if !(1..=16).contains(&keys.len()) {
+            return Err(SessionError::Invalid("expected 1–16 Team task keys".into()));
+        }
+        Ok(Self(keys))
+    }
 }
 
 /// Request to create one process-local draft without durable mutation.
@@ -1230,6 +1259,11 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     async fn submit(&self, request: SubmitInput) -> Result<MessageReceipt>;
     /// Reads the latest durable claim or discard state for one message.
     async fn message_status(&self, message_id: &MessageId) -> Result<MessageReceipt>;
+    /// Resumes an inbox only at the caller's displayed Control sequence.
+    async fn resume_queue(
+        &self,
+        request: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> Result<rsi_agent_session_protocol::QueueResumeReceipt>;
     /// Edits Human input or withdraws pending input without cancelling a claimed Turn.
     async fn mutate_queue(
         &self,
@@ -1291,33 +1325,11 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     /// Explicit bounded tree usage cycle; refresh only replaces a completed cycle.
     async fn tree_metrics(&self, refresh: bool) -> Result<TreeMetricsRead>;
 
-    /// Returns just the description while this version remains visible on the root.
-    async fn team_task(&self, _task: TeamTaskRead) -> Result<Option<String>> {
-        Ok(None)
+    /// Returns an ordered prefix of descriptions visible at the requested revisions.
+    async fn team_tasks(&self, tasks: TeamTaskBatch) -> Result<Vec<Option<String>>> {
+        Ok(vec![None; tasks.keys().len()])
     }
 
-    /// Reads closed Workflow requirements without configuration authority or execution.
-    async fn workflow_readiness(&self) -> Result<WorkflowReadiness> {
-        Err(SessionError::NotFound("workflow readiness".into()))
-    }
-    /// Discovers accepted runs through one fixed-watermark descending page.
-    async fn list_workflows(&self, request: WorkflowList) -> Result<WorkflowPage> {
-        let _ = request;
-        Err(SessionError::NotFound("workflow history".into()))
-    }
-    /// Reads validated canonical state, a child page and optional result fragment.
-    async fn read_workflow(&self, request: WorkflowRead) -> Result<WorkflowDetail> {
-        let _ = request;
-        Err(SessionError::NotFound("workflow details".into()))
-    }
-    /// Requests durable cancellation, independent of model Tool authority.
-    async fn cancel_workflow(
-        &self,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<rsi_agent_turn_protocol::ProgramCancelReceipt> {
-        let _ = run;
-        Err(SessionError::NotFound("workflow cancellation".into()))
-    }
     /// Reads activity and membership from one durable subtree snapshot.
     async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot>;
     /// Captures one atomic durable inspection of this Session and subtree.
@@ -1724,21 +1736,6 @@ pub enum SessionError {
         kind: MaintenanceKind,
         /// Original caller-preallocated operation identity.
         operation_id: rsi_agent_store_protocol::MaintenanceOperationId,
-    },
-    /// Runtime is unavailable before building the opt-in Workflow generation.
-    #[error(
-        "Workflow runtime is {0:?}; configure and restart its Host, or explicitly create a standard Session"
-    )]
-    WorkflowUnavailable(WorkflowRuntimeKind),
-    /// Cancellation may have taken effect; read this exact run before retrying.
-    #[error(
-        "Workflow {run} in Session {session} has an unknown cancellation outcome; read its state"
-    )]
-    WorkflowOutcomeUnknown {
-        /// Exact Session.
-        session: rsi_agent_session_protocol::SessionId,
-        /// Exact run.
-        run: rsi_agent_session_protocol::ProgramRunId,
     },
     /// Bounded live terminal failure, including explicit unsupported platform/policy.
     #[error(transparent)]

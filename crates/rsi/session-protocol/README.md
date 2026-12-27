@@ -29,14 +29,15 @@ begins. Published selections preserve the original Header and pending messages.
 
 The Session panel observes the roster of background commands belonging to its
 authenticated Session and immutable Header. Its initial snapshot includes
-running and retained terminal jobs. Hosts without Jobs omit this observation.
+promoted and explicit background jobs, including retained terminal rows.
+Attached foreground calls remain in the Turn status and preview surface. Hosts without Jobs omit this observation.
 Later snapshots follow roster changes. Expanding a row opens a non-consuming
 output observation. It delivers the current retained stdout and stderr, wakes
 when output changes and drains the terminal sample. Collapsing the row releases
 the observation. A quiet native command produces no output reads over the transport.
 Stopping a published Session's work requires Host owner access. This applies to
 exact Message and Turn cancellation, inbox and Session cancellation, stopping a
-background command or Workflow, and cancelling a Goal round. Pausing a Goal
+background command, and cancelling a Goal round. Pausing a Goal
 prevents future rounds and lets admitted work settle. An unpublished draft can still clear its held inputs. Closing the panel or
 losing the observation has no effect on the command.
 
@@ -189,7 +190,7 @@ Both cuts contain only completed history; a before point excludes the selected
 Turn and does not wait for or interrupt it. Full, Last(n), and None produce an independent unpublished
 draft in the same execution workspace. Retries bind the complete creation request;
 first input publishes the captured Header and transformed baseline atomically.
-The Session service refuses protected workflow sources: read visibility alone
+The Session service refuses protected Session sources: read visibility alone
 does not grant authority to create another executable owner of private state.
 
 Session lifecycle admission distinguishes cancellable reads from hard source and
@@ -261,7 +262,9 @@ handle. Routing identities retain their originating broker's grammar. An
 to 4 KiB, including a combined Turn and effect ID. A
 [question](../../rsi-user-questions/protocol/README.md) ID is limited to 256
 bytes without controls. Results carry the exact pending identities, a local
-`u64` durable Fact watermark and current-owner running evidence. The attention
+`u64` durable Fact watermark and current-owner running evidence. Each visible
+root counts only running subagents from the same authorized cut. A hidden,
+unknown or idle child contributes nothing. The attention
 wire projection owns decimal encoding of its separate reading position. A durable open Turn without that
 evidence is `Unknown`; a closed durable cut is `Idle`, not proof that all external
 effects settled. Missing unpublished drafts are omitted. Truncation is explicit.
@@ -707,33 +710,13 @@ against the lease and cannot be reconstructed from browser coordinates. Source
 workers retain the acquired lifetime through actual completion; retirement cancels
 subsequent work. Ordinary wire Session clients do not implement this capability.
 
-The Team task read returns only the description of one current task on an
-enabled root board. Task ID and revision are nonzero 32-bit unsigned integers
-from the [Team projection](../../rsi-agent/team/README.md). A draft, child,
-absent or disabled board, missing task or changed revision returns no text.
+The Team task read takes 1–16 pairs of nonzero 32-bit task IDs and revisions
+from the [Team projection](../../rsi-agent/team/README.md). It returns a
+nonempty ordered prefix of descriptions from one snapshot. A draft, child,
+absent or disabled board, missing task or changed revision returns null in
+each affected position. Continue with the unreturned suffix if the next
+description would exceed the reply limit.
 This finite read ends on retirement. It carries no Tool or mutation authority.
-
-Workflow readiness, acceptance-ordered history, revision-bound detail and user
-cancellation are finite Session operations. [Session](../session/README.md) owns
-admission and execution behavior; the wire types validate correlation, ordering,
-child receipts and forward byte offsets at the API client boundary. A new draft
-has no durable inspection and returns NotFound for that read. Its Workflow history
-is empty. A history request without a cursor captures the server's durable control
-watermark; the page returns that seed, and every continuation preserves it. This
-avoids reading a full inspection before the first page. History cursors, each run’s acceptance and current control sequences, and detail
-revision cursors encode u64 values as canonical decimal strings. A browser can
-use the displayed run revision for a continuation without losing precision.
-Fragment-only reads use the displayed child count as the end cursor, yielding
-no child rows under the [Program contract](../../rsi-agent/turn-protocol/README.md).
-Script and result fragments contain at most a 16 KiB JSON envelope;
-CAS authentication belongs to the trusted Session service, without range proofs.
-
-Workflow CAS-page sizing and transmission use the same `WorkflowResultFragment`
-DTO, borrowing both the digest and fragment during measurement and owning them only after admission.
-
-Workflow Runtime sources provide a cheap applied-supply check for preset admission.
-Only readiness queries and refused admission collect the complete desired/applied
-Profile observations; admission does not cache readiness across Profile changes.
 
 Recent cursor positions require a nonzero creation timestamp and a canonical
 Session ID before any client dispatch.
@@ -773,11 +756,9 @@ status independently observe absence; only explicit purge retries perform cleanu
 The receipt carries `store`, `navigation` and `spill`; cleanup failures do not
 reclassify a completed canonical deletion.
 
-Workflow readiness/history/detail and Goal snapshots hold cancellable read ownership.
-Goal arm/retain-for-settlement and initial-round reservation hold hard ownership:
-they can create live continuation authority or commit work. `NODE_RUNTIME_PLUGIN_ID`
-(`rsi.node.runtime`) names the shared Node runtime plugin alongside
-`PROGRAM_RUNTIME_PLUGIN_ID` (`rsi.agent.program.runtime`).
+Goal snapshots hold cancellable read ownership. Arm/retain-for-settlement
+and initial-round reservation hold hard ownership because they create live
+continuation authority or commit work.
 
 A caller-bound directory subscription precedes its first catalog read. It invalidates that read on Kernel publication or admitted Session retirement, draft membership changes, or a change in visibility. Each new read uses current authority. Standard providers expose process-local visibility generations. A change to any grant can wake the shared observer. A provider without a generation requires periodic reconciliation.
 
@@ -807,3 +788,7 @@ stream cursor and epoch across consecutive `OutputPage` items until the terminal
 exits and drains empty. Remote and local-IPC API clients implement this over a
 single `terminal-output` subscription. Each received page must match the
 [PTY read coordinates](../../rsi-pty/protocol/README.md) left by its predecessor.
+
+`SessionReads::acquire_file` issues the immutable location- and object-bound
+read grant. Its lease covers access through the last delivered page. Revoking
+the lease cancels the operation, including reads suspended on a remote host.

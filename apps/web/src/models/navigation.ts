@@ -1,3 +1,4 @@
+import type { ScheduleMark } from "./schedule.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { NAVIGATION_API } from "../kernel/wire-contracts.ts";
@@ -6,6 +7,7 @@ import type { WorkspaceItem, WorkspaceLocation } from "./session-store.ts";
 interface Entry {
   session: string;
   blank?: boolean;
+  schedule?: ScheduleMark;
   path: string;
   location: WorkspaceLocation;
   working_directory?: string;
@@ -60,7 +62,7 @@ export async function changePin(mux: MuxClient, session: string, pinned: boolean
 }
 
 export type ArchiveAction = "archive" | "stop_and_archive" | "restore";
-export type ArchiveActivity = {kind: "turn"} | {kind: "job" | "subagent"; items: {id: string; label: string}[]};
+export type ArchiveActivity = {kind: "turn"} | {kind: "job" | "subagent" | "schedule"; items: {id: string; label: string}[]};
 
 export async function changeArchive(mux: MuxClient, session: string, action: ArchiveAction): Promise<ArchiveActivity[] | null> {
   try {

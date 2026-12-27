@@ -1,6 +1,6 @@
 //! Authenticated Session operations over generation-owned terminal scopes.
 pub use rsi_pty_protocol::{
-    Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES,
+    Appearance, Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES,
     Operation, OutputPage, Phase, PtyError, Reply, Size, Terminal,
 };
 use serde::{Deserialize, Serialize};
@@ -473,6 +473,7 @@ mod tests {
             reset: false,
             cursor: 7,
             next_cursor: 10,
+            appearance: None,
             text: "界".into(),
         };
         assert!(request.validate_reply(&Reply::Output(page.clone())).is_ok());

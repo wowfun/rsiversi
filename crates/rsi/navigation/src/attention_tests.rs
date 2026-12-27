@@ -269,6 +269,7 @@ fn pending(index: usize, escapes: usize) -> rsi_session_protocol::SessionActivit
         session: SessionId::new(format!("{index:0256}")).unwrap(),
         fact_seq: 1,
         status: ActivityStatus::Running,
+        running_subagents: 0,
         requests: (0..32)
             .map(|id| rsi_session_protocol::ActivityRequest::Approval {
                 turn: TurnId::new("t".repeat(256)).unwrap(),
@@ -280,10 +281,35 @@ fn pending(index: usize, escapes: usize) -> rsi_session_protocol::SessionActivit
 }
 
 #[tokio::test]
+async fn idle_roots_with_running_children_and_waiting_kind_survive_projection() {
+    use rsi_agent_session_protocol::TurnId;
+    use rsi_navigation_api::attention::WaitingKind;
+    let mut waiting = pending(1, 1);
+    waiting.requests = vec![rsi_session_protocol::ActivityRequest::Question {
+        turn: TurnId::new("turn").unwrap(),
+        request: "question".into(),
+    }];
+    let mut root = pending(2, 1);
+    root.requests.clear();
+    root.status = ActivityStatus::Idle;
+    root.running_subagents = 2;
+    let owner = fixture_with(vec![root, waiting]);
+    let mut page = owner.read(&CallOrigin::Local).await.unwrap();
+    page.validate().unwrap();
+    assert_eq!(page.entries[0].waiting_kind, Some(WaitingKind::Question));
+    assert_eq!(page.entries[1].status, Status::Running);
+    assert_eq!(page.entries[1].running_subagents.unwrap().get(), 2);
+    page.entries[0].waiting_kind = Some(WaitingKind::Approval);
+    assert!(page.validate().is_err());
+}
+
+#[tokio::test]
 async fn attention_keeps_the_last_whole_row_within_the_wire_limit() {
     // Ten rows with maximum-width Session and Turn identities and escaped requests.
-    for (padding, expected) in [(0, 11), (15, 11), (16, 10), (196, 10), (197, 9)] {
-        let mut rows: Vec<_> = (0..10).map(|n| pending(n, 238)).collect();
+    for (padding, expected) in [(0, 11), (75, 11), (76, 10), (256, 10), (257, 9)] {
+        let mut rows: Vec<_> = (0..10)
+            .map(|n| pending(n, if n < 5 { 237 } else { 238 }))
+            .collect();
         for target in rows[9]
             .requests
             .iter_mut()
@@ -307,7 +333,7 @@ async fn attention_keeps_the_last_whole_row_within_the_wire_limit() {
             "{padding} padding bytes, {bytes} encoded"
         );
         assert_eq!(page.truncated, expected < 11);
-        if matches!(padding, 15 | 196) {
+        if matches!(padding, 75 | 256) {
             assert_eq!(bytes, MAXIMUM_PAGE_BYTES);
         }
 
@@ -335,6 +361,7 @@ async fn maximum_width_sparse_attention_fits_without_dropping_targets() {
                 ..Record::default()
             },
             Status::Unknown,
+            0,
             Vec::new(),
         )
     }));
@@ -428,6 +455,7 @@ async fn first_page_orders_cold_and_managed_reminders_together() {
             session: SessionId::new(format!("managed-{n}")).unwrap(),
             fact_seq: 1,
             status: ActivityStatus::Idle,
+            running_subagents: 0,
             requests: Vec::new(),
             truncated: false,
         })

@@ -85,6 +85,20 @@ impl SessionReadLease {
     }
 }
 
+/// Single, read-only object within the leased Session workspace.
+#[derive(Debug)]
+pub struct SessionFileGrant {
+    lease: SessionReadLease,
+    path: rsi_files_protocol::RelativePath,
+}
+
+impl SessionFileGrant {
+    /// Consumes one admission. The lease must cover all reads of this exact object.
+    pub fn into_parts(self) -> (SessionReadLease, rsi_files_protocol::RelativePath) {
+        (self.lease, self.path)
+    }
+}
+
 /// Trusted server-side binding and finite lifetime service; it grants no API access.
 #[async_trait]
 pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
@@ -94,6 +108,21 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
         origin: rsi_api_protocol::CallOrigin,
         session_id: &SessionId,
     ) -> Result<SessionReadLease>;
+
+    /// Grant a regular-file read at this exact host and relative path.
+    async fn acquire_file(
+        &self,
+        origin: rsi_api_protocol::CallOrigin,
+        session_id: &SessionId,
+        location: &rsi_workspace_protocol::ExecutionLocation,
+        path: rsi_files_protocol::RelativePath,
+    ) -> Result<SessionFileGrant> {
+        let lease = self.acquire(origin, session_id).await?;
+        if path.as_bytes().is_empty() || lease.header().coordinates().location() != location {
+            return Err(crate::SessionError::Invalid("file outside Session scope".into()));
+        }
+        Ok(SessionFileGrant { lease, path })
+    }
 
     /// Admit one operator workspace mutation under the effective Session policy.
     /// Read providers grant no writes unless they implement this operation.

@@ -87,6 +87,9 @@ impl DocumentChange {
                 document.records.remove(&id);
             }
         }
+        if !self.orders.is_empty() {
+            document.members.take();
+        }
         for (id, account) in self.orders {
             if let Some(account) = account {
                 document.workspace_orders.insert(id, account);

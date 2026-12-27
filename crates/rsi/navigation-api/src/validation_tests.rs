@@ -121,6 +121,7 @@ fn fixture() -> (NavigationPage, NavigationFilter, HostEpoch) {
                 path: "/project".into(),
                 working_directory: None,
                 workspace: None,
+                schedule: None,
                 metadata: SessionMetadata::default(),
             }],
             scanned: 1,
