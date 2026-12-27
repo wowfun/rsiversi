@@ -430,16 +430,17 @@ test("PTY links originate only from visible HTTP text and leave control strings 
   viewport.dispose();
 });
 
-function terminalSession({ catalog, attach, close }) {
+function terminalSession({ catalog, attach, close, observe }) {
   const calls = [];
   const streams = new Set();
   const controller = new WorkbenchController({
     connected:true,
     onStatusChange:() => () => {},
     close() {},
-    subscribe(path, payload) {
+    subscribe(path, payload, handlers) {
       if (!path.includes("session/terminal-output/")) return () => {};
       const { attachment } = payload.input;
+      observe?.(attachment, handlers.onItem);
       streams.add(attachment);
       return () => streams.delete(attachment);
     },
@@ -473,6 +474,32 @@ function terminalSession({ catalog, attach, close }) {
 }
 
 const savedShell = id => ({key:"saved-" + id, title:"Shell " + id, shell:"bash", terminal:{id}});
+
+test("OSC executable paths use the numbered shell fallback without hiding task titles or user renames", async () => {
+  const callbacks = new Map();
+  const windows = "C:\\Windows\\System32/WindowsPowerShell/v1.0/PowerShell.EXE";
+  const {controller} = terminalSession({
+    catalog: () => [
+      {...savedShell("first"), shell:"powershell", title:null},
+      {...savedShell("second"), title:"/bin/bash"},
+    ],
+    attach: async id => id,
+    observe: (attachment, onItem) => callbacks.set(attachment,onItem),
+  });
+  await controller.selectSession("work");
+  await controller.loadTerminalTabs();
+  function update(id,title) {
+    const attachment = "view-" + id;
+    callbacks.get(attachment)({target:"work",body:{
+      terminal:{id}, attachment, stream_epoch:1, cursor:0, next_cursor:0, appearance:{title},
+    }}, new Uint8Array());
+    return controller.store.getSnapshot().terminalTabs.find(tab => tab.key === "saved-"+id).title;
+  }
+  assert.equal(update("first","repo/building"),"repo/building");
+  assert.equal(update("first",windows),null);
+  assert.equal(update("second","working"),"/bin/bash");
+  controller.dispose();
+});
 
 test("a close needs the Host receipt, and a late receipt cannot retire a new attachment", async () => {
   const delayed = Promise.withResolvers();

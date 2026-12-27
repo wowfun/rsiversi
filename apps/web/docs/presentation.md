@@ -1639,7 +1639,10 @@ cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
 Each shell has its own Dockkit tab, including on compact screens. Two shells
-can remain visible in a split or floating pane. The title shows Agent control
+can remain visible in a split or floating pane. When a shell reports only
+its executable path, use the short shell name and tab number. A custom
+OSC title replaces that default. An explicit rename takes precedence.
+The title shows Agent control
 and a restricted sandbox when applicable. Double-click the title or use
 Rename in the tab menu to rename it inline (1–120 characters). The Guide
 offers a terminal action and a separate chooser. Opening the chooser reads

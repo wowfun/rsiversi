@@ -975,6 +975,18 @@ interface ActiveTerminalBinding {
   controlChain: Promise<unknown>;
 }
 
+function terminalTabTitle({title, shell, screen}: ActiveTerminalBinding): string | null {
+  if (title !== null) return title;
+  const osc = screen.shellTitle;
+  if (!osc) return null;
+  const slash = Math.max(osc.lastIndexOf("/"), osc.lastIndexOf("\\"));
+  if (slash >= 0) {
+    const name = osc.slice(slash + 1);
+    if (name === shell || name.toLowerCase() === shell + ".exe") return null;
+  }
+  return osc;
+}
+
 function sessionErrorMessage(error: unknown): string {
   if (error instanceof MuxCallError && error.kind === "domain") {
     const detail = error.detail as { code?: string; error?: { type?: string; message?: string } } | null;
@@ -4027,7 +4039,7 @@ export class WorkbenchController {
     return this.#terminals.map(tab => ({
       key: tab.key,
       shell: tab.shell,
-      title: tab.title ?? tab.screen.shellTitle ?? null,
+      title: terminalTabTitle(tab),
       phase: tab.phase,
       sandbox: tab.sandbox,
       hasControl: tab.hasControl,
