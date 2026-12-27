@@ -1498,9 +1498,14 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     emitInput(sharedEncoder.encode(payload));
   }
 
+  const onCompositionStart = () => {
+    if (!readOnly) root.dataset.preedit = "";
+  };
   const onCompositionEnd = (ev: CompositionEvent) => {
     input.value = "";
-    if (!readOnly && ev.data) emitInput(sharedEncoder.encode(ev.data));
+    if (root.dataset.preedit === undefined) return;
+    delete root.dataset.preedit;
+    if (ev.data) emitInput(sharedEncoder.encode(ev.data));
   };
   input.oninput = ev => {
     if ((ev as InputEvent).isComposing || !input.value) return;
@@ -1570,6 +1575,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   root.addEventListener("blur", onBlur);
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("paste", onPaste);
+  root.addEventListener("compositionstart", onCompositionStart);
   root.addEventListener("compositionend", onCompositionEnd);
 
   const measure = () => {
@@ -1619,6 +1625,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
         schedulePaint();
       }
       captureTab = false;
+      delete root.dataset.preedit;
       input.value = "";
       readOnly = input.readOnly = nextReadOnly;
       if (readOnly) root.removeAttribute("aria-description");
@@ -1641,6 +1648,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       root.removeEventListener("blur", onBlur);
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("paste", onPaste);
+      root.removeEventListener("compositionstart", onCompositionStart);
       root.removeEventListener("compositionend", onCompositionEnd);
     },
   };

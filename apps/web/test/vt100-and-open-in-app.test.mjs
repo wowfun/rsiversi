@@ -271,6 +271,33 @@ test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk bou
 
 const terminalLabels = { label: "Terminal", inputHint: "Shift+Tab" };
 
+test("Terminal IME shows only active preedit and commits once to its original screen", () => {
+  const writes = [];
+  const view = createTerminalViewport({
+    doc:createMockDocument(), ...terminalLabels, onInput: bytes => writes.push(new TextDecoder().decode(bytes)),
+  });
+  const root = view.element.find(el => el.className === "rsi-terminal-view");
+  const input = root.find(el => el.className === "rsi-term-ime");
+  const compose = (phase, data) => root.listeners.get("composition" + phase)[0]({target:input,data});
+  view.setScreen(new Vt100Screen(80,24), false);
+  compose("start","");
+  input.value = "你";
+  input.oninput({isComposing:true});
+  assert.equal(root.dataset.preedit,"");
+  compose("end","");
+  assert.equal(root.dataset.preedit,undefined);
+  assert.equal(input.value,"");
+  assert.deepEqual(writes,[]);
+  compose("start","");
+  compose("end","你好");
+  input.oninput({isComposing:false});
+  compose("start","");
+  view.setScreen(new Vt100Screen(80,24), false);
+  compose("end","旧");
+  assert.deepEqual(writes,["你好"]);
+  view.dispose();
+});
+
 test("Terminal focus traversal sends no bytes and active input keeps completion and interrupt", () => {
   const doc = createMockDocument();
   const writes = [];
