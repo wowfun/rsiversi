@@ -348,7 +348,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     editable request paths, per-model image input, ordered reasoning levels
     with configurable Off API values (blank protocol disable versus literal
     `off`), DeepSeek's fixed protocol mapping, deployment retry policy modes
-    (inherited, disabled and custom with regeneration notice), renaming and
+    (inherited, disabled and custom with exact codes and a regeneration notice), renaming and
     deleting models with override cleanup, and Host restart persistence across
     an isolated local provider.
     It checks deployment name bounds, suggested key isolation and a change

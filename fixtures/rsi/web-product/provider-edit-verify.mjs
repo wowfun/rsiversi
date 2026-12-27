@@ -398,6 +398,14 @@ try {
   await second.locator('[data-retry-kind="output_validation"]').uncheck();
   await second.locator('[data-retry-kind="empty_response"]').check();
 
+  const code = second.locator('#rsi-retry-code');
+  await code.fill('gateway_busy');
+  await code.press('Enter');
+  await code.fill('Gateway_Busy');
+  await code.press('Enter');
+  await second.locator('[data-retry-code="Gateway_Busy"]').uncheck();
+  await code.fill('overloaded');
+
   // Capture English desktop screenshot of expanded custom route options & retry editor (no secret filled).
   await second.locator('[data-section="provider-editor"]').scrollIntoViewIfNeeded();
   await second.screenshot({path:join(report,'models-custom-route-en-1120.png'),fullPage:true});
@@ -420,11 +428,15 @@ try {
   assert.equal(customResponses.retry_policy.allow_language_regeneration, true);
   assert(customResponses.retry_policy.retryable_kinds.includes('empty_response'));
   assert(!customResponses.retry_policy.retryable_kinds.includes('output_validation'));
+  assert.deepEqual(customResponses.retry_policy.retryable_codes, ['gateway_busy','overloaded']);
 
   // Reopen custom-responses to verify blank null vs literal "off" round-trip and rename cleanup.
   await second.locator('[data-action="edit-provider-custom-responses"]').click();
   await openAdvanced(second, 'en');
   assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/proxy/v1/responses');
+  assert(await second.locator('[data-retry-code="gateway_busy"]').isChecked());
+  assert(await second.locator('[data-retry-code="overloaded"]').isChecked());
+  assert.equal(await second.locator('[data-retry-code]').count(), 2);
   await openRow(second, 0);
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), 'deep_high');
