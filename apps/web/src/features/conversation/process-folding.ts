@@ -53,7 +53,8 @@ export interface FoldingPolicy {
 export interface TurnTail {
   seq?: number;
   turnId: string;
-  turnNumber: number;
+  /** One-based Session number, including turns before the loaded history. */
+  sessionNumber: number;
   tokens?: TokenCounts;
   files?: readonly PresentedFile[];
   schedules?: readonly CreatedTask[];
@@ -89,7 +90,7 @@ export type FoldedChatItem =
   | StepDisclosure
   | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
   | {kind: "turn-trigger"; key: string; turnNumber: number; entry: ConversationEntry}
-  | {kind: "turn-tail"; key: string; tail: TurnTail}
+  | {kind: "turn-tail"; key: string; turnNumber: number; tail: TurnTail}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number;
      program?: {entry:ConversationEntry;activity:string;locked:boolean}}
   | {
@@ -318,7 +319,7 @@ export function assembleConversationTurns(
   return turns;
 }
 
-const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, {usageVersion?: number, rows: readonly FoldedChatItem[]}>>();
+const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, {usageVersion?: number; earlierTurns: number; rows: readonly FoldedChatItem[]}>>();
 
 export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined {
   const end = part?.end;
@@ -373,8 +374,9 @@ export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean | number>,
-  {previous, lastTurnRunning = false, usageVersion, turnUsage, canOfferAction, turnControls}: {
+  {previous, earlierTurns = 0, lastTurnRunning = false, usageVersion, turnUsage, canOfferAction, turnControls}: {
     previous?: readonly AssembledTurn[];
+    earlierTurns?: number;
     lastTurnRunning?: boolean;
     usageVersion?: number;
     turnUsage?(turnId: string): TokenCounts | undefined;
@@ -386,11 +388,10 @@ export function projectFoldedChatItems(
   const policyKey = canCache
     ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}${turnControls ? "+" : ""}${turnUsage ? "u" : ""}`
     : "";
-  // The full key is (policyKey, usageVersion). Retain only the latest
-  // revision per policy while observing the same array of Turns.
+  // Retain only the latest revision per policy for the same array of Turns.
   function cached(source: readonly AssembledTurn[]) {
     const hit = projectedCache.get(source)?.get(policyKey);
-    if (hit && hit.usageVersion === usageVersion) return hit.rows;
+    if (hit && hit.usageVersion === usageVersion && hit.earlierTurns === earlierTurns) return hit.rows;
   }
   const hit = canCache && cached(turns);
   if (hit) return hit;
@@ -408,7 +409,7 @@ export function projectFoldedChatItems(
       Math.min(turns.length, previous.length) - Number(lastTurnRunning));
     while (first < end && turns[first] === previous[first]) first++;
     for (const row of prior) {
-      if ((row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber) > first) break;
+      if (row.turnNumber > first) break;
       items.push(row);
     }
   }
@@ -565,7 +566,7 @@ export function projectFoldedChatItems(
     const seq = closing?.imported ? undefined : closing?.factSeq;
     if (!tokens && !turn.compare && !turn.presentedFiles && !turn.schedules && !turn.plan && !seq) continue;
     const tail: TurnTail = {
-      turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.compare,
+      turnId:turn.turnId, sessionNumber:earlierTurns + turn.ordinal, compare:turn.compare,
       files:turn.presentedFiles, schedules:turn.schedules, plan:turn.plan, edits:turn.edits, tokens,
     };
     if (seq) tail.seq = seq;
@@ -580,7 +581,7 @@ export function projectFoldedChatItems(
       }
     }
     if (last?.kind === "entry" && last.entry === turn.finalAssistantEntry) last.tail = tail;
-    else items.push({kind:"turn-tail", key:`tail:${turn.turnId}`, tail});
+    else items.push({kind:"turn-tail", key:`tail:${turn.turnId}`, turnNumber:turn.turnNumber, tail});
   }
 
   if (canCache) {
@@ -590,7 +591,7 @@ export function projectFoldedChatItems(
       byPolicy = new Map();
       projectedCache.set(turns, byPolicy);
     }
-    byPolicy.set(policyKey, {usageVersion, rows:items});
+    byPolicy.set(policyKey, {usageVersion, earlierTurns, rows:items});
   }
 
   return items;

@@ -384,7 +384,7 @@ export function createMessageSlots(
   function renderTurn(row: HTMLElement, actions: HTMLElement | undefined, tail?: TurnTail, files?: PresentedFilesView) {
     if (!tail?.seq && !files && !mounted.size) return;
     const previous = mounted.get(row);
-    if (previous && tail && previous.tail.turnId === tail.turnId && previous.tail.turnNumber === tail.turnNumber
+    if (previous && tail && previous.tail.turnId === tail.turnId && previous.tail.sessionNumber === tail.sessionNumber
         && previous.tail.seq === tail.seq && previous.files === files
         && (!previous.outlet || previous.outlet.element.parentNode === actions)) return;
     if (previous) releaseTurn(row);
@@ -402,7 +402,7 @@ export function createMessageSlots(
     const outlet = handle.mountOutlet(host, {
       visible:mode === "chat", instanceId:handle.name + ":" + tail.turnId,
       props:valid => ({
-        turn:{id:tail.turnId,number:tail.turnNumber}, seq:tail.seq,
+        turn:{id:tail.turnId,number:tail.sessionNumber}, seq:tail.seq,
         openFile(path: string) { if (valid()) options.openFile(path); },
       }),
       focusOnRemoval:() => focusTurn(row),

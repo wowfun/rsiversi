@@ -735,7 +735,7 @@ export function mountWorkbenchApp(
           quotePreview.addQuote(text);
           if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
           promptInput.focus();
-        }, attachmentThumbnail,
+        }, attachmentThumbnail, statistics,
       ));
     }));
   };
@@ -825,7 +825,7 @@ export function mountWorkbenchApp(
   const syncActiveTurnFromScroll = () => {
     if (!turnOutline.nav.offsetWidth) return;
     const row = durableRows.itemAtViewportOffset(24);
-    if (row && "kind" in row) turnOutline.setActiveTurn(row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber);
+    if (row && "kind" in row) turnOutline.setActiveTurn(row.turnNumber);
   };
   const scheduleActiveTurn = () => {
     if (turnOutline.nav.hidden || turnScrollRaf !== null) return;
@@ -3707,7 +3707,7 @@ export function mountWorkbenchApp(
       const session = state.activeSessionId;
       const old = previous?.tail;
       const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
-        && old?.turnId === tail.turnId && old.turnNumber === tail.turnNumber;
+        && old?.turnId === tail.turnId && old.sessionNumber === tail.sessionNumber;
       let edits = previous?.edits;
       if (ownHistory && (!sameTurn || old?.edits !== tail?.edits)) {
         edits?.remove();
@@ -3764,8 +3764,8 @@ export function mountWorkbenchApp(
       }
       if (old?.tokens) {
         const usage = actions.querySelector<HTMLButtonElement>('[data-action="turn-usage"]')!;
-        usage.remove();
         statistics.release(usage, transcript);
+        usage.remove();
       }
       if (old?.compare) actions.querySelector(".rsi-turn-changes")!.remove();
       if (!tail) {
@@ -3773,9 +3773,9 @@ export function mountWorkbenchApp(
         return;
       }
       const clock = actions.querySelector("time");
-      if (tail.tokens) actions.insertBefore(statistics.turnButton(tail.tokens, tail.turnNumber), clock);
+      if (tail.tokens) actions.insertBefore(statistics.turnButton(tail.tokens, tail.sessionNumber), clock);
       if (tail.compare) {
-        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.turnNumber}), () => openComparison(tail.turnId));
+        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.sessionNumber}), () => openComparison(tail.turnId));
         button.classList.add("rsi-turn-changes");
         button.dataset.turnId = tail.turnId;
         button.append(doc.createElement("span"));
@@ -3869,6 +3869,7 @@ export function mountWorkbenchApp(
       }
       return projectFoldedChatItems(lastTurns, policy, manualDisclosures, {
         previous:previousTurns, lastTurnRunning:lastRunning,
+        earlierTurns:ownHistory ? controller.primaryView?.earlierTurns : 0,
         usageVersion:detailed ? controller.usageVersion : undefined,
         turnUsage:detailed ? turn => controller.turnUsage(turn) : undefined,
         canOfferAction:ownHistory ? turn => controller.canOfferAction(turn) : undefined,
@@ -5701,7 +5702,8 @@ export function mountWorkbenchApp(
   }
 
   const nativeBar = doc.createDocumentFragment();
-  nativeBar.append(composerCard, statistics.dock, statistics.popup);
+  nativeBar.append(composerCard, statistics.dock);
+  shell.append(statistics.popup);
   const barOutlet = composition.handles["conversation.composer.bar"]?.mountOutlet(composerBar, {
     overlay:true, fallback:nativeBar,
     props(valid) {

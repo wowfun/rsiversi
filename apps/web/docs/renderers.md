@@ -425,7 +425,8 @@ and enforce the complete client composition contract:
   Chat. The default content renders safe Markdown with code copy. Standard
   buttons in the body retain a minimum 44 px touch target.
 - `conversation.chat.turnTail` adds controls to the end of a finished
-  Session turn. Its `turn` gives the stable `id` and visible `number`.
+  Session turn. Its `turn` gives the stable `id` and the one-based
+  `number` used by the Turn outline, including earlier pages.
   `seq` identifies the final recorded answer or, when no answer was
   produced, the last displayed fact. `openFile(path)` accepts workspace
   relative text paths and opens the Files reader while the turn is mounted.

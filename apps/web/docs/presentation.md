@@ -2034,7 +2034,9 @@ use the active comparison path and open the current workspace version.
 A collapsed group hides and releases its additional controls. Workspace
 comparison and exact Turn usage share that action row. If the Turn ends
 without a closing reply, its files and available actions still appear together
-at the end of the Turn. Controls wrap on narrow screens.
+at the end of the Turn. Controls wrap on narrow screens. On touch screens
+every message action occupies its own 44-pixel square without overlapping
+a neighboring action, including when the row wraps.
 
 A successful write or edit contributes the exact path in its receipt.
 A patch contributes committed file effects, including those preceding a
@@ -2137,7 +2139,15 @@ the agent's own model choice generically. The prompt identifies the follow-up ta
 and shares the main composer's hint contrast in both themes.
 Long model labels truncate before the attachment and send controls.
 Interaction cards belong to their displayed
-conversation. Show timing and token counts only when supplied by the Host. Stop addresses the displayed running Turn, keeping queued inputs intact.
+conversation. Show timing and token counts only when supplied by the Host.
+In Detailed mode the final reply of a complete side Turn opens the same token
+breakdown as the main transcript. Use the side conversation's own loaded
+history, excluding inherited records, and close its breakdown when the row
+or pane retires. The breakdown stays focusable when the side pane fills the
+window. Keep the token count visible in the shorter side action row.
+Loading older history can complete an earlier partial Turn.
+A side follow-up keeps its target-specific model choice and quote action.
+Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit
 the editable composer and display a read-only banner. The parent keeps its
 selection and composer. Changing the main conversation leaves open side
@@ -3059,8 +3069,8 @@ including during a resize. Dock readings open above their control when
 there is room. Turn breakdowns use the available window and fit their
 contents. Show all readings on opening when they fit, including before the
 first resize. Keep the breakdown in the window as its message scrolls.
-If the virtual list unmounts that message or replaces its usage action, close its breakdown
-and clear the readings. If focus was in the breakdown, move it to the
+If the virtual list unmounts that message or replaces its usage action, close its breakdown,
+clear the readings and remove the active state from the action row. If focus was in the breakdown, move it to the
 transcript without changing the scroll position.
 In short windows only the readings scroll, keeping Close reachable.
 An arriving Turn updates the Session readings and any open Session breakdown
@@ -3072,7 +3082,9 @@ the Session readings and closes an open breakdown. The context meter
 provides its own breakdown in either view, independent of the Session panel. Detached controls cannot
 reopen it. A completed Turn can open its own token breakdown when the loaded
 history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
-number and token total in its accessible name and tooltip. A wide action
+number and token total in its accessible name and tooltip. Usage and
+comparison controls use the Session’s one-based number from the Turn
+outline, including earlier pages. Manual compaction consumes no number. A wide action
 row also shows the total beside the icon. Changing to Compact leaves only
 available output speed and cache-hit percentage as plain text. The selection
 does not change accounting, reread history, or persist measurements.

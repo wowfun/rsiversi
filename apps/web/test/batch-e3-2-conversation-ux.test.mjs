@@ -3346,6 +3346,21 @@ test("compaction, output limits and written plans survive collapsing work", () =
   assert.deepEqual(turns.map(turn => turn.ordinal), [1,1]);
 });
 
+test("usage and action labels follow Session turn numbers through paging and manual compaction", () => {
+  const turns = assembleConversationTurns([
+    {id:"reply",role:"assistant",turnId:"one",text:"before"},
+    {id:"manual",role:"system",text:"",notice:{kind:"compact_command"}},
+    {id:"after",role:"assistant",turnId:"two",text:"after"},
+  ]);
+  const project = earlierTurns => projectFoldedChatItems(turns,
+    {viewMode:"standard", collapseTiming:"immediate", foldedReplies:"final"}, new Map(),
+    {earlierTurns, turnUsage:() => ({input_tokens:4,output_tokens:5})});
+  const numbers = earlierTurns => project(earlierTurns).filter(row => row.tail)
+    .map(row => [row.turnNumber,row.tail.sessionNumber]);
+  assert.deepEqual(numbers(7),[[1,8],[3,9]]);
+  assert.deepEqual(numbers(5),[[1,6],[3,7]]);
+});
+
 test("file mentions use committed effects from the closing turn, with no ambiguous shortcuts", async () => {
   const {fileMentions} = await import("../src/features/conversation/presented-files.ts");
   const tool = (toolName,value,isError=false) => ({role:"tool",toolName,toolResult:{value},isError});

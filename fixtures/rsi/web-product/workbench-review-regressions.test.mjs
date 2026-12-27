@@ -1795,8 +1795,10 @@ const mockMux = {
       const initial = req.input.before === null;
       const entry = initial ? {turn_id:"child",effect_id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
         : {turn_id:"child",role:"user",text:"Review the notes",fact_seq:1};
+      const usage = initial ? {end:{status:"completed",at_ms:2010},started:0,settled:1,
+        tokens:{input_tokens:39,output_tokens:11,cache_read_tokens:9}} : {admitted_ms:1000,started:1,settled:0};
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
-        next_before_seq:initial ? 2 : null}};
+        turn_usage:{child:usage},next_before_seq:initial ? 2 : null}};
     }
     if (path.includes("session/conversation-history/15")) {
       const target = req.target;
@@ -15913,6 +15915,7 @@ async function checkUsageControls(context, origin, locale) {
       c.path.includes('/session/metrics/') || c.path.includes('/conversation-history/')).length);
     await activity.getByRole('button').waitFor();
     await turn.waitFor();
+    const touch = await page.evaluate(() => matchMedia("(pointer:coarse)").matches);
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
       const heights = await dock.evaluate(dock => {
@@ -15923,7 +15926,7 @@ async function checkUsageControls(context, origin, locale) {
         return [editor.height, bar.height, readings.height, bar.top-editor.bottom, readings.top-bar.bottom,
           composer.getBoundingClientRect().height];
       });
-      if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
+      if (touch) {
         assert.deepEqual(heights,[44,44,44,0,0,88], "separate phone targets without external padding");
       } else {
         assert.deepEqual([heights[0],heights[3]],[36,12], "one docked line with clearance for the action strip");
@@ -15949,6 +15952,10 @@ async function checkUsageControls(context, origin, locale) {
         });
       });
       assert.deepEqual(readings, ["gauge","tokens","context"].map(symbol => ({symbol,fits:true,readable:true})));
+      if (touch) {
+        await turn.scrollIntoViewIfNeeded();
+        await checkMessageTargets(page.locator('[data-entry-id="assistant-two/a"]'));
+      }
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'readings-'+width+'-'+locale+'.png')});
     }
     const outcomes = page.locator('.rsi-turn-outcome');
@@ -16048,7 +16055,11 @@ async function checkUsageControls(context, origin, locale) {
     await popup.waitFor({state:'hidden'});
     const mode = value => page.evaluate(value =>
       window.__E2E__.controller.preferences.setDisplay("performance_usage",value),value);
+    await turn.press("Enter");
+    assert.equal(await page.locator(".rsi-entry-actions[data-usage-active]").count(),1);
     await mode('compact');
+    assert.equal(await popup.count(),0);
+    assert.equal(await page.locator(".rsi-entry-actions[data-usage-active]").count(),0);
     assert.equal(await turn.count(),0);
     assert.equal(await activity.getByRole("button").count(),0);
     assert.equal(await usage.getByRole("button").count(),0);
@@ -17076,6 +17087,17 @@ async function checkReadingColumn(page) {
   }
 }
 
+async function checkMessageTargets(row) {
+  const targets = await row.locator(".rsi-entry-actions button:visible").evaluateAll(buttons => buttons.map(node => {
+    const {x,y,width,height} = node.getBoundingClientRect();
+    return {x,y,width,height,hit:[2,width/2,width-2].every(dx =>
+      node.contains(document.elementFromPoint(x+dx,y+height/2)))};
+  }));
+  assert(targets.length >= 3 && targets.every((a,i) => a.hit && a.width >= 44 && a.height >= 44 &&
+    !targets.slice(i+1).some(b => a.x < b.x+b.width && a.y < b.y+b.height &&
+      a.x+a.width > b.x && a.y+a.height > b.y)), JSON.stringify(targets));
+}
+
 async function checkAnswerActions(page, locale, crossMidnight = false) {
   const source = '**Answer** with [a link](https://example.invalid/)';
   await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
@@ -17143,6 +17165,7 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   if (!hover) {
     const bounds = await copy.boundingBox();
     assert(bounds && bounds.width >= 44 && bounds.height >= 44);
+    await checkMessageTargets(last);
   }
   if (process.env.RSI_WEB_REPORT) {
     await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -19891,12 +19914,28 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab(
       {id:"second",parentId:"sess_a",title:"Second"}, {mode:"background-lazy"}));
     const header = pane.locator(".rsi-child-history-actions");
+    const usage = pane.locator('[data-action="turn-usage"]');
+    const popup = page.locator('.rsi-stat-popup:popover-open');
+    assert.equal(await usage.count(),0, "a partial child turn has no token total");
     assert(await header.isVisible(), "paging stays available beside same-level tabs");
     assert(await pane.locator(".rsi-agent-switcher").isHidden());
     await header.locator(".rsi-btn").click();
     await pane.getByText("Review the notes",{exact:true}).waitFor();
     assert(await header.isHidden(), "same-level tabs replace duplicate switcher");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    const beforeUsage = await page.evaluate(() => window.__E2E__.rpcLog.length);
+    assert.match(await usage.getAttribute("aria-label"),/50/);
+    assert.match(await usage.innerText(),/50/);
+    if (compact) await checkMessageTargets(pane.locator('.rsi-entry-assistant'));
+    await usage.press("Enter");
+    await popup.waitFor();
+    assert(await popup.locator("button").evaluate(el => el === document.activeElement));
+    assert.deepEqual((await popup.locator("dd").allTextContents()).slice(0,3),["50","39","9"]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      `child-usage-${locale}-${compact?"touch":"wide"}.png`)});
+    await page.keyboard.press("Escape");
+    assert(await usage.evaluate(el=>document.activeElement===el));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.length),beforeUsage);
     await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs(tab => tab.id === "second"));
     assert(await pane.locator(".rsi-agent-switcher").isVisible());
     await switchTo(pane,'second');

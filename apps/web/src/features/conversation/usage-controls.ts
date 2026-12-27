@@ -227,6 +227,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
       close.onclick = dismiss;
       const details = doc.createElement("dl");
       renderReadings(details, source);
+      popup.toggleAttribute("data-anchored", typeof source === "string");
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;

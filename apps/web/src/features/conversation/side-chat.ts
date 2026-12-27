@@ -12,12 +12,14 @@ import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
-import { assembleConversationTurns, projectFoldedChatItems } from "./process-folding.ts";
+import type { createUsageControls } from "./usage-controls.ts";
+import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
 import { workDisclosures } from "./work-disclosure.ts";
 import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "./copy-button.ts";
 
+type Readings = Pick<ReturnType<typeof createUsageControls>, "turnButton" | "release">;
 type Thumbnail = Parameters<typeof createAttachmentRow>[3];
 
 function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]) {
@@ -185,7 +187,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  dock: ReturnType<typeof createDockStore>, trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, statistics: Readings, trail?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -223,6 +225,7 @@ function mountHistory(
   host.append(region);
   const {render: renderUser, conceal} = createUserText();
   const props = (valid: () => boolean) => {
+    statistics.release(scroll, body);
     conceal();
     return {
       childSessionId: view.targetSessionId,
@@ -240,7 +243,8 @@ function mountHistory(
   const tools = new Map<HTMLElement, ReturnType<typeof createToolDisclosure>>();
   let composer: ReturnType<typeof mountComposer> | undefined;
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
-  let rows = new Map<string, {entry?:ConversationEntry; row: HTMLElement}>();
+  type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
+  let rows = new Map<string, ChatRow>();
 
   function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
     const row = doc.createElement("li");
@@ -274,17 +278,9 @@ function mountHistory(
       actions.append(copyButton(doc, "message", () => entry.text, copy));
       if (entry.role === "assistant") {
         const button = action(doc, t("childChat.quote"), "share");
-        button.classList.add("rsi-msg-action", "rsi-quote-answer");
+        button.className = "rsi-message-action rsi-quote-answer";
         button.onclick = () => { if (button.isConnected) quote(entry.text); };
         actions.append(button);
-        const tokens = entry.turnId && view.usage.result(entry.turnId)?.tokens;
-        if (tokens) {
-          const count = (tokens.input_tokens ?? 0) + (tokens.output_tokens ?? 0);
-          const usage = doc.createElement("span");
-          usage.className = "rsi-composer-stat rsi-child-turn-usage";
-          usage.append(icon(doc, "tokens"), t("stats.tokens", {count}));
-          actions.append(usage);
-        }
       }
       const stamp = formatTimestampClock(entry.timestampMs);
       if (stamp) {
@@ -304,38 +300,65 @@ function mountHistory(
     const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
     const pref = controller.preferences.displayStore.getSnapshot();
     const turns = assembleConversationTurns(entries, previous?.entries, false, false);
+    const detailed = pref.performance_usage === "detailed";
     const projection = projectFoldedChatItems(turns, {
       viewMode:pref.transcript_view, collapseTiming:pref.collapse_timing, foldedReplies:pref.folded_replies,
-    }, disclosures, {lastTurnRunning:activeSessionRunning});
+    }, disclosures, {
+      lastTurnRunning:activeSessionRunning, earlierTurns:view.earlierTurns,
+      usageVersion:detailed ? view.usage.version : undefined,
+      turnUsage:detailed ? id => view.usage.complete(id) : undefined,
+    });
     const next: typeof rows = new Map();
     let before = scroll.firstElementChild;
-    function insert(key:string, row:HTMLElement, entry?:ConversationEntry) {
+    function insert(key:string, record:ChatRow, tail?:TurnTail) {
+      const {row,usage} = record;
+      const nextUsage = tail?.tokens ? tail : undefined;
+      if (usage?.tokens !== nextUsage?.tokens || usage?.sessionNumber !== nextUsage?.sessionNumber) {
+        if (usage) {
+          statistics.release(row, body);
+          row.querySelector('[data-action="turn-usage"]')?.remove();
+        }
+        if (nextUsage?.tokens) {
+          const host = row.querySelector(".rsi-entry-actions") ?? row;
+          host.insertBefore(statistics.turnButton(nextUsage.tokens, nextUsage.sessionNumber), host.querySelector(":scope > time"));
+        }
+        record.usage = nextUsage;
+      }
       if (row === before) before = row.nextElementSibling;
       else scroll.insertBefore(row, before);
-      next.set(key, {row,entry});
+      next.set(key, record);
     }
-    function message(entry:ConversationEntry, reasoning = false, inherited = false) {
+    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail) {
       if (entry.notice?.kind === "system_prompt" || (entry.notice?.kind === "context" && !turnTrigger(entry))) return;
       const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      insert(key, old?.entry === entry ? old.row : rowFor(entry, reasoning, inherited), entry);
+      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)}, tail);
     }
     for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.showReasoning);
+      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail);
+      else if (item.kind === "turn-tail" && item.tail.tokens) {
+        let record = rows.get(item.key);
+        if (!record) {
+          record = {row:doc.createElement("li")};
+          record.row.className = "rsi-entry-actions";
+        }
+        insert(item.key, record, item.tail);
+      }
       else if (item.kind === "turn-trigger") message(item.entry);
       else if (item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
-        const prior = rows.get(item.key)?.row;
-        const row = prior ?? doc.createElement("li");
-        const fold = disclosure(item, prior?.firstElementChild as HTMLElement | undefined);
-        if (!prior) {
-          row.className = "rsi-child-fold-item";
-          row.append(fold);
+        let record = rows.get(item.key);
+        const fold = disclosure(item, record?.row.firstElementChild as HTMLElement | undefined);
+        if (!record) {
+          record = {row:doc.createElement("li")};
+          record.row.className = "rsi-child-fold-item";
+          record.row.append(fold);
         }
-        insert(item.key, row);
+        insert(item.key, record);
       }
     }
     for (const [key,{row}] of rows) if (next.get(key)?.row !== row) {
+      statistics.release(row, body);
       conceal(row);
       tools.get(row)?.setMounted(false);
       tools.delete(row);
@@ -395,6 +418,7 @@ function mountHistory(
     composer?.dispose();
     cards.dispose();
     for (const tool of tools.values()) tool.setMounted(false);
+    statistics.release(scroll, body);
     conceal();
     release();
     region.remove();
@@ -403,7 +427,7 @@ function mountHistory(
 
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
-  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail, statistics: Readings,
 ) {
   const records = new Map<string, {
     view: SessionViewController;
@@ -458,7 +482,7 @@ export function createSideChat(
         close(id);
         open(root, sibling, sibling.taskName || sibling.sessionId, tree);
       }) : undefined;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, statistics, trail);
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
       record.syncTabs = () => {
