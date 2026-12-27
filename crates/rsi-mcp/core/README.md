@@ -106,7 +106,7 @@ As in the SSE field grammar, bare `data` means an empty data field. An event
 containing only empty data still fails the JSON-RPC payload check; empty data
 lines surrounding a valid JSON value contribute ordinary JSON whitespace.
 
-The Host owner registers HTTP endpoints in the `rsi.mcp` Settings namespace.
+The Host owner registers HTTP and Local stdio in the private `rsi.mcp` Settings namespace.
 The namespace validates target configuration on entry. Reading a typed
 projection from this snapshot does not re-encode or clone its JSON tree.
 The OAuth transport opens an IPv4 loopback port only for an explicit
@@ -114,13 +114,22 @@ authorization. It uses [PKCE](https://www.rfc-editor.org/rfc/rfc7636#section-4.2
 binds a random state to the selected server's callback and exchanges the code
 once for a bearer token. The [product](../../rsi/core/README.md) owns device
 and configuration authority, lifetime, cancellation and publication.
-Local stdio entries are supplied by the owning plugin's Local Profile configuration;
-they are not exported through the remotely readable Settings document. Endpoint
-credentials remain owner-local Credentials references. Saving HTTP settings marks
-new composition input unavailable until an explicit connection refresh applies and
-verifies the saved target. Startup performs one bounded refresh attempt. A refresh
-never replays a previously started Tool call. The current saved HTTP configuration
-and redacted actual endpoint observations have separate meanings in the workbench.
+The Host Profile can supply additional fixed Local stdio entries. The
+[configuration API](../../rsi/configuration-api/README.md#connector-management)
+supplies the caller tier and staged owner-local credential references. A write
+checks the exact registration and revision and validates the merged catalog.
+The owner determines which superseded slots can be released across all three
+configuration sources without reading secret values.
+The owner applies the committed snapshot under the same admission used by
+refresh and SSH configuration. The owner holds the applied revision for its
+registration. Readiness compares that revision with the live Settings scope
+and the SSH pending flag. A save verifies only the edited enabled server.
+A failed or busy application leaves durable intent visible. Refresh checks
+transport authority against the snapshot it will actually use. Startup performs
+one bounded refresh attempt. A refresh never replays a previously started Tool
+call. A connection test uses one unpublished endpoint and the same discovery
+and retirement path. It closes the trial connection before returning without
+changing the active catalog or saving the input.
 SSH refresh preflights current Use authority before retiring an old connection.
 Credential resolution retains one Use permit for that read only; target resolution,
 preparation, spawn and discovery exchanges each retain their own Execution permit.

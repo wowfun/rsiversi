@@ -7,9 +7,19 @@ use rsi_credentials_protocol::{
     CredentialAvailability, CredentialRef, CredentialStoreFailure, SecretValue,
 };
 pub use rsi_mcp_protocol::{McpError, McpStatus, McpToolChoice, McpTransportKind, ServerStatus};
+mod servers;
+pub use servers::*;
 /// Exact MCP configuration operations; every Host handler also holds a configuration grant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum McpOperation {
+    /// Read only the editable servers visible to this caller.
+    Read,
+    /// Inspect known Host configuration files without launching servers.
+    Scan,
+    /// Commit a reviewed edit and report the resulting connection state.
+    Save,
+    /// Test the exact saved entry without replacing the live connection.
+    Probe,
     /// Redacted actual readiness.
     Status,
     /// Explicit connection verification; remote callers are HTTP-only.
@@ -39,6 +49,10 @@ impl McpOperation {
             id: OperationId::new(
                 "mcp-configuration",
                 match self {
+                    Self::Read => "read",
+                    Self::Scan => "scan",
+                    Self::Save => "save",
+                    Self::Probe => "probe",
                     Self::Status => "status",
                     Self::Refresh => "refresh",
                     Self::CredentialStatus => "credential-status",
@@ -55,22 +69,22 @@ impl McpOperation {
             class: OperationClass::Data,
             effect: if matches!(
                 self,
-                Self::Status | Self::CredentialStatus | Self::OAuthWait
+                Self::Read | Self::Scan | Self::Status | Self::CredentialStatus | Self::OAuthWait
             ) {
                 OperationEffect::Read
             } else {
                 OperationEffect::Mutation
             },
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: if self == Self::CredentialSet {
+            maximum_request_bytes: if matches!(self, Self::CredentialSet | Self::Save) {
                 512 * 1024
             } else {
                 4096
             },
-            maximum_response_bytes: if matches!(self, Self::Status | Self::Refresh) {
-                256 * 1024
-            } else {
-                8192
+            maximum_response_bytes: match self {
+                Self::Read | Self::Save | Self::Scan => 1024 * 1024,
+                Self::Status | Self::Refresh | Self::Probe => 256 * 1024,
+                _ => 8192,
             },
         }
     }

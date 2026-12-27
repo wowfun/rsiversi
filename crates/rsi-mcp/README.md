@@ -33,8 +33,9 @@ The MCP transport resolves its bearer token through the same reference on
 each request, including after a successful browser authorization.
 Stdio uses the sibling duplex Process contract, an absolute command/cwd, explicit
 argv and environment, and a Sandbox-produced plan. It never resolves an executable
-from ambient PATH. Only Local configuration may change stdio commands or launch
-parameters; remote configuration may read their redacted status. These services
+from ambient PATH. Only the Local operator and the managed browser owner
+may change stdio commands or launch parameters. A paired device with a
+configuration grant can read redacted status. These services
 are independent of Session sandboxes: a Local stdio entry explicitly authorizes
 an unconfined Host service with its configured executable, cwd, argv and environment.
 Sandbox produces and records that plan; this does not claim process confinement.
@@ -110,12 +111,13 @@ may remain; there is no batch rollback or garbage collector. The 16 MiB frame
 limit remains in force, while individual Tool results still obey the bounded
 output ceiling.
 
-HTTP settings and Local stdio configuration have distinct visibility. The Host
-Profile owns stdio launch inputs; the remotely readable `rsi.mcp` Settings namespace
-accepts HTTP entries only. A saved HTTP change requires explicit apply/refresh and
-marks fresh composition input unavailable until applied and verified. Startup makes
-one bounded attempt. Remote configuration grants permit HTTP refresh and independent
-credential setup; a stdio refresh requires Local origin.
+The Host merges fixed Profile stdio, a private `rsi.mcp` Settings scope for
+editable HTTP and local stdio servers, and separately authorized SSH inputs.
+[Connector management](../rsi/configuration-api/README.md#connector-management)
+owns visibility, admission and live apply receipts. Commands, arguments and
+environment mappings never enter shared Settings discovery or reads. Startup
+attempts one bounded refresh. Pending application or incomplete discovery blocks
+fresh composition until verification succeeds.
 
 Reapplying the same already-applied HTTP and SSH inputs preserves fresh seed
 availability while configuration retirement settles. Changed or previously

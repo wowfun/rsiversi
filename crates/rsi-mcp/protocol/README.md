@@ -37,8 +37,9 @@ the product checks the precise target/server grant and allowed references before
 launching or exporting their values. Both stdio kinds are excluded from ordinary
 remote HTTP configuration replacement.
 `McpConfig::validate` checks configuration shape, not replacement authority.
-The core configuration owner admits HTTP-only settings and typed `SshServer`
-candidates separately, merging them with the frozen Local stdio configuration.
+The core configuration owner admits private managed HTTP and Local stdio
+settings and typed `SshServer` candidates separately, merging them with the
+frozen Local Profile stdio configuration.
 The SSH server holds the same selection fields as any other server and exactly
 one `SshStdio` transport. The `kind` discriminator belongs to the mixed catalog.
 

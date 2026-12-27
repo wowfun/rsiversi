@@ -67,6 +67,41 @@ impl Entry {
             own_settlement_failed: AtomicBool::new(false),
         }
     }
+    fn status(&self) -> ServerStatus {
+        let current = self.with_current(|_| Ok(()));
+        let last = self
+            .last
+            .lock()
+            .expect("MCP last manifest poisoned")
+            .clone();
+        ServerStatus {
+            id: self.config.id.clone(),
+            transport: match self.config.transport {
+                TransportConfig::StreamableHttp { .. } => McpTransportKind::Http,
+                TransportConfig::Stdio { .. } => McpTransportKind::Stdio,
+                TransportConfig::SshStdio(_) => McpTransportKind::SshStdio,
+            },
+            credential: match &self.config.transport {
+                TransportConfig::StreamableHttp { credential, .. } => credential.clone(),
+                TransportConfig::Stdio { .. } | TransportConfig::SshStdio(_) => None,
+            },
+            tools: last.as_ref().map_or_else(Vec::new, |manifest| {
+                manifest
+                    .tools
+                    .iter()
+                    .map(|tool| McpToolChoice {
+                        name: tool.definition.name.clone(),
+                        selected: tool.selected,
+                    })
+                    .collect()
+            }),
+            enabled: self.config.enabled,
+            epoch: self.epoch.load(Ordering::Acquire).to_string(),
+            last_verified_sha256: last.as_ref().map(|manifest| manifest.sha256().to_owned()),
+            ready: current.is_ok(),
+            error: current.err(),
+        }
+    }
     fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         self.stop.cancel();
@@ -317,44 +352,33 @@ impl McpService {
             .read()
             .expect("MCP entries poisoned")
             .values()
-            .map(|entry| {
-                let current = entry.with_current(|_| Ok(()));
-                let last = entry
-                    .last
-                    .lock()
-                    .expect("MCP last manifest poisoned")
-                    .clone();
-                ServerStatus {
-                    id: entry.config.id.clone(),
-                    transport: match entry.config.transport {
-                        TransportConfig::StreamableHttp { .. } => McpTransportKind::Http,
-                        TransportConfig::Stdio { .. } => McpTransportKind::Stdio,
-                        TransportConfig::SshStdio(_) => McpTransportKind::SshStdio,
-                    },
-                    credential: match &entry.config.transport {
-                        TransportConfig::StreamableHttp { credential, .. } => credential.clone(),
-                        TransportConfig::Stdio { .. } | TransportConfig::SshStdio(_) => None,
-                    },
-                    tools: last.as_ref().map_or_else(Vec::new, |manifest| {
-                        manifest
-                            .tools
-                            .iter()
-                            .map(|tool| McpToolChoice {
-                                name: tool.definition.name.clone(),
-                                selected: tool.selected,
-                            })
-                            .collect()
-                    }),
-                    enabled: entry.config.enabled,
-                    epoch: entry.epoch.load(Ordering::Acquire).to_string(),
-                    last_verified_sha256: last
-                        .as_ref()
-                        .map(|manifest| manifest.sha256().to_owned()),
-                    ready: current.is_ok(),
-                    error: current.err(),
-                }
-            })
+            .map(|entry| entry.status())
             .collect()
+    }
+    pub(crate) async fn probe(
+        &self,
+        server: ServerConfig,
+        cancellation: CancellationToken,
+    ) -> Result<ServerStatus> {
+        if !server.enabled || self.closed.load(Ordering::Acquire) {
+            return Err(McpError::Disabled);
+        }
+        let trial = Arc::new(Entry::new(server, false, Arc::new(AtomicBool::new(false))));
+        let outcome = refresh_owned(
+            trial.clone(),
+            self.credentials.clone(),
+            self.process.clone(),
+            self.sandbox.clone(),
+            None,
+            cancellation,
+        )
+        .await
+        .map(|_| trial.status());
+        trial.retire();
+        if trial.finish_retirement().await {
+            return Err(McpError::Disconnected);
+        }
+        outcome
     }
     /// Explicitly reconnects and atomically verifies an entire catalog within 30 seconds.
     pub async fn refresh(

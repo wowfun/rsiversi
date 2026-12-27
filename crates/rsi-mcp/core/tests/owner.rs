@@ -118,7 +118,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     let capabilities = activate(&runtime, "capabilities", Capabilities, json!(null)).await;
     let temporary = tempfile::tempdir().unwrap();
     let private = temporary.path().join("private");
-    let stdio = json!({"servers":[{"id":"private-local","enabled":false,"transport":{"kind":"stdio","program":private.join("local-program"),"cwd":private.join("local-cwd"),"arguments":["private-launch-argument"],"environment":{}}}]});
+    let stdio = json!({"servers":[{"id":"private-local","enabled":false,"transport":{"kind":"stdio","program":private.join("local-program"),"cwd":private.join("local-cwd"),"arguments":["private-launch-argument"],"environment":{"TOKEN":private_slot('a')}}}]});
     serde_json::from_value::<rsi_mcp::McpConfig>(stdio.clone())
         .unwrap()
         .validate()
@@ -135,13 +135,10 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .root()
         .lookup_local::<SettingsAccessContract>()
         .unwrap();
-    let actual = access.read("rsi.mcp").await.unwrap();
-    assert_eq!(*actual.value, json!({"servers":[]}));
-    let description = access.describe("rsi.mcp").await.unwrap();
-    let description = serde_json::to_string(&description).unwrap();
-    for private_value in ["local-program", "local-cwd", "private-launch-argument"] {
-        assert!(!description.contains(private_value));
-    }
+    assert!(access.read("rsi.mcp").await.is_err());
+    assert!(access.describe("rsi.mcp").await.is_err());
+    let (version, editable) = owner.saved().await.unwrap();
+    assert!(editable.servers.is_empty());
     let scope = runtime
         .root()
         .lookup_local::<SettingsContract>()
@@ -150,7 +147,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .unwrap();
     let saved = scope
         .replace(
-            actual.version().revision,
+            version.revision,
             serde_json::to_value(fixture.config()).unwrap(),
         )
         .await
@@ -163,18 +160,36 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     assert_eq!(owner.http_transport("Fixture").unwrap(), None);
     assert!(owner.seed().is_err());
     owner
-        .refresh(Some("fixture"), CancellationToken::new())
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: Some("fixture"),
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert!(!owner.settings_pending());
     assert!(owner.seed().is_ok());
-    let mut forbidden = stdio;
-    forbidden["servers"][0]["id"] = "escape".into();
-    assert!(
-        scope
-            .replace(saved.version().revision, forbidden)
-            .await
-            .is_err()
+    let mut managed = stdio;
+    managed["servers"][0]["id"] = "editable".into();
+    managed["servers"][0]["enabled"] = true.into();
+    let config = serde_json::from_value(managed).unwrap();
+    let version = owner.save(&saved.version(), &config).await.unwrap();
+    assert!(owner.is_stdio("editable"));
+    assert_eq!(owner.http_transport("editable").unwrap(), None);
+    assert_eq!(owner.saved().await.unwrap(), (version, config));
+    assert_eq!(
+        owner
+            .refresh(
+                rsi_mcp::Refresh::Explicit {
+                    server: Some("editable"),
+                    allow_stdio: false
+                },
+                CancellationToken::new()
+            )
+            .await,
+        Err(rsi_mcp::McpError::ProcessUnavailable)
     );
     assert!(mcp.dispose().await.is_clean());
     drop(owner);
@@ -192,6 +207,24 @@ fn check_unchanged_remote_keeps_seed(owner: &rsi_mcp::McpOwner, config: Vec<rsi_
     assert_eq!(owner.seed().unwrap().sha256(), before.sha256());
 }
 
+fn private_slot(label: char) -> ConfigValue {
+    json!({"kind":"credential","reference":{"owner":"rsi.mcp","slot": format!("managed-{}",label.to_string().repeat(32))}})
+}
+
+fn check_superseded_credentials(owner: &rsi_mcp::McpOwner) {
+    let previous=serde_json::from_value(json!({"id":"local","enabled":false,
+      "transport":{"kind":"stdio","program":"/fixture","cwd":"/tmp","environment":{
+        "FIXED":private_slot('a'),"REMOTE":private_slot('b'),"SHARED":private_slot('c'),
+        "PRIVATE":private_slot('d'),"NAMED":{"kind":"credential","reference":{"owner":"rsi.mcp","slot":"managed-account"}}
+      }}
+    })).unwrap();
+    let saved=serde_json::from_value(json!({"servers":[{"id":"shared","enabled":false,
+      "transport":{"kind":"streamable_http","url":"https://example.invalid","credential":private_slot('c')["reference"]}}]})).unwrap();
+    let retired = owner.retired_credentials(&previous, &saved);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].slot(), private_slot('d')["reference"]["slot"]);
+}
+
 async fn check_remote_rejection_and_abandonment(
     runtime: &Runtime,
     owner: &rsi_mcp::McpOwner,
@@ -200,11 +233,12 @@ async fn check_remote_rejection_and_abandonment(
     let remote = |id: &str| {
         serde_json::from_value::<Vec<rsi_mcp::SshServer>>(json!([{
             "id":id,"enabled":false,"transport":{
-            "target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","command":"fixture","cwd":"/tmp"}
+            "target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","command":"fixture","cwd":"/tmp","environment":{"TOKEN":private_slot('b')}}
         }]))
         .unwrap()
     };
     owner.set_remote_stdio(remote("remote-good")).await.unwrap();
+    check_superseded_credentials(owner);
     assert!(!owner.settings_pending());
     check_unchanged_remote_keeps_seed(owner, remote("remote-good"));
     assert_eq!(
@@ -214,7 +248,16 @@ async fn check_remote_rejection_and_abandonment(
     assert!(owner.is_ssh_stdio("remote-good"));
     assert!(!owner.is_ssh_stdio("private-local"));
     assert!(!owner.settings_pending());
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     {
         let service = runtime
             .root()
@@ -259,7 +302,16 @@ async fn check_remote_rejection_and_abandonment(
         assert!(owner.settings_pending());
         assert!(owner.seed().is_err());
         tokio::task::yield_now().await;
-        owner.refresh(None, CancellationToken::new()).await.unwrap();
+        owner
+            .refresh(
+                rsi_mcp::Refresh::Explicit {
+                    server: None,
+                    allow_stdio: false,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         assert!(!owner.settings_pending());
         assert!(owner.is_ssh_stdio("remote-new"));
     }

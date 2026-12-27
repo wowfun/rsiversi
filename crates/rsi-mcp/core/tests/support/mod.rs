@@ -73,6 +73,7 @@ impl Sandbox for TestSandbox {
             arguments: request.arguments.into_iter().map(Into::into).collect(),
             cwd: request.cwd,
             stamp: EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: SandboxBackend::Unconfined,
                 workspace: request.workspace,

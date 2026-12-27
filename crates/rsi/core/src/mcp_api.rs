@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 mod management;
 mod oauth;
+mod scan;
+mod servers;
 
 #[derive(Serialize)]
 enum Never {}
@@ -29,6 +31,7 @@ impl PluginFactory for McpApiFactory {
         }
         let prepared = PreparedActivation::unchanged()
             .requiring_local::<McpOwnerContract>()
+            .requiring_local::<rsi_api_protocol::DeviceAdministrationContract>()
             .requiring_local::<ConfigurationAccessContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsStatusContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsAdminContract>()
@@ -60,6 +63,13 @@ impl PluginFactory for McpApiFactory {
         .await?;
         #[cfg(not(unix))]
         let mut registrations = Vec::new();
+        servers::register(
+            &plan,
+            owner.clone(),
+            grant.clone(),
+            registrar.as_ref(),
+            &mut registrations,
+        )?;
         management::register(
             &plan,
             owner.clone(),

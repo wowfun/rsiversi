@@ -1,13 +1,14 @@
 use super::{Never, meta};
-use rsi_api_protocol::{ApiError, ApiRegistrar, ApiRegistration, CallOrigin, Result, json_handler};
+use rsi_api_protocol::{
+    ApiError, ApiRegistrar, ApiRegistration, DeviceAdministrationContract, Result, json_handler,
+};
 use rsi_configuration_access::ConfigurationAccess;
 use rsi_configuration_api::{
     McpCredentialReceipt, McpCredentialStatus, McpCredentialTarget, McpOperation,
-    McpRefreshRequest, McpRefreshResult,
+    McpRefreshRequest, McpRefreshResult, McpSecret,
 };
 use rsi_credentials_protocol::{
     CredentialStoreFailure, CredentialsAdminContract, CredentialsError, CredentialsStatusContract,
-    SecretValue,
 };
 use rsi_mcp::{McpOwner, TransportConfig};
 use rsi_meta::ActivationPlan;
@@ -19,13 +20,7 @@ use tokio_util::sync::CancellationToken;
 #[serde(deny_unknown_fields)]
 struct Set {
     target: McpCredentialTarget,
-    #[serde(deserialize_with = "secret")]
-    secret: SecretValue,
-}
-fn secret<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> std::result::Result<SecretValue, D::Error> {
-    SecretValue::new(String::deserialize(decoder)?).map_err(serde::de::Error::custom)
+    secret: McpSecret,
 }
 fn target(owner: &McpOwner, target: &McpCredentialTarget) -> Result<()> {
     target.validate()?;
@@ -67,6 +62,7 @@ pub(super) fn register(
 ) -> rsi_meta::Result<()> {
     let credentials = plan.local::<CredentialsStatusContract>()?;
     let admin = plan.local::<CredentialsAdminContract>()?;
+    let devices = plan.local::<DeviceAdministrationContract>()?;
     let refreshed = owner.clone();
     let authority = grant.clone();
     registrations.push(
@@ -75,10 +71,14 @@ pub(super) fn register(
                 McpOperation::Refresh.spec(),
                 json_handler(move |context, input: McpRefreshRequest| {
                     let owner = refreshed.clone();
+                    let devices = devices.clone();
                     let grant = authority.clone();
                     async move {
                         input.validate()?;
-                        // This check precedes every effect; a grant never grants remote process launch.
+                        let allow_stdio = devices.owns_managed_slot(
+                            crate::application_services::LOCAL_WEB_SLOT,
+                            &context.origin,
+                        )?;
                         if input
                             .server
                             .as_deref()
@@ -87,14 +87,20 @@ pub(super) fn register(
                             return Err(ApiError::Unauthorized);
                         }
                         if input.server.as_deref().is_some_and(|id| owner.is_stdio(id))
-                            && !matches!(context.origin, CallOrigin::Local)
+                            && !allow_stdio
                         {
                             return Err(ApiError::Unauthorized);
                         }
                         grant
                             .retained(&context.origin, async move {
                                 let error = owner
-                                    .refresh(input.server.as_deref(), CancellationToken::new())
+                                    .refresh(
+                                        rsi_mcp::Refresh::Explicit {
+                                            server: input.server.as_deref(),
+                                            allow_stdio,
+                                        },
+                                        CancellationToken::new(),
+                                    )
                                     .await
                                     .err();
                                 let status = owner.observation();
@@ -157,12 +163,13 @@ pub(super) fn register(
                             .retained(&context.origin, async move {
                                 target(&owner, &input.target)?;
                                 mutation(
-                                    admin.set(&input.target.reference, input.secret).await.map(
-                                        |()| McpCredentialReceipt {
+                                    admin
+                                        .set(&input.target.reference, input.secret.0)
+                                        .await
+                                        .map(|()| McpCredentialReceipt {
                                             target: input.target,
                                             removed: None,
-                                        },
-                                    ),
+                                        }),
                                 )
                             })?
                             .await

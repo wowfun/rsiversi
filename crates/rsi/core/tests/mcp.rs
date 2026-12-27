@@ -138,7 +138,16 @@ async fn template_only_catalog_registers_the_final_reader_and_restores_offline()
         .await
         .unwrap();
     let owner = host.lookup_local::<McpOwnerContract>().unwrap();
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let resolver = host.lookup_local::<AgentCompositionContract>().unwrap();
     let preset = AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).unwrap();
     let frozen = resolver.pin(&preset, None).await.unwrap();
@@ -152,7 +161,16 @@ async fn template_only_catalog_registers_the_final_reader_and_restores_offline()
     assert!(encoded.to_string().contains("parameters"));
     let saved = AgentGenerationSeed::new(frozen.domains().baseline().to_vec()).unwrap();
     settings.replace(1, json!({"servers":[]})).await.unwrap();
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     drop((owner, resolver, frozen));
     assert!(host.shutdown().await.is_clean());
     fixture.shutdown().await;
@@ -217,7 +235,16 @@ async fn real_standard_composition_freezes_manifest_reports_drift_as_tool_result
         unavailable.contains("MCP") && unavailable.contains("Plugins"),
         "{unavailable}"
     );
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     assert_seed_reused(&owner);
     let frozen = resolver.pin(&preset, None).await.unwrap();
     let name = rsi_mcp::public_tool_name("fixture", "echo");
@@ -244,7 +271,13 @@ async fn real_standard_composition_freezes_manifest_reports_drift_as_tool_result
     let saved = AgentGenerationSeed::new(frozen.domains().baseline().to_vec()).unwrap();
     fixture.mode.lock().unwrap().changed = true;
     owner
-        .refresh(Some("fixture"), CancellationToken::new())
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: Some("fixture"),
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
     let stale = call(&frozen, &host, &root, "after-drift", &name).await;
@@ -255,7 +288,16 @@ async fn real_standard_composition_freezes_manifest_reports_drift_as_tool_result
     assert_ne!(frozen.source_digest(), current.source_digest());
     let frozen_definitions = frozen.tools().definitions();
     settings.replace(1, json!({"servers":[]})).await.unwrap();
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     drop((disabled, frozen, current, resolver, owner));
     assert!(host.shutdown().await.is_clean());
     fixture.shutdown().await;
@@ -405,7 +447,13 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
     let owner = host.lookup_local::<McpOwnerContract>().unwrap();
     assert_eq!(
         owner
-            .refresh(None, CancellationToken::new())
+            .refresh(
+                rsi_mcp::Refresh::Explicit {
+                    server: None,
+                    allow_stdio: false
+                },
+                CancellationToken::new()
+            )
             .await
             .unwrap_err(),
         rsi_mcp::McpError::Capacity
@@ -430,7 +478,16 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
         .replace(1, serde_json::to_value(&config).unwrap())
         .await
         .unwrap();
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let selected = resolver.pin(&preset, None).await.unwrap();
     assert_eq!(
         selected
@@ -786,7 +843,16 @@ async fn started_mcp_cancellation_is_retained_as_uncertain_without_model_error_t
         .await
         .unwrap();
     let owner = host.lookup_local::<McpOwnerContract>().unwrap();
-    owner.refresh(None, CancellationToken::new()).await.unwrap();
+    owner
+        .refresh(
+            rsi_mcp::Refresh::Explicit {
+                server: None,
+                allow_stdio: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let resolver = host.lookup_local::<AgentCompositionContract>().unwrap();
     let pin = resolver
         .pin(&AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).unwrap(), None)
@@ -837,3 +903,6 @@ async fn started_mcp_cancellation_is_retained_as_uncertain_without_model_error_t
     assert!(host.shutdown().await.is_clean());
     fixture.shutdown().await;
 }
+
+#[path = "mcp/servers.rs"]
+mod servers;

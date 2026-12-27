@@ -283,6 +283,43 @@ checks the echoed request identity and candidate semantics after bounded decodin
 Typed intermediate snapshots are neither revalidated nor serialized merely to
 measure them. Field/count bounds alone do not bound JSON-escaped reply size.
 
+## Connector management
+
+`mcp-configuration` uses the authenticated caller and holds the configuration
+grant through each operation. A Local operator or the device occupying the
+managed browser slot may manage local stdio. Other granted devices see HTTP
+configuration and redacted live status only. A request body cannot raise
+the caller's tier. The SSH owner retains its separate target grants.
+
+- `read/1` returns the editable servers, exact private Settings version, caller
+  stdio capability and live status. Profile entries stay fixed.
+- `scan/1` is owner-only. An explicit request reads the Host's Codex, Claude Code,
+  Kimi Code, Z Code and Antigravity user files. It returns inert candidates and
+  per-source outcomes. No command runs and no environment values, HTTP headers,
+  token fields or OAuth settings are imported. Missing or invalid sources do not
+  obscure the other sources. Selected imports are disabled and have no selected
+  Tools. A later explicit enable requires review of the executable and arguments.
+- `save/1` applies one edit, deletion or reviewed import batch at the observed
+  registration and revision. A newly enabled or changed stdio command requires
+  explicit confirmation. A replacement secret gets a fresh owner-local reference.
+  The Host stages it through Credentials before the conditional Settings write.
+  A determinate rejection removes staged secrets. An uncertain outcome preserves
+  any possibly referenced secret and requires a fresh read. No write is replayed.
+  Caller cancellation does not abandon admitted work. A successful write returns
+  the saved version and visible servers separately from live convergence.
+  `applied` means the changes reached the live owner, `pending_reload` means
+  they await application, and `failed` reports the closed connection failure.
+  Existing credentials cannot be rebound to a different server or destination.
+  The owner reserves `rsi.mcp` slots named `managed-` plus 32 lowercase hexadecimal
+  digits for its generated secrets. After a successful replacement or removal
+  it clears only those slots no longer in use by any managed, Profile or SSH
+  server. Named and shared credentials remain. A cleanup failure sets
+  `credentials_retained` on the receipt and leaves the committed settings intact.
+- `probe/1` performs isolated discovery and reports the Tools or closed failure
+  for the enabled server at the requested saved version. It requires the same
+  stdio tier and uses the confirmed launch definition.
+  It retains no trial catalog or process and makes no Settings write.
+
 ## Connector authorization
 
 MCP configuration uses separate finite `mcp-configuration.* / 1` operations.
@@ -327,7 +364,7 @@ Status, explicit refresh and credential setup each require a held configuration
 grant in their Host handlers. Status contains closed readiness/error categories,
 transport kind, epochs, last verified digests and bounded Tool name choices, without
 URLs, commands, environment values or server instructions. A remote caller can
-refresh HTTP endpoints; refreshing a stdio endpoint requires Local origin.
+refresh HTTP endpoints. Local stdio refresh requires the [owner tier](#connector-management).
 Credential actions bind both server identity and the exact current owner-local
 reference. Secret writes have independent receipts and are never replayed.
 Exa credential operations are a fixed owner-scoped status/set/unset contract.
