@@ -889,6 +889,12 @@ and enforce the complete client composition contract:
     within the retention limit remains usable for that retry. An
     invalidation still forces a new read. Showing an already loaded,
     watched tab needs no deadline. Loading feedback is deferred by 80 ms.
+    A file selection carries its exact path byte key for reads and one
+    workspace-relative UTF-8 spelling for display, linked assets, watches
+    and local handoff. Non-UTF-8 keys keep the supplied display name and
+    have no text-path actions. The local launcher resolves the native
+    absolute target against the current workspace and rechecks it when the
+    user invokes a menu choice. No file paths enter dock geometry checkpoints.
     A newly presented file focuses its navigator toggle after the document
     or opening status appears, unless the user has moved focus elsewhere.
     A closed pane returns focus to the chosen file. Closing or evicting a

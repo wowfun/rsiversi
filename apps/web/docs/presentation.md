@@ -77,7 +77,11 @@ browser tabs, multi-instance subagent or Session side-chat tabs, and
 `sidebar.right.tab` plugin contributions as open tabs when
 chosen. Plugin tabs follow built-ins in `(order, pluginId, id)` order when
 listed in Start. Truncate labels at 24 characters and keep the full title in
-the tooltip. Removing the selected plugin tab keeps a neighboring tab
+the tooltip. File tabs use the filename. For same-named files, include
+as many trailing workspace-relative directories as needed to distinguish
+them. The preview header shows the workspace-relative path with subdued
+directories and keeps its trailing components visible when space is tight.
+Its tooltip retains the complete relative path. Removing the selected plugin tab keeps a neighboring tab
 selected, falling back to Start if none remains. If that plugin opened the
 panel automatically, its removal closes the panel. The right dock has one 38-pixel borderless tab strip
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
@@ -1854,11 +1858,15 @@ inside the workspace directory dialog. The file toolbar and presented files use
 a compact icon launcher. Only multiple available applications add a separate
 chooser. Presented files keep a single-line name and description, with the
 complete path in the preview action tooltip and the complete name and
-description in its accessible label. On small screens and coarse pointers, all file toolbar controls have
-44px touch targets. The header grows with its controls, including when
+description in its accessible label. On small screens and coarse pointers,
+all file toolbar controls and presented-file actions have independent 44px
+touch targets. The header grows with its controls, including when
 the filename wraps above the actions. If a file cannot be previewed, a larger button
-shows the selected launcher beside Retry. The accessible label and tooltip
-identify the target and launcher.
+shows the selected launcher beside Retry. File buttons identify the launcher
+and filename for assistive technology and use the workspace-relative path
+in their tooltips. Keep native absolute target paths out of these controls
+and saved application preferences. Directory and terminal commands live
+in the workspace and Session menus.
 The controls share one catalog, application menu and pending launch.
 Keep an application submenu inside the popover that opened it so a
 pointer selection reaches the command before the parent can dismiss. Updating

@@ -1,12 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {packDocument} from "../src/plugins/document-preview.ts";
-import {relativeAsset,workspacePathText,workspacePathHex} from "../src/features/files/file-path.ts";
+import {relativeAsset,workspacePathText} from "../src/features/files/file-path.ts";
 
 const utf8 = new TextEncoder();
 const doc = "手册/intro.md";
 const pack = (source,read,signal = new AbortController().signal) =>
-  packDocument(null,"markdown",workspacePathHex(doc),utf8.encode(source),read,signal).then(result=>result.assets);
+  packDocument(null,"markdown",doc,utf8.encode(source),read,signal).then(result=>result.assets);
+
+test("a byte-only document cannot resolve text asset references", async () => {
+  const calls = [];
+  const packed = await packDocument(null,"markdown",null,utf8.encode("![a](photo.png)"),
+    path => calls.push(path),new AbortController().signal);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(packed,{});
+});
 
 test("preview links resolve once within the document's workspace",()=>{
   assert.equal(relativeAsset(doc,"../charts/图%201.png?v=2#end"),"charts/图 1.png");

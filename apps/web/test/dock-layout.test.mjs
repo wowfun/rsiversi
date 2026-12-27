@@ -99,7 +99,7 @@ test("line jumps and chat labels keep geometry undo without serializing a layout
   const state = dock.store.getSnapshot;
   dock.selectSession("root");
   dock.selectRightTab(files);
-  const file = {id:"notes",type:"file",name:"notes.txt",path:"deadbeef"};
+  const file = {id:"notes",type:"file",name:"notes.txt",path:"deadbeef",textPath:null};
   dock.openDocument(file);
   dock.openChatTab({id:"child",title:"Work"},{mode:"background-lazy"});
   dock.openInSplit({kind:"chat",id:"child"});
@@ -122,7 +122,7 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
   dock.toggleRight();
   dock.pinGuide();
   dock.selectRightTab(files);
-  dock.openDocument({id:"sensitive",type:"file",name:"private.txt",path:"deadbeef"});
+  dock.openDocument({id:"sensitive",type:"file",name:"private.txt",path:"61632f707269766174652e747874",textPath:"ac/private.txt"});
   dock.openDocument({id:"pending-plan-9",type:"pending_plan",text:"Ephemeral review text"});
   dock.openDocument({id:"new",type:"plan",seq:17});
   dock.openInSplit(review);
@@ -139,7 +139,7 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
   assert.deepEqual(state.secondaryTab,review);
   assert.deepEqual(state.floating[0].tab,files);
   assert.equal(saved.writes.length,before);
-  assert.doesNotMatch(JSON.stringify(saved.read()),/deadbeef|pending-plan|Ephemeral review/u);
+  assert.doesNotMatch(JSON.stringify(saved.read()),/61632f707269766174652e747874|private\.txt|pending-plan|Ephemeral review/u);
   for (let index=0; index<32; index++) {
     dock.selectSession("s"+index);
     dock.selectRightTab(files);

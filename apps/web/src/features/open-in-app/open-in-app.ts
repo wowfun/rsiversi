@@ -1,3 +1,4 @@
+import { localFileTarget } from "../files/file-path.ts";
 import { createStore } from "../../kernel/store.ts";
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
@@ -155,9 +156,9 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
 export type LocalLauncher = ReturnType<typeof createLocalLauncher>;
 
 interface ButtonOptions {
-  getTargetPath: () => string | null;
+  workspace: () => string | undefined;
+  path: string | null;
   onStatus?: (message: string | null) => void;
-  fileName?: string | (() => string | undefined);
 }
 
 /** One menu and one catalog subscription per workbench, including virtualized files. */
@@ -217,11 +218,13 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     (menu.children[next] as HTMLElement).focus();
   });
 
-  function button({getTargetPath, onStatus, fileName}: ButtonOptions) {
+  function button({workspace, path:relative, onStatus}: ButtonOptions) {
+    const suffix = relative ? " · " + relative.slice(relative.lastIndexOf("/") + 1) : "";
+    const getTargetPath = () => localFileTarget(workspace(),relative);
     const root = doc.createElement("div");
     root.className = "rsi-open-in-split";
     root.dataset.testid = "open-in-app";
-    root.dataset.openTarget = fileName ? "file" : "workspace";
+    root.dataset.openTarget = "file";
     const primary = doc.createElement("button");
     primary.type = "button";
     primary.className = "rsi-btn rsi-open-in-primary";
@@ -247,12 +250,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       return img;
     }
 
-    function appsForTarget() {
-      const state = launcher.state.getSnapshot();
-      return fileName ? state.fileApps : state.apps;
-    }
-
-    const isReveal = (app: LocalApp) => !!fileName && app.category === "file_manager";
+    const isReveal = (app: LocalApp) => app.category === "file_manager";
     const labelFor = (app: LocalApp) => isReveal(app) ? t("openIn.reveal") :
       app.category === "system_default" ? t("openIn.defaultApp") : app.label;
 
@@ -260,11 +258,11 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       return !disposed && host.contains(root) && updates.has(root) ? getTargetPath() : null;
     }
 
-    async function launch(app: LocalApp | undefined, remember: boolean) {
+    async function launch(app: LocalApp | undefined, fromMenu?: string) {
       const path = target();
-      if (!app || !path || launcher.state.getSnapshot().busy) return;
+      if (!app || !path || (fromMenu && path !== fromMenu) || launcher.state.getSnapshot().busy) return;
       onStatus?.(null);
-      const notice = await launcher.launch(path, app, remember && !isReveal(app));
+      const notice = await launcher.launch(path, app, !!fromMenu && !isReveal(app));
       if (notice && path === target()) onStatus?.(t(notice));
     }
 
@@ -292,10 +290,10 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
           item.append(badge);
         }
         item.addEventListener("click", () => {
-          if (item.parentNode !== menu || target() !== path) return;
+          if (item.parentNode !== menu) return;
           closeMenu();
           toggle.focus();
-          void launch(app, true);
+          void launch(app, path);
         });
         return item;
       });
@@ -308,15 +306,14 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     }
 
     function showMenu(last = false) {
-      const {busy} = launcher.state.getSnapshot();
+      const {busy,fileApps} = launcher.state.getSnapshot();
       const path = target();
       if (!path || busy || !toggle.parentNode || anchor?.toggle === toggle) return;
-      const apps = appsForTarget();
       closeMenu();
       anchor = {toggle, path};
       menu.setAttribute("aria-label", toggle.title);
       root.append(menu);
-      renderMenuItems(path, apps, last);
+      renderMenuItems(path, fileApps, last);
       const bounds = root.getBoundingClientRect();
       menu.dataset.above = String(bounds.top > (doc.defaultView?.innerHeight ?? 0) - bounds.bottom);
       toggle.setAttribute("aria-expanded", "true");
@@ -324,8 +321,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       doc.addEventListener("focusin", outside);
     }
 
-    const openSelected = () => void launch(chosen, false);
-    primary.addEventListener("click", openSelected);
+    primary.addEventListener("click", () => void launch(chosen));
     toggle.addEventListener("click", () => anchor?.toggle === toggle ? closeMenu() : showMenu());
     toggle.addEventListener("keydown", event => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -336,8 +332,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     function update() {
       const path = getTargetPath();
       if (path) void launcher.load();
-      const {choice, busy} = launcher.state.getSnapshot();
-      const apps = appsForTarget();
+      const {choice, busy, fileApps:apps} = launcher.state.getSnapshot();
       chosen = apps.find(app => app.id === choice && !isReveal(app)) ?? apps[0];
       if (anchor?.toggle === toggle && (busy || apps.length < 2 || anchor.path !== path || !host.contains(root))) closeMenu();
       root.hidden = !path || !chosen;
@@ -353,11 +348,11 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         primaryGlyphUrl = nextUrl;
       }
       const label = isReveal(chosen) ? labelFor(chosen) : t("openIn.prefix") + " " + labelFor(chosen);
-      const name = typeof fileName === "function" ? fileName() : fileName;
-      const suffix = name ? " · " + name : "";
-      if (caption.textContent !== label) caption.textContent = label;
-      primary.setAttribute("aria-label", label + suffix);
-      primary.title = label + "\n" + path;
+      if (caption.textContent !== label) {
+        caption.textContent = label;
+        primary.setAttribute("aria-label", label + suffix);
+        primary.title = label + "\n" + relative;
+      }
       toggle.title = t("openIn.choose") + suffix;
       toggle.setAttribute("aria-label", toggle.title);
       if (apps.length > 1) {
@@ -372,7 +367,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     updates.set(root, update);
     update();
     return {
-      element: root, openSelected, refresh: update,
+      element: root, refresh: update,
       dispose() {
         if (anchor?.toggle === toggle) closeMenu();
         updates.delete(root);

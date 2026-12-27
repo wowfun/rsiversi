@@ -65,7 +65,6 @@ import { createGoalBar } from "./goal-bar.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import type { ReviewView } from "./review-lines.ts";
-import type { WorkspaceFileSelection } from "./document-preview.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
 import {
@@ -108,6 +107,7 @@ import {
   rightDockTabEquals,
   selectedDocument,
   type DockLayoutState,
+  type WorkspaceFileSelection,
   type RightDockTab,
   type BuiltinRightDockTab,
 } from "../kernel/dockkit.ts";
@@ -3346,11 +3346,12 @@ export function mountWorkbenchApp(
     if (focused) focusCopy(row);
   }
 
+  function openWorkspacePath(path: string, line?: number) {
+    openPresentedFile({path:workspacePathHex(path), textPath:path, name:path.slice(path.lastIndexOf("/") + 1), line});
+  }
   const markdownFiles = {
     get root() { return controller.store.getSnapshot().activeWorkspace?.path; },
-    open(path: string, line?: number) {
-      openPresentedFile({path:workspacePathHex(path), name:path.slice(path.lastIndexOf("/") + 1), line});
-    },
+    open:openWorkspacePath,
   };
 
   function renderAssistant(row: MessageRow) {
@@ -3734,7 +3735,7 @@ export function mountWorkbenchApp(
           const current = () => session && session === controller.store.getSnapshot().activeSessionId;
           deliveries = renderPresentedFiles(doc, files, localLauncher,
             () => current() ? controller.localSessionWorkspace : undefined,
-            (path, name) => { if (current()) openPresentedFile({path, name}); },
+            file => { if (current()) openPresentedFile(file); },
           );
           actions.before(deliveries.region);
         }
@@ -3817,9 +3818,7 @@ export function mountWorkbenchApp(
         previousFoldRev = -1;
         if (displayedChat && !flowSource) renderTranscript(false, false, true);
       },
-      openFile(path) {
-        openPresentedFile({path:workspacePathHex(path), name:path.slice(path.lastIndexOf("/") + 1)});
-      },
+      openFile: openWorkspacePath,
     }) : undefined;
 
     let lastAssembledEntries: EntryList | undefined;
@@ -4963,7 +4962,7 @@ export function mountWorkbenchApp(
     if (owner && path && state.reviewStatus === "ready") {
       const name = path.slice(path.lastIndexOf("/") + 1);
       const show = createFileActions(content, name, path,
-        () => openPresentedFile({path:workspacePathHex(path), name}),
+        () => openWorkspacePath(path),
         () => doc.getElementById("rsi-inspector-selected")?.focus());
       const sync = () => show(slots.contributionsFor(owner.name).length ? owner : undefined);
       const stop = slots.subscribe(owner.name, sync);

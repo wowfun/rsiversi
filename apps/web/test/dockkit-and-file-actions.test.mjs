@@ -12,8 +12,22 @@ import {
   DOCK_SPLIT_MIN_FRACTION,
 } from "../src/kernel/dockkit.ts";
 import { fileBlob, saveFile } from "../src/features/files/file-actions.ts";
+import { inspectorTabTitle } from "../src/plugins/inspector-tabs.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
 import { createPanelDrag } from "../src/primitives/inspector-divider.ts";
+
+test("file tabs distinguish repeated names with the shortest relative suffix", () => {
+  const item = textPath => ({id:textPath, type:"file",path:workspacePathHex(textPath),textPath,name:"index.ts"});
+  const first = item("common/one/src/index.ts");
+  const second = item("common/two/src/index.ts");
+  const root = item("index.ts");
+  const bytes = {id:"raw",type:"file",path:"ff",textPath:null,name:"�"};
+  const labels = (...documents) => documents.map(({id}) => inspectorTabTitle({kind:"document",id},{documents}));
+  assert.deepEqual(labels(first,bytes), ["index.ts","�"]);
+  assert.deepEqual(labels(first,root), ["src/index.ts","index.ts"]);
+  assert.deepEqual(labels(first,second,root), ["one/src/index.ts","two/src/index.ts","index.ts"]);
+  assert.deepEqual(labels(root,second,first), ["index.ts","two/src/index.ts","one/src/index.ts"]);
+});
 
 test("navigation resizing leaves room for content and for a visible inline inspector", () => {
   assert.equal(maxSidebarWidth(520,false),280);
@@ -301,7 +315,7 @@ test("document tabs retain selection only within their Session and reuse each fi
   const dock = createDockStore(1440);
   const state = dock.store.getSnapshot;
   const plan = {id:"plan-12",type:"plan",seq:12};
-  const file = {id:"file-78",type:"file",path:"78",name:"x"};
+  const file = {id:"file-78",type:"file",path:"78",textPath:"x",name:"x"};
   dock.selectSession("A");
   dock.openDocument(plan);
   dock.openDocument(file);
@@ -333,7 +347,7 @@ test("returning from a preview keeps the other pane and unrelated tab bindings",
     dock.selectSession("session");
     const other = {kind:"builtin",tab:"tasks"};
     const files = {kind:"builtin",tab:"files"};
-    const file = {id:"file-78",type:"file",path:"78",name:"x"};
+    const file = {id:"file-78",type:"file",path:"78",textPath:"x",name:"x"};
     dock.openBrowserTab();
     dock.openChatTab({id:"child", title:"Child"});
     dock.selectRightTab(other);

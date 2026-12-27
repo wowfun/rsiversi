@@ -1,9 +1,10 @@
+import type { WorkspaceFileSelection } from "../../kernel/dockkit.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import { createFileTypeIcon, fileExtension } from "../../primitives/file-type-icon.ts";
 import type { Edits } from "./changed-files-card.ts";
-import { localFileTarget, workspaceRelative, workspacePathText } from "../files/file-path.ts";
+import { workspaceRelative, workspacePathText } from "../files/file-path.ts";
 import type { LocalLauncher } from "../open-in-app/open-in-app.ts";
 
 const displayDecoder = new TextDecoder("utf-8", {ignoreBOM: true});
@@ -58,7 +59,7 @@ export function renderPresentedFiles(
   files: readonly PresentedFile[],
   launcher: LocalLauncher,
   workspace: () => string | undefined,
-  open: (path: string, name: string) => void,
+  open: (file: WorkspaceFileSelection) => void,
 ) {
   const region = doc.createElement("section");
   region.className = "rsi-deliveries";
@@ -89,13 +90,12 @@ export function renderPresentedFiles(
       const details = doc.createElement("span");
       details.append(title, description);
       card.append(tile, details);
-      const preview = () => { if (card.isConnected && (!more || more.open)) open(file.path, name); };
+      const preview = () => { if (card.isConnected && (!more || more.open)) open({path:file.path, textPath:path, name}); };
       card.onclick = preview;
       row.append(card);
       if (path !== null) {
         const action = launcher.button({
-          fileName: name,
-          getTargetPath: () => localFileTarget(workspace(), path),
+          workspace, path,
           onStatus(message) {
             row.querySelector('[role="status"]')?.remove();
             if (message) {

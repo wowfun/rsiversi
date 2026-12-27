@@ -48,7 +48,18 @@ export function inspectorTabTitle(
     const item = state.documents.find(doc => doc.id === tab.id);
     if (!item) return t("dock.files");
     if (item.type === "pending_plan") return t("history.plan");
-    return item.type === "file" ? item.name : t("history." + item.type);
+    if (item.type !== "file") return t("history." + item.type);
+    const path = item.textPath;
+    if (!path || path === item.name || state.documents.length === 1) return item.name;
+    let label = item.name;
+    for (const other of state.documents) {
+      if (other === item || other.type !== "file" || other.name !== item.name) continue;
+      const peer = other.textPath ?? other.name;
+      while (label.length + 1 < path.length && (peer === label || peer.endsWith("/" + label))) {
+        label = path.slice(path.lastIndexOf("/", path.length - label.length - 2) + 1);
+      }
+    }
+    return label;
   }
   const plugin = plugins.get(tab.key);
   return plugin?.title?.trim() || plugin?.id || tab.key;

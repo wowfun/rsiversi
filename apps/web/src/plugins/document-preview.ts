@@ -2,16 +2,10 @@ import {loadMarkdownGrammar} from "./markdown.ts";
 import type {parseMarkdownFile} from "./markdown-grammar.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
-import { createBoundedPreviewTask } from "../kernel/dockkit.ts";
+import { createBoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
-import { relativeAsset, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
+import { relativeAsset, workspacePathHex } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-
-export interface WorkspaceFileSelection {
-  line?: number;
-  path: string;
-  name: string;
-}
 
 function viewerKind(extension: string) {
   switch (extension) {
@@ -35,10 +29,9 @@ export function mountDocument(
   showNavigator: () => void,
   focusOnRemoval: () => void,
 ) {
-  const {name} = file;
+  const {name, textPath:path} = file;
   const extension = fileExtension(name).toLowerCase();
   const kind = viewerKind(extension);
-  const path = workspacePathText(file.path);
   const row = toolbar.ownerDocument.createElement("div");
   row.className = "rsi-file-actions";
   toolbar.after(row);
@@ -138,10 +131,9 @@ export interface PackedDocument {
   markdown?: ReturnType<typeof parseMarkdownFile>;
 }
 
-export async function packDocument(doc:Document, kind:"markdown"|"html", file:string, bytes:Uint8Array,
+export async function packDocument(doc:Document, kind:"markdown"|"html", base:string|null, bytes:Uint8Array,
   read:AssetRead, signal:AbortSignal):Promise<PackedDocument> {
   if (kind === "markdown" && !bytes.includes(33)) return {};
-  const base = workspacePathText(file);
   if (!base) return {};
   const source = new TextDecoder().decode(bytes);
   let markdown: PackedDocument["markdown"];

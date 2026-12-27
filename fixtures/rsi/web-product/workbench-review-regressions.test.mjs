@@ -763,10 +763,19 @@ async function checkPreviewRace(browser, origin, locale) {
     const toggle = page.locator('.rsi-file-preview > header [aria-controls^="rsi-file-navigator-"]');
     const focused = el => document.activeElement === el;
     assert(await toggle.evaluate(focused), "the opened file focuses its navigator toggle");
-    const controls = page.locator('.rsi-file-preview > header:visible button:visible');
+    const header = page.locator('.rsi-file-preview > header:visible');
+    const heading = header.locator('strong');
+    assert.equal(await heading.textContent(),"docs/notes.txt");
+    assert.equal(await heading.getAttribute("title"),"docs/notes.txt");
+    assert.match(await header.locator('[data-action="open-in-app"]').getAttribute("title"),/\ndocs\/notes\.txt$/);
+    const controls = header.locator('button:visible');
     for (const width of [390,320,252]) {
       await page.setViewportSize({width,height:844});
       await touchTargets(controls,5);
+      assert(await heading.evaluate(el => {
+        const title = el.getBoundingClientRect(), name = el.querySelector("bdi").getBoundingClientRect();
+        return name.left >= title.left - 1 && name.right <= title.right + 1;
+      }), "filename stays visible when the directory is clipped");
     }
     await page.setViewportSize({width:390,height:844});
     assert.match(await status.innerText(),locale==="en" ? /keeps changing/ : /持续变更/);
@@ -15748,22 +15757,17 @@ async function checkToolResults(page, locale) {
     const requests = await reads(), launches = (await apps()).length;
     assert.match(await local.first().getAttribute('aria-label'), /(Default app|默认应用).*笔记 1\.txt/);
     assert.match(await choose.first().getAttribute('aria-label'), /笔记 1\.txt/);
+    assert.match(await local.first().getAttribute('title'), /\nNotes\/笔记 1\.txt$/);
     for (const width of [320,640,390]) {
       await page.setViewportSize({width,height:844});
       await previews.first().scrollIntoViewIfNeeded();
-      const checks = await cards.evaluate(region => {
-        const first = region.querySelector('.rsi-delivery');
-        return {
-          overflow:first.scrollWidth-first.clientWidth,
-          buttons:Array.from(first.querySelectorAll('button'), btn => {
-            const r=btn.getBoundingClientRect();
-            return {w:r.width,h:r.height,hit:btn.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
-          }),
-        };
-      });
-      assert.equal(checks.overflow,0);
-      assert.equal(checks.buttons.length,3);
-      assert(checks.buttons.every(b => b.hit && b.w>=44 && b.h>=44), JSON.stringify({width,checks}));
+      const row = cards.locator('.rsi-delivery').first();
+      assert(await row.evaluate(el => {
+        const boxes = Array.from(el.querySelectorAll("button"),b=>b.getBoundingClientRect());
+        return el.scrollWidth === el.clientWidth && boxes.every((b,i) =>
+          b.width >= 44 && b.height >= 44 && (!i || b.left >= boxes[i-1].right));
+      }), "independent file actions must fit at " + width);
+      await touchTargets(row.locator("button"),3);
     }
     await previews.first().focus();
     await page.keyboard.press('Tab');

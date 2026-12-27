@@ -1035,6 +1035,7 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
       if (path === OPEN_TARGETS_API) {
         return [
           { id: "file-manager", label: "Explorer", category: "file_manager" },
+          { id: "zed", label: "Zed", category: "editor" },
           { id: "vscode", label: "VS Code", category: "editor" },
         ];
       }
@@ -1043,21 +1044,23 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
       return null;
     },
   };
-  let isLocal = true;
+  let workspace = "/work/my repo";
   doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
   const launcher = createLocalLauncher(doc.body, localMux, storage);
   const ctrl = launcher.button({
-    getTargetPath: () => isLocal ? "/work/my repo/file.ts" : null,
+    workspace: () => workspace,
+    path: "src/file.ts",
   });
-  const peer = launcher.button({getTargetPath: () => "/work/my repo"});
+  const peer = launcher.button({workspace: () => "/work/my repo",path:"peer.ts"});
   doc.body.append(ctrl.element, peer.element);
   await launcher.load();
   assert.equal(calls.length, 1);
   assert.equal(ctrl.element.hidden, false);
   const primary = ctrl.element.find(el => el.dataset.action === "open-in-app");
   const peerPrimary = peer.element.find(el => el.dataset.action === "open-in-app");
-  assert.ok(primary.textContent.includes("Explorer"));
-  assert.equal(primary.getAttribute("aria-label"), primary.textContent);
+  assert.ok(primary.textContent.includes("Zed"));
+  assert.equal(primary.getAttribute("aria-label"), primary.textContent + " · file.ts");
+  assert.equal(primary.title,primary.textContent + "\nsrc/file.ts");
   const chooseCode = () => {
     ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
     const chosen = ctrl.element.find(el => el.dataset.openAppId === "vscode");
@@ -1066,11 +1069,11 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
     chosen.click();
   };
   chooseCode();
-  peer.openSelected();
+  peerPrimary.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2);
   assert.equal(writes, 0);
-  assert.ok(primary.textContent.includes("Explorer"));
+  assert.ok(primary.textContent.includes("Zed"));
   refused = false;
   chooseCode();
   assert.equal(writes, 0);
@@ -1078,34 +1081,39 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
   assert.equal(storageMap.get(OPEN_IN_APP_CHOICE_KEY), "vscode");
   assert.equal(writes, 1);
   assert.ok(peerPrimary.textContent.includes("VS Code"));
-  assert.equal(peerPrimary.getAttribute("aria-label"), peerPrimary.textContent);
+  assert.equal(peerPrimary.getAttribute("aria-label"), peerPrimary.textContent + " · peer.ts");
   const openCall = calls.at(-1);
   assert.equal(openCall.path, `${DIRECTORY_PICKER_API}/open-app/1/mutation`);
-  assert.deepEqual(openCall.payload, {app_id:"vscode", path:"/work/my repo/file.ts"});
+  assert.deepEqual(openCall.payload, {app_id:"vscode", path:"/work/my repo/src/file.ts"});
   chooseCode();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(writes, 1);
 
   const count = calls.length;
-  ctrl.openSelected();
+  primary.click();
   primary.click();
   assert.deepEqual(calls.slice(count), [openCall]);
   await new Promise(resolve => setImmediate(resolve));
   ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  const changed = ctrl.element.find(el => el.dataset.openAppId === "file-manager");
+  workspace = "/work/next";
+  changed.click();
+  assert.equal(calls.length,count + 1);
+  ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
   const stale = ctrl.element.find(el => el.dataset.openAppId === "file-manager");
-  isLocal = false;
+  workspace = undefined;
   ctrl.refresh();
   assert.equal(ctrl.element.hidden, true);
   assert.equal(primary.parentNode, null);
-  ctrl.openSelected();
-  isLocal = true;
+  primary.click();
+  workspace = "/work/my repo";
   ctrl.refresh();
   assert.equal(primary.parentNode, ctrl.element);
   stale.click();
   ctrl.dispose();
   peer.dispose();
-  isLocal = true;
-  ctrl.openSelected();
+  workspace = "/work/my repo";
+  primary.click();
   assert.equal(calls.length, count + 1);
 
   await Promise.all([launcher.loadSettings(), launcher.loadSettings()]);
@@ -1122,7 +1130,7 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
     return path.endsWith("/settings-document/1/read") ? false : [];
   }}, storage);
   const hiddenCtrl = empty.button({
-    getTargetPath: () => "/work/repo",
+    workspace: () => "/work/repo", path: "file.ts",
   });
   await empty.load();
   await empty.loadSettings();
@@ -1158,8 +1166,8 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   };
   const launcher = createLocalLauncher(doc.body, mux, null);
   const fileBtn = launcher.button({
-    getTargetPath: () => "/work/repo/notes.md",
-    fileName: "notes.md",
+    workspace: () => "/work/repo",
+    path: "notes.md",
   });
   doc.body.append(fileBtn.element);
   await launcher.load();
@@ -1195,15 +1203,13 @@ test("open-in-app never suggests directory-only terminals for files", async () =
     reads++;
     return [{id:"kitty",label:"Kitty",category:"terminal"}];
   }}, null);
-  const file = launcher.button({fileName:"readme",getTargetPath:() => "/repo/readme"});
-  const directory = launcher.button({getTargetPath:() => "/repo"});
-  doc.body.append(file.element,directory.element);
+  const file = launcher.button({workspace:() => "/repo",path:"readme"});
+  doc.body.append(file.element);
   await launcher.load();
   assert.equal(reads,1);
   assert(file.element.hidden);
-  assert(!directory.element.hidden);
+  assert.deepEqual(launcher.state.getSnapshot().apps.map(app => app.id),["kitty"]);
   file.dispose();
-  directory.dispose();
   launcher.dispose();
 });
 

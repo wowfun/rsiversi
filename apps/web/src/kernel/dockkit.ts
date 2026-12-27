@@ -46,9 +46,17 @@ export interface BrowserDockTab {
 }
 
 export type PendingPlan = {id:string; type:"pending_plan"; text:string};
+export interface WorkspaceFileSelection {
+  /** Workspace byte key, with a text spelling only when the same bytes are valid UTF-8. */
+  path: string;
+  textPath: string | null;
+  name: string;
+  line?: number;
+}
+
 export type InspectorDocument = {id:string} & (
   | PendingPlan
-  | {type:"file"; path:string; name:string; line?:number}
+  | ({type:"file"} & WorkspaceFileSelection)
   | {type:"plan"; seq:number}
 );
 

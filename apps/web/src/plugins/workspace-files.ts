@@ -1,10 +1,10 @@
-import { createBoundedPreviewTask } from "../kernel/dockkit.ts";
+import { createBoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
 import { buildSearchTree, matchSpans, type SearchLevel } from "../features/files/file-search.ts";
 import { searchSettings } from "../features/files/search-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { mountDocument, packDocument, type PackedDocument, type WorkspaceFileSelection } from "./document-preview.ts";
+import { mountDocument, packDocument, type PackedDocument } from "./document-preview.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -17,7 +17,7 @@ import {
   saveFile,
   saveFilePicker,
 } from "../features/files/file-actions.ts";
-import { localFileTarget, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
+import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
 import { loadLegacyParser, retainPreviewLayout } from "../models/preview-layout.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
@@ -110,24 +110,18 @@ export function mountWorkspaceFiles(
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
 
-  function observeEntry(key: string, invalidate: () => void, lost?: () => void) {
-    if (!controller.localSessionWorkspace || !mux.connected) return;
-    const path = workspacePathText(key);
-    if (path !== null) return files.observeEntry(path, invalidate, lost);
-  }
-
   function stopPreviewWatch() {
     previewWatch?.stop();
     previewWatch = retained = undefined;
   }
 
-  function observePreview(path: string, signal: AbortSignal) {
-    if (previewWatch) return;
-    const watch = observeEntry(path, () => {
+  function observePreview(signal: AbortSignal) {
+    if (previewWatch || !selected?.textPath || !controller.localSessionWorkspace || !mux.connected) return;
+    const watch = files.observeEntry(selected.textPath, () => {
       if (content.closest("[hidden]")) releaseReader();
       else void open(true);
     }, () => { previewWatch = retained = undefined; });
-    if (!watch?.active) return;
+    if (!watch.active) return;
     previewWatch = watch;
     signal.addEventListener("abort", stopPreviewWatch, {once:true});
     void watch.ready.then(() => signal.removeEventListener("abort", stopPreviewWatch));
@@ -220,6 +214,19 @@ export function mountWorkspaceFiles(
 
   const toolbar = doc.createElement("header");
   const heading = doc.createElement("strong");
+  if (selected) {
+    const {textPath, name} = selected;
+    const prefix = textPath?.slice(0, textPath.lastIndexOf("/") + 1);
+    heading.title = textPath ?? name;
+    if (prefix) {
+      const directory = doc.createElement("span");
+      directory.textContent = prefix;
+      heading.append(directory);
+    }
+    const label = doc.createElement("bdi");
+    label.textContent = name;
+    heading.append(label);
+  }
   const previewActionsBtn = button(t("files.actions"), "more");
   previewActionsBtn.dataset.fileActionTrigger = "preview";
   previewActionsBtn.setAttribute("aria-haspopup", "menu");
@@ -228,12 +235,8 @@ export function mountWorkspaceFiles(
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
   const openInApp = launcher.button({
-    fileName: () => selected?.name,
-    getTargetPath() {
-      const root = controller.localSessionWorkspace;
-      if (!root || !selected) return null;
-      return localFileTarget(root, workspacePathText(selected.path));
-    },
+    path: selected?.textPath ?? null,
+    workspace: () => controller.localSessionWorkspace,
     onStatus: showActionStatus,
   });
   toolbar.append(heading, previewActionsBtn, openInApp.element, toggle, back);
@@ -388,16 +391,16 @@ export function mountWorkspaceFiles(
   }, listeners);
   back.addEventListener("click", () => selectFile(), listeners);
 
-  async function readPreview(path: string, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
+  async function readPreview({path,textPath}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
     const {format, image, kind:viewerKind} = controls;
-    const opening = observePreview(path,signal);
+    const opening = observePreview(signal);
     const file = files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
     const [reply,parser] = format === "xls"
       ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
       : [await file];
     signal.throwIfAborted();
     const packed = viewerKind === "markdown" || viewerKind === "html"
-      ? await packDocument(doc,viewerKind,path,reply.bytes,fileBytes,signal)
+      ? await packDocument(doc,viewerKind,textPath,reply.bytes,fileBytes,signal)
       : undefined;
     signal.throwIfAborted();
     const entry = {...reply, format, parser, ...packed};
@@ -437,7 +440,7 @@ export function mountWorkspaceFiles(
 
   async function open(forceReload = false) {
     if (!selected) return;
-    const {path,name,line} = selected;
+    const {line} = selected;
     if (!viewer.parentNode) layout.prepend(viewer);
     const opener = doc.activeElement;
     const needsReveal = viewer.hidden || !tree.hidden;
@@ -471,8 +474,6 @@ export function mountWorkspaceFiles(
     controls.clearFailure();
     if (openInApp.element.parentNode !== toolbar) toolbar.insertBefore(openInApp.element,toggle);
     openInApp.element.dataset.size = "compact";
-    heading.textContent = name;
-    heading.title = name;
     if (controls.covered) {
       releaseReader();
       controls.ready();
@@ -482,7 +483,7 @@ export function mountWorkspaceFiles(
     }
     const view = controls.kind === "html" || controls.format === "xls" ? ensureFrame() : undefined;
     const task = createBoundedPreviewTask(async signal => {
-      const read = retained ?? readPreview(path, controls, signal);
+      const read = retained ?? readPreview(selected, controls, signal);
       if (view) {
         const entry = await read;
         if (!view.ready) await waitForViewer(view.frame, signal);
@@ -775,7 +776,7 @@ export function mountWorkspaceFiles(
         if (expanded) expanded.dispose();
         else directory(item, entry.path);
       } else {
-        selectFile({path:entry.path, name:entry.name});
+        selectFile({path:entry.path, textPath:workspacePathText(entry.path), name:entry.name});
       }
     }, listeners);
 
