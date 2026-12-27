@@ -409,14 +409,23 @@ impl JsonClient {
                     serde_json::from_str(&line).expect("stdout must contain only JSONL");
                 assert_eq!(value["version"], 7);
                 assert_ne!(value["type"], "error", "{value}");
-                self.seen.push(value.clone());
                 if predicate(&value) {
+                    self.seen.push(value.clone());
                     return value;
                 }
+                self.seen.push(value);
             }
         })
         .await
         .unwrap_or_else(|_| panic!("client timed out; observations: {:?}", self.seen))
+    }
+    async fn pending_request(&mut self, collection: &str) -> serde_json::Value {
+        let mut snapshot = self
+            .until(|v| v["type"] == "interactions" && v["data"][collection].get(0).is_some())
+            .await;
+        let waiting = &mut snapshot["data"][collection][0];
+        assert!(waiting.get("deadline_ms").is_some(), "{waiting}");
+        waiting["request"].take()
     }
     async fn interrupt(&self) {
         assert!(
@@ -706,15 +715,8 @@ async fn question_draft_interrupt_and_same_host_reconnect_preserve_the_pending_q
     let mut client = JsonClient::start(&fixture, &["--session-id", "question-draft"]);
     client.send("ask two questions\n").await;
     provider.release.notify_one();
-    let interaction = client
-        .until(|v| {
-            v["type"] == "interactions"
-                && v["data"]["questions"]
-                    .as_array()
-                    .is_some_and(|q| !q.is_empty())
-        })
-        .await;
-    let id = interaction["data"]["questions"][0]["id"].as_str().unwrap();
+    let request = client.pending_request("questions").await;
+    let id = request["id"].as_str().expect("pending question id");
     client.send(&format!(":answer {id}\n1\n")).await;
     client
         .until(|v| v["type"] == "answer_prompt" && v["data"]["index"] == 2)
@@ -724,15 +726,8 @@ async fn question_draft_interrupt_and_same_host_reconnect_preserve_the_pending_q
     client.send(":exit\n").await;
     client.finish().await;
     let mut resumed = JsonClient::start(&fixture, &["--resume", "question-draft"]);
-    let replay = resumed
-        .until(|v| {
-            v["type"] == "interactions"
-                && v["data"]["questions"]
-                    .as_array()
-                    .is_some_and(|q| !q.is_empty())
-        })
-        .await;
-    assert_eq!(replay["data"]["questions"][0]["id"], id);
+    let replay = resumed.pending_request("questions").await;
+    assert_eq!(replay["id"], id);
     resumed
         .send(&format!(":answer {id}\n2\nbecause calm\n"))
         .await;
@@ -763,19 +758,15 @@ async fn approval_reviews_the_prepared_request_and_denial_never_starts_it() {
         let mut client = JsonClient::start(&fixture, &["--session-id", "review"]);
         client.send("run reviewed effect\n").await;
         provider.release.notify_one();
-        let interaction = client
-            .until(|v| {
-                v["type"] == "interactions"
-                    && v["data"]["approvals"]
-                        .as_array()
-                        .is_some_and(|q| !q.is_empty())
-            })
-            .await;
-        let request = &interaction["data"]["approvals"][0];
+        let request = client.pending_request("approvals").await;
         let id = request["id"].as_str().unwrap();
         assert_eq!(
             request["review"]["arguments"],
-            serde_json::json!({"command":"printf first"})
+            serde_json::json!({
+                "command": "printf first",
+                "foreground_wait_ms": 120_000,
+                "hard_execution_limit_ms": null,
+            })
         );
         assert_eq!(
             request["review"]["cwd"],
@@ -813,15 +804,22 @@ async fn approval_reviews_the_prepared_request_and_denial_never_starts_it() {
             .find(|v| v["type"] == "fact" && v["fact"]["type"] == "tool_intent");
         if allow {
             let intent = intent.unwrap();
-            assert_eq!(intent["fact"]["arguments"], request["review"]["arguments"]);
+            // The review includes resolved timing policy. The Fact preserves the supplied call.
             assert_eq!(
-                intent["fact"]["identity"]["request_sha256"],
-                request["review"]["request_sha256"]
+                intent["fact"]["arguments"],
+                serde_json::json!({"command": "printf first"})
             );
-            assert!(
-                observations
-                    .iter()
-                    .any(|v| v["type"] == "fact" && v["fact"]["type"] == "tool_result")
+            let prepared = intent["fact"]["identity"]["request_sha256"]
+                .as_str()
+                .unwrap();
+            let limits = rsi_tools_protocol::ProcessLimits {
+                foreground_wait_ms: 120_000,
+                hard_execution_limit_ms: None,
+                output_bytes: 64_000,
+            };
+            assert_eq!(
+                request["review"]["request_sha256"],
+                limits.approval_key(prepared)
             );
             let result = observations
                 .iter()
@@ -858,15 +856,8 @@ async fn host_restart_interrupts_a_human_wait_without_recreating_its_question() 
     let mut client = JsonClient::start(&fixture, &["--session-id", "question-restart"]);
     client.send("ask before restart\n").await;
     provider.release.notify_one();
-    let interaction = client
-        .until(|v| {
-            v["type"] == "interactions"
-                && v["data"]["questions"]
-                    .as_array()
-                    .is_some_and(|q| !q.is_empty())
-        })
-        .await;
-    let id = interaction["data"]["questions"][0]["id"].clone();
+    let request = client.pending_request("questions").await;
+    let id = request["id"].as_str().expect("pending question id");
     client.finish().await;
     fixture.assert_success(&["host", "stop"]);
     let mut resumed = JsonClient::start(&fixture, &["--resume", "question-restart"]);
@@ -882,7 +873,7 @@ async fn host_restart_interrupts_a_human_wait_without_recreating_its_question() 
         v["type"] != "interactions"
             || !v["data"]["questions"]
                 .as_array()
-                .is_some_and(|q| q.iter().any(|question| question["id"] == id))
+                .is_some_and(|q| q.iter().any(|question| question["request"]["id"] == id))
     }));
     assert_eq!(
         provider.requests.lock().unwrap().len(),

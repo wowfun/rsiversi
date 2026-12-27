@@ -40,16 +40,8 @@ async fn cli_closed_plan_review_sends_typed_choice_and_feedback() {
     client.send("/plan\n").await;
     client.until(|v| v["type"] == "command_result").await;
     client.send("Save and review a plan\n").await;
-    let pending = client
-        .until(|v| {
-            v["type"] == "interactions"
-                && v["data"]["questions"]
-                    .as_array()
-                    .is_some_and(|q| !q.is_empty())
-        })
-        .await;
-    let request = &pending["data"]["questions"][0];
-    let id = request["id"].as_str().unwrap();
+    let request = client.pending_request("questions").await;
+    let id = request["id"].as_str().expect("pending plan review id");
     client.send(&format!(":answer {id}\n")).await;
     let prompt = client.until(|v| v["type"] == "answer_prompt").await;
     assert_eq!(
