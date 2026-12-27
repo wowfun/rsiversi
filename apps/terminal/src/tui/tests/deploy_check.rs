@@ -239,6 +239,7 @@ async fn protected_question_draft_remains_local_without_dispatch() {
         client.state.header.session_id().to_string(),
         "turn".into(),
         vec![rsi_user_questions_protocol::Question {
+            multi_select: false,
             id: "choice".into(),
             prompt: "Choose".into(),
             options: vec!["A".into(), "B".into()],

@@ -25,10 +25,10 @@ impl PluginFactory for QuestionToolsFactory {
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let definition = ToolDefinition::new("ask_user",
-            "Ask the user one to three questions and wait for answers. Suggested options are optional; free text is always accepted. Only the root Agent may ask; child Agents should message their parent.",
+            "Ask the user one to three questions and wait for answers. Supply options for suggestions. Set multi_select to allow several choices. Free text is always accepted. Only the root Agent may ask; child Agents should message their parent.",
             json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":3,"items":{
                 "type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"prompt":{"type":"string","minLength":1},
-                "options":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1}}},"required":["id","prompt"],"additionalProperties":false
+                "multi_select":{"type":"boolean"},"options":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1}}},"required":["id","prompt"],"additionalProperties":false
             }}},"required":["questions"],"additionalProperties":false}))
             .map_err(|error| MetaError::Activation(error.to_string()))?.with_scheduling(ToolScheduling::ExclusiveFinal);
         let executor = Arc::new(AskUser {

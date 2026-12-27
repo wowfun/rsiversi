@@ -261,6 +261,7 @@ mod tests {
                 "session".into(),
                 "turn".into(),
                 vec![rsi_user_questions_protocol::Question {
+                    multi_select: false,
                     id: "choice".into(),
                     prompt: "x".repeat(bytes),
                     options: Vec::new(),

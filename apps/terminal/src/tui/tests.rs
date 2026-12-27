@@ -1445,6 +1445,7 @@ async fn stale_question_draft_is_not_dispatched_and_empty_draft_does_not_prefetc
         client.state.header.session_id().to_string(),
         "turn".into(),
         vec![rsi_user_questions_protocol::Question {
+            multi_select: false,
             id: "question".into(),
             prompt: "Choose".into(),
             options: vec!["A".into(), "B".into()],
@@ -2144,6 +2145,7 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
         client.state.header.session_id().to_string(),
         "turn".into(),
         vec![Question {
+            multi_select: false,
             id: "plan".into(),
             prompt: "Inspect source and verify the change.".into(),
             options: vec![],

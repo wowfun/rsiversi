@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use tokio_util::sync::CancellationToken;
 
 /// Maximum encoded size of a request or answer.
@@ -84,6 +85,9 @@ pub struct Question {
     /// Suggested answers in display order.
     #[serde(default)]
     pub options: Vec<String>,
+    /// Let clients combine suggestions in a single answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
 }
 
 /// Exact live request exposed to all attached clients.
@@ -290,23 +294,14 @@ impl AnswerDraft {
 
     /// Appends a line or returns the complete answer, draining the draft.
     /// Rejected input leaves the current prompt and earlier answers intact.
-    pub fn push<'a>(
-        &mut self,
-        input: impl Into<std::borrow::Cow<'a, str>>,
-    ) -> Result<Option<QuestionAnswer>> {
+    pub fn push<'a>(&mut self, input: impl Into<Cow<'a, str>>) -> Result<Option<QuestionAnswer>> {
         let input = input.into();
         if self.request.review().is_some() {
             return QuestionAnswer::select_review(&self.request, &input).map(Some);
         }
         let questions = self.request.questions();
         let question = &questions[self.answers.len()];
-        let text = input
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| question.options.get(i))
-            .map_or(input, |text| std::borrow::Cow::Borrowed(text.as_str()));
+        let text = suggestion(question, &input).unwrap_or(input);
         consume_text(&mut self.available, &text)?;
         self.answers.push(text.into_owned());
         if self.answers.len() < questions.len() {
@@ -320,6 +315,26 @@ impl AnswerDraft {
             },
         ))))
     }
+}
+
+fn suggestion<'a>(question: &'a Question, input: &str) -> Option<Cow<'a, str>> {
+    let number = |s: &str| s.trim().parse::<usize>().ok()?.checked_sub(1);
+    if !question.multi_select || !input.contains(',') {
+        return Some(Cow::Borrowed(question.options.get(number(input)?)?));
+    }
+    let mut selected = vec![false; question.options.len()];
+    for part in input.split(',') {
+        *selected.get_mut(number(part)?)? = true;
+    }
+    Some(Cow::Owned(
+        question
+            .options
+            .iter()
+            .zip(selected)
+            .filter_map(|(label, chosen)| chosen.then_some(label.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ))
 }
 
 // Reserve commas and one minimal nonempty JSON string per question.
@@ -470,9 +485,12 @@ impl TryFrom<QuestionRequestWire> for QuestionRequest {
         validate_questions(&data.questions)?;
         if let Some(review) = &data.review {
             review.validate()?;
-            if data.questions.len() != 1 || !data.questions[0].options.is_empty() {
+            if data.questions.len() != 1
+                || !data.questions[0].options.is_empty()
+                || data.questions[0].multi_select
+            {
                 return Err(invalid(
-                    "closed review requires one display question without suggestions",
+                    "closed review requires one display question without suggestions or multiple selection",
                 ));
             }
         }
@@ -525,6 +543,7 @@ mod tests {
                 "session".into(),
                 "turn".into(),
                 vec![Question {
+                    multi_select: false,
                     id: "one".into(),
                     prompt: format!("问题\n{}", "x".repeat(padding)),
                     options: vec!["\"".into()],
@@ -553,6 +572,7 @@ mod tests {
             "session".into(),
             "turn".into(),
             vec![Question {
+                multi_select: false,
                 id: "plan".into(),
                 prompt: "Exact saved plan".into(),
                 options: vec![],
@@ -572,6 +592,9 @@ mod tests {
             }),
         )
         .unwrap();
+        let mut invalid = serde_json::to_value(&request).unwrap();
+        invalid["questions"][0]["multi_select"] = true.into();
+        assert!(serde_json::from_value::<QuestionRequest>(invalid).is_err());
         for input in ["yes", "approve_execute", "0", "3", ""] {
             assert!(QuestionAnswer::select_review(&request, input).is_err());
         }
@@ -611,10 +634,52 @@ mod tests {
         roundtrip.validate_for(&request).unwrap();
     }
     #[test]
+    fn suggestions_allow_multiple_numbers_only_when_requested() {
+        let mut q: Question =
+            serde_json::from_str(r#"{"id":"which","prompt":"Pick","options":["a","b","c"]}"#)
+                .unwrap();
+        assert!(!q.multi_select);
+        assert!(
+            serde_json::to_value(&q)
+                .unwrap()
+                .get("multi_select")
+                .is_none()
+        );
+        let mut draft = |multi_select| {
+            q.multi_select = multi_select;
+            AnswerDraft::new(
+                QuestionRequest::new(
+                    "q".into(),
+                    "session".into(),
+                    "turn".into(),
+                    vec![q.clone()],
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            draft(false).push("2,1").unwrap().unwrap().answers(),
+            ["2,1"]
+        );
+        let mut multi = draft(true);
+        for (input, expected) in [
+            ("3,1, 3", "a\nc"),
+            ("2", "b"),
+            ("2,0", "2,0"),
+            ("1,4", "1,4"),
+            ("1,b", "1,b"),
+        ] {
+            assert_eq!(multi.push(input).unwrap().unwrap().answers(), [expected]);
+        }
+    }
+
+    #[test]
     fn answer_draft_reserves_escaped_framing_and_accepts_the_exact_limit() {
         for count in 1..=3 {
             let questions = (0..count)
                 .map(|i| Question {
+                    multi_select: false,
                     id: i.to_string(),
                     prompt: "下一步？".into(),
                     options: vec!["x".into()],

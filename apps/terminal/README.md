@@ -617,7 +617,8 @@ Line and full-screen clients use the same
 [answer draft](../../crates/rsi-user-questions/protocol/README.md).
 Pending lists include the live deadline or a null hold marker alongside the
 unchanged request. Editing compares the request itself, so another client
-holding it leaves a draft intact. Both clients advance only after an accepted line. Full-screen editing keeps rejected
+holding it leaves a draft intact. Both clients accept comma-separated suggestion numbers for multiple selection
+and advance only after an accepted line. Full-screen editing keeps rejected
 input available for correction. A closed review accepts a choice number
 followed by optional feedback.
 

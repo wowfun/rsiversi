@@ -10,6 +10,7 @@ fn request(id: &str) -> QuestionRequest {
         "root".into(),
         "turn".into(),
         vec![Question {
+            multi_select: false,
             id: "choice".into(),
             prompt: "Choose a name".into(),
             options: vec!["one".into(), "two".into()],

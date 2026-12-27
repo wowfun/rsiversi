@@ -3,8 +3,12 @@
 A request contains an opaque Host-generation identity, Session and Turn routing
 identities, and one to three questions. Each question has a unique identifier,
 prompt, and up to eight suggested answers. Ordinary questions permit free text.
-A closed review instead carries exactly one display question without suggestions,
-an opaque binding and two to eight stable choice identities/labels. Its answer
+An optional `multi_select` flag lets the user pick several suggestions. It
+defaults to false and is omitted when false. Selected values appear in display
+order, followed by any additional answer, joined with line breaks in the same
+single answer string.
+A closed review instead carries exactly one display question without suggestions
+or multiple selection, an opaque binding and two to eight stable choice identities/labels. Its answer
 contains the exact binding and one registered choice, plus optional feedback of
 at most 4 KiB; ordinary answer strings cannot settle it. The broker validates
 correspondence but assigns no product meaning to choices or bindings.
@@ -31,7 +35,9 @@ closed review binding and choice against the exact pending request. A receipt
 and its waiter share the accepted answer until their independent releases.
 
 An ordinary answer draft admits each line in order, resolving an explicit
-suggestion number to the displayed text. The 64 KiB limit counts escaped
+suggestion number to the displayed text. A multiple-selection prompt also
+accepts a comma-separated list of valid suggestion numbers. Repeated numbers
+select the suggestion once. Other input stays verbatim. The 64 KiB limit counts escaped
 JSON content, framing and room for a minimal answer to each remaining prompt.
 Invalid input leaves the draft at the same question. Closed review selection
 takes an explicit choice number and optional feedback in one step.

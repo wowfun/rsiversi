@@ -1024,6 +1024,8 @@ pub fn draw(frame: &mut Frame<'_>, state: &State<'_>, cache: &mut LayoutCache) -
         panel.field = Some(crate::dialog::Field {
             label: if answer.request.review().is_some() {
                 "Choice number [feedback]"
+            } else if question.multi_select && !question.options.is_empty() {
+                "Option numbers (1,2) or answer"
             } else {
                 "Option number or answer"
             },

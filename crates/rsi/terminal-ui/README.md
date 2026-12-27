@@ -92,6 +92,8 @@ renderer rejects a capture width mismatch. Known typed Tool summaries omit raw
 argument/result previews until expanded. Shell calls retain a ToolCommand source
 with byte offsets into the original command string. The 512 KiB text bound still applies;
 no whole resident transcript or business action reference enters the scene.
+Live question fields show whether one suggestion number or several
+comma-separated numbers are accepted alongside free text.
 The scene rejects a question index outside its request and invalid UTF-8 cursor
 windows before rendering. Editor text and cursor mutate only through editor
 operations; consumers receive read-only accessors. Completion replaces one

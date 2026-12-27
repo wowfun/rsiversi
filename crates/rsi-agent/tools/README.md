@@ -54,7 +54,7 @@ never carry or select that authority.
 
 The separate `QuestionToolsFactory` contributes root-only `ask_user`. It
 constructs a [bounded request](../../rsi-user-questions/protocol/README.md)
-before parking through the Kernel's human-wait seam
+including any `multi_select` suggestion prompts before parking through the Kernel's human-wait seam
 and invokes the Host-generation User Questions contract until answer or
 cancellation. It requires exclusive-final scheduling, so no Tool siblings
 remain active when its executor and tree admission are released. The [delegation policy](../session-protocol/README.md)

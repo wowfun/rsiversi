@@ -353,6 +353,7 @@ fn review_question(
         caller.session_id().to_string(),
         caller.turn_id().to_string(),
         vec![Question {
+            multi_select: false,
             id: "plan".into(),
             prompt: format!("{}\n\n{}", saved.document.title, saved.document.body),
             options: vec![],

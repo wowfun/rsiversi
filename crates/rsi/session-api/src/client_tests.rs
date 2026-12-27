@@ -736,6 +736,7 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
         "session".into(),
         "turn".into(),
         vec![rsi_user_questions_protocol::Question {
+            multi_select: false,
             id: "one".into(),
             prompt: "Continue?".into(),
             options: vec![],
