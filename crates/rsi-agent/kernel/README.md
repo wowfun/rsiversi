@@ -526,7 +526,11 @@ watermark. Waiting never looks up that Session again to recover its receipt.
 Successful Store commit watermarks notify only touched Sessions. Publication
 of a new immutable Header also notifies that root's tree-membership watch.
 One atomic commit retires the execution leases of its claimed, discarded
-and replaced inputs together before notifying Session observers.
+and replaced inputs together before notifying Session observers. Its Session
+watermarks, edited domains and new child membership publish under one watch
+registry lock, with one directory revision and wake. Lost acknowledgements
+can signal affected domains and tree membership but cannot advance a
+Session cursor without a confirmed receipt.
 Watch entries exist only while subscribed and keep the highest committed Fact
 and control positions for that Session. A Fact-only flush advances only the
 Fact position. A receipt recovered by request identity publishes its positions
@@ -632,6 +636,11 @@ crosses the Turn seam as `TurnError::Invariant`. Recovery terminalizes durably c
 as `Cancelled` and all other unfinished work as `Interrupted`. Effect start
 Facts require their matching intent to have crossed the durable watermark.
 
+Instrumented builds count a submission lock or a budget at its acquisition
+attempt, including capacity refusals. Reusing a held permit or awaiting an
+already pending FIFO request does not count a second time. The
+[shared observers](../../rsi-counters/README.md) compile out of ordinary builds.
+
 `KernelLimits` owns four process-wide admissions independently of per-session
 bounds: total speculative Fact bytes, Store-read materialization, retained
 observation bytes, and attached observers. Defaults are 64 MiB, 64 MiB, 64 MiB,
@@ -646,10 +655,11 @@ page appends its captured speculative suffix only after scanning through its
 captured durable watermark. A byte-limited Store page can contain fewer Facts
 than the requested count while leaving durable Facts unread; its cursor must not
 jump over those Facts to the pending suffix. The indexed mailbox
-retains its fixed pending-prefix admission. Checkpoint reads reserve their actual
-encoded length through ByteAdmission: global pressure is a cache miss, while the
-caller's Context admission failure keeps its original meaning. The global permit
-ends when materialization finishes; Context owns subsequent byte retention. Checkpoint writes
+retains its fixed pending-prefix admission. Checkpoint reads use a one-shot
+ByteAdmission. Its worker owns the preparation lease and one global permit
+for the actual encoded length until materialization finishes, even if the
+caller disconnects. Global pressure is a cache miss. Local pressure keeps
+its original meaning and Context owns the returned bytes. Checkpoint writes
 skip only blobs larger than the configured read budget; smaller caches remain usable.
 Indexed turn-boundary and cold Header reads use the same admission. Retry checks
 read and compare the small Header before materializing the acceptance, then
@@ -838,7 +848,10 @@ Ordinary successful child completion carries the public text of its final
 Conversation model attempt only when that attempt finished with Stop without
 Tool calls. An empty, incomplete, failed or Tool-producing final attempt does not
 reuse an earlier answer. The reply fits within the existing 8 KiB **encoded complete-message** reservation, including
-metadata and JSON escaping. NUL/DEL are shown as literal escapes. Reasoning and
+metadata and JSON escaping. The Kernel measures only the empty envelope
+and truncates the existing text on a UTF-8 boundary when necessary. The
+accepting control validates the complete message. NUL/DEL are shown as
+literal escapes. Reasoning and
 Tool calls are excluded. The Kernel reads only that exact child Turn, with a
 4 MiB processed-Fact scan bound and at most 128 backward pages, starting at the
 captured child tail and stopping at its latest Conversation intent. Store page

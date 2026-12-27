@@ -314,10 +314,8 @@ impl AgentKernel {
         let origin = header.fork_origin().expect("child Header owns its lineage");
         let child_session_id = header.session_id();
         let mut completion_text = completion_message(outcome);
-        if result.is_none()
-            && matches!(outcome, TurnOutcome::Completed)
-            && let Some(reply) = reply
-        {
+        let ordinary = result.is_none() && matches!(outcome, TurnOutcome::Completed);
+        if ordinary && let Some(reply) = reply {
             completion_text.push_str("\n\nChild public reply:\n");
             completion_text.push_str(&reply);
         }
@@ -345,14 +343,14 @@ impl AgentKernel {
             source: AgentMessageSource::Completion {
                 child_session_id: child_session_id.clone(),
                 activation_id: activation_id.clone(),
-                outcome: activation_outcome(outcome, result.clone()),
+                outcome: activation_outcome(outcome, result),
             },
             content: vec![AgentMessageContent::Text {
                 text: completion_text,
             }],
             options: MessageOptions::default(),
         };
-        if matches!(outcome, TurnOutcome::Completed) && result.is_none() {
+        if ordinary {
             completion_reply::bound_message(&mut message)?;
         }
         let discarded = stopped.then(|| message.message_id.clone());

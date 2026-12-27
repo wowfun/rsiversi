@@ -14,6 +14,7 @@ impl SessionResources for AgentKernel {
         request: ValidatedResourceRequest,
         cancellation: CancellationToken,
     ) -> TurnResult<ValidatedResourceResponse> {
+        rsi_counters::observe!(Budgets);
         let _admission = self
             .inner
             .projection_admission

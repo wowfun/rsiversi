@@ -5112,6 +5112,7 @@ dependencies = [
  "rsi-agent-turn-protocol",
  "rsi-ai-protocol",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-jobs",

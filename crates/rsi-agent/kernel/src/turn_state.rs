@@ -868,6 +868,7 @@ pub(super) fn push_pending(
         .pending_bytes
         .checked_add(bytes)
         .ok_or_else(|| KernelError::Invariant("pending Fact bytes overflowed".into()))?;
+    rsi_counters::observe!(Budgets);
     if projected > MAXIMUM_PENDING_FACT_BYTES {
         return Err(KernelError::Capacity(
             "speculative Fact buffer capacity is exhausted".into(),

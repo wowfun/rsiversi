@@ -2587,7 +2587,7 @@ async fn agent_message_racing_the_targets_terminal_has_one_waking_delivery() {
         tokio::pin!(send, finish);
         observed.pause_next_agent_commit_before_apply();
         tokio::select! {
-            _ = observed.wait_until_agent_commit_is_before_apply() => {},
+            () = observed.wait_until_agent_commit_is_before_apply() => {},
             result = &mut send, if send_first => panic!("message bypassed the target commit: {result:?}"),
             result = &mut finish, if !send_first => panic!("terminal bypassed the target commit: {result:?}"),
             () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("commit never reached barrier"),

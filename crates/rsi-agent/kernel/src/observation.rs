@@ -350,7 +350,8 @@ pub(super) fn completion_message_id(
     child_session_id: &SessionId,
     activation_id: &rsi_agent_session_protocol::ActivationId,
 ) -> TurnResult<MessageId> {
-    let mut digest = Sha256::new();
+    rsi_counters::observe!(Fingerprinting);
+    let mut digest = rsi_counters::observe!(Hashing, Sha256::new());
     digest.update(child_session_id.as_str().as_bytes());
     digest.update([0]);
     digest.update(activation_id.as_str().as_bytes());
@@ -492,6 +493,7 @@ pub(super) async fn acquire_store_read_bytes(
     let permits = u32::try_from(reservation).map_err(|_| {
         StoreError::Invalid("Store-read reservation exceeds semaphore representation".into())
     })?;
+    rsi_counters::observe!(Budgets);
     Arc::clone(&inner.store_read_admission)
         .acquire_many_owned(permits)
         .await

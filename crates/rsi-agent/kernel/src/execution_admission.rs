@@ -75,9 +75,7 @@ impl Messages {
         let slot = match previous {
             Some(pending) => pending.slot.clone(),
             None => Arc::new(
-                self.slots
-                    .clone()
-                    .try_acquire_owned()
+                rsi_counters::observe!(Budgets, self.slots.clone().try_acquire_owned())
                     .map_err(|_| TurnError::Capacity)?,
             ),
         };

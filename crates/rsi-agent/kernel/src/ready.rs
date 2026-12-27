@@ -245,6 +245,7 @@ impl AgentKernel {
     pub(super) fn reserve_tree_lane(&self, root: &SessionId) -> Option<Arc<TreeClaimLane>> {
         let mut state = lock_state(&self.inner);
         let pool = tree_pool(&mut state, root);
+        rsi_counters::observe!(Budgets);
         let permit = Arc::clone(&pool).try_acquire_owned().ok()?;
         Some(Arc::new(TreeClaimLane {
             pool,

@@ -281,7 +281,7 @@ impl Parked {
                 () = stopping.cancelled() => { outcome = Err(TurnError::Cancelled); None },
                 () = self.turn_cancellation.cancelled() => { outcome = Err(TurnError::Cancelled); None },
                 () = self.kernel.inner.submission_admission.closed.cancelled() => { outcome = Err(TurnError::ShuttingDown); None },
-                permit = self.tree_lane.pool.clone().acquire_owned() => if let Ok(permit) = permit { Some(permit) } else { outcome = Err(TurnError::ShuttingDown); None },
+                permit = rsi_counters::observe!(Budgets, self.tree_lane.pool.clone().acquire_owned()) => if let Ok(permit) = permit { Some(permit) } else { outcome = Err(TurnError::ShuttingDown); None },
             };
         }
         if let Some(executor) = self.executor.take() {

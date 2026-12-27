@@ -43,7 +43,7 @@ mod tests {
 }
 
 pub(super) struct ClaimMutationGate {
-    state: std::sync::Mutex<ClaimMutationState>,
+    state: Mutex<ClaimMutationState>,
     drained: Notify,
     stopping: CancellationToken,
     claim_fence: Arc<AtomicBool>,
@@ -79,7 +79,7 @@ struct ClaimMutationState {
 impl ClaimMutationGate {
     pub(super) fn with_fence(claim_fence: Arc<AtomicBool>) -> Self {
         Self {
-            state: std::sync::Mutex::new(ClaimMutationState::default()),
+            state: Mutex::new(ClaimMutationState::default()),
             drained: Notify::new(),
             stopping: CancellationToken::new(),
             claim_fence,

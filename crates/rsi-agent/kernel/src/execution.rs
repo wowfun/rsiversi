@@ -474,6 +474,7 @@ impl TurnExecution for AgentKernel {
                     } else {
                         let root = state.sessions[&session_id].header.agent_root_id().clone();
                         let pool = ready::tree_pool(&mut state, &root);
+                        rsi_counters::observe!(Budgets);
                         let Ok(permit) = Arc::clone(&pool).try_acquire_owned() else {
                             state.claim_queue.pop_front();
                             state.claim_queue.push_back((session_id, turn_id));
@@ -982,68 +983,49 @@ impl TurnExecution for AgentKernel {
         session_id: &SessionId,
         reservation: rsi_api_protocol::ByteAdmission,
     ) -> TurnResult<Option<ContextCheckpoint>> {
-        let global = self.inner.store_read_admission.clone();
-        let permits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let retained_permits = permits.clone();
-        let pressured = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let declined = pressured.clone();
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let admission_closed = closed.clone();
-        let admission = rsi_api_protocol::ByteAdmission::new(move |bytes| {
-            // ByteAdmission rejects lengths above 64 MiB before invoking this callback.
-            let permit = global
-                .try_acquire_many_owned(u32::try_from(bytes).expect("bounded checkpoint bytes"))
-                .map_err(|error| {
-                    if matches!(error, tokio::sync::TryAcquireError::NoPermits) {
-                        declined.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    match error {
-                        tokio::sync::TryAcquireError::Closed => {
-                            admission_closed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            rsi_api_protocol::ApiError::Unavailable
-                        }
-                        tokio::sync::TryAcquireError::NoPermits => {
-                            rsi_api_protocol::ApiError::Capacity
-                        }
-                    }
-                })?;
-            let credit = reservation.reserve(bytes)?;
-            retained_permits
-                .lock()
-                .expect("checkpoint permit lock")
-                .push(permit);
-            Ok(credit)
-        });
+        use rsi_api_protocol::ApiError;
+        use tokio::sync::TryAcquireError;
+
         let store = self.inner.store.clone();
-        let id = session_id.clone();
-        let lease = match store.prepare_session(&id).await {
+        let lease = match store.prepare_session(session_id).await {
             Ok(lease) => lease,
             Err(StoreError::NotFound(_)) => return Ok(None),
             Err(error) => return Err(turn_store_error(error)),
         };
+        let id = session_id.clone();
+        let global = self.inner.store_read_admission.clone();
         let checkpoint = tokio::spawn(async move {
             let _lease = lease;
+            // ByteAdmission is FnOnce. Keep its single permit or refusal here
+            // until the Store finishes, independently of the waiting caller.
+            let outcome = Arc::new(std::sync::OnceLock::new());
+            let worker = Arc::clone(&outcome);
+            let admission = rsi_api_protocol::ByteAdmission::new(move |bytes| {
+                let permits = u32::try_from(bytes).expect("bounded checkpoint bytes");
+                rsi_counters::observe!(Budgets);
+                match worker.get_or_init(|| global.try_acquire_many_owned(permits)) {
+                    Ok(_) => reservation.reserve(bytes),
+                    Err(TryAcquireError::Closed) => Err(ApiError::Unavailable),
+                    Err(TryAcquireError::NoPermits) => Err(ApiError::Capacity),
+                }
+            });
             let result = store.read_context_checkpoint(&id, admission).await;
-            drop(permits);
-            result
+            match (result, outcome.get()) {
+                (Ok(checkpoint), _) => Ok(checkpoint),
+                (Err(_), Some(Err(TryAcquireError::Closed))) => Err(TurnError::Store(
+                    "Kernel Store-read admission closed".into(),
+                )),
+                (Err(StoreError::NotFound(_)), _)
+                | (Err(StoreError::ReadCapacity), Some(Err(TryAcquireError::NoPermits))) => {
+                    Ok(None)
+                }
+                (Err(error), _) => Err(turn_store_error(error)),
+            }
         })
         .await
-        .map_err(|error| TurnError::Invariant(format!("checkpoint read worker failed: {error}")))?;
-        let checkpoint = match checkpoint {
-            Err(_) if closed.load(std::sync::atomic::Ordering::Relaxed) => {
-                return Err(TurnError::Store(
-                    "Kernel Store-read admission closed".into(),
-                ));
-            }
-            Ok(value) => value,
-            Err(StoreError::NotFound(_)) => return Ok(None),
-            Err(StoreError::ReadCapacity)
-                if pressured.load(std::sync::atomic::Ordering::Relaxed) =>
-            {
-                return Ok(None);
-            }
-            Err(error) => return Err(turn_store_error(error)),
-        };
+        .map_err(|error| {
+            TurnError::Invariant(format!("checkpoint read worker failed: {error}"))
+        })??;
         Ok(checkpoint.map(|checkpoint| ContextCheckpoint {
             header_fingerprint: checkpoint.header_fingerprint,
             through_seq: checkpoint.through_seq,

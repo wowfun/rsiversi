@@ -608,7 +608,8 @@ impl TurnService for AgentKernel {
         let header = caller.header();
         let root = header.agent_root_id();
         // Each component may fill an entire request ID. Identifiers exclude NUL.
-        let mut id = Sha256::new();
+        rsi_counters::observe!(Fingerprinting);
+        let mut id = rsi_counters::observe!(Hashing, Sha256::new());
         for part in [
             caller.session_id().as_str(),
             caller.turn_id().as_str(),
@@ -2616,6 +2617,7 @@ fn spawn_request_digest(request: &SpawnAgentRequest) -> TurnResult<String> {
             "named spawn requires a reference".into(),
         ));
     };
+    rsi_counters::observe!(Fingerprinting);
     let value = serde_json::json!({
         "version": 1, "reference": reference, "model": request.model,
         "effort": request.reasoning_effort, "child": request.child_session_id,
@@ -2625,10 +2627,12 @@ fn spawn_request_digest(request: &SpawnAgentRequest) -> TurnResult<String> {
         "turn": request.caller.turn_id(), "effect": request.caller.tool_effect_id(),
         "selection": request.caller.source_selection(),
     });
+    rsi_counters::observe!(Hashing);
     Ok(format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&value).map_err(|error| TurnError::Invalid(error.to_string()))?
+            rsi_counters::observe!(Serialization, serde_json::to_vec(&value))
+                .map_err(|error| TurnError::Invalid(error.to_string()))?
         )
     ))
 }

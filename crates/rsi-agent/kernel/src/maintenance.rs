@@ -41,6 +41,7 @@ pub(super) async fn begin_callback(
 ) -> TurnResult<Box<dyn rsi_agent_turn_protocol::SessionMaintenance>> {
     let admission = &kernel.inner.submission_admission;
     let key = admission.register(id);
+    rsi_counters::observe!(Locking);
     let _guard = key
         .mutex
         .clone()
@@ -128,6 +129,7 @@ pub(super) fn reserve(
     let mut guards = Vec::with_capacity(ids.len());
     for id in ids {
         let key = kernel.inner.submission_admission.register(id);
+        rsi_counters::observe!(Locking);
         let guard = key
             .mutex
             .clone()

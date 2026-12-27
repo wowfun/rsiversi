@@ -96,36 +96,42 @@ pub(super) fn bound_message(message: &mut AgentMessage) -> TurnResult<()> {
             "ordinary completion must contain one text block".into(),
         ));
     };
-    let safe = std::mem::take(text)
-        .replace('\0', "\\0")
-        .replace('\u{7f}', "\\x7f");
-    let overhead = serde_json::to_vec(message)
-        .map_err(|e| TurnError::Invariant(e.to_string()))?
-        .len();
+    let mut safe = std::mem::take(text);
+    for (character, escape) in [('\0', "\\0"), ('\u{7f}', "\\x7f")] {
+        if safe.contains(character) {
+            safe = safe.replace(character, escape);
+        }
+    }
+    let overhead = message
+        .encoded_len()
+        .map_err(|error| TurnError::Invariant(error.to_string()))?;
+    rsi_counters::observe!(Budgets);
     let maximum = MAXIMUM_COMPLETION_MESSAGE_BYTES.saturating_sub(overhead);
-    let cost = |text: &str| text.chars().map(json_character_bytes).sum::<usize>();
-    let bounded = if cost(&safe) <= maximum {
-        safe
-    } else {
-        let left = maximum.checked_sub(cost(MARKER)).ok_or_else(|| {
-            TurnError::Invariant("completion metadata exhausts its reservation".into())
-        })?;
+    // JSON expands any source byte to at most six bytes. Smaller replies
+    // never need an exact count. Larger ones keep a single valid cut.
+    if safe.len() > maximum / 6 {
+        let marker = MARKER.len() + 1; // the leading newline is escaped
         let mut used = 0;
-        let mut end = 0;
+        let mut keep = 0;
+        rsi_counters::observe!(Counting);
         for (offset, character) in safe.char_indices() {
-            let next = used + json_character_bytes(character);
-            if next > left {
+            used += json_character_bytes(character);
+            if used + marker <= maximum {
+                keep = offset + character.len_utf8();
+            } else if used > maximum {
+                if marker > maximum {
+                    return Err(TurnError::Invariant(
+                        "completion metadata exhausts its reservation".into(),
+                    ));
+                }
+                safe.truncate(keep);
+                safe.push_str(MARKER);
                 break;
             }
-            used = next;
-            end = offset + character.len_utf8();
         }
-        format!("{}{MARKER}", &safe[..end])
-    };
-    message.content[0] = AgentMessageContent::Text { text: bounded };
-    message
-        .validate()
-        .map_err(|e| TurnError::Invariant(e.to_string()))
+    }
+    message.content[0] = AgentMessageContent::Text { text: safe };
+    Ok(())
 }
 fn json_character_bytes(character: char) -> usize {
     match character {
@@ -330,6 +336,41 @@ mod tests {
             assert!(reply.text.is_none());
         }
     }
+    fn completion(text: String) -> AgentMessage {
+        AgentMessage {
+            message_id: MessageId::new("message").unwrap(),
+            source: AgentMessageSource::Completion {
+                child_session_id: SessionId::new("child").unwrap(),
+                activation_id: rsi_agent_session_protocol::ActivationId::new("activation").unwrap(),
+                outcome: rsi_agent_session_protocol::ActivationOutcome::Completed { result: None },
+            },
+            content: vec![AgentMessageContent::Text { text }],
+            options: MessageOptions::default(),
+        }
+    }
+
+    #[test]
+    fn exact_fit_preserves_reply_storage_and_does_not_add_a_notice() {
+        let overhead = completion(String::new()).encoded_len().unwrap();
+        let text = "x".repeat(REPLY_BYTES - overhead);
+        let allocation = text.as_ptr();
+        let mut message = completion(text);
+        bound_message(&mut message).unwrap();
+        message.validate().unwrap();
+        assert_eq!(message.encoded_len().unwrap(), REPLY_BYTES);
+        let AgentMessageContent::Text { text } = &message.content[0] else {
+            unreachable!()
+        };
+        assert_eq!(text.as_ptr(), allocation);
+        assert!(!text.contains("truncated"));
+
+        let mut message = completion("a\0b\u{7f}c".into());
+        bound_message(&mut message).unwrap();
+        message.validate().unwrap();
+        assert!(
+            matches!(&message.content[0], AgentMessageContent::Text { text } if text == r"a\0b\x7fc")
+        );
+    }
     #[test]
     fn encoded_completion_cost_matches_json_and_preserves_the_reservation() {
         let sample = (0..=0x7f)
@@ -345,19 +386,7 @@ mod tests {
             "\"\\\t\n".repeat(4000),
             sample.repeat(100),
         ] {
-            let mut message = AgentMessage {
-                message_id: MessageId::new("message").unwrap(),
-                source: AgentMessageSource::Completion {
-                    child_session_id: SessionId::new("child").unwrap(),
-                    activation_id: rsi_agent_session_protocol::ActivationId::new("activation")
-                        .unwrap(),
-                    outcome: rsi_agent_session_protocol::ActivationOutcome::Completed {
-                        result: None,
-                    },
-                },
-                content: vec![AgentMessageContent::Text { text }],
-                options: MessageOptions::default(),
-            };
+            let mut message = completion(text);
             bound_message(&mut message).unwrap();
             message.validate().unwrap();
             assert!(
@@ -397,21 +426,7 @@ mod tests {
             let effect = EffectId::new("model").unwrap();
             reply.start(effect.clone());
             output(&mut reply, &effect, &part.repeat(REPLY_BYTES + 1));
-            let mut message = AgentMessage {
-                message_id: MessageId::new("message").unwrap(),
-                source: AgentMessageSource::Completion {
-                    child_session_id: SessionId::new("child").unwrap(),
-                    activation_id: rsi_agent_session_protocol::ActivationId::new("activation")
-                        .unwrap(),
-                    outcome: rsi_agent_session_protocol::ActivationOutcome::Completed {
-                        result: None,
-                    },
-                },
-                content: vec![AgentMessageContent::Text {
-                    text: reply.text.unwrap(),
-                }],
-                options: MessageOptions::default(),
-            };
+            let mut message = completion(reply.text.unwrap());
             bound_message(&mut message).unwrap();
             let AgentMessageContent::Text { text } = &message.content[0] else {
                 unreachable!()

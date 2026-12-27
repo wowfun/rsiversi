@@ -346,7 +346,7 @@ impl AgentKernel {
                     decoded.partition_point(|record| record.fact_anchor <= through_fact_seq);
                 // The decoded endpoints straddle the cut. Each record already satisfies its own byte limit.
                 let prefix = &decoded[..count];
-                let bytes = serde_json::to_vec(prefix)
+                let bytes = rsi_counters::observe!(Serialization, serde_json::to_vec(prefix))
                     .map_err(|error| TurnError::Invalid(error.to_string()))?;
                 if count > 1 && bytes.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES {
                     return Err(TurnError::Invalid(

@@ -44,13 +44,14 @@ use rsi_agent_turn_protocol::{
     DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedFact,
 };
 use rsi_agent_turn_protocol::{SettlementHealth, SettlementSessionError};
+use rsi_counters::Mutex;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{
@@ -436,6 +437,7 @@ impl SubmissionAdmission {
         if closed.is_cancelled() {
             return Err(TurnError::ShuttingDown);
         }
+        rsi_counters::observe!(Budgets);
         let _pending = Arc::clone(&self.pending)
             .try_acquire_owned()
             .map_err(|_| TurnError::Capacity)?;
@@ -445,6 +447,7 @@ impl SubmissionAdmission {
         for group in sessions.chunk_by(|a, b| a == b) {
             let id = group[0];
             let key = self.register(id);
+            rsi_counters::observe!(Locking);
             let waiting = Arc::clone(&key.mutex).lock_owned();
             tokio::pin!(waiting);
             let guard = tokio::select! {
@@ -470,6 +473,7 @@ impl SubmissionAdmission {
             };
             guards.push(SubmissionGuard { _guard: guard, key });
         }
+        rsi_counters::observe!(Budgets);
         let slot = tokio::select! {
             biased;
             () = closed.cancelled() => return Err(TurnError::ShuttingDown),
@@ -1163,12 +1167,15 @@ impl PluginFactory for KernelFactory {
         let limits = if desired.is_null() {
             KernelLimits::default()
         } else {
-            serde_json::from_value::<KernelLimits>(desired.clone())
-                .map_err(|error| MetaError::InvalidInput(error.to_string()))?
+            rsi_counters::observe!(
+                Serialization,
+                serde_json::from_value::<KernelLimits>(desired.clone())
+            )
+            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         let validated = ValidatedKernelLimits::new(limits)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let config = serde_json::to_value(limits)
+        let config = rsi_counters::observe!(Serialization, serde_json::to_value(limits))
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         Ok(PreparedActivation::with_state(
             config,

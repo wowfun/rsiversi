@@ -35,6 +35,7 @@ pub(super) async fn reserve(
     command: &DomainRequestId,
 ) -> TurnResult<ManualCompactionAdmission> {
     let key = kernel.inner.submission_admission.register(id);
+    rsi_counters::observe!(Locking);
     let Ok(guard) = key.mutex.clone().try_lock_owned() else {
         return Ok(ManualCompactionAdmission::Busy);
     };

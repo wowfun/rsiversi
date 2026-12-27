@@ -1590,7 +1590,8 @@ impl DurabilityWait {
 
 fn message_turn_id(session: &SessionId, control_seq: u64) -> TurnId {
     use sha2::{Digest as _, Sha256};
-    let mut hash = Sha256::new();
+    rsi_counters::observe!(Fingerprinting);
+    let mut hash = rsi_counters::observe!(Hashing, Sha256::new());
     hash.update(b"rsi.message-turn.v2\0");
     hash.update(session.as_str().as_bytes());
     let digest = hash.finalize();

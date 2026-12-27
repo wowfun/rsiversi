@@ -163,6 +163,7 @@ impl SessionProjections for AgentKernel {
         if self.inner.submission_admission.closed.is_cancelled() {
             return Err(TurnError::ShuttingDown);
         }
+        rsi_counters::observe!(Budgets);
         let _admission = self
             .inner
             .projection_admission

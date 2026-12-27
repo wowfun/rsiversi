@@ -183,7 +183,10 @@ async fn checkpoint_global_pressure_is_a_miss_but_local_pressure_is_an_error() {
         .unwrap();
     assert!(
         kernel
-            .read_context_checkpoint(&id, rsi_api_protocol::ByteBudget::default().into())
+            .read_context_checkpoint(
+                &id,
+                rsi_api_protocol::ByteAdmission::new(|_| panic!("global refusal charged Context"))
+            )
             .await
             .unwrap()
             .is_none()
@@ -199,8 +202,9 @@ async fn checkpoint_global_pressure_is_a_miss_but_local_pressure_is_an_error() {
         kernel.inner.store_read_admission.available_permits(),
         capacity
     );
+    let context = rsi_api_protocol::ByteBudget::default();
     let checkpoint = kernel
-        .read_context_checkpoint(&id, rsi_api_protocol::ByteBudget::default().into())
+        .read_context_checkpoint(&id, context.clone().into())
         .await
         .unwrap()
         .unwrap();
@@ -208,7 +212,9 @@ async fn checkpoint_global_pressure_is_a_miss_but_local_pressure_is_an_error() {
         kernel.inner.store_read_admission.available_permits(),
         capacity
     );
+    assert_eq!(context.used(), b"checkpoint".len());
     drop(checkpoint);
+    assert_eq!(context.used(), 0);
     assert_eq!(
         kernel.inner.store_read_admission.available_permits(),
         capacity
