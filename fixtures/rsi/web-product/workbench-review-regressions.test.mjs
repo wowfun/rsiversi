@@ -6855,6 +6855,15 @@ async function checkWorkspaceActions(context, origin, locale) {
     await page.keyboard.press('Escape');
     await action.waitFor();
     const navigation = page.locator('.rsi-pane-left [data-action="toggle-navigation"]');
+    const reversed = await navigation.evaluate(el => {
+      const prior = window.__folders.at(-1);
+      el.click();
+      const validDuringFade = prior.isActionValid();
+      el.click();
+      return [validDuringFade, prior.isActionValid(), window.__folders.at(-1).isActionValid()];
+    });
+    assert.deepEqual(reversed,[false,false,true],"collapse permanently retires earlier workspace actions");
+    await action.waitFor();
     await navigation.click();
     assert.equal(await action.count(), 0);
     assert.equal(await tryAdding('/collapsed'), false);
@@ -12740,6 +12749,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     await page.keyboard.press("Escape");
     assert(await focused(custom), "the replacement regains keyboard focus after search");
     await nav.click();
+    await waitForNavigation(page);
     assert.equal(await custom.innerText(),"W");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"directory-rail-"+locale+".png")});
     await page.evaluate(() => { window.__directoryLayouts = []; });
@@ -12753,6 +12763,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     assert.equal(await custom.innerText(),"Workspaces");
     await nav.click();
     await page.evaluate(() => window.__rail.props.expandSidebar());
+    await waitForNavigation(page);
     assert.equal(await custom.innerText(),"W", "an old callback cannot reopen the sidebar");
     await page.setViewportSize({width:390,height:780});
     await custom.waitFor({state:"detached"});
@@ -13566,6 +13577,7 @@ async function checkBrandSlots(context, origin, locale) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `brand-workbench-${locale}.png`)});
     }
     await sidebar.locator('[data-action="toggle-navigation"]').click();
+    await waitForNavigation(page);
     await page.mouse.move(500, 300);
     assert.equal(await footerButton.innerText(), 'N');
     assert.equal(await launcher.innerText(), 'N');

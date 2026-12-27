@@ -2422,11 +2422,19 @@ export function mountWorkbenchApp(
     sidebarToggle?.setAttribute("aria-expanded", String(dockState.leftOpen));
     if (leftAside.dataset.animating === "fade") {
       clearHistorySearch();
+      toolbar?.closeMenu();
+      sidebarScroll.inert = true;
+      workspaceAdd.show(false);
       if (desktopMenu) {
         leftAside.inert = true;
         placeHeaderSessionButton();
       }
       return;
+    }
+    if (sidebarScroll.inert) {
+      sidebarScroll.inert = false;
+      // Reversing a fade keeps the directory mounted, but its actions have retired.
+      if (dockState.leftOpen && workspaceAdd.group.isConnected) workspaceAdd.show(true);
     }
     const reuseDrawer = drawer && leftAside.classList.contains("is-drawer");
     if (desktopMenu) desktopMenu.navigation.hidden = drawer && dockState.leftOpen;
