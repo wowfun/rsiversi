@@ -683,7 +683,12 @@ selected file's directory. Use the Session's confined workspace reads.
 Ignore malformed escapes, absolute paths, URL schemes and attempts to
 leave the workspace. A Markdown image goes through the workspace image
 reader. Direct HTML dependencies are limited to local stylesheets and
-classic JavaScript sources. A base URL disables collection. Each document
+classic JavaScript sources. A base URL disables collection. Static Safe
+reads no linked files. The pane identifies eligible targets in the selected
+HTML and gives the opaque renderer one activation port for that fixed set.
+Selecting Preview or Source starts those reads once. The port accepts no
+path or other input. Replacing the document cancels pending reads and
+retires the port. Neither nested child receives it. Each document
 can reference 64 distinct local assets, with a 32 MiB combined limit and
 at most 4 MiB per text asset. Resolve duplicate paths once. A missing
 asset leaves the document usable. Do not cache a bundle against a watch

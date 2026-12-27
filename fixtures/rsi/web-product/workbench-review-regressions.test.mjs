@@ -437,20 +437,38 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         '<script>document.querySelector("h1").textContent = window.local; ' +
         'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
         '<iframe src="/blocked-by-preview"></iframe><a href="/blocked-by-preview">Blocked</a>';
-      document.querySelector("iframe").contentWindow.postMessage({
-        name:"report.html",mime:"text/html",bytes:new TextEncoder().encode(html),locale,assets:new Map([
+      const {port1,port2} = new MessageChannel();
+      window.activations = 0;
+      port1.onmessage = ({data}) => {
+        if (data !== null) throw Error("Preview cannot request a path");
+        window.activations++;
+        window.reply = () => port1.postMessage(new Map([
           ["local.js",{kind:"script",data:'window.local="Executed";'}],
           ["local.css",{kind:"stylesheet",data:"h1{color:rgb(11,93,83)}"}],
-        ]),
-      },"*");
+        ]));
+      };
+      document.querySelector("iframe").contentWindow.postMessage({
+        name:"report.html",mime:"text/html",bytes:new TextEncoder().encode(html),locale,linked:port2,
+      },"*",[port2]);
     },locale);
     const outer = page.frameLocator("iframe");
     const inner = outer.frameLocator("iframe.html-sandbox-host");
     const staticTitle = inner.getByRole("heading",{name:"Quarterly"});
     await staticTitle.waitFor();
+    assert.equal(await page.evaluate(()=>window.activations),0);
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"");
     assert.equal(await inner.locator("script, iframe, [href]").count(),0);
-    await outer.locator(".preview-bar button").nth(1).click();
+    const controls = outer.locator(".preview-bar button");
+    await controls.nth(1).click();
+    await page.waitForFunction(() => Boolean(window.reply));
+    assert.equal(await outer.locator("iframe").count(),0);
+    await controls.first().click();
+    await staticTitle.waitFor();
+    await page.evaluate(() => window.reply());
+    await controls.nth(2).click();
+    await outer.locator(".linked-source").waitFor();
+    assert.equal(await outer.locator("iframe").count(),0);
+    await controls.nth(1).click();
     const title = inner.getByRole("heading",{name:"Executed"});
     await title.waitFor();
     await inner.locator('body[data-blocked="true"]').waitFor();
@@ -469,6 +487,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert.equal(await outer.locator("iframe").count(),0);
     await outer.locator(".preview-bar button").first().click();
     await staticTitle.waitFor();
+    assert.equal(await page.evaluate(()=>window.activations),1);
     assert.equal(network,0);
   } finally { await page.close(); }
 }
@@ -625,6 +644,42 @@ async function checkPreviewRace(browser, origin, locale) {
     });
     assert.deepEqual(back,{updates:[["files",0]],focus:"notes.txt"});
     console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6,back}));
+  } finally { await page.close(); }
+}
+
+async function checkLinkedPreview(browser, origin, locale) {
+  const page = await browser.newPage({locale,viewport:{width:1440,height:900}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.htmlPreviewEntry = true;
+      env.nextPreview = () => ({version:"one",body:'<h1>First</h1><script src="main.js"></script>'});
+      const mux = env.controller.mux;
+      const original = mux.callRaw.bind(mux);
+      mux.callRaw = (path,request,signal) => {
+        if (!path.endsWith('/files/read-bytes/1/read')) return original(path,request,signal);
+        env.linkedRead = signal;
+        return new Promise((_,reject) => signal.addEventListener("abort", () => reject(signal.reason), {once:true}));
+      };
+    });
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
+    await page.getByRole('button', {name:'notes.html', exact:true}).click();
+    const viewer = page.frameLocator('.rsi-file-preview iframe');
+    const child = viewer.frameLocator('iframe.html-sandbox-host');
+    await child.getByRole('heading',{name:'First'}).waitFor();
+    assert.equal(await page.evaluate(()=>Boolean(window.__E2E__.linkedRead)),false);
+    await viewer.locator('.preview-bar button').nth(1).click();
+    await page.waitForFunction(() => window.__E2E__.linkedRead);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.nextPreview = () => ({version:"two",body:"<h1>Replacement</h1>"});
+      [...env.fileWatches].find(w => w.input.path === 'docs/notes.html').invalidate();
+    });
+    await child.getByRole('heading',{name:'Replacement'}).waitFor();
+    assert(await page.evaluate(() => window.__E2E__.linkedRead.aborted));
   } finally { await page.close(); }
 }
 
@@ -1957,6 +2012,7 @@ Object.assign(window.__E2E__, {
     }
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
     await checkPreviewRace(browser,serverOrigin,locale);
+    await checkLinkedPreview(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);

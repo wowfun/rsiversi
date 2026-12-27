@@ -58,10 +58,11 @@ try {
       };
     }
   });
-  let skillReads = 0, documentReads = 0, appReads = 0, capabilityReads = 0;
+  let skillReads = 0, documentReads = 0, byteReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/session/resource/1/read\n')) skillReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/read-lines/1/read\n')) documentReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/read-bytes/1/read\n')) byteReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory/open-targets/2/read\n')) appReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/settings-document/1/read\n')) capabilityReads++;
   }));
@@ -282,6 +283,7 @@ try {
   assert.equal(await inlineViewer.locator(".md-body img").count(),1);
   await page.screenshot({path:join(report,"markdown-image.png")});
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
+  const beforeHtml = byteReads;
   await nav.getByRole('button', {name:htmlName, exact:true}).click();
   const viewer = htmlViewer;
   const htmlChild = viewer.frameLocator('iframe.html-sandbox-host');
@@ -303,6 +305,8 @@ try {
     }));
   assert.ok(bounds.length >= 3 && bounds.every(b => b.width >= 44 && b.height >= 44 &&
     b.x + b.width <= 390 && b.y === bounds[0].y),JSON.stringify(bounds));
+  const staticReads = byteReads - beforeHtml;
+  assert.equal(staticReads, 0, 'Static Safe opened linked files');
   await page.screenshot({path:join(report,'html-static.png')});
   await viewer.getByRole('button',{name:'Preview', exact:true}).click();
   const preview = await title.evaluate(node => {
@@ -326,13 +330,15 @@ try {
   await viewer.getByRole('button',{name:'Static safe'}).click();
   await title.waitFor();
   assert.equal(await htmlChild.locator('script, iframe, [href]').count(),0);
+  const linkedReads = byteReads - beforeHtml;
+  assert.equal(linkedReads, 2, 'Preview and Source should share two linked files');
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
     colors,transfer,cache:{dormantFrames,largeReads,empty:true,reopenReads:1,hiddenRefreshReads:1},
-    preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameReset:true},sha256:await paired.sha256(),
+    preview,searchWrites,relativeImage:true,staticReads,linkedReads,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameReset:true},sha256:await paired.sha256(),
   });
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});

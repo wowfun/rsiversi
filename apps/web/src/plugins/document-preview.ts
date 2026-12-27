@@ -2,6 +2,7 @@ import {loadMarkdownGrammar} from "./markdown.ts";
 import type {parseMarkdownFile} from "./markdown-grammar.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
+import { createBoundedPreviewTask } from "../kernel/dockkit.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
 import { relativeAsset, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -110,7 +111,8 @@ export function mountDocument(
 type AssetKind = "image" | "script" | "stylesheet";
 type Asset = {kind:"image"; data:Blob} | {kind:"script" | "stylesheet"; data:string};
 export type PreviewAssets = Map<string,Asset>;
-type AssetRead = (path:string, image:boolean) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
+type AssetTargets = Map<string, {type: AssetKind; refs: string[]}>;
+type AssetRead = (path:string, image:boolean, signal:AbortSignal) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
 
 function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
   if (!/<(?:link|script)\b/i.test(source)) return;
@@ -132,6 +134,7 @@ function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
 
 export interface PackedDocument {
   assets?: PreviewAssets;
+  linked?: MessagePort;
   markdown?: ReturnType<typeof parseMarkdownFile>;
 }
 
@@ -150,7 +153,7 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", file:st
   } else {
     references = packHtml(doc,source);
   }
-  const targets = new Map<string, {type: AssetKind; refs: string[]}>();
+  const targets: AssetTargets = new Map();
   const seenRefs = new Set<string>();
   for (const [reference, type] of references) {
     if (seenRefs.has(reference)) continue;
@@ -166,14 +169,34 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", file:st
       entry.refs.push(reference);
     }
   }
+  if (!targets.size) return {markdown};
+  const remaining = 32 * 1024 * 1024 - bytes.length;
+  if (kind === "html") {
+    // The frame can activate this document's fixed bundle once. No address crosses back.
+    const {port1,port2} = new MessageChannel();
+    const close = () => port1.close();
+    signal.addEventListener("abort", close, {once:true});
+    port1.onmessage = async () => {
+      port1.onmessage = null;
+      const task = createBoundedPreviewTask(active => readAssets(targets, remaining, read, active), signal);
+      const assets = await task.promise.catch(() => undefined);
+      if (!signal.aborted) port1.postMessage(assets);
+      signal.removeEventListener("abort", close);
+      close();
+    };
+    return {linked:port2};
+  }
+  return {markdown, assets:await readAssets(targets, remaining, read, signal)};
+}
+
+async function readAssets(targets:AssetTargets, remaining:number, read:AssetRead, signal:AbortSignal) {
   const assets:PreviewAssets = new Map();
-  let remaining = 32 * 1024 * 1024 - bytes.length;
   const decoder = new TextDecoder("utf-8",{fatal:true});
   for (const [path,{type,refs}] of targets) {
     if (remaining <= 0) break;
     signal.throwIfAborted();
     try {
-      const body = await read(workspacePathHex(path),type === "image");
+      const body = await read(workspacePathHex(path),type === "image",signal);
       signal.throwIfAborted();
       if (body.bytes.length > remaining || (type !== "image" && body.bytes.length > 4 * 1024 * 1024)) continue;
       const asset:Asset = type === "image" ? {kind:type,data:new Blob([body.bytes],{type:body.mime})}
@@ -184,5 +207,5 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", file:st
       signal.throwIfAborted();
     }
   }
-  return {markdown, assets:assets.size ? assets : undefined};
+  return assets.size ? assets : undefined;
 }

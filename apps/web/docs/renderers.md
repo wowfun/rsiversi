@@ -949,8 +949,9 @@ and enforce the complete client composition contract:
     native bindings, network, form, worker, popup or navigation permissions.
     Changing mode discards the previous child. Source shows the original text
     and directly referenced scripts and stylesheets.
-    The opaque document receives the finite assets with the original file.
-    It cannot request files. Markdown images use local Blob URLs released
+    Only Preview and Source use the finite linked bundle. The renderer
+    cannot name a file to read. Static Safe stays available while the
+    bundle loads. Markdown images use local Blob URLs released
     with that document. No viewer follows nested CSS or module imports.
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`

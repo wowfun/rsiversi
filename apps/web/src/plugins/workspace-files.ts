@@ -1,4 +1,4 @@
-import { createBoundedPreviewTask, type BoundedPreviewTask } from "../kernel/dockkit.ts";
+import { createBoundedPreviewTask } from "../kernel/dockkit.ts";
 import { buildSearchTree, matchSpans, type SearchLevel } from "../features/files/file-search.ts";
 import { searchSettings } from "../features/files/search-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
@@ -149,10 +149,9 @@ export function mountWorkspaceFiles(
 
   const selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined = initialFile && {...initialFile};
   let documentView: ReturnType<typeof mountDocument> | undefined;
-  let readTask: BoundedPreviewTask<Preview> | undefined;
+  let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: Preview | undefined;
-  let displayed = false;
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
 
@@ -242,7 +241,6 @@ export function mountWorkspaceFiles(
   function teardownFrame() {
     viewerFrame?.frame.remove();
     viewerFrame = undefined;
-    displayed = false;
   }
 
   function resetActivePreview() {
@@ -256,7 +254,6 @@ export function mountWorkspaceFiles(
       viewerFrame.frame.hidden = true;
       viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
     }
-    displayed = false;
   }
 
   function button(label: string, glyph?: WorkbenchIcon) {
@@ -464,8 +461,8 @@ export function mountWorkspaceFiles(
   }
 
   function releaseReader() {
-    readTask?.abort();
-    readTask = undefined;
+    reader?.abort();
+    reader = undefined;
     stopPreviewWatch();
     if (viewerFrame && !viewerFrame.ready) teardownFrame();
     resetActivePreview();
@@ -608,11 +605,11 @@ export function mountWorkspaceFiles(
       : [await file];
     signal.throwIfAborted();
     const packed = viewerKind === "markdown" || viewerKind === "html"
-      ? await packDocument(doc,viewerKind,path,reply.bytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
+      ? await packDocument(doc,viewerKind,path,reply.bytes,fileBytes,signal)
       : undefined;
     signal.throwIfAborted();
     const entry = {...reply, format, parser, ...packed};
-    if (previewWatch && !reply.changing && !packed?.assets && reply.bytes.byteLength <= 16 * 1024 * 1024) {
+    if (previewWatch && !reply.changing && !packed?.assets && !packed?.linked && reply.bytes.byteLength <= 16 * 1024 * 1024) {
       retained = entry;
     }
     return entry;
@@ -687,11 +684,13 @@ export function mountWorkspaceFiles(
     if (frame) {
       frame.title = file.name;
       frame.hidden = false;
-      const {bytes} = entry;
+      const {bytes,linked} = entry;
+      const transfer:Transferable[] = linked ? [linked] : [];
       if (bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength) {
-        frame.contentWindow!.postMessage(payload, "*", [bytes.buffer]);
+        transfer.push(bytes.buffer);
         retained = undefined;
-      } else frame.contentWindow!.postMessage(payload, "*");
+      }
+      frame.contentWindow!.postMessage(payload, "*", transfer);
     } else {
       const {host, renderer} = inlineView!;
       host.title = file.name;
@@ -701,7 +700,6 @@ export function mountWorkspaceFiles(
       if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
       else if (retained?.markdown) retained = {bytes:entry.bytes, mime:entry.mime};
     }
-    displayed = true;
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
   }
@@ -726,15 +724,15 @@ export function mountWorkspaceFiles(
       }
     };
 
-    if (!forceReload && (documentView?.covered || readTask || (displayed && previewWatch))) {
-      if (line && displayed && !readTask) {
+    if (!forceReload && (documentView?.covered || (reader && (!reader.displayed || previewWatch)))) {
+      if (line && reader?.displayed) {
         if (inlineView) inlineView.renderer.revealLine(line);
         else viewerFrame?.frame.contentWindow?.postMessage({type:"line",line},"*");
       }
       revealLayout();
       return;
     }
-    readTask?.abort();
+    reader?.abort();
     if (forceReload) retained = undefined;
     const controls = documentView ??= mountDocument(handles,selected,toolbar,previewStatus,viewer,
       () => void open(true),
@@ -763,8 +761,10 @@ export function mountWorkspaceFiles(
       const [entry] = await Promise.all([read, ensureInlineView()]);
       return entry;
     }, lifetime.signal);
-    readTask = task;
-    const current = () => readTask === task && !lifetime.signal.aborted;
+    // Keep cancellation through display without retaining the resolved file bytes.
+    const active = {abort:task.abort, displayed:false};
+    reader = active;
+    const current = () => reader === active && !lifetime.signal.aborted;
     const showStatus = (text: string) => {
       revealLayout();
       resetActivePreview();
@@ -780,10 +780,12 @@ export function mountWorkspaceFiles(
       if (!current()) return;
       revealLayout();
       display(entry, selected, view?.frame);
+      active.displayed = true;
       controls.ready();
     } catch (error) {
       if (current()) {
-        task.abort();
+        active.abort();
+        reader = undefined;
         if (view && !view.ready) teardownFrame();
         showStatus(error instanceof DOMException && error.name === "TimeoutError"
           ? t("files.previewTimeout")
@@ -802,7 +804,6 @@ export function mountWorkspaceFiles(
       }
     } finally {
       clearTimeout(loading);
-      if (readTask === task) readTask = undefined;
     }
   }
 
@@ -1061,7 +1062,7 @@ export function mountWorkspaceFiles(
   }
 
   function refreshUnwatched() {
-    if (documentView && !documentView.covered && !previewWatch && !readTask) void open(true);
+    if (documentView && !documentView.covered && !previewWatch && (!reader || reader.displayed)) void open(true);
   }
 
   return {

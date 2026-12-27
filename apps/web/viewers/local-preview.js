@@ -248,24 +248,44 @@ function mountMarkdown(text, strings, assets, markdownDocument, parsed) {
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function mountHtml(text, strings, name, assets) {
+function mountHtml(text, strings, name, linked) {
   const shell = node("div","preview-shell");
   const bar = node("div","preview-bar");
   const stage = node("div","preview-stage");
   let mode = "static";
   let file;
-  if (assets?.size) {
-    file = node("select","linked-source");
-    file.setAttribute("aria-label",strings.source);
-    file.add(new Option(name,""));
-    for (const key of assets.keys()) file.add(new Option(key,key));
-    file.addEventListener("change",render);
-    shell.append(file);
+  let assets;
+  if (linked) activeCleanups.push(() => linked?.close());
+
+  function receive({data}) {
+    linked.close();
+    linked = undefined;
+    assets = data;
+    if (assets?.size) {
+      file = node("select","linked-source");
+      file.setAttribute("aria-label",strings.source);
+      file.add(new Option(name,""));
+      for (const key of assets.keys()) file.add(new Option(key,key));
+      file.addEventListener("change",render);
+      file.hidden = mode !== "source";
+      shell.append(file);
+    }
+    if (mode === "preview") render();
   }
 
   function render() {
     sourceView?.dispose();
     sourceView = undefined;
+    if (linked && mode !== "static") {
+      if (!linked.onmessage) {
+        linked.onmessage = receive;
+        linked.postMessage(null);
+      }
+      if (mode === "preview") {
+        stage.replaceChildren(node("p","notice",strings.loading));
+        return;
+      }
+    }
     if (file) file.hidden = mode !== "source";
     if (mode === "source") {
       const source = assets?.get(file?.value);
@@ -1151,7 +1171,7 @@ function openWorkerSheet(bytes, parser, format, strings) {
       if (parser instanceof Blob) {
         openWorkerSheet(bytes, parser, format, strings);
       } else if (ext === "html" || ext === "htm") {
-        mountHtml(new TextDecoder().decode(bytes), strings, name, assets);
+        mountHtml(new TextDecoder().decode(bytes), strings, name, payload.linked);
         if (line) revealLine?.(line);
       }
     } else {

@@ -53,10 +53,14 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
     updated = code.replace('hello', 'updated')
     markdown = '---\nstatus: Ready\n---\n# Native report\n\nA **local** document.\n\n<script>window.markdownRan = true</script>'
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="#0b716c"/><text x="30" y="160" font-size="36" fill="white">Workspace preview</text></svg>'
-    html = """<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style></head>
+    linked_script = 'window.linked = "workspace";'
+    (workspace / 'linked.js').write_text(linked_script, encoding='utf-8')
+    (workspace / 'linked.css').write_text('h1{color:rgb(21, 78, 133)}', encoding='utf-8')
+    html = """<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style>
+        <link rel="stylesheet" href="./linked.css"></head>
         <body><h1>Native preview</h1><a href="#outside">Local report</a>
         <img alt="status" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
-        <script>window.htmlRan = true</script><iframe></iframe></body></html>"""
+        <script src="linked.js"></script><script>window.htmlRan = window.linked</script><iframe></iframe></body></html>"""
     files = {'sample.rs': code, 'report.md': markdown, 'diagram.svg': svg, 'demo.html': html}
     for name, text in files.items():
         (workspace / name).write_text(text, encoding='utf-8')
@@ -144,11 +148,20 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         scripted = until(lambda: script("return document.querySelector('iframe.html-sandbox-host[data-loaded]')"))
         assert scripted != child
         frame(scripted)
-        assert script("return window.htmlRan && !window.__RSI_DESKTOP_INVOKE__ && window.origin === 'null'")
+        assert script("""
+            return window.htmlRan === 'workspace' && !window.__RSI_DESKTOP_INVOKE__ && window.origin === 'null' &&
+                getComputedStyle(document.querySelector('h1')).color === 'rgb(21, 78, 133)';
+        """)
         frame(None)
         frame(original)
         click('.preview-bar button:nth-child(3)')
         assert script("return document.querySelector('pre').textContent") == html
+        script("""
+            const file = document.querySelector('.linked-source');
+            file.value = 'linked.js';
+            file.dispatchEvent(new Event('change'));
+        """)
+        assert script("return document.querySelector('pre').textContent") == linked_script
         script("""
             window.violations = [];
             document.addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
@@ -166,6 +179,6 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         """))
     assert original not in script("return [...document.querySelectorAll('.rsi-file-viewer iframe')]")
     result = {'formats': list(files), 'colors': colors, 'wrap': True, 'highlights': highlights, 'watch': True,
-              'opaque': True, 'scripted': True, 'source': True, 'frameRetired': True, 'violations': sorted(violations)}
+              'opaque': True, 'scripted': True, 'source': True, 'linked': True, 'frameRetired': True, 'violations': sorted(violations)}
     (report / 'previews.json').write_text(json.dumps(result, indent=2))
     return result

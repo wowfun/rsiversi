@@ -354,9 +354,10 @@ workspace Files inspector through WebDriver. Each preview opens in its
 own tab. It checks the main document bridge, a watched code refresh, CSS
 syntax ranges inside the source where supported, wrap across live theme changes, rendered Markdown and exact source, SVG decode
 and zoom. The HTML tab opens a static, script-disabled child. Explicit
-Preview replaces it with a script-enabled, opaque child. Neither child
-nor its local viewer can reach native operations. Source shows the
-unmodified input. Closing the tab releases its reader and nested frames. The fixture records browser
+Preview loads the linked workspace stylesheet and classic script into a
+fresh script-enabled, opaque child. Neither child nor its local viewer
+can reach native operations. Source shows the original HTML and linked
+sources. Closing the tab releases its reader and nested frames. The fixture records browser
 violations for nested frames, objects, embeds and network access. The
 `preview-policy.json` receipt keeps the local preview response policy with
 the ephemeral ancestor replaced by a placeholder. It omits response bodies.
