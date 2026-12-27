@@ -1599,7 +1599,7 @@ async fn paged_plugin_http_ingress_transfers_large_bodies_over_real_v3_connectio
 async fn captured_plugin_tools_retain_leases_across_stage_seal() {
     use rsi_agent_composition_protocol::RequestToolSource as _;
     use rsi_agent_session_protocol::ModelSelection;
-    use rsi_plugin_host::{PluginHostConfig, PluginHostRequestToolSource};
+    use rsi_plugin_host::PluginHostRequestToolSource;
     use rsi_tools_protocol::{
         PreparedToolCall, RetainedToolResult, ToolBatchLease, ToolCatalogProvider,
         ToolCatalogStage, ToolDefinition, ToolError, ToolLease, ToolRegistrar, ToolRegistration,
@@ -1896,10 +1896,23 @@ async fn captured_plugin_tools_retain_leases_across_stage_seal() {
     let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
     let catalogs: Arc<dyn ToolCatalogProvider> = Arc::new(WithdrawBeforeSealCatalog);
     let source = PluginHostRequestToolSource::new(
-        PluginHostConfig::default(),
+        std::collections::BTreeSet::from(["search".to_owned()]),
+        Some(std::collections::BTreeSet::from(["standard".to_owned()])),
         generation,
         cold_store,
         catalogs,
+    );
+    let standard = AgentPresetId::new("standard").unwrap();
+    let tools = source.replaced_preset_tools(&standard).unwrap();
+    assert!(tools.contains("search"));
+    assert!(Arc::ptr_eq(
+        &tools,
+        &source.replaced_preset_tools(&standard).unwrap()
+    ));
+    assert!(
+        source
+            .replaced_preset_tools(&AgentPresetId::new("restricted").unwrap())
+            .is_none()
     );
 
     let settings = FrozenAgentSettings::new(
@@ -2259,7 +2272,7 @@ async fn route_hot_swap_and_reserved_prefix_rejection_fail_closed() {
 async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() {
     use rsi_agent_composition_protocol::RequestToolSource as _;
     use rsi_agent_session_protocol::ModelSelection;
-    use rsi_plugin_host::{PluginHostConfig, PluginHostRequestToolSource};
+    use rsi_plugin_host::PluginHostRequestToolSource;
     use rsi_tools_protocol::{
         PreparedToolCall, RetainedToolResult, ToolBatchLease, ToolCatalogProvider,
         ToolCatalogStage, ToolDefinition, ToolError, ToolGate, ToolInvocation, ToolLease,
@@ -2394,7 +2407,8 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
     let temp = tempfile::tempdir().unwrap();
     let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
     let source = PluginHostRequestToolSource::new(
-        PluginHostConfig::default(),
+        std::collections::BTreeSet::new(),
+        None,
         generation.clone(),
         cold_store,
         Arc::new(SimpleCatalog),
@@ -2446,9 +2460,9 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
     // Unresolved approval holds `unresolved_operations` > 0 until dropped/settled.
     assert_eq!(generation.snapshot().2.unresolved_operations, 1);
 
-    // Retiring the generation immediately resolves `withdrawn()`.
+    // Withdrawal must release this counter before final retirement can run.
     generation.begin_drain();
-    generation.retired_token().cancel();
+    assert!(!generation.retired_token().is_cancelled());
     tokio::time::timeout(Duration::from_secs(1), pending.withdrawn())
         .await
         .expect("withdrawn() must fire promptly on generation retirement");

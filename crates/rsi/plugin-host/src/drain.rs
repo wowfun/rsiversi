@@ -128,6 +128,7 @@ pub struct HostGeneration {
     peer: Arc<dyn HostPeer>,
     inner: Mutex<GenerationInner>,
     changed: Notify,
+    draining: CancellationToken,
     retired: CancellationToken,
     view_timeout: Duration,
     release_backoffs: [Duration; 3],
@@ -190,6 +191,7 @@ impl HostGeneration {
                 leases,
             }),
             changed: Notify::new(),
+            draining: CancellationToken::new(),
             retired: CancellationToken::new(),
             view_timeout,
             release_backoffs,
@@ -206,6 +208,12 @@ impl HostGeneration {
     #[must_use]
     pub fn peer(&self) -> &Arc<dyn HostPeer> {
         &self.peer
+    }
+
+    /// Withdraws approvals and long-lived subscriptions before waiting for their counters.
+    #[must_use]
+    pub fn draining_token(&self) -> CancellationToken {
+        self.draining.clone()
     }
 
     /// Cancellation token fired only after the generation finishes draining or force-terminates.
@@ -254,6 +262,7 @@ impl HostGeneration {
         guard.phase = GenerationPhase::Draining;
         guard.counters.enabled_bundles = 0;
         drop(guard);
+        self.draining.cancel();
         self.changed.notify_waiters();
     }
 

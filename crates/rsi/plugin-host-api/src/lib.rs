@@ -21,7 +21,7 @@ use rsi_plugin_host::{
     RequestScopedHandle,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +32,7 @@ pub const MAXIMUM_PLUGIN_API_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Maximum encoded size for a single `plugin-host/observe/1` stream item.
 pub const MAXIMUM_PLUGIN_OBSERVE_EVENT_BYTES: usize = 256 * 1024;
 /// Default finite RPC timeout for child `plugin_host.api_*` calls.
-const API_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const API_CALL_TIMEOUT: Duration = Duration::from_mins(2);
 /// Handshake timeout when opening an observation stream in the child process.
 const OBSERVE_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Best-effort timeout when notifying the child that an observation stream closed.
@@ -124,9 +124,9 @@ fn validate_route_token(kind: &str, value: &str) -> Result<()> {
         || value.contains("..")
         || value.starts_with('/')
         || value.ends_with('/')
-        || !value.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':')
-        })
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':'))
     {
         return Err(ApiError::Invalid(format!(
             "invalid plugin-host {kind} `{value}`"
@@ -136,6 +136,9 @@ fn validate_route_token(kind: &str, value: &str) -> Result<()> {
 }
 
 /// Exact operation specs registered by [`PluginHostApi`] (`query`, `invoke`, `observe`).
+///
+/// # Panics
+/// Panics if a built-in operation name violates the API identifier contract.
 #[must_use]
 pub fn operations() -> [OperationSpec; 3] {
     let protocol = protocol_descriptor();
@@ -173,24 +176,6 @@ pub fn operations() -> [OperationSpec; 3] {
     ]
 }
 
-fn caller_is_owner(
-    administration: &dyn DeviceAdministration,
-    browser_slot: &str,
-    context: &ApiContext,
-) -> Result<bool> {
-    let credential = context.credential_origin();
-    match &credential {
-        CallOrigin::Local => Ok(true),
-        CallOrigin::Ingress(_) => Ok(false),
-        CallOrigin::Device(device) => {
-            if device.revoked.is_cancelled() {
-                return Err(ApiError::Unauthorized);
-            }
-            administration.owns_managed_slot(browser_slot, &credential)
-        }
-    }
-}
-
 struct RequestHandleGuard {
     table: Arc<RequestHandleTable>,
     request_id: String,
@@ -216,20 +201,20 @@ impl Drop for StreamUnregisterGuard {
             .reverse_router
             .stream_hub()
             .unregister(&self.stream_id);
-        let retired = self.runtime.generation.retired_token();
+        let draining = self.runtime.generation.draining_token();
         if self.notify_close
-            && !retired.is_cancelled()
+            && !draining.is_cancelled()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             let generation = Arc::clone(&self.runtime.generation);
-            let stream_id = self.stream_id.clone();
+            let stream_id = std::mem::take(&mut self.stream_id);
             handle.spawn(async move {
                 let _ = tokio::time::timeout(
                     OBSERVE_CLOSE_TIMEOUT,
                     generation.peer().request(
                         "plugin_host.api_observe_close",
-                        json!({ "stream_id": stream_id }),
-                        retired.child_token(),
+                        Value::from_iter([("stream_id", stream_id)]),
+                        draining.child_token(),
                     ),
                 )
                 .await;
@@ -252,27 +237,35 @@ enum OpMode {
     Observe,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum RuntimeLookup {
     Dynamic(Context),
     #[cfg(test)]
-    Static(Arc<PluginHostRuntime>),
+    Static {
+        runtime: Arc<PluginHostRuntime>,
+        dispatch: Arc<dyn rsi_api_protocol::ApiDispatch>,
+    },
 }
 
 impl RuntimeLookup {
-    fn current(&self) -> Option<Arc<PluginHostRuntime>> {
+    fn current(&self, is_owner: bool) -> Result<Arc<PluginHostRuntime>> {
         match self {
             Self::Dynamic(ctx) => ctx.lookup_local::<PluginHostRuntimeContract>(),
             #[cfg(test)]
-            Self::Static(rt) => Some(Arc::clone(rt)),
+            Self::Static { runtime, .. } => Some(Arc::clone(runtime)),
         }
+        .ok_or(if is_owner {
+            ApiError::Unavailable
+        } else {
+            ApiError::Unauthorized
+        })
     }
 
     fn dispatch(&self) -> Option<Arc<dyn rsi_api_protocol::ApiDispatch>> {
         match self {
             Self::Dynamic(ctx) => ctx.lookup_local::<ApiDispatchContract>(),
             #[cfg(test)]
-            Self::Static(_) => None,
+            Self::Static { dispatch, .. } => Some(Arc::clone(dispatch)),
         }
     }
 }
@@ -283,40 +276,24 @@ struct PluginHostOpHandler {
     runtime: RuntimeLookup,
     administration: Arc<dyn DeviceAdministration>,
     browser_slot: &'static str,
-    #[cfg(test)]
-    explicit_dispatch: Option<Arc<dyn rsi_api_protocol::ApiDispatch>>,
 }
 
 impl PluginHostOpHandler {
-    fn resolve_dispatch(&self) -> Option<Arc<dyn rsi_api_protocol::ApiDispatch>> {
-        #[cfg(test)]
-        if let Some(dispatch) = &self.explicit_dispatch {
-            return Some(Arc::clone(dispatch));
-        }
-        self.runtime.dispatch()
-    }
-
     fn register_request_handle(
         &self,
         runtime: &PluginHostRuntime,
-        context: &ApiContext,
+        credential: CallOrigin,
         is_owner: bool,
     ) -> Result<(String, Option<RequestHandleGuard>, CancellationToken)> {
         let request_id = fresh_request_id(runtime.generation.id())?;
         let cancel = runtime.generation.retired_token().child_token();
-        let browser_owner = is_owner
-            .then(|| match context.credential_origin() {
-                CallOrigin::Device(dev) => Some(dev.id),
-                CallOrigin::Local | CallOrigin::Ingress(_) => None,
-            })
-            .flatten();
-        let guard = self.resolve_dispatch().map(|dispatch| {
-            let handle = RequestScopedHandle::new(
-                dispatch,
-                context.credential_origin(),
-                browser_owner,
-                cancel.clone(),
-            );
+        let guard = self.runtime.dispatch().map(|dispatch| {
+            let browser_owner = match &credential {
+                CallOrigin::Device(device) if is_owner => Some(device.id.clone()),
+                _ => None,
+            };
+            let handle =
+                RequestScopedHandle::new(dispatch, credential, browser_owner, cancel.clone());
             runtime
                 .reverse_router
                 .request_handles()
@@ -332,12 +309,12 @@ impl PluginHostOpHandler {
 
     async fn invoke_unary(
         &self,
-        context: ApiContext,
+        credential: CallOrigin,
         input: RetainedBytes,
         output: ApiResponseCapacity,
         is_owner: bool,
-        is_mutation: bool,
     ) -> Result<ApiOutput> {
+        let is_mutation = matches!(self.mode, OpMode::Invoke);
         if is_mutation && !is_owner {
             return Err(ApiError::Unauthorized);
         }
@@ -349,14 +326,8 @@ impl PluginHostOpHandler {
             })
         })?;
         req.validate()?;
-        let runtime = self.runtime.current().ok_or_else(|| {
-            if !is_owner {
-                ApiError::Unauthorized
-            } else {
-                ApiError::Unavailable
-            }
-        })?;
-        if !is_mutation && !is_owner && !runtime.public_read_endpoints.contains(&req.endpoint) {
+        let runtime = self.runtime.current(is_owner)?;
+        if !is_owner && !runtime.public_read_endpoints.contains(&req.endpoint) {
             return Err(ApiError::Unauthorized);
         }
         let _call_guard = runtime
@@ -364,7 +335,7 @@ impl PluginHostOpHandler {
             .enter_fresh_call()
             .map_err(|_| ApiError::ShuttingDown)?;
         let (request_id, _handle_guard, cancel) =
-            self.register_request_handle(&runtime, &context, is_owner)?;
+            self.register_request_handle(&runtime, credential, is_owner)?;
         let host_generation = runtime.generation.id().to_owned();
         let rpc_method = if is_mutation {
             "plugin_host.api_invoke"
@@ -373,41 +344,26 @@ impl PluginHostOpHandler {
         };
         let rpc_fut = runtime.generation.peer().request(
             rpc_method,
-            json!({
-                "request_id": request_id,
-                "host_generation": host_generation,
-                "endpoint": req.endpoint,
-                "payload": req.payload,
-                "session_id": req.session_id,
-                "is_owner": is_owner,
-            }),
-            cancel.clone(),
+            Value::from_iter([
+                ("request_id", Value::from(request_id)),
+                ("host_generation", Value::from(host_generation.as_str())),
+                ("endpoint", Value::from(req.endpoint)),
+                ("payload", req.payload),
+                ("session_id", Value::from(req.session_id)),
+                ("is_owner", Value::from(is_owner)),
+            ]),
+            cancel,
         );
-        let rpc_reply = if is_mutation {
-            tokio::time::timeout(API_CALL_TIMEOUT, rpc_fut)
-                .await
-                .map_err(|_| ApiError::OutcomeUnknown)?
-                .map_err(|err| ApiError::Backend(err.to_string()))?
-        } else {
-            let caller_revoked = context.origin.revoked_token().cloned();
-            tokio::select! {
-                biased;
-                () = async {
-                    if let Some(tok) = caller_revoked {
-                        tok.cancelled().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
-                    cancel.cancel();
-                    return Err(ApiError::Unauthorized);
+        let rpc_reply = tokio::time::timeout(API_CALL_TIMEOUT, rpc_fut)
+            .await
+            .map_err(|_| {
+                if is_mutation {
+                    ApiError::OutcomeUnknown
+                } else {
+                    ApiError::Unavailable
                 }
-                res = tokio::time::timeout(API_CALL_TIMEOUT, rpc_fut) => {
-                    res.map_err(|_| ApiError::Unavailable)?
-                        .map_err(|err| ApiError::Backend(err.to_string()))?
-                }
-            }
-        };
+            })?
+            .map_err(|err| ApiError::Backend(err.to_string()))?;
         let reservation = output.into_finite()?;
         let reply = PluginHostReply {
             host_generation,
@@ -417,6 +373,90 @@ impl PluginHostOpHandler {
             json: reservation.encode(&reply)?,
             binary: None,
         }))
+    }
+
+    async fn observe(
+        &self,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+        is_owner: bool,
+    ) -> Result<ApiOutput> {
+        let req: PluginHostObserve = serde_json::from_slice(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("invalid plugin-host observe request".into()))?;
+        req.validate()?;
+        let runtime = self.runtime.current(is_owner)?;
+        if !is_owner && !runtime.public_observe_topics.contains(&req.topic) {
+            return Err(ApiError::Unauthorized);
+        }
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::Invalid(
+                "plugin-host observe requires subscription capacity".into(),
+            ));
+        };
+        let drain_guard = runtime
+            .generation
+            .enter_stream_or_upgrade()
+            .map_err(|_| ApiError::ShuttingDown)?;
+        let (stream_id, mut rx) = runtime.reverse_router.stream_hub().register()?;
+        let mut unregister = StreamUnregisterGuard {
+            runtime: Arc::clone(&runtime),
+            stream_id: stream_id.clone(),
+            notify_close: false,
+        };
+        let host_generation = runtime.generation.id().to_owned();
+        let draining = runtime.generation.draining_token();
+        let mut open_reply = tokio::time::timeout(
+            OBSERVE_OPEN_TIMEOUT,
+            runtime.generation.peer().request(
+                "plugin_host.api_observe_open",
+                Value::from_iter([
+                    ("stream_id", Value::from(stream_id)),
+                    ("host_generation", Value::from(host_generation.as_str())),
+                    ("topic", Value::from(req.topic)),
+                    ("payload", req.payload),
+                    ("cursor", Value::from(req.cursor)),
+                    ("is_owner", Value::from(is_owner)),
+                ]),
+                draining.child_token(),
+            ),
+        )
+        .await
+        .map_err(|_| ApiError::Unavailable)?
+        .map_err(|err| ApiError::Backend(err.to_string()))?;
+
+        let closed_on_open = open_reply
+            .get("done")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        unregister.notify_close = !closed_on_open;
+        let initial_events = open_reply
+            .get_mut("initial_events")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let stream = async_stream::try_stream! {
+            let _drain = drain_guard;
+            let _unreg = unregister;
+            let mut initial = initial_events.into_iter();
+            let mut envelope = PluginHostObserveEvent { host_generation, event: Value::Null };
+            loop {
+                envelope.event = match initial.next() {
+                    Some(event) => event,
+                    None if closed_on_open => break,
+                    None => match rx.recv().await {
+                        Some(PluginStreamEvent::Item(event)) => event,
+                        Some(PluginStreamEvent::End) | None => break,
+                    },
+                };
+                let json = budget.encode(&envelope, maximum)?;
+                envelope.event = Value::Null;
+                yield ApiMessage { json, binary: None };
+            }
+        };
+        Ok(ApiOutput::Stream(ApiStream::guarded(stream, async move {
+            draining.cancelled().await;
+            ApiError::ShuttingDown
+        })))
     }
 }
 
@@ -428,148 +468,15 @@ impl ApiHandler for PluginHostOpHandler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        if context.origin.is_revoked() {
-            return Err(ApiError::Unauthorized);
-        }
-        let is_owner = caller_is_owner(self.administration.as_ref(), self.browser_slot, &context)?;
-
+        let credential = context.credential_origin();
+        let is_owner = self
+            .administration
+            .owns_managed_slot(self.browser_slot, &credential)?;
         match self.mode {
-            OpMode::Invoke => {
-                self.invoke_unary(context, input, output, is_owner, true)
-                    .await
+            OpMode::Invoke | OpMode::Query => {
+                self.invoke_unary(credential, input, output, is_owner).await
             }
-            OpMode::Query => {
-                self.invoke_unary(context, input, output, is_owner, false)
-                    .await
-            }
-            OpMode::Observe => {
-                let req: PluginHostObserve = serde_json::from_slice(input.as_bytes())
-                    .map_err(|_| ApiError::Invalid("invalid plugin-host observe request".into()))?;
-                req.validate()?;
-                let runtime = self.runtime.current().ok_or_else(|| {
-                    if !is_owner {
-                        ApiError::Unauthorized
-                    } else {
-                        ApiError::Unavailable
-                    }
-                })?;
-                // Default-deny: management / install-log topics require owner BEFORE touching child!
-                if !is_owner && !runtime.public_observe_topics.contains(&req.topic) {
-                    return Err(ApiError::Unauthorized);
-                }
-                let ApiResponseCapacity::Subscription { budget, maximum } = output else {
-                    return Err(ApiError::Invalid(
-                        "plugin-host observe requires subscription capacity".into(),
-                    ));
-                };
-                let drain_guard = runtime
-                    .generation
-                    .enter_stream_or_upgrade()
-                    .map_err(|_| ApiError::ShuttingDown)?;
-                let (stream_id, mut rx) = runtime.reverse_router.stream_hub().register()?;
-                let mut unregister = StreamUnregisterGuard {
-                    runtime: Arc::clone(&runtime),
-                    stream_id: stream_id.clone(),
-                    notify_close: false,
-                };
-                let host_generation = runtime.generation.id().to_owned();
-                let retired = runtime.generation.retired_token();
-                let mut open_reply = tokio::time::timeout(
-                    OBSERVE_OPEN_TIMEOUT,
-                    runtime.generation.peer().request(
-                        "plugin_host.api_observe_open",
-                        json!({
-                            "stream_id": stream_id,
-                            "host_generation": host_generation,
-                            "topic": req.topic,
-                            "payload": req.payload,
-                            "cursor": req.cursor,
-                            "is_owner": is_owner,
-                        }),
-                        retired.child_token(),
-                    ),
-                )
-                .await
-                .map_err(|_| ApiError::Unavailable)?
-                .map_err(|err| ApiError::Backend(err.to_string()))?;
-
-                let closed_on_open = open_reply
-                    .get("done")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                // Once opened without `done: true`, dropping the stream (including early client
-                // disconnect or oversized initial event) always notifies `plugin_host.api_observe_close`.
-                unregister.notify_close = !closed_on_open;
-                let initial_events: Vec<Value> = open_reply
-                    .get_mut("initial_events")
-                    .and_then(Value::as_array_mut)
-                    .map(std::mem::take)
-                    .unwrap_or_default();
-                let caller_revoked = context.origin.revoked_token().cloned();
-                let retiring = context.retiring.clone();
-
-                let stream = async_stream::stream! {
-                    let _drain = drain_guard;
-                    let _unreg = unregister;
-                    for ev in initial_events {
-                        let envelope = PluginHostObserveEvent {
-                            host_generation: host_generation.clone(),
-                            event: ev,
-                        };
-                        match budget.encode(&envelope, maximum) {
-                            Ok(encoded) => yield Ok(ApiMessage { json: encoded, binary: None }),
-                            Err(err) => {
-                                yield Err(err);
-                                return;
-                            }
-                        }
-                    }
-                    if closed_on_open {
-                        return;
-                    }
-                    loop {
-                        let item = tokio::select! {
-                            biased;
-                            () = retiring.cancelled() => {
-                                yield Err(ApiError::ShuttingDown);
-                                break;
-                            }
-                            () = retired.cancelled() => {
-                                yield Err(ApiError::ShuttingDown);
-                                break;
-                            }
-                            () = async {
-                                if let Some(tok) = &caller_revoked {
-                                    tok.cancelled().await;
-                                } else {
-                                    std::future::pending::<()>().await;
-                                }
-                            } => {
-                                yield Err(ApiError::Unauthorized);
-                                break;
-                            }
-                            next = rx.recv() => next,
-                        };
-                        match item {
-                            Some(PluginStreamEvent::Item(ev)) => {
-                                let envelope = PluginHostObserveEvent {
-                                    host_generation: host_generation.clone(),
-                                    event: ev,
-                                };
-                                match budget.encode(&envelope, maximum) {
-                                    Ok(encoded) => yield Ok(ApiMessage { json: encoded, binary: None }),
-                                    Err(err) => {
-                                        yield Err(err);
-                                        break;
-                                    }
-                                }
-                            }
-                            Some(PluginStreamEvent::End) | None => break,
-                        }
-                    }
-                };
-                Ok(ApiOutput::Stream(ApiStream::new(stream)))
-            }
+            OpMode::Observe => self.observe(input, output, is_owner).await,
         }
     }
 }
@@ -581,48 +488,19 @@ pub struct PluginHostApi {
 }
 
 impl PluginHostApi {
-    #[cfg(test)]
-    fn register_static(
+    fn register(
         registrar: &dyn ApiRegistrar,
-        administration: Arc<dyn DeviceAdministration>,
+        administration: &Arc<dyn DeviceAdministration>,
         browser_slot: &'static str,
-        runtime: Arc<PluginHostRuntime>,
-        dispatch: Option<Arc<dyn rsi_api_protocol::ApiDispatch>>,
+        runtime: &RuntimeLookup,
     ) -> Result<Self> {
         let [query_spec, invoke_spec, observe_spec] = operations();
         let make = |mode| {
             Arc::new(PluginHostOpHandler {
                 mode,
-                runtime: RuntimeLookup::Static(Arc::clone(&runtime)),
-                administration: Arc::clone(&administration),
+                runtime: runtime.clone(),
+                administration: Arc::clone(administration),
                 browser_slot,
-                explicit_dispatch: dispatch.clone(),
-            })
-        };
-        Ok(Self {
-            registrations: [
-                registrar.register(query_spec, make(OpMode::Query))?,
-                registrar.register(invoke_spec, make(OpMode::Invoke))?,
-                registrar.register(observe_spec, make(OpMode::Observe))?,
-            ],
-        })
-    }
-
-    fn register_dynamic(
-        registrar: &dyn ApiRegistrar,
-        administration: Arc<dyn DeviceAdministration>,
-        browser_slot: &'static str,
-        context: Context,
-    ) -> Result<Self> {
-        let [query_spec, invoke_spec, observe_spec] = operations();
-        let make = |mode| {
-            Arc::new(PluginHostOpHandler {
-                mode,
-                runtime: RuntimeLookup::Dynamic(context.clone()),
-                administration: Arc::clone(&administration),
-                browser_slot,
-                #[cfg(test)]
-                explicit_dispatch: None,
             })
         };
         Ok(Self {
@@ -664,11 +542,11 @@ impl PluginFactory for PluginHostApiFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let administration = plan.local::<DeviceAdministrationContract>()?;
-        let api = PluginHostApi::register_dynamic(
+        let api = PluginHostApi::register(
             registrar.as_ref(),
-            administration,
+            &administration,
             self.browser_slot,
-            plan.context().clone(),
+            &RuntimeLookup::Dynamic(plan.context().clone()),
         )
         .map_err(|err| MetaError::Activation(err.to_string()))?;
         plan.defer(
@@ -699,6 +577,7 @@ mod tests {
     use rsi_plugin_host::{
         HostGeneration, HostPeer, HostReverseRouter, PluginBodyStore, PluginWsHub,
     };
+    use serde_json::json;
     use std::{
         collections::BTreeSet,
         sync::atomic::{AtomicUsize, Ordering},
@@ -730,8 +609,8 @@ mod tests {
 
     #[derive(Debug)]
     struct CountingPeer {
-        calls: Arc<AtomicUsize>,
-        close_calls: Arc<AtomicUsize>,
+        calls: AtomicUsize,
+        closed: tokio::sync::Notify,
         router: Arc<HostReverseRouter>,
     }
 
@@ -746,13 +625,18 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match method {
                 "plugin_host.api_invoke" | "plugin_host.api_query" => {
-                    let req_id = payload["request_id"].as_str().unwrap_or_default().to_owned();
+                    let req_id = payload["request_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
                     let active = self.router.request_handles().get(&req_id).is_some();
                     Ok(json!({
                         "endpoint": payload["endpoint"],
                         "is_owner": payload["is_owner"],
                         "request_id": req_id,
                         "handle_active_during_call": active,
+                        "payload": payload["payload"],
+                        "session_id": payload["session_id"],
                     }))
                 }
                 "plugin_host.api_observe_open" => {
@@ -786,7 +670,7 @@ mod tests {
                     }))
                 }
                 "plugin_host.api_observe_close" => {
-                    self.close_calls.fetch_add(1, Ordering::SeqCst);
+                    self.closed.notify_one();
                     Ok(json!({ "ok": true }))
                 }
                 _ => Ok(json!({ "ok": true })),
@@ -834,54 +718,70 @@ mod tests {
         invocation.invoke(bytes).await
     }
 
-    #[tokio::test]
-    async fn default_deny_blocks_paired_non_owner_and_ingress_before_child_and_fences_credentials() {
+    struct Fixture {
+        _api: PluginHostApi,
+        registry: Arc<ApiRegistry>,
+        peer: Arc<CountingPeer>,
+        generation: Arc<HostGeneration>,
+        owner: DeviceId,
+        _runtime: rsi_meta::Runtime,
+    }
+
+    fn device(id: DeviceId) -> CallOrigin {
+        CallOrigin::Device(AuthenticatedDevice::new(id, CancellationToken::new()))
+    }
+
+    fn fixture() -> Fixture {
         let rt = rsi_meta::Runtime::default();
         let registry = Arc::new(ApiRegistry::new(rt.execution().clone()));
-        let owner_id = DeviceId::from_bytes([1; 16]);
-        let paired_id = DeviceId::from_bytes([2; 16]);
+        let owner = DeviceId::from_bytes([1; 16]);
         let admin: Arc<dyn DeviceAdministration> = Arc::new(StubAdmin {
-            owner_id: owner_id.clone(),
+            owner_id: owner.clone(),
         });
-
         let router = Arc::new(HostReverseRouter::with_credentials(
             Arc::new(PluginBodyStore::default()),
             Arc::new(PluginWsHub::default()),
             Some(Arc::new(StubCreds)),
             BTreeSet::from([CredentialRef::new("ext.allowed", "api-key").unwrap()]),
         ));
-        let child_calls = Arc::new(AtomicUsize::new(0));
-        let close_calls = Arc::new(AtomicUsize::new(0));
         let peer = Arc::new(CountingPeer {
-            calls: Arc::clone(&child_calls),
-            close_calls: Arc::clone(&close_calls),
+            calls: AtomicUsize::new(0),
+            closed: tokio::sync::Notify::new(),
             router: Arc::clone(&router),
         });
-        let generation = HostGeneration::new("gen-api-1", peer, 1, vec![]);
-        let host_runtime = Arc::new(PluginHostRuntime {
-            generation,
-            reverse_router: Arc::clone(&router),
+        let generation = HostGeneration::new("gen-api-1", peer.clone(), 1, vec![]);
+        let runtime = Arc::new(PluginHostRuntime {
+            generation: Arc::clone(&generation),
+            reverse_router: router,
             public_read_endpoints: BTreeSet::from(["catalog/list".to_owned()]),
             public_observe_topics: BTreeSet::new(),
         });
-
-        let _api = PluginHostApi::register_static(
+        let api = PluginHostApi::register(
             registry.as_ref(),
-            admin,
+            &admin,
             "browser",
-            host_runtime,
-            Some(registry.clone()),
+            &RuntimeLookup::Static {
+                runtime,
+                dispatch: registry.clone(),
+            },
         )
         .unwrap();
+        Fixture {
+            _runtime: rt,
+            _api: api,
+            registry,
+            peer,
+            generation,
+            owner,
+        }
+    }
 
-        let owner_origin = CallOrigin::Device(AuthenticatedDevice::new(
-            owner_id.clone(),
-            CancellationToken::new(),
-        ));
-        let paired_origin = CallOrigin::Device(AuthenticatedDevice::new(
-            paired_id.clone(),
-            CancellationToken::new(),
-        ));
+    #[tokio::test]
+    async fn deny_unlisted_calls_before_dispatch_even_with_shared_owner_identity() {
+        let host = fixture();
+        let registry = host.registry;
+        let owner_id = host.owner;
+        let paired_origin = device(DeviceId::from_bytes([2; 16]));
         let ingress_origin = CallOrigin::Ingress(IngressPrincipal {
             host_id: "default".into(),
             ingress_id: "webhook-1".into(),
@@ -889,8 +789,6 @@ mod tests {
             revoked: CancellationToken::new(),
         });
 
-        // 1. Paired non-owner device (even sharing `browser_owner` domain principal!) is DENIED BEFORE touching Node
-        //    on invoke (install, build-approval, exemption, unlisted endpoint), unlisted query, and management observe!
         for endpoint in [
             "pluginManager/installBundle",
             "pluginManager/approveBuilds",
@@ -907,7 +805,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(matches!(err, ApiError::Unauthorized), "paired invoke `{endpoint}` must fail with Unauthorized, got {err:?}");
+            assert!(
+                matches!(err, ApiError::Unauthorized),
+                "paired invoke `{endpoint}` must fail with Unauthorized, got {err:?}"
+            );
         }
         let err_unlisted_query = call_op(
             &registry,
@@ -933,7 +834,6 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err_observe, ApiError::Unauthorized));
 
-        // Ingress principal is also denied by `OperationAccess::Credential`!
         let err_ingress = call_op(
             &registry,
             "query",
@@ -946,24 +846,27 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err_ingress, ApiError::Unauthorized));
 
-        assert_eq!(
-            child_calls.load(Ordering::SeqCst),
-            0,
-            "denied paired-device and ingress calls MUST NEVER reach the Node child process!"
-        );
+        assert_eq!(host.peer.calls.load(Ordering::SeqCst), 0);
+    }
 
-        // 2. Explicitly listed `public_read_endpoints` IS allowed for paired non-owner on `query`!
+    #[tokio::test]
+    async fn public_query_and_owner_mutation_bind_only_their_own_live_request() {
+        let host = fixture();
+        let registry = host.registry;
+        let owner_id = host.owner;
+        let paired_origin = device(DeviceId::from_bytes([2; 16]));
+        let owner_origin = device(owner_id.clone());
+        let router = &host.peer.router;
         let ApiOutput::Reply(pub_reply) = call_op(
             &registry,
             "query",
             CallShape::Read,
-            paired_origin.clone(),
+            paired_origin,
             Some(owner_id.clone()),
             json!({ "endpoint": "catalog/list", "payload": {} }),
         )
         .await
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected finite reply");
         };
         let pub_json: PluginHostReply = serde_json::from_slice(pub_reply.json.as_bytes()).unwrap();
@@ -975,37 +878,49 @@ mod tests {
             "request handle must be revoked & removed immediately after call finishes"
         );
 
-        // 3. Real browser owner succeeds on `invoke` and `observe`, receiving pushed events with zero polling!
         let ApiOutput::Reply(owner_reply) = call_op(
             &registry,
             "invoke",
             CallShape::Mutation,
-            owner_origin.clone(),
-            Some(owner_id.clone()),
-            json!({ "endpoint": "pluginManager/installBundle", "payload": { "spec": "demo@1.0.0" } }),
+            owner_origin,
+            Some(owner_id),
+            json!({ "endpoint": "pluginManager/installBundle", "payload": { "spec": "demo@1.0.0" }, "session_id": "test-session" }),
         )
         .await
         .unwrap()
         else {
             panic!("expected finite reply");
         };
-        let owner_json: PluginHostReply = serde_json::from_slice(owner_reply.json.as_bytes()).unwrap();
+        let owner_json: PluginHostReply =
+            serde_json::from_slice(owner_reply.json.as_bytes()).unwrap();
         assert_eq!(owner_json.result["is_owner"], true);
         assert_eq!(owner_json.result["handle_active_during_call"], true);
+        assert_eq!(owner_json.result["payload"]["spec"], "demo@1.0.0");
+        assert_eq!(owner_json.result["session_id"], "test-session");
+        let owner_req_id = owner_json.result["request_id"].as_str().unwrap();
+        assert!(router.request_handles().get(owner_req_id).is_none());
+    }
 
-        let ApiOutput::Stream(mut stream) = call_op(
-            &registry,
+    async fn observe(host: &Fixture, topic: &str) -> ApiStream {
+        let ApiOutput::Stream(stream) = call_op(
+            &host.registry,
             "observe",
             CallShape::Stream,
-            owner_origin,
-            Some(owner_id.clone()),
-            json!({ "topic": "pluginManager/installStream", "payload": {} }),
+            device(host.owner.clone()),
+            Some(host.owner.clone()),
+            json!({ "topic":topic }),
         )
         .await
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected stream output");
         };
+        stream
+    }
+
+    #[tokio::test]
+    async fn observation_yields_snapshot_before_pushed_items() {
+        let host = fixture();
+        let mut stream = observe(&host, "pluginManager/installStream").await;
         let mut received = Vec::new();
         while let Some(msg) = stream.try_next().await.unwrap() {
             let ev: PluginHostObserveEvent = serde_json::from_slice(msg.json.as_bytes()).unwrap();
@@ -1018,40 +933,48 @@ mod tests {
                 json!({ "seq": 2, "kind": "log" }),
             ]
         );
+    }
 
-        // 4. Early stream drop still triggers `plugin_host.api_observe_close` via `StreamUnregisterGuard::drop`!
-        let before_drops = close_calls.load(Ordering::SeqCst);
-        let ApiOutput::Stream(mut early_stream) = call_op(
-            &registry,
-            "observe",
-            CallShape::Stream,
-            CallOrigin::Device(AuthenticatedDevice::new(
-                owner_id.clone(),
-                CancellationToken::new(),
-            )),
-            Some(owner_id.clone()),
-            json!({ "topic": "pluginManager/holdOpen", "payload": {} }),
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("expected stream output");
-        };
+    #[tokio::test]
+    async fn dropping_a_live_stream_notifies_the_child() {
+        let host = fixture();
+        let mut early_stream = observe(&host, "pluginManager/holdOpen").await;
         let first_msg = early_stream.try_next().await.unwrap().unwrap();
         let first_ev: PluginHostObserveEvent =
             serde_json::from_slice(first_msg.json.as_bytes()).unwrap();
         assert_eq!(first_ev.event, json!({ "seq": 1, "kind": "snapshot" }));
         drop(early_stream);
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while close_calls.load(Ordering::SeqCst) == before_drops {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("dropping active observe stream must send plugin_host.api_observe_close");
+        tokio::time::timeout(Duration::from_secs(3), host.peer.closed.notified())
+            .await
+            .expect("notify plugin_host.api_observe_close");
+    }
 
-        // 5. Host-mediated credential API requires an active owner `request_id` AND authorized credential key!
-        // Missing `request_id` is rejected as protocol error!
+    #[tokio::test]
+    async fn draining_releases_a_backpressured_observer_without_polling_its_snapshot() {
+        let host = fixture();
+        let mut stream = observe(&host, "pluginManager/holdOpen").await;
+        assert_eq!(host.generation.snapshot().2.active_streams_and_upgrades, 1);
+        let drained = tokio::time::timeout(
+            Duration::from_secs(3),
+            host.generation.drain_and_retire(Duration::ZERO),
+        )
+        .await
+        .expect("an unpolled observer must not block generation retirement");
+        assert!(drained);
+        assert_eq!(host.generation.snapshot().2.active_streams_and_upgrades, 0);
+        assert!(matches!(
+            stream.try_next().await,
+            Err(ApiError::ShuttingDown)
+        ));
+    }
+
+    #[tokio::test]
+    async fn credentials_require_a_live_owner_handle_and_an_allowed_key() {
+        let host = fixture();
+        let owner_id = host.owner;
+        let paired_origin = device(DeviceId::from_bytes([2; 16]));
+        let router = &host.peer.router;
+        let registry = host.registry;
         let missing_req = router
             .call(
                 "plugin.credentials.read",
@@ -1061,7 +984,6 @@ mod tests {
             .await;
         assert!(missing_req.is_err(), "omitting request_id must be rejected");
 
-        // Non-owner `request_id` is rejected!
         let non_owner_handle = RequestScopedHandle::new(
             registry.clone(),
             paired_origin,
@@ -1084,13 +1006,9 @@ mod tests {
         );
         router.request_handles().remove("req-non-owner");
 
-        // Owner `request_id` rejects unauthorized credential key and permits explicitly authorized key!
         let owner_handle = RequestScopedHandle::new(
             registry.clone(),
-            CallOrigin::Device(AuthenticatedDevice::new(
-                owner_id.clone(),
-                CancellationToken::new(),
-            )),
+            device(owner_id.clone()),
             Some(owner_id),
             CancellationToken::new(),
         );
@@ -1104,7 +1022,10 @@ mod tests {
                 CancellationToken::new(),
             )
             .await;
-        assert!(denied_cred.is_err(), "unauthorized credential key must be rejected");
+        assert!(
+            denied_cred.is_err(),
+            "unauthorized credential key must be rejected"
+        );
 
         let allowed_cred = router
             .call(

@@ -38,6 +38,14 @@ any RPC frame to the supervised child process:
    - Reconnecting resumes observation with an optional `cursor` and never
      replays mutations.
 
+The API registry cancels reads on caller revocation, registration retirement
+or disconnect. It supervises subscriptions even when the consumer is not
+polling. The plugin adapter adds the active generation's drain signal
+to that supervision, so a backpressured observer cannot hold a draining
+generation open. Snapshot events precede pushed events. Both paths use the
+same response limits. Once a live stream opens, dropping its owner releases
+the hub slot and requests child cleanup unless the generation has retired.
+
 ## Cold-Start Zero Overhead
 
 `PluginHostApiFactory` activates cleanly even when `rsi.plugin.host` has

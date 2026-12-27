@@ -75,89 +75,49 @@ struct RuntimeLaunchPlan {
     runtime_digest: String,
     cwd: PathBuf,
     arguments: Vec<String>,
-    leases: Vec<Arc<PackageLease>>,
+    lease: Arc<PackageLease>,
     descriptor: Value,
 }
 
 fn resolve_runtime_binding_blocking(
     packages_root: &Path,
-    binding: &RuntimePackageBinding,
+    package: &str,
+    process_export: &str,
 ) -> Result<RuntimeLaunchPlan, MetaError> {
-    let mut entropy = [0_u8; 8];
+    let mut entropy = [0_u8; 16];
     getrandom::fill(&mut entropy).map_err(meta_err)?;
+    let generation_id = hex::encode(entropy);
     let store = PackageStore::open(packages_root).map_err(meta_err)?;
-    let resolution = store.resolution().map_err(meta_err)?;
-
-    let selected = resolution.packages.get(&binding.package).ok_or_else(|| {
-        meta_err(format!(
-            "enabled runtime package `{}` is not installed",
-            binding.package
-        ))
-    })?;
-    let runtime_digest = selected.digest.clone();
-    let generation_id = format!("{}-{}", &runtime_digest[..16], hex::encode(entropy));
-
-    let lease = Arc::new(store.acquire(&binding.package).map_err(meta_err)?);
-    if lease.digest() != runtime_digest {
-        return Err(meta_err(format!(
-            "runtime package `{}` changed concurrently during resolution",
-            binding.package
-        )));
-    }
-    let manifest = lease.manifest();
-    let process_export = manifest
-        .exports
-        .get(&binding.process_export)
-        .ok_or_else(|| {
-            meta_err(format!(
-                "runtime package `{}` is missing process export `{}`",
-                binding.package, binding.process_export
-            ))
-        })?;
-    if process_export.kind != ExportKind::ProcessExtension {
-        return Err(meta_err(format!(
-            "export `{}` on package `{}` is not a process_extension",
-            binding.process_export, binding.package
-        )));
-    }
-
     let resolved = store
-        .process_extension(
-            &binding.package,
-            &runtime_digest,
-            &binding.process_export,
-            &generation_id,
-        )
+        .selected_process_extension(package, process_export, &generation_id)
         .map_err(meta_err)?;
-
+    let lease = resolved.package;
+    let runtime_digest = lease.digest().to_owned();
+    let manifest = lease.manifest();
     let mut exported_paths = serde_json::Map::new();
     for (exp_name, exp) in &manifest.exports {
-        let resolved_path = if exp.kind == ExportKind::PayloadTree {
-            lease
-                .payload(exp_name)
-                .map_err(meta_err)?
-                .path()
-                .to_path_buf()
+        let path = if exp.kind == ExportKind::PayloadTree {
+            json!(lease.payload(exp_name).map_err(meta_err)?.path())
         } else {
-            lease.export(exp_name, exp.kind).map_err(meta_err)?
+            json!(lease.export(exp_name, exp.kind).map_err(meta_err)?)
         };
-        exported_paths.insert(exp_name.clone(), json!(resolved_path));
+        exported_paths.insert(exp_name.clone(), path);
     }
 
-    let descriptor = json!({
-        "name": binding.package,
-        "version": manifest.version,
-        "digest": runtime_digest,
-        "process_export": binding.process_export,
-        "exports": exported_paths,
-    });
+    let descriptor = Value::from_iter([
+        ("name", Value::from(package)),
+        ("version", json!(manifest.version)),
+        ("digest", Value::from(runtime_digest.as_str())),
+        ("process_export", Value::from(process_export)),
+        ("exports", Value::Object(exported_paths)),
+    ]);
 
     Ok(RuntimeLaunchPlan {
         generation_id,
         runtime_digest,
         cwd: resolved.cwd,
         arguments: resolved.arguments,
-        leases: vec![resolved.package, lease],
+        lease,
         descriptor,
     })
 }
@@ -177,9 +137,10 @@ pub(crate) async fn activate_host_generation(
     let cold_store =
         Arc::new(ColdReceiptStore::new(state_root, &config.host_id).map_err(meta_err)?);
     let pkg_root = packages_root.to_path_buf();
-    let binding_clone = binding.clone();
+    let package = binding.package.clone();
+    let process_export = binding.process_export.clone();
     let plan = tokio::task::spawn_blocking(move || {
-        resolve_runtime_binding_blocking(&pkg_root, &binding_clone)
+        resolve_runtime_binding_blocking(&pkg_root, &package, &process_export)
     })
     .await
     .map_err(meta_err)??;
@@ -256,14 +217,20 @@ pub(crate) async fn activate_host_generation(
         Duration::from_secs(10),
         connection.request(
             "plugin_host.activate",
-            json!({
-                "host_id": config.host_id,
-                "generation": plan.generation_id,
-                "runtime": plan.descriptor,
-                "process_config": binding.process_config,
-                "admitted_public_routes": config.admitted_public_routes,
-                "admitted_authenticated_prefixes": config.admitted_authenticated_prefixes,
-            }),
+            Value::from_iter([
+                ("host_id", Value::from(config.host_id.as_str())),
+                ("generation", Value::from(plan.generation_id.as_str())),
+                ("runtime", plan.descriptor),
+                ("process_config", json!(binding.process_config)),
+                (
+                    "admitted_public_routes",
+                    json!(config.admitted_public_routes),
+                ),
+                (
+                    "admitted_authenticated_prefixes",
+                    json!(config.admitted_authenticated_prefixes),
+                ),
+            ]),
             CancellationToken::new(),
         ),
     )
@@ -297,7 +264,7 @@ pub(crate) async fn activate_host_generation(
         }
     };
 
-    let generation = HostGeneration::new(plan.generation_id, connection, 1, plan.leases);
+    let generation = HostGeneration::new(plan.generation_id, connection, 1, vec![plan.lease]);
 
     Ok(ActivatedPluginHost {
         generation,
@@ -361,7 +328,8 @@ struct CaptureViewReply {
 /// Request-scoped tool, prompt, and middleware source backed by an active [`HostGeneration`].
 #[derive(Debug)]
 pub struct PluginHostRequestToolSource {
-    config: PluginHostConfig,
+    replacements: Option<Arc<BTreeSet<String>>>,
+    allowed_presets: Option<BTreeSet<String>>,
     generation: Arc<HostGeneration>,
     cold_store: Arc<ColdReceiptStore>,
     catalogs: Arc<dyn ToolCatalogProvider>,
@@ -372,13 +340,15 @@ impl PluginHostRequestToolSource {
     /// Constructs a `RequestToolSource` bound to `generation` and `cold_store`.
     #[must_use]
     pub fn new(
-        config: PluginHostConfig,
+        replacements: BTreeSet<String>,
+        allowed_presets: Option<BTreeSet<String>>,
         generation: Arc<HostGeneration>,
         cold_store: Arc<ColdReceiptStore>,
         catalogs: Arc<dyn ToolCatalogProvider>,
     ) -> Self {
         Self {
-            config,
+            replacements: (!replacements.is_empty()).then(|| Arc::new(replacements)),
+            allowed_presets,
             generation,
             cold_store,
             catalogs,
@@ -391,15 +361,12 @@ impl PluginHostRequestToolSource {
 #[allow(clippy::too_many_lines)]
 impl RequestToolSource for PluginHostRequestToolSource {
     fn replaced_preset_tools(&self, preset: &AgentPresetId) -> Option<Arc<BTreeSet<String>>> {
-        if self.config.replace_preset_tools.is_empty() {
-            return None;
-        }
-        if let Some(allowed) = &self.config.replace_tools_in_presets
+        if let Some(allowed) = &self.allowed_presets
             && !allowed.contains(preset.as_str())
         {
             return None;
         }
-        Some(Arc::new(self.config.replace_preset_tools.clone()))
+        self.replacements.clone()
     }
 
     async fn capture(
@@ -853,14 +820,14 @@ fn default_short_circuit_id() -> String {
 #[derive(Debug)]
 struct PluginPendingApproval {
     expected_sha256: String,
-    retired: CancellationToken,
+    draining: CancellationToken,
     _unresolved: CounterGuard,
 }
 
 #[async_trait]
 impl PendingToolApproval for PluginPendingApproval {
     async fn withdrawn(&mut self) {
-        self.retired.cancelled().await;
+        self.draining.cancelled().await;
     }
 
     async fn answer(
@@ -868,9 +835,9 @@ impl PendingToolApproval for PluginPendingApproval {
         allow: bool,
         _stop: &CancellationToken,
     ) -> rsi_tools_protocol::Result<ToolDecision> {
-        if self.retired.is_cancelled() {
+        if self.draining.is_cancelled() {
             return Err(ToolError::Execution(
-                "plugin host generation retired before operator approval settled".into(),
+                "plugin host generation began draining before operator approval settled".into(),
             ));
         }
         if !allow {
@@ -950,7 +917,7 @@ impl ToolMiddleware for PluginHostMiddleware {
                     reason,
                     pending: Box::new(PluginPendingApproval {
                         expected_sha256: invocation.request_sha256().to_owned(),
-                        retired: self.view.generation().retired_token(),
+                        draining: self.view.generation().draining_token(),
                         _unresolved: unresolved,
                     }),
                 })

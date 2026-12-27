@@ -23,6 +23,13 @@ listeners and workbench graphs on every publication and withdrawal),
 approvals withdraw on generation retirement, active WebSockets close with
 `1012 Service Restart`, and the child process settles and exits cleanly.
 
+The active tool source retains only the generation's tool replacement policy.
+Allowed presets share one immutable set of replacement names. An empty set
+or a preset excluded by `replace_tools_in_presets` supplies no replacement.
+The ingress and runtime contracts own their respective route and public
+access lists. The Web module owner receives the resolved runtime digest and
+only the public export configuration.
+
 ## Ingress Capabilities & Route Binding
 
 - Unauthenticated public routes are never auto-exposed by child metadata; they
@@ -144,9 +151,10 @@ Each host generation pins its resolved `Arc<PackageLease>` set and `ExtensionCon
 6. `pending_view_releases` (bounded to `<= 256`)
 
 Entering `Draining` atomically sets `desired_active = false` inside the state
-lock before checking counters, fencing any new `capture` immediately while
-allowing already-captured `CapturedStepView`s to finish tool execution even if
-package GC runs concurrently. Dropping a `CapturedStepView` decrements
+lock before checking counters. It fences new captures, withdraws pending
+approvals and closes observations and WebSockets so they can release their
+drain counters. Already-captured `CapturedStepView`s can finish tool execution
+even if package GC runs concurrently. Dropping a `CapturedStepView` decrements
 `captured_step_views` and transitions into `pending_view_releases`, retrying
 idempotent view release at `50ms`, `200ms`, and `1s` intervals under a `5s`
 drain grace ceiling. Only after all six counters reach zero (or the first five

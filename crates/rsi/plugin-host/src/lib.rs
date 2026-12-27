@@ -227,6 +227,10 @@ fn validate_relative_web_asset_path(field: &str, path: &str) -> Result<(), Strin
 impl PluginHostConfig {
     /// Validates `host_id`, runtime binding, admitted public routes, extra prefixes, credentials, and tool overrides.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_and_collect_credentials().map(drop)
+    }
+
+    fn validate_and_collect_credentials(&self) -> Result<BTreeSet<CredentialRef>, String> {
         rsi_tools_protocol::validate_identifier("plugin host id", &self.host_id)
             .map_err(|e| e.to_string())?;
         if let Some(binding) = &self.runtime {
@@ -306,14 +310,9 @@ impl PluginHostConfig {
                 ));
             }
         }
-        self.parse_authorized_credentials()?;
         for tool in &self.replace_preset_tools {
             rsi_tools_protocol::validate_model_tool_name(tool).map_err(|e| e.to_string())?;
         }
-        Ok(())
-    }
-
-    pub(crate) fn parse_authorized_credentials(&self) -> Result<BTreeSet<CredentialRef>, String> {
         let mut parsed = BTreeSet::new();
         for account in &self.authorized_credentials {
             let Some((owner, slot)) = account.split_once('/') else {
@@ -381,23 +380,121 @@ where
     Ok(())
 }
 
+#[derive(Debug)]
+struct PreparedHost {
+    config: PluginHostConfig,
+    authorized_credentials: BTreeSet<CredentialRef>,
+}
+
+fn publish_generation(
+    plan: &ActivationPlan,
+    config: PluginHostConfig,
+    binding: RuntimePackageBinding,
+    activated: runtime::ActivatedPluginHost,
+    session_turn_ingress: Option<Arc<dyn rsi_session_protocol::SessionTurnIngress>>,
+    catalogs: Arc<dyn rsi_tools_protocol::ToolCatalogProvider>,
+) -> rsi_meta::Result<(Vec<LocalSupplyHandle>, Arc<PluginHostFieldSource>)> {
+    let generation = activated.generation;
+    let reverse_router = activated.reverse_router;
+
+    let mut supplies = Vec::new();
+    let field_source = Arc::new(PluginHostFieldSource::new());
+    let has_web_export = binding.web_export.is_some();
+    let mut modules = Vec::new();
+    if let Some(web) = binding.web_export {
+        modules.push(EnabledWebModuleSpec {
+            package: binding.package,
+            export: web.export,
+            abi: WebModuleAbi::RsiEsmV1,
+            entry: web.entry,
+            styles: web.styles,
+            config: web.web_public_config,
+            pinned_digest: Some(activated.runtime_digest),
+        });
+    }
+    provide_optional_local::<PluginWebModulesContract>(
+        plan,
+        Arc::new(PluginWebModules {
+            modules,
+            trusted_inline_styles: has_web_export,
+        }),
+        &mut supplies,
+    )?;
+
+    let ingress = Arc::new(PluginHttpIngress::with_admission(
+        &config.host_id,
+        Arc::clone(&generation),
+        activated.body_store,
+        activated.ws_hub,
+        activated.routes,
+        config.admitted_public_routes,
+        config.admitted_authenticated_prefixes,
+        activated.authenticated_prefixes,
+        Some(Arc::clone(&reverse_router)),
+        session_turn_ingress,
+    ));
+    reverse_router.attach_ingress(&ingress);
+    supplies.push(
+        plan.context()
+            .provide_local::<PluginHttpIngressContract>(ingress)?,
+    );
+
+    provide_optional_local::<PluginHostRuntimeContract>(
+        plan,
+        Arc::new(PluginHostRuntime {
+            generation: Arc::clone(&generation),
+            reverse_router,
+            public_read_endpoints: config.public_read_endpoints,
+            public_observe_topics: config.public_observe_topics,
+        }),
+        &mut supplies,
+    )?;
+
+    let tool_source: Arc<dyn RequestToolSource> = Arc::new(PluginHostRequestToolSource::new(
+        config.replace_preset_tools,
+        config.replace_tools_in_presets,
+        Arc::clone(&generation),
+        activated.cold_store,
+        catalogs,
+    ));
+    provide_optional_local::<RequestToolSourceContract>(plan, tool_source, &mut supplies)?;
+
+    field_source.set_generation(Some(Arc::clone(&generation)));
+    provide_optional_local::<DeepSeekFieldSourceContract>(
+        plan,
+        Arc::clone(&field_source) as _,
+        &mut supplies,
+    )?;
+    Ok((supplies, field_source))
+}
+
 #[async_trait]
 impl PluginFactory for PluginHostFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config = if desired.is_null() {
+        let mut config = if desired.is_null() {
             PluginHostConfig::default()
         } else {
-            serde_json::from_value::<PluginHostConfig>(desired.clone())
+            PluginHostConfig::deserialize(desired)
                 .map_err(|e| MetaError::InvalidInput(e.to_string()))?
         };
-        config.validate().map_err(MetaError::InvalidInput)?;
+        let authorized_credentials = config
+            .validate_and_collect_credentials()
+            .map_err(MetaError::InvalidInput)?;
         let serialized =
             serde_json::to_value(&config).map_err(|e| MetaError::InvalidInput(e.to_string()))?;
         let needs_node = config.runtime.is_some();
         let needs_session_ingress = needs_node && !config.admitted_public_routes.is_empty();
-        let needs_credentials = needs_node && !config.authorized_credentials.is_empty();
-        let bytes = std::mem::size_of::<PluginHostConfig>() + config.host_id.len();
-        let mut prepared = PreparedActivation::with_state(serialized, config, bytes);
+        let needs_credentials = needs_node && !authorized_credentials.is_empty();
+        config.authorized_credentials.clear();
+        let bytes = std::mem::size_of::<PreparedHost>() + config.host_id.len();
+        let mut prepared = PreparedActivation::with_state(
+            serialized,
+            PreparedHost {
+                config,
+                authorized_credentials,
+            },
+            bytes,
+        );
         if needs_node {
             prepared = prepared
                 .requiring_local::<NodeRuntimeContract>()
@@ -415,7 +512,10 @@ impl PluginFactory for PluginHostFactory {
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let mut config = plan.take_state::<PluginHostConfig>()?;
+        let PreparedHost {
+            mut config,
+            authorized_credentials,
+        } = plan.take_state::<PreparedHost>()?;
 
         let Some(binding) = config.runtime.take() else {
             let mut supplies = Vec::new();
@@ -424,8 +524,7 @@ impl PluginFactory for PluginHostFactory {
                 Arc::new(PluginWebModules::default()),
                 &mut supplies,
             )?;
-            let context = plan.context().clone();
-            let retire_context = context.clone();
+            let retire_context = plan.context().clone();
             plan.defer(
                 "retire idle rsi.plugin.host supplies",
                 Box::new(move || {
@@ -436,7 +535,9 @@ impl PluginFactory for PluginHostFactory {
                     })
                 }),
             )?;
-            let _ = context.dispatch_local::<PluginWebModulesChanged>(false);
+            let _ = plan
+                .context()
+                .dispatch_local::<PluginWebModulesChanged>(false);
             return Ok(());
         };
 
@@ -449,9 +550,6 @@ impl PluginFactory for PluginHostFactory {
         } else {
             Some(plan.local::<SessionTurnIngressContract>()?)
         };
-        let authorized_credentials = config
-            .parse_authorized_credentials()
-            .map_err(MetaError::InvalidInput)?;
         let credentials = if authorized_credentials.is_empty() {
             None
         } else {
@@ -472,92 +570,23 @@ impl PluginFactory for PluginHostFactory {
         .await?;
 
         let generation = Arc::clone(&activated.generation);
-        let reverse_router = Arc::clone(&activated.reverse_router);
-
-        // Publish all generation-owned contracts; if any step fails, drain the child and let
-        // `supplies` drop automatically in reverse publication order.
-        let mut supplies = Vec::new();
-        let field_source = Arc::new(PluginHostFieldSource::new());
         let has_web_export = binding.web_export.is_some();
-        let publish_result: rsi_meta::Result<()> = (|| {
-            // Build pinned browser module spec using the EXACT digest resolved once by `activate_host_generation`.
-            let mut modules = Vec::new();
-            if let Some(web) = &binding.web_export {
-                modules.push(EnabledWebModuleSpec {
-                    package: binding.package.clone(),
-                    export: web.export.clone(),
-                    abi: WebModuleAbi::RsiEsmV1,
-                    entry: web.entry.clone(),
-                    styles: web.styles.clone(),
-                    config: web.web_public_config.clone(),
-                    pinned_digest: Some(activated.runtime_digest.clone()),
-                });
+        let (mut supplies, field_source) = match publish_generation(
+            &plan,
+            config,
+            binding,
+            activated,
+            session_turn_ingress,
+            catalogs,
+        ) {
+            Ok(published) => published,
+            Err(err) => {
+                let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
+                return Err(err);
             }
-            provide_optional_local::<PluginWebModulesContract>(
-                &plan,
-                Arc::new(PluginWebModules {
-                    modules,
-                    trusted_inline_styles: has_web_export,
-                }),
-                &mut supplies,
-            )?;
+        };
 
-            let ingress = Arc::new(PluginHttpIngress::with_admission(
-                &config.host_id,
-                Arc::clone(&generation),
-                activated.body_store,
-                activated.ws_hub,
-                activated.routes,
-                config.admitted_public_routes.clone(),
-                config.admitted_authenticated_prefixes.clone(),
-                activated.authenticated_prefixes,
-                Some(Arc::clone(&reverse_router)),
-                session_turn_ingress,
-            ));
-            reverse_router.attach_ingress(&ingress);
-            supplies.push(
-                plan.context()
-                    .provide_local::<PluginHttpIngressContract>(ingress)?,
-            );
-
-            provide_optional_local::<PluginHostRuntimeContract>(
-                &plan,
-                Arc::new(PluginHostRuntime {
-                    generation: Arc::clone(&generation),
-                    reverse_router,
-                    public_read_endpoints: config.public_read_endpoints.clone(),
-                    public_observe_topics: config.public_observe_topics.clone(),
-                }),
-                &mut supplies,
-            )?;
-
-            let tool_source: Arc<dyn RequestToolSource> =
-                Arc::new(PluginHostRequestToolSource::new(
-                    config,
-                    Arc::clone(&generation),
-                    activated.cold_store,
-                    catalogs,
-                ));
-            provide_optional_local::<RequestToolSourceContract>(&plan, tool_source, &mut supplies)?;
-
-            field_source.set_generation(Some(Arc::clone(&generation)));
-            provide_optional_local::<DeepSeekFieldSourceContract>(
-                &plan,
-                Arc::clone(&field_source) as _,
-                &mut supplies,
-            )?;
-            Ok(())
-        })();
-
-        if let Err(err) = publish_result {
-            field_source.set_generation(None);
-            drop(supplies);
-            let _ = generation.drain_and_retire(DEFAULT_DRAIN_GRACE).await;
-            return Err(err);
-        }
-
-        let context = plan.context().clone();
-        let retire_context = context.clone();
+        let retire_context = plan.context().clone();
 
         plan.defer(
             "drain and retire rsi.plugin.host generation",
@@ -574,7 +603,9 @@ impl PluginFactory for PluginHostFactory {
                 })
             }),
         )?;
-        let _ = context.dispatch_local::<PluginWebModulesChanged>(has_web_export);
+        let _ = plan
+            .context()
+            .dispatch_local::<PluginWebModulesChanged>(has_web_export);
         Ok(())
     }
 }
