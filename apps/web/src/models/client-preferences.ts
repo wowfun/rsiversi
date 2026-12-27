@@ -33,7 +33,7 @@ interface ClientOptions {
 export const clientDefaults: Readonly<ClientOptions> = {
   desktop_tray:false, coding_tools:true, action_cards_enabled:true, link_opening:"sidebar",
 };
-type Values = Sections & Partial<ClientOptions> & {locale?: LocaleCode | null};
+type Values = Sections & Partial<ClientOptions> & {locale?: LocaleCode | null; display?: Partial<DisplayPreferences>};
 type Profile = Values & {version: SettingsVersionWire | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
@@ -45,13 +45,6 @@ export const defaultDisplayPreferences: DisplayPreferences = {
   performance_usage: "detailed",
 };
 const namespace = "rsi.client";
-const displayKeys = {
-  transcript_view: "rsi.transcript.view",
-  collapse_timing: "rsi.transcript.timing",
-  folded_replies: "rsi.transcript.replies",
-  performance_usage: "rsi.transcript.usage",
-};
-
 const sidebarKey = "rsi.sidebar.width";
 const workspaceViewKey = "rsi.workspace.view";
 
@@ -120,25 +113,6 @@ export function saveSidebarWidth(width: number): void {
   } catch {}
 }
 
-function loadTranscriptDisplay(): DisplayPreferences {
-  const display = { ...defaultDisplayPreferences };
-  try {
-    const storage = globalThis.localStorage;
-    if (!storage) return display;
-    const view = storage.getItem(displayKeys.transcript_view);
-    const timing = storage.getItem(displayKeys.collapse_timing);
-    const replies = storage.getItem(displayKeys.folded_replies);
-    const usage = storage.getItem(displayKeys.performance_usage);
-    display.transcript_view = TRANSCRIPT_VIEWS.find(([id]) => id === view)?.[0] ?? display.transcript_view;
-    if (timing === "completion" || timing === "next-input") display.collapse_timing = timing;
-    if (replies === "all" || replies === "final") display.folded_replies = replies;
-    if (usage === "compact" || usage === "detailed") display.performance_usage = usage;
-  } catch {
-    // An origin can disallow local storage.
-  }
-  return display;
-}
-
 export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: boolean): Delivery {
   if (!busy) return "next_turn";
   return (web.busy_submit === "steer") !== alternate ? "steer" : "next_turn";
@@ -147,13 +121,28 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
   const initial: Profile = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
   let accepted = initial;
-  type Choices = {theme: Pick<Appearance, "theme">; locale: {locale: LocaleCode}};
+  type DisplayKey = keyof DisplayPreferences;
+  type Choices = {theme: Pick<Appearance, "theme">; locale: {locale: LocaleCode}} &
+    Record<DisplayKey, Partial<DisplayPreferences>>;
   let pending: Partial<Choices> = {};
   const store = createStore(initial);
-  const displayStore = createStore(loadTranscriptDisplay());
+  const displayStore = createStore(defaultDisplayPreferences);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
+  function publishDisplay() {
+    const current = displayStore.getSnapshot();
+    const view = accepted.display;
+    const transcript_view = pending.transcript_view?.transcript_view ?? view?.transcript_view ?? defaultDisplayPreferences.transcript_view;
+    const collapse_timing = pending.collapse_timing?.collapse_timing ?? view?.collapse_timing ?? defaultDisplayPreferences.collapse_timing;
+    const folded_replies = pending.folded_replies?.folded_replies ?? view?.folded_replies ?? defaultDisplayPreferences.folded_replies;
+    const performance_usage = pending.performance_usage?.performance_usage ?? view?.performance_usage ?? defaultDisplayPreferences.performance_usage;
+    if (current.transcript_view !== transcript_view || current.collapse_timing !== collapse_timing ||
+        current.folded_replies !== folded_replies || current.performance_usage !== performance_usage) {
+      displayStore.setState({transcript_view, collapse_timing, folded_replies, performance_usage});
+    }
+  }
   function publish() {
+    publishDisplay();
     const locale = pending.locale?.locale ?? accepted.locale;
     const appearance = pending.theme && pending.theme.theme !== accepted.appearance.theme
       ? {...accepted.appearance, ...pending.theme} : accepted.appearance;
@@ -162,7 +151,13 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   }
   function adopt(snapshot: ClientPreferenceSnapshot) {
     const web = snapshot?.value?.web;
+    const display = snapshot?.value?.display;
     if (typeof snapshot?.scope_id !== "string" || !Number.isSafeInteger(snapshot.revision) ||
+        (display !== undefined && (!display || typeof display !== "object" || Array.isArray(display) ||
+          (display.transcript_view !== undefined && !TRANSCRIPT_VIEWS.some(([id]) => id === display.transcript_view)) ||
+          (display.collapse_timing !== undefined && !["completion","next-input"].includes(display.collapse_timing)) ||
+          (display.folded_replies !== undefined && !["all","final"].includes(display.folded_replies)) ||
+          (display.performance_usage !== undefined && !["compact","detailed"].includes(display.performance_usage)))) ||
         (web?.submit_key !== "enter" && web?.submit_key !== "mod_enter") ||
         (web.busy_submit !== "queue" && web.busy_submit !== "steer")) {
       report(t("settings.composerInvalid"));
@@ -174,20 +169,6 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     accepted = {...snapshot.value, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}};
     publish();
-  }
-  function setDisplay<K extends keyof DisplayPreferences>(key: K, value: DisplayPreferences[K]) {
-    const current = displayStore.getSnapshot();
-    if (current[key] === value) return;
-    displayStore.setState({ ...current, [key]: value });
-    queueMicrotask(() => {
-      if (displayStore.getSnapshot()[key] !== value) return;
-      try {
-        if (value === defaultDisplayPreferences[key]) globalThis.localStorage?.removeItem(displayKeys[key]);
-        else globalThis.localStorage?.setItem(displayKeys[key], value);
-      } catch {
-        // Keep the choice in memory if storage is unavailable.
-      }
-    });
   }
   function disconnect() {
     stop?.();
@@ -217,22 +198,29 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       onEnd() { disconnect(); report(t("settings.composerEnded")); },
     });
   }
-  function preview<K extends keyof Choices>(key: K, choice: Choices[K]) {
-    const matches = (profile: Values) => "theme" in choice
-      ? profile.appearance.theme === choice.theme : profile.locale === choice.locale;
-    if (!accepted.version || matches(store.getSnapshot())) return lastSave;
+  function preview<K extends keyof Choices>(
+    key: K, choice: Choices[K], section: keyof Sections | "display" | undefined,
+    matches: (profile: Values) => boolean,
+  ) {
+    if (!accepted.version) return lastSave;
     pending[key] = choice;
-    const saved = edit(key === "theme" ? "appearance" : undefined, current =>
-      pending[key] === choice && !matches(current) ? choice : undefined);
-    publish();
+    const saved = edit(section, current => pending[key] === choice && !matches(current) ? choice : undefined);
+    const render = section === "display" ? publishDisplay : publish;
+    render();
     return saved.then(() => {
       if (pending[key] !== choice) return;
       delete pending[key];
-      if (!matches(accepted)) publish();
+      if (!matches(accepted)) render();
     });
   }
+  function setDisplay<K extends DisplayKey>(key: K, value: DisplayPreferences[K]) {
+    if (displayStore.getSnapshot()[key] === value) return lastSave;
+    return preview(key, {[key]:value}, "display",
+      current => (current.display?.[key] ?? defaultDisplayPreferences[key]) === value);
+  }
   function setTheme(theme: Appearance["theme"]) {
-    return preview("theme", {theme});
+    if (store.getSnapshot().appearance.theme === theme) return lastSave;
+    return preview("theme", {theme}, "appearance", current => current.appearance.theme === theme);
   }
   function save<S extends keyof Sections, K extends Exclude<keyof Sections[S], "theme">>(section: S, key: K, value: Sections[S][K]) {
     return edit(section, current => current[section][key] === value ? undefined : {[key]:value});
@@ -244,7 +232,8 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   function saveLocale(locale: LocaleCode) {
-    return preview("locale", {locale});
+    if (store.getSnapshot().locale === locale) return lastSave;
+    return preview("locale", {locale}, undefined, current => current.locale === locale);
   }
   function adjustFontSizes(delta: 1 | 0 | -1) {
     return edit("appearance", ({appearance}) => {
@@ -256,7 +245,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       return fields;
     });
   }
-  function edit(section: keyof Sections | undefined, changes: (current: Values) => Record<string,unknown> | keyof ClientOptions | undefined) {
+  function edit(section: keyof Sections | "display" | undefined, changes: (current: Values) => Record<string,unknown> | keyof ClientOptions | undefined) {
     const scope = accepted.version?.scope_id;
     return lastSave = lastSave.then(async () => {
       const {version} = accepted;

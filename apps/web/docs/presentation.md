@@ -2780,7 +2780,8 @@ the loaded session. Opening a file or an individual detail may load its
 content. Rendering a summary never replays a tool or scans the workspace.
 
 General and the Session panel offer the same four Work details modes.
-Web starts in **Detailed** and Desktop in **Standard**. **Compact** and
+The [Profile](../../../crates/rsi/client-preferences/README.md) supplies the
+initial view and shares explicit choices across devices. **Compact** and
 **Standard** group running steps. Standard previews the first nonempty line
 of reasoning. Compact keeps it available inside the disclosure. Detailed
 shows running steps inline, then groups them when they become history.

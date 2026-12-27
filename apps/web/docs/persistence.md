@@ -1,7 +1,10 @@
 # Document persistence
 
-The [Profile](../../../crates/rsi/client-preferences/README.md) owns language
-and appearance. The workbench reads neither preference from browser storage.
+The [Profile](../../../crates/rsi/client-preferences/README.md) owns language,
+appearance and transcript display. Display controls preview the edit immediately,
+then save one field through the same registration and revision as other Profile
+edits. A failed edit restores the last accepted field. A new registration discards
+outstanding previews. Session readings and Turn totals stay in memory.
 The document keeps custom shortcuts in one origin-private file. It creates zero
 IndexedDB draft journals and retains no API credentials or full exported Session
 transcripts in client state. Unsent side replies belong to the target Session
@@ -94,7 +97,7 @@ Only explicit submission saves feedback. Session feedback appends one
 trimmed comment when provided. Unsaved edits and acknowledgements stay
 in the open document. See [runtime](runtime.md) for retry behavior.
 
-Presentation-only layout and transcript view preferences live in browser-local
+Device layout and Files search choices live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
 
 - `rsi.files.search.v1.<workspace-id>` stores only non-default Files search
@@ -117,14 +120,6 @@ Presentation-only layout and transcript view preferences live in browser-local
   keep their places when empty. New sections follow their predecessor in
   the default order. Only a completed move saves a change. Returning to
   the default removes the preference. Invalid data uses registered order.
-- `rsi.transcript.view`, `rsi.transcript.timing`, `rsi.transcript.replies` and
-  `rsi.transcript.usage` each store one explicit non-default display choice as
-  a string. A new workbench reads each choice independently. Unknown values
-  use the local default. Choosing the default removes only that field.
-  The workbench publishes the choice immediately and writes just that field
-  in a microtask after the synchronous fold update. Editing one field in an
-  older window keeps other windows' choices for the remaining fields. Session
-  readings and Turn totals stay in memory for the selection.
 - `rsi.workspace.view`: optional JSON object storing non-default sidebar
   workspace view options (`groupBy`: `"workspace"` | `"workspace-tree"` | `"flat"`,
   `orderBy`: `"updated"` | `"manual"`, `archivedFilter`: `"default"` | `"show"` |

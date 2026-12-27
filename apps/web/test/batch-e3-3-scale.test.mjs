@@ -1135,7 +1135,8 @@ test("process folding switches Compact <-> Standard <-> Verbose in-place without
       return () => {};
     },
   };
-  const controller = new WorkbenchController(mux);
+  const controller = new WorkbenchController(mux, {scope_id:"test",revision:0,
+    value:{web:{submit_key:"enter",busy_submit:"queue"}}});
   const slots = new SlotRegistry();
   const hostEl = doc.createElement("div");
   doc.body.appendChild(hostEl);

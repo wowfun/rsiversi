@@ -1037,7 +1037,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.busy_submit": "When a turn is running",
     "settings.queue": "Queue for next turn",
     "settings.steer": "Steer current turn",
-    "settings.composerInvalid": "The host returned invalid message input preferences.",
+    "settings.composerInvalid": "The host returned invalid chat preferences.",
     "settings.composerEnded": "Message input preferences are no longer connected to this profile.",
     "composer.cancel": "Stop",
     "composer.actions": "Add files or run commands",

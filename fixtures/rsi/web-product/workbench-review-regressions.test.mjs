@@ -14305,7 +14305,10 @@ async function checkUsageControls(context, origin, locale) {
     assert.match(await usage.innerText(), /80%/);
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
     assert.equal(await reads(), initial);
-    assert.equal(await page.evaluate(() => localStorage.getItem("rsi.transcript.usage")), "compact");
+    assert.deepEqual(await page.evaluate(() => {
+      const last = window.__E2E__.rpcLog.findLast(c => c.req?.namespace === "rsi.client" && c.req.parent === "display");
+      return [last?.req.fields,localStorage.getItem("rsi.transcript.usage")];
+    }), [{performance_usage:"compact"},null]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'compact-usage-'+locale+'.png')});
     await mode('detailed');
     await turn.waitFor();

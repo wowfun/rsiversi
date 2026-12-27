@@ -1032,7 +1032,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.busy_submit": "对话进行中发送消息",
     "settings.queue": "加入下一轮",
     "settings.steer": "引导当前轮次",
-    "settings.composerInvalid": "主机返回的消息输入偏好无效。",
+    "settings.composerInvalid": "主机返回的对话偏好无效。",
     "settings.composerEnded": "消息输入偏好已与当前配置断开连接。",
     "composer.cancel": "停止",
     "composer.actions": "添加文件或调用指令",

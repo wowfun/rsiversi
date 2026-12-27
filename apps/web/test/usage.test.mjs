@@ -171,46 +171,73 @@ test("a visible metrics scan stops when the shared cursor stops advancing or the
   assert.deepEqual(pages, [512]);
 });
 
-test("local display changes in separate workbenches preserve unrelated choices", async t => {
-  const saved = new Map();
+test("display edits preview immediately and share revision and observation with the profile", async () => {
+  let observer;
   const writes = [];
-  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", {configurable:true,value:{
-    getItem: key => saved.get(key) ?? null,
-    setItem(key,value) {writes.push(key); saved.set(key,value);},
-    removeItem(key) {writes.push(key); saved.delete(key);},
-  }});
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis,"localStorage",original);
-    else delete globalThis.localStorage;
-  });
-  const create = () => clientPreferences({},assert.fail);
-  const first = create();
-  const second = create();
-  first.setDisplay("performance_usage","detailed");
-  assert.deepEqual(writes, []);
-  first.setDisplay("performance_usage","compact");
-  second.setDisplay("collapse_timing","next-input");
+  const boot = {scope_id:"a",revision:4,value:{web:{submit_key:"enter",busy_submit:"queue"},
+    display:{folded_replies:"final"}}};
+  let display = boot.value.display;
+  const prefs = clientPreferences({
+    subscribe(_path,_args,handlers) {observer = handlers; return () => {};},
+    async call(_path,request) {
+      writes.push(request);
+      display = {...display,...request.fields};
+      return {...boot,revision:request.expected.revision + 1,value:{...boot.value,display}};
+    },
+  },assert.fail,boot);
+  prefs.connect();
+  const read = prefs.displayStore.getSnapshot;
+  assert.deepEqual(read(), {transcript_view:"detailed",collapse_timing:"completion",folded_replies:"final",performance_usage:"detailed"});
+  const events = [];
+  prefs.displayStore.subscribe(() => events.push(read()));
+  const first = prefs.setDisplay("collapse_timing","next-input");
+  const second = prefs.setDisplay("performance_usage","compact");
+  assert.equal(read().performance_usage,"compact");
+  assert.equal(read().collapse_timing,"next-input");
+  assert.equal(writes.length,0);
+  await Promise.all([first, second, prefs.setDisplay("performance_usage","compact")]);
+  assert.deepEqual(writes.map(w => [w.expected.revision,w.parent,w.fields]), [
+    [4,"display",{collapse_timing:"next-input"}], [5,"display",{performance_usage:"compact"}],
+  ]);
+  assert.equal(events.length,2,"receipts do not re-render folded turns");
+  observer.onItem({...boot,revision:7,value:{...boot.value,display:{...display,transcript_view:"standard"}}});
+  assert.equal(read().transcript_view,"standard");
+  observer.onItem({...boot,revision:8,value:{...boot.value,display:{...display,transcript_view:"standard"},locale:"zh-CN"}});
+  assert.equal(events.length,3);
+});
+
+test("display changes roll back failures and drop old registration edits without touching device storage", async () => {
+  let observer;
+  const errors = [], writes = [];
+  const boot = {scope_id:"a",revision:1,value:{web:{submit_key:"enter",busy_submit:"queue"}}};
+  const prefs = clientPreferences({
+    subscribe(_path,_args,handlers) {observer = handlers; return () => {};},
+    call() {const write = Promise.withResolvers(); writes.push(write); return write.promise;},
+  },message => errors.push(message),boot);
+  prefs.connect();
+  const read = prefs.displayStore.getSnapshot;
+  const save = prefs.setDisplay("transcript_view","compact");
   await Promise.resolve();
-  const restored = create();
-  assert.equal(restored.displayStore.getSnapshot().performance_usage,"compact");
-  assert.equal(restored.displayStore.getSnapshot().collapse_timing,"next-input");
-  assert.deepEqual(writes, ["rsi.transcript.usage","rsi.transcript.timing"]);
-  restored.setDisplay("performance_usage","detailed");
-  assert.equal(restored.displayStore.getSnapshot().performance_usage,"detailed");
+  assert.equal(read().transcript_view,"compact");
+  writes[0].reject(new Error("conflict"));
+  await save;
+  assert.equal(read().transcript_view,"detailed");
+  assert.deepEqual(errors,["conflict"]);
+  const late = prefs.setDisplay("transcript_view","verbose");
+  await Promise.resolve();
+  const superseded = prefs.setDisplay("folded_replies","final");
+  observer.onItem({...boot,scope_id:"b",revision:0,value:{...boot.value,display:{transcript_view:"standard"}}});
+  writes[1].resolve({...boot,revision:2,value:{...boot.value,display:{transcript_view:"verbose"}}});
+  await Promise.all([late,superseded]);
+  assert.equal(read().transcript_view,"standard");
+  assert.equal(read().folded_replies,"all");
   assert.equal(writes.length,2);
-  await Promise.resolve();
-  assert.deepEqual([...saved],[["rsi.transcript.timing","next-input"]]);
-  second.setDisplay("collapse_timing","completion");
-  await Promise.resolve();
-  assert.equal(saved.size,0);
-  saved.set("rsi.transcript.view",'{"usage":"compact"}');
-  saved.set("rsi.transcript.replies","final");
-  const loaded = create().displayStore.getSnapshot();
-  assert.equal(loaded.transcript_view,"detailed");
-  assert.equal(loaded.performance_usage,"detailed");
-  assert.equal(loaded.folded_replies,"final");
-  assert.equal(writes.length,4);
+  observer.onItem({...boot,scope_id:"b",revision:1,value:{...boot.value,display:{transcript_view:"old"}}});
+  assert.equal(errors.length,2);
+  assert.equal(read().transcript_view,"standard");
+  prefs.disconnect();
+  await prefs.setDisplay("transcript_view","compact");
+  assert.equal(writes.length,2);
 });
 
 test("a usage window invalidates folded rows only on observation changes", () => {
