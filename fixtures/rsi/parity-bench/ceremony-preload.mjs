@@ -6,6 +6,7 @@ import {createRequire, syncBuiltinESMExports} from 'node:module';
 import {createConnection} from 'node:net';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import workers from 'node:worker_threads';
 import zlib from 'node:zlib';
 
@@ -132,64 +133,42 @@ for (const name of ['atob','btoa','encodeURI','decodeURI','encodeURIComponent','
 }
 for (const name of ['zstdCompress','zstdDecompress','zstdCompressSync','zstdDecompressSync',
                     'createZstdCompress','createZstdDecompress']) observe(zlib, name, 4);
-const isLockPath = ([target]) => typeof target === 'string' && /\.lock(?:\.|$)/i.test(target);
-observe(fs, 'open', 0, isLockPath);
-observe(fs, 'openSync', 0, isLockPath);
-observe(fs.promises, 'open', 0, isLockPath);
-for (const name of ['stat','statSync','lstat','lstatSync']) observe(fs, name, 1);
-for (const name of ['stat','lstat']) observe(fs.promises, name, 1);
-for (const name of ['realpath','realpathSync','access','accessSync']) observe(fs, name, 5);
-for (const name of ['realpath','access']) observe(fs.promises, name, 5);
-const hasBoundedLength = (args) => args.some(arg => typeof arg === 'number' && arg > 0) ||
-  args.some(arg => arg && typeof arg === 'object' && typeof arg.length === 'number' && arg.length > 0);
-observe(fs, 'read', 7, hasBoundedLength);
-observe(fs, 'readSync', 7, hasBoundedLength);
-try {
-  const sqlite = createRequire(import.meta.url)('node:sqlite');
-  const txDepth = new WeakMap();
-  const depthOf = db => txDepth.get(db) ?? 0;
-  const adjustTx = (db, sql) => {
-    if (typeof sql !== 'string') return;
-    if (/^\s*(?:BEGIN|SAVEPOINT)\b/i.test(sql)) {
-      if (!suppressed) bump(0);
-      txDepth.set(db, depthOf(db) + 1);
-    } else if (/^\s*(?:COMMIT|END|ROLLBACK|RELEASE)\b/i.test(sql)) {
-      txDepth.set(db, Math.max(0, depthOf(db) - 1));
-    } else if (depthOf(db) === 0 && !suppressed) {
-      bump(0);
-    }
-    if (!suppressed && /\b(?:LIMIT|max_page_count|cache_size)\b/i.test(sql)) bump(7);
-  };
-  const origExec = sqlite.DatabaseSync?.prototype?.exec;
-  if (typeof origExec === 'function') {
-    Object.defineProperty(sqlite.DatabaseSync.prototype, 'exec', {value: function (sql, ...rest) {
-      adjustTx(this, sql);
-      return Reflect.apply(origExec, this, [sql, ...rest]);
-    }});
+const exclusive = fs.constants.O_CREAT | fs.constants.O_EXCL;
+const isLockCreation = ([target, flags]) =>
+  typeof target === 'string' && target.endsWith('.lock') &&
+  (typeof flags === 'string' ? flags.includes('x') : typeof flags === 'number' && (flags & exclusive) === exclusive);
+observe(fs, 'open', 0, isLockCreation);
+observe(fs, 'openSync', 0, isLockCreation);
+observe(fs.promises, 'open', 0, isLockCreation);
+observe(fs.promises, 'writeFile', 0, ([target, , options]) => isLockCreation([target, options?.flag]));
+
+// SessionWriteLease uses a separate POSIX flock after opening session.lock.
+// Observe the addon's lazy binding only when the application actually loads it.
+const dlopen = process.dlopen;
+process.dlopen = function (module, path, ...rest) {
+  const result = Reflect.apply(dlopen, this, [module, path, ...rest]);
+  if (typeof path === 'string' && path.endsWith('/system.node')) observe(module.exports, 'tryLock', 0);
+  return result;
+};
+
+// Inspect execution, including a prepared statement used more than once.
+// The pinned SQL uses explicit transactions and parameterized LIMIT clauses.
+function observeSql(sql) {
+  if (typeof sql !== 'string' || !/\b(?:BEGIN|SAVEPOINT|LIMIT|max_page_count|cache_size)\b/i.test(sql)) return;
+  const source = sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\//g, ' ');
+  for (const statement of source.split(';')) {
+    if (/^\s*(?:BEGIN|SAVEPOINT)\b/i.test(statement)) bump(0);
+    if (/\bLIMIT\b/i.test(statement) || /^\s*PRAGMA\s+(?:max_page_count|cache_size)\s*[=(]/i.test(statement)) bump(7);
   }
-  const origPrepare = sqlite.DatabaseSync?.prototype?.prepare;
-  if (typeof origPrepare === 'function') {
-    Object.defineProperty(sqlite.DatabaseSync.prototype, 'prepare', {value: function (sql, ...rest) {
-      if (!suppressed) bump(5);
-      const stmt = Reflect.apply(origPrepare, this, [sql, ...rest]);
-      const db = this;
-      for (const method of ['run','get','all','iterate']) {
-        const fn = stmt?.[method];
-        if (typeof fn !== 'function') continue;
-        Object.defineProperty(stmt, method, {value: function (...args) {
-          adjustTx(db, sql);
-          const out = Reflect.apply(fn, this, args);
-          if (!suppressed) {
-            if (method === 'all' && Array.isArray(out)) bump(5, Math.max(1, out.length));
-            else if (method === 'get' && out !== undefined) bump(5);
-          }
-          return out;
-        }});
-      }
-      return stmt;
-    }});
-  }
-} catch {}
+}
+for (const method of ['exec','run','get','all','iterate']) {
+  const proto = method === 'exec' ? DatabaseSync.prototype : StatementSync.prototype;
+  const original = proto[method];
+  Object.defineProperty(proto, method, {value: function (...args) {
+    if (!suppressed) observeSql(method === 'exec' ? args[0] : this.sourceSQL);
+    return Reflect.apply(original, this, args);
+  }});
+}
 try {
   const entry = process.argv[1];
   if (entry && /^[\\/\w.-]/.test(entry) && fs.existsSync(entry)) {
@@ -205,7 +184,6 @@ try {
           if (inZod || suppressed) return Reflect.apply(orig, this, args);
           inZod = true;
           bump(5);
-          bump(7);
           try { return Reflect.apply(orig, this, args); } finally { inZod = false; }
         }});
       }

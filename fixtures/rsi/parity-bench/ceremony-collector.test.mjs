@@ -100,3 +100,65 @@ test('Node preload observes main, explicitly configured worker and child, includ
     assert(Object.values(await collector.hosts()).includes('unknown'));
   }
 });
+
+test('the Node observer counts executed transaction starts and limits without charging rows or file reads', {timeout:15000}, async t => {
+  const collector = await createCollector('reference');
+  t.after(() => collector.close());
+  const child = spawn(process.execPath, ['-e', `
+    const {DatabaseSync} = require('node:sqlite');
+    const fs = require('node:fs');
+    const db = new DatabaseSync(':memory:');
+    db.exec("CREATE TABLE sample(value TEXT); INSERT INTO sample VALUES ('a'), ('b')");
+    const lock = require('node:path').join(process.env.RSI_COUNTER_SPOOL, 'sample.lock');
+    const page = db.prepare('SELECT value FROM sample LIMIT ?');
+    const nested = db.prepare('SAVEPOINT second');
+    process.stdin.on('data', async data => {
+      if (data[0] === 49) {
+        db.prepare("SELECT 'LIMIT' FROM sample").all();
+        db.prepare('SELECT * FROM sample').get();
+        db.prepare('BEGIN');
+        fs.writeFileSync(lock, '');
+        fs.closeSync(fs.openSync(lock, 'r'));
+        fs.statSync(process.execPath);
+        fs.realpathSync(process.execPath);
+        fs.accessSync(process.execPath);
+        const file = fs.openSync(process.execPath, 'r');
+        fs.readSync(file, Buffer.alloc(1));
+        fs.closeSync(file);
+      } else {
+        db.exec('BEGIN IMMEDIATE');
+        nested.run();
+        page.all(1);
+        page.get(1);
+        db.exec('RELEASE second; COMMIT');
+        db.prepare('BEGIN').run();
+        db.exec('ROLLBACK');
+        try { await fs.promises.writeFile(lock, '', {flag:'wx'}); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        fs.unlinkSync(lock);
+        fs.closeSync(fs.openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
+      }
+      console.log('observed');
+    });
+    console.log('ready');
+  `], {env:{...collector.environment}, stdio:['pipe','pipe','inherit']});
+  collector.launched(child.pid);
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.stdin.end();
+      await once(child, 'exit');
+    }
+  });
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, 'ready');
+  await collector.hosts();
+  const operations = async command => {
+    child.stdin.write(command);
+    assert.equal((await lines.next()).value, 'observed');
+    const counts = (await collector.hosts())['host:' + child.pid];
+    assert.ok(Array.isArray(counts));
+    const [locking, fingerprinting, , , , verification, , budgets] = counts;
+    return {locking, fingerprinting, verification, budgets};
+  };
+  assert.deepEqual(await operations('1'), {locking:0, fingerprinting:0, verification:0, budgets:0});
+  assert.deepEqual(await operations('2'), {locking:5, fingerprinting:0, verification:0, budgets:2});
+});

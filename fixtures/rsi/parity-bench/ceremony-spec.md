@@ -2,7 +2,7 @@
 
 Run `run.py --ceremony-only` with the same Web assets and reference revision
 as the ordinary suite. Use the separate binary built with
-`cargo build --locked --release --target-dir target/parity-counters -p rsi-cli -p rsi-desktop --features parity-counters`.
+`cargo build --locked --release --target-dir target/parity-counters -p rsi-cli -p rsi-desktop --features "full parity-counters"`.
 The report has `mode: "ceremony_only"` and `timings_excluded: true`.
 Only the ordinary build supplies time, memory, storage and pixels.
 
@@ -23,6 +23,17 @@ Do not count nested wrappers for the same operation twice.
 | `verification` | Explicit signature and digest checks, schema or frame admission, identity, receipt and generation checks | Compiler type checking and CPU access protection |
 | `counting` | A dedicated length pass or preliminary traversal of encoded bytes, characters, lines or records | Reading the length already maintained by a single pass |
 | `budgets` | Explicit application limit calculations, reservations, tracking and enforcement for sizes, quotas and concurrency | OS resource and container limits |
+
+Observe the operation where it is attempted. In Node, explicit SQLite
+`BEGIN` and `SAVEPOINT` execution count as locking. Preparing SQL, selecting
+rows, and committing or rolling back are not additional lock acquisitions.
+SQL limits count at execution. A result row is not evidence of a schema
+check. Reading bytes or metadata, resolving a path and testing access
+alone establish neither a budget, fingerprint nor verification. A schema
+parse is verification. Count a budget only where a limit is applied.
+For the pinned Node Host, observe exclusive creation of a `*.lock` file
+and the system addon's POSIX `tryLock` call. Opening a descriptor for
+`flock` alone does not acquire the lock.
 
 ## Coverage
 
