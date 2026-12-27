@@ -211,13 +211,15 @@ test('native scale setup waits once per seed and verifies its outcome before con
     const { target, input, session_id } = request.postDataJSON();
     calls.push([operation, target ?? session_id]);
     if (operation === 'wait-idle') assert.equal(input, null);
-    const outcome = { status: target === 'bad' ? 'failed' : 'completed' };
+    const outcome = target === 'bad'
+      ? { status: 'failed', code: 'fixture', message: 'seed rejected' }
+      : { status: 'completed' };
     const facts = [{ type:'turn_terminal', turn_id:target, outcome }];
     return route.fulfill({json:{target, body: operation === 'history' ? {facts} : null}});
   });
   await page.goto('https://example.test/');
   const rows = ['first', 'bad', 'later'].map(id => ({id, prompt:'seed ' + id}));
-  await assert.rejects(seedNativeSessions(page, rows, 'workspace'), /bad/);
+  await assert.rejects(seedNativeSessions(page, rows, 'workspace'), /msg_seed_bad_2 .*failed fixture seed rejected/);
   assert.deepEqual(calls, ['first','bad'].flatMap(id =>
     ['create','submit','wait-idle','history'].map(operation => [operation,id])));
   calls.length = 0;

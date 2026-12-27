@@ -43,7 +43,10 @@ export async function seedNativeSessions(page, specs, workspace, concurrency = 1
         const history = await call('history/11/read', { target, input: { before: null, limit: 1 } }, true);
         const last = history.body.facts.at(-1);
         if (last?.type !== 'turn_terminal' || last.outcome.status !== 'completed') {
-          throw Error('Seed did not complete: ' + message_id);
+          const reason = last?.type === 'turn_terminal'
+            ? [last.outcome.status, last.outcome.code, last.outcome.message].filter(Boolean).join(' ')
+            : 'last fact ' + (last?.type ?? 'missing');
+          throw Error(`Seed ${message_id} did not complete (${reason})`);
         }
       }
     }
