@@ -2081,8 +2081,6 @@ impl BlankWrite {
 /// One bounded creation-time-descending page of durable sessions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreRecentSessionPage {
-    /// Exclusive descending cursor supplied by the caller.
-    pub after: Option<StoreRecentSessionCursor>,
     /// Strictly descending rows after the cursor.
     pub sessions: Vec<StoreRecentSession>,
     /// Whether at least one later page row existed at read time.
@@ -2090,19 +2088,16 @@ pub struct StoreRecentSessionPage {
 }
 
 impl StoreRecentSessionPage {
-    /// Revalidates ordering, cursor, timestamp, and page bounds.
-    pub fn validate(&self) -> Result<()> {
-        if self.sessions.len() > MAXIMUM_SESSIONS_PER_READ
+    /// Checks count and descending order against the actual requested page.
+    pub fn validate(&self, after: Option<&StoreRecentSessionCursor>, limit: usize) -> Result<()> {
+        if self.sessions.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.sessions.is_empty() && self.has_more)
         {
             return Err(StoreError::Corrupt(
                 "recent-session page has invalid bounds".into(),
             ));
         }
-        let mut previous = self
-            .after
-            .as_ref()
-            .map(|cursor| (cursor.created_at_ms, &cursor.session_id));
+        let mut previous = after.map(|cursor| (cursor.created_at_ms, &cursor.session_id));
         for session in &self.sessions {
             let current = (session.header.created_at_ms(), session.header.session_id());
             if previous.is_some_and(|previous| current >= previous) {
@@ -2782,7 +2777,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             has_more: page.has_more,
         })
     }
-    /// Reads `(Header, durable_fact_seq)` for up to 256 distinct non-blank Sessions in one snapshot.
+    /// Reads one result per distinct requested ID in order, up to 256 in one snapshot.
     async fn history_sources_by_id(
         &self,
         sessions: Vec<SessionId>,
@@ -3352,12 +3347,55 @@ pub fn store_fact_model_coordinate(
 
 #[cfg(test)]
 mod tests {
+    fn page_header(id: super::SessionId) -> super::SessionHeader {
+        use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader};
+        SessionHeader::new_local(
+            id,
+            1,
+            "/workspace",
+            AgentPresetId::new("test").unwrap(),
+            FrozenAgentSettings::new(
+                "test",
+                "system",
+                rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
+                serde_json::from_str(r#""read-only""#).unwrap(),
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn recent_pages_descend_from_the_requested_cursor_within_the_supplied_limit() {
+        use super::{SessionId, StoreRecentSession, StoreRecentSessionPage};
+        let row = |id: &str| StoreRecentSession {
+            prompt_title: None,
+            working_directory: None,
+            header: page_header(SessionId::new(id).unwrap()),
+            last_activity_ms: 1,
+            durable_fact_seq: 0,
+            durable_control_seq: 0,
+        };
+        let mut page = StoreRecentSessionPage {
+            sessions: vec![row("b"), row("a")],
+            has_more: true,
+        };
+        let cut = row("c").cursor();
+        page.validate(Some(&cut), 2).unwrap();
+        assert!(page.validate(Some(&page.sessions[0].cursor()), 2).is_err());
+        assert!(page.validate(Some(&cut), 1).is_err());
+        page.sessions.reverse();
+        assert!(page.validate(None, 2).is_err());
+        page.sessions.clear();
+        assert!(page.validate(None, 2).is_err());
+        page.has_more = false;
+        page.validate(Some(&cut), 2).unwrap();
+    }
+
     #[test]
     fn history_scan_advances_across_blanks_and_checks_errors_and_header_identity() {
-        use super::{
-            SessionHeader, SessionId, StoreError, StoreHistorySource, StoreHistorySourcePage,
-        };
-        use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
+        use super::{SessionId, StoreError, StoreHistorySource, StoreHistorySourcePage};
 
         let [a, b, c, d] = ["a", "b", "c", "d"].map(|id| SessionId::new(id).unwrap());
         let mut page = StoreHistorySourcePage {
@@ -3371,21 +3409,7 @@ mod tests {
         page.last_scanned = Some(c.clone());
         page.validate(Some(&a), 2).unwrap();
         assert!(page.validate(Some(&c), 2).is_err());
-        let header = SessionHeader::new_local(
-            b.clone(),
-            1,
-            "/workspace",
-            AgentPresetId::new("test").unwrap(),
-            FrozenAgentSettings::new(
-                "test",
-                "system",
-                rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
-                serde_json::from_str(r#""read-only""#).unwrap(),
-                false,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let header = page_header(b.clone());
         page.entries.push((
             b.clone(),
             Ok(StoreHistorySource {

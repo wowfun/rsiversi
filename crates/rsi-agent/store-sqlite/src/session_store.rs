@@ -2263,7 +2263,6 @@ impl SessionStore for SqliteStore {
         if let Some(blanks) = self.compact_catalog() {
             if edited_domain.is_some() {
                 return Ok(StoreRecentSessionPage {
-                    after: after.cloned(),
                     sessions: Vec::new(),
                     has_more: false,
                 });
@@ -2271,12 +2270,7 @@ impl SessionStore for SqliteStore {
             let mut sessions = blanks.matching_recent_sessions(locations, after, limit + 1);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
-            let page = StoreRecentSessionPage {
-                after: after.cloned(),
-                sessions,
-                has_more,
-            };
-            return Ok(page);
+            return Ok(StoreRecentSessionPage { sessions, has_more });
         }
         let locations = locations.clone();
         let after = after.cloned();
@@ -2337,12 +2331,7 @@ impl SessionStore for SqliteStore {
             }
             let has_more = sql_has_more || sessions.len() > limit;
             sessions.truncate(limit);
-            let page = StoreRecentSessionPage {
-                after,
-                sessions,
-                has_more,
-            };
-            Ok(page)
+            Ok(StoreRecentSessionPage {sessions,has_more})
         })
         .await
     }

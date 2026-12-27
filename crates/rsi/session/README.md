@@ -590,9 +590,9 @@ ordinary durable command admission and receipts. History reads use the visible s
 Inactive cleanup checks the observed ended identities again at mutation
 admission. Schedule owns live changes
 through its command publication observer. Session has no timer side effects.
-The service moves Store-validated Header/activity rows through visibility filtering
-without reconstructing summaries, revalidating Store ordering or querying their
-metadata again. Caller and protection leases remain live through publication.
+The service checks each recent page against its requested cursor and count
+before scanning hidden rows. It moves Store-validated Header and activity rows
+through visibility filtering without reconstructing summaries or rereading metadata. Caller and protection leases remain live through publication.
 The optional protection policy
 checks actual callers and cancels reading leases on revocation; absent policy
 rejects protected reads without affecting ordinary Sessions. A Local frozen

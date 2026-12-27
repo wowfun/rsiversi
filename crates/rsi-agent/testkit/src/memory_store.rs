@@ -1574,13 +1574,7 @@ impl SessionStore for MemoryStore {
             .collect::<Vec<_>>();
         let has_more = sessions.len() > limit;
         sessions.truncate(limit);
-        let page = StoreRecentSessionPage {
-            after: after.cloned(),
-            sessions,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(StoreRecentSessionPage { sessions, has_more })
     }
 
     async fn list_open_sessions(

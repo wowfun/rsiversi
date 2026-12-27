@@ -100,6 +100,8 @@ Metadata lookups require distinct IDs and a nonempty selection. A window
 selection may be empty or repeat an ID at any cursor.
 The caller transfers the ordered selection to `history_sources_by_id` and
 `read_history_fact_windows`. The Store can move it directly to the reader.
+A successful metadata batch retains one result per requested ID, in
+request order, including missing-session and corrupt-row errors.
 `history_write_epoch` optionally returns a monotonic counter for changes that may affect native history sources.
 An unchanged value allows a completed scan to reuse its native horizons.
 `read_history_fact_windows` returns up to 256 `StoreHistoryWindow` projections in
@@ -594,7 +596,10 @@ Each recent-session row carries its validated bounded Header, last qualifying
 activity time and both durable watermarks from the same Store read snapshot.
 The optional `prompt_title` carries the first entered human text's short
 label. Rows omit this field until they have a title.
-Providers validate these rows at the Store boundary. Consumers can render a
+Providers validate these rows at the Store boundary. Before following a
+continuation, the consumer checks the page count and descending order
+against the requested limit and its own exclusive cursor. Filtered-out
+rows still advance the scan. Consumers can render a
 catalog or compare log revisions without later Header or activity-summary reads.
 The row contains no duplicate identity or execution coordinates beside its Header.
 

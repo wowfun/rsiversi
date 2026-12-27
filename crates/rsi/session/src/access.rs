@@ -304,6 +304,8 @@ impl LocalSessionService {
                 )
                 .await
                 .map_err(super::map_store_error)?;
+            page.validate(cursor.as_ref(), limit)
+                .map_err(super::map_store_error)?;
             let count = page.sessions.len();
             cursor = if page.has_more {
                 page.sessions.last().map(super::SessionSummary::cursor)
