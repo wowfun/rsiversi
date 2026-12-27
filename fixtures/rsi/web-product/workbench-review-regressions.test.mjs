@@ -15890,6 +15890,12 @@ async function checkUsageControls(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-mobile-'+locale+'.png')});
     await page.keyboard.press('Escape');
     assert(await meter.evaluate(button => button === document.activeElement));
+    for (const [reading,icon] of [[activity,"gauge"],[usage,"tokens"]]) {
+      const symbol = reading.locator(`svg[data-icon="${icon}"]`);
+      assert(await symbol.isVisible());
+      assert.equal(await reading.locator("button,a,[tabindex]").count(),0);
+      assert.notEqual(await symbol.evaluate(el => getComputedStyle(el).cursor), "pointer");
+    }
     assert.doesNotMatch(await usage.innerText(),/240/);
     assert.match(await usage.innerText(), /80%/);
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);

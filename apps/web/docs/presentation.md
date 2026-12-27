@@ -2930,8 +2930,10 @@ the same ID and order. Other contributions keep their own positions.
 Detailed activity shows turns and model attempts, including retries.
 The token reading shows the total in tok and adds the cache hit rate
 only when reported. Zero cache reads and an absent reading remain distinct.
-Compact mode keeps the speed and cache rate when available. Each detailed
-control has a full accessible label. On narrow layouts the activity
+Compact mode keeps the speed and cache rate when available. The same gauge
+and token icons identify these static readings. They have no button styling
+or focus stop. Updating other metrics retains the icons and unchanged text.
+Each detailed control has a full accessible label. On narrow layouts the activity
 button prioritizes turns and speed, keeping the model attempt count in
 the breakdown. Narrow touch targets remain separate from Send.
 An empty conversation has no statistics row. Its optional workspace

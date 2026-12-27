@@ -843,6 +843,19 @@ test("Context meter follows only its session and updates independently of token 
     tokens:{input_tokens:1,output_tokens:2,cache_read_tokens:0}}, "detailed");
   assert.equal(usage.textContent,"3 tok · Cache hit 0%");
   assert.equal(statistics.dock.querySelector("[data-composer-stat=activity]").textContent,"1 turn 3 attempts");
+  const compact = {...metrics,tokens:{input_tokens:10, output_tokens:4, cache_read_tokens:2}};
+  statistics.update("sess_1", compact, "compact");
+  const tokens = usage.querySelector("svg");
+  assert.equal(tokens?.getAttribute("data-icon"),"tokens");
+  assert.equal(usage.querySelector("button"),null);
+  const hitText = usage.firstElementChild.lastElementChild.firstChild;
+  assert.equal(hitText.textContent,"Cache hit 20%");
+  statistics.update("sess_1",{...compact,context:{used:300,window:8192}},"compact");
+  assert.equal(usage.querySelector("svg"),tokens);
+  assert.equal(usage.firstElementChild.lastElementChild.firstChild,hitText);
+  statistics.update("sess_1",{...compact,tokens:{...compact.tokens,cache_read_tokens:5}},"compact");
+  assert.equal(usage.querySelector("svg"),tokens);
+  assert.equal(usage.textContent,"Cache hit 50%");
   for (const [used, reading] of [[0,"0%"], [1,"<1%"], [127_999,">99%"], [128_000,"100%"]]) {
     statistics.update("sess_1", {...metrics, context:{used,window:128_000}}, "compact");
     assert.equal(meter.textContent, reading);
