@@ -8,6 +8,7 @@
  * on live or settled model paths.
  */
 
+import { ToolPreview, type PreparingTool } from "./tool-preview.ts";
 import { readTokenCounts, type TokenCounts } from "./usage.ts";
 
 export const MAXIMUM_MODEL_ATTEMPT_BYTES = 32 * 1024 * 1024;
@@ -75,6 +76,7 @@ interface ModelBlock {
   kind: "text" | "reasoning" | "tool_call";
   text: string;
   finished: boolean;
+  tool?: ToolPreview;
 }
 
 export interface ModelLiveSnapshot extends LiveCursors {
@@ -87,6 +89,7 @@ export interface ModelLiveSnapshot extends LiveCursors {
   revision: number;
   eventCount: number;
   content: Transcript;
+  preparing?: readonly PreparingTool[];
   encodedBytes: number;
   status: ModelLiveStatus;
 }
@@ -110,6 +113,8 @@ class ModelContent {
   #ordered?: readonly ModelBlock[];
   #visible?: Transcript;
   #dirty = false;
+  #toolsDirty = false;
+  #preparing?: PreparingTool[];
   textCursor?: AppendCursor;
   reasoningCursor?: AppendCursor;
 
@@ -134,7 +139,10 @@ class ModelContent {
           if (replaced.kind === "text") this.textCursor = undefined;
           else this.reasoningCursor = undefined;
         }
-        this.#start(event.index, kind);
+        const block = this.#start(event.index, kind);
+        const name = (event.content as {name?:unknown}).name;
+        if (kind === "tool_call" && typeof name === "string" && name) block.tool = new ToolPreview(name);
+        if (replaced?.tool || block.tool) this.#toolsDirty = true;
         return;
       }
       case "content_finished": {
@@ -156,10 +164,32 @@ class ModelContent {
     }
   }
 
-  delta(index: number, kind: ModelBlock["kind"], text: string): void {
+  preparing(id:string, turnId:string) {
+    if (!this.#toolsDirty) return this.#preparing;
+    const rows: PreparingTool[] = [];
+    for (const {tool,index} of this.#blocks.values()) {
+      if (tool) rows.push({id:`preparing-${id}/${index}`, turnId, role:"tool", text:"", toolPhase:"preparing",
+        streaming:true, toolName:tool.name, toolMeta:tool.meta});
+    }
+    this.#toolsDirty = false;
+    this.#preparing = rows.length ? rows : undefined;
+    return this.#preparing;
+  }
+
+  delta(index: number, kind: ModelBlock["kind"], fragments: string | string[]): void {
     const block = this.#blocks.get(index) ?? this.#start(index, kind);
     if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
     if (block.finished) throw new Error("ContentDelta after block end");
+    if (kind === "tool_call") {
+      if (block.tool) {
+        const meta = block.tool.meta;
+        if (typeof fragments === "string") block.tool.append(fragments);
+        else for (const fragment of fragments) block.tool.append(fragment);
+        if (block.tool.meta !== meta) this.#toolsDirty = true;
+      }
+      return;
+    }
+    const text = typeof fragments === "string" ? fragments : fragments.join("");
     if (text) {
       // A delta to an earlier block inserts text before the visible suffix.
       if (kind === "text" && this.textCursor && index < this.textCursor.blockId) this.textCursor = undefined;
@@ -242,7 +272,7 @@ class PrefixAccumulator {
           if (!record.more) this.content.event(JSON.parse(part.json));
         } else {
           const block = deltaBlockKind(kind);
-          this.content.delta(record.i, block, block === "tool_call" ? "" : record.s);
+          this.content.delta(record.i, block, record.s);
         }
         if (!record.more) {
           this.#lastElapsed = record.t;
@@ -289,7 +319,7 @@ class PrefixAccumulator {
         }
         if (!Number.isSafeInteger(elapsed)) throw new Error("Invalid delta timing gap");
         this.#charge(length, byteLimit);
-        this.content.delta(record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
+        this.content.delta(record.i, blockKind, fragments);
         this.#lastElapsed = elapsed;
         this.#eventCount += fragments.length;
         continue;
@@ -457,6 +487,7 @@ export class ModelLiveDecoder {
       revision: current.revision,
       eventCount: current.events,
       content,
+      preparing:current.prefix.content.preparing(current.id, current.turn_id),
       textCursor: current.prefix.content.textCursor,
       reasoningCursor: current.prefix.content.reasoningCursor,
       encodedBytes: current.encoded_bytes,
@@ -488,7 +519,7 @@ interface LiveMessage extends LiveCursors {
  * uncommitted live output.
  */
 export class LiveTurnReconciler {
-  readonly #live = new Map<string, LiveMessage>();
+  readonly #live = new Map<string, {message:LiveMessage; preparing?:readonly PreparingTool[]}>();
   #lastSettledSeq: number;
 
   constructor(lastSettledSeq = 0) {
@@ -507,12 +538,13 @@ export class LiveTurnReconciler {
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
     const {text, reasoning} = snapshot.content;
-    const previous = this.#live.get(id);
+    const current = this.#live.get(id);
+    const previous = current?.message;
     // A reasoning delta can leave a long, rebuilt answer equal. Check growth before comparing its text.
-    if (previous &&
+    if (previous && current.preparing === snapshot.preparing &&
         previous.reasoning.length === reasoning.length &&
         previous.text === text && previous.reasoning === reasoning) return false;
-    this.#live.set(id, {
+    const message:LiveMessage = {
       id,
       role: "assistant",
       streaming: true,
@@ -522,7 +554,8 @@ export class LiveTurnReconciler {
       reasoningCursor: snapshot.reasoningCursor,
       text,
       reasoning,
-    });
+    };
+    this.#live.set(id, {message, preparing:snapshot.preparing});
     return true;
   }
 
@@ -531,7 +564,12 @@ export class LiveTurnReconciler {
     return this.#live.delete(id);
   }
 
-  visibleLiveMessages(): LiveMessage[] {
-    return Array.from(this.#live.values());
+  visibleLiveMessages(): (LiveMessage | PreparingTool)[] {
+    const rows:(LiveMessage | PreparingTool)[] = [];
+    for (const {message, preparing} of this.#live.values()) {
+      if (!preparing || message.text || message.reasoning) rows.push(message);
+      if (preparing) rows.push(...preparing);
+    }
+    return rows;
   }
 }

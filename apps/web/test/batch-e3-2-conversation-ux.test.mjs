@@ -3231,7 +3231,7 @@ test("agent disclosures render the seven control results without treating old re
     toolMeta: { taskName: "worker-alpha", message: "Inspect the repository" },
     toolResult: { value: { session_id: "child-1", message_id: "msg-1", path: [1] } },
     text: "",
-  }, undefined, undefined, undefined, undefined, open);
+  }, {onOpenSubagent:open});
   assert.match(spawn.element.querySelector("summary").textContent, /Create subagent.*worker-alpha/);
   spawn.element.open = true;
   spawn.setMounted(true);
@@ -3269,7 +3269,7 @@ test("agent disclosures render the seven control results without treating old re
       },
     },
     text: "",
-  }, undefined, undefined, undefined, undefined, open);
+  }, {onOpenSubagent:open});
   list.element.open = true;
   list.setMounted(true);
   const badges = list.element.querySelectorAll(".rsi-tool-details-badge");
@@ -3293,7 +3293,7 @@ test("agent disclosures render the seven control results without treating old re
       toolMeta: { target: "child-1", message: "hello" },
       toolResult: { value: { message_id: `m-${state}`, state } },
       text: "",
-    }, undefined, undefined, undefined, undefined, open);
+    }, {onOpenSubagent:open});
     sent.element.open = true;
     sent.setMounted(true);
     const heading = sent.element.querySelector(".rsi-tool-details-text");
@@ -3311,7 +3311,7 @@ test("agent disclosures render the seven control results without treating old re
     toolMeta: { target: "child-1" },
     toolResult: { value: { accepted: true, already_terminal: false } },
     text: "",
-  }, undefined, undefined, undefined, undefined, open);
+  }, {onOpenSubagent:open});
   interrupted.element.open = true;
   interrupted.setMounted(true);
   assert.equal(interrupted.element.querySelector(".rsi-tool-details-badge").textContent, "Interrupt requested");

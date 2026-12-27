@@ -1,5 +1,5 @@
 import { t } from "../kernel/i18n.ts";
-import { appendAnsi, hasVisibleAnsiOutput } from "./ansi.ts";
+import { appendAnsiRun, visitAnsi } from "./ansi.ts";
 
 export interface TerminalBlockOptions {
   command: string;
@@ -31,17 +31,59 @@ export function terminalPromptLabel(cwd: string | undefined, home?: string): str
   return !segment ? cwd : segment;
 }
 
-function statusPillLabel(
-  exitCode: number | null | undefined,
-  signal: string | number | undefined,
-): string | undefined {
-  if (signal !== undefined && signal !== null && signal !== "") {
-    return t("tool.signal", { signal });
+export function terminalStatus(exitCode:unknown, signal:unknown) {
+  if ((typeof signal === "number" || typeof signal === "string") && signal !== "") return t("tool.signal", {signal});
+  if (exitCode === null) return t("tool.noExit");
+  if (typeof exitCode === "number" && exitCode !== 0) return t("tool.exit", {code:exitCode});
+}
+
+// Locate eight rows at each edge without splitting or counting the middle.
+function outputGap(text:string) {
+  let head = -1;
+  let tail = text.length;
+  for (let row = 0; row < 8; row++) {
+    head = text.indexOf("\n",head + 1);
+    if (head < 0 || tail <= 0) return;
+    tail = text.lastIndexOf("\n",tail - 1);
+    if (tail <= head) return;
   }
-  if (exitCode !== undefined && exitCode !== null && exitCode !== 0) {
-    return t("tool.exit", { code: exitCode });
+  return {head,tail};
+}
+
+function renderStream(host:HTMLElement, chunk:string, expanded:boolean, expand:()=>void) {
+  const doc = host.ownerDocument;
+  const runs:{text:string; classes:string}[] = [];
+  let text = "";
+  visitAnsi(chunk, (part, classes) => {
+    text += part;
+    runs.push({text:part,classes});
+  });
+  if (!text.trim()) return false;
+  if (text.endsWith("\n")) text = text.slice(0,text.endsWith("\r\n") ? -2 : -1);
+  const gap = expanded ? undefined : outputGap(text);
+  function lines(from:number,to:number) {
+    const pre = doc.createElement("pre");
+    pre.className = "rsi-terminal-stream";
+    let offset = 0;
+    for (const run of runs) {
+      const end = offset + run.text.length;
+      if (end > from) appendAnsiRun(pre,run.text.slice(Math.max(0,from - offset),to - offset),run.classes);
+      if (end >= to) break;
+      offset = end;
+    }
+    host.append(pre);
   }
-  return undefined;
+  if (gap) {
+    lines(0,gap.head);
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-terminal-more";
+    button.textContent = t("tool.showLines");
+    button.onclick = expand;
+    host.append(button);
+    lines(gap.tail + 1,text.length);
+  } else lines(0,text.length);
+  return true;
 }
 
 export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions): TerminalBlockHandle {
@@ -97,40 +139,37 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   let prevHome: string | undefined;
   let prevShowDot: boolean | undefined;
   let prevDotState: string | undefined;
-  let prevStreamsKey: string | undefined;
+  let previousStreams:readonly string[] | undefined;
+  let previousOutput:string | undefined;
+  let expanded = false;
+
+  function expand() {
+    expanded = true;
+    previousStreams = undefined;
+    previousOutput = undefined;
+    render();
+    outputBox.tabIndex = -1;
+    outputBox.focus({preventScroll:true});
+  }
 
   function render() {
     const running = state.running === true;
     const background = state.background === true;
     const runStateDot = state.runStateDot !== false;
-    const activeStreams = state.streams !== undefined
-      ? state.streams.filter(s => s.length > 0)
-      : state.output ? [state.output] : [];
-    const streamsKey = activeStreams.join("\u0000\u0001");
-
     if (running) root.dataset.running = "";
     else delete root.dataset.running;
 
-    if (streamsKey !== prevStreamsKey) {
-      prevStreamsKey = streamsKey;
+    if (state.streams !== previousStreams || state.output !== previousOutput) {
+      previousStreams = state.streams;
+      previousOutput = state.output;
       outputBox.replaceChildren();
       visibleOutput = false;
-      for (const chunk of activeStreams) {
-        if (!hasVisibleAnsiOutput(chunk)) continue;
-        visibleOutput = true;
-        const normalized = chunk.endsWith("\r\n")
-          ? chunk.slice(0, -2)
-          : chunk.endsWith("\n")
-            ? chunk.slice(0, -1)
-            : chunk;
-        const pre = doc.createElement("pre");
-        pre.className = "rsi-terminal-stream";
-        appendAnsi(pre, normalized);
-        outputBox.append(pre);
-      }
+      if (state.streams) {
+        for (const stream of state.streams) if (renderStream(outputBox,stream,expanded,expand)) visibleOutput = true;
+      } else if (state.output) visibleOutput = renderStream(outputBox,state.output,expanded,expand);
     }
 
-    const status = background ? undefined : statusPillLabel(state.exitCode, state.signal);
+    const status = background || running ? undefined : terminalStatus(state.exitCode, state.signal);
     const dotState = running ? "ongoing" : status !== undefined ? "error" : "done";
     const showState = runStateDot && (!background || running);
 

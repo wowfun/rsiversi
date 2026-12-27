@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendAnsi, hasVisibleAnsiOutput } from "../src/primitives/ansi.ts";
+import { appendAnsi } from "../src/primitives/ansi.ts";
 import { createTerminalBlock, terminalPromptLabel } from "../src/primitives/terminal-block.ts";
 import { createToolDisclosure, renderToolOutput } from "../src/features/conversation/tool-output.ts";
 
@@ -93,6 +93,7 @@ class MockElement {
     this.attrs.set(name, String(value));
   }
   getAttribute(name) { return this.attrs.get(name) ?? null; }
+  focus() { this.ownerDocument.activeElement = this; }
   removeAttribute(name) { this.attrs.delete(name); }
   addEventListener(type, fn) {
     const list = this.listeners.get(type) ?? [];
@@ -163,8 +164,10 @@ test("ANSI line-local column replay handles CR, BS, CSI K, tabs, combining marks
   assert.equal(render("first\r\nsecond").textContent, "first\nsecond");
 
   // Invisible-only escapes count as empty
-  assert.equal(hasVisibleAnsiOutput("\x1b[0m\x1b]0;title\x07\r\x1b[2K"), false);
-  assert.equal(hasVisibleAnsiOutput("\x1b[32mok\x1b[0m"), true);
+  const term = createTerminalBlock(mockDoc(),{command:"test", output:"\x1b[0m\x1b]0;title\x07\r\x1b[2K"});
+  assert.equal(term.hasVisibleOutput(),false);
+  term.update({output:"\x1b[32mok\x1b[0m"});
+  assert.equal(term.hasVisibleOutput(),true);
 });
 
 test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate shell command", async () => {
@@ -202,13 +205,7 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
       },
       text: "",
     },
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => "/work/default-workspace",
-    () => intentPromise,
+    {getCwd: () => "/work/default-workspace", readIntent: () => intentPromise},
   );
   // Summary starts with capitalized "Bash" and NO "Exit code 0" badge
   const summary = disclosure.element.childNodes[0];
@@ -238,4 +235,47 @@ test("foreground TypeScript shows the returned value without process metadata", 
     assert.equal(render(result), JSON.stringify(result, null, 2));
   }
   assert.equal(render({error:"fixture failure"}, true), "fixture failure");
+});
+
+test("command details distinguish missing status from explicit null exit and background promotion", () => {
+  const doc = mockDoc();
+  const row = value => createToolDisclosure(doc, {
+    id:"cmd",role:"tool",toolName:"bash",text:"",toolMeta:{description:"Check types",command:"cargo check"},
+    toolResult:{value,content:[]},
+  }).element;
+  for (const status of [{}, {status:"promoted",job_id:"job",exit_code:null}, {exit_code:0}, {spill:{},exit_code:null}]) {
+    assert.equal(row(status).find(n => n.className === "rsi-exit-code"),null);
+  }
+  for (const [status,label] of [[{exit_code:null},"No exit code"],[{exit_code:null,signal:9},"Signal 9"],[{exit_code:2},"Exit code 2"]]) {
+    const result = row(status);
+    assert.equal(result.find(n => n.className === "rsi-exit-code").textContent,label);
+    assert.match(result.textContent,/Check types/);
+    assert.doesNotMatch(result.textContent,/cargo check/);
+  }
+  const terminal = createTerminalBlock(doc,{command:"cargo check",exitCode:null});
+  assert.equal(terminal.element.find(n => n.className === "rsi-terminal-status").textContent,"No exit code");
+  terminal.update({running:true});
+  assert.equal(terminal.element.find(n => n.className === "rsi-terminal-status"),null);
+});
+
+test("terminal folds the middle after ANSI replay and preserves complete output on demand", () => {
+  const doc = mockDoc();
+  const lines = Array.from({length:18},(_,i)=> "line-" + i);
+  const terminal = createTerminalBlock(doc,{command:"test",output:"\x1b[32m" + lines.join("\n") + "\x1b[0m\n"});
+  const output = terminal.element.find(n => n.className === "rsi-terminal-output");
+  assert.equal(output.childNodes[0].textContent,lines.slice(0,8).join("\n"));
+  assert.equal(output.childNodes.at(-1).textContent,lines.slice(-8).join("\n"));
+  assert(output.childNodes.at(-1).find(n=>n.className.includes("rsi-term-ink-2")));
+  output.find(n=>n.className === "rsi-terminal-more").onclick();
+  assert.equal(output.textContent,lines.join("\n"));
+  assert.equal(doc.activeElement,output);
+});
+
+test("agent count excludes the recorded root and does not assume an unmarked first row is the root", () => {
+  const create = agents => createToolDisclosure(mockDoc(),{
+    id:"tree",role:"tool",text:"",toolName:"list_agents",toolResult:{value:{agents},content:[]},
+  }).element;
+  const records = [{task_name:"check",parent_session_id:"s"},{task_name:"write",parent_session_id:"s"}];
+  assert.match(create(records).textContent,/2 agents/);
+  assert.match(create([...records,{session_id:"s",parent_session_id:null,task_name:null}]).textContent,/2 agents/);
 });

@@ -31,7 +31,7 @@ export function foldPanelGroups(groups: ActivityGroup[]) {
 
 // The card lives only while its trigger is focused or hovered. Requests belong to the
 // visible body, so a click can promote an in-flight task read to an inline description.
-export function createPanelDetails(doc: Document, area: "team" | "job") {
+export function createPanelDetails(doc: Document, area: "team" | "job" | "changes") {
   const card = doc.createElement("div");
   card.id = "rsi-" + area + "-hover";
   card.popover = "manual";
@@ -86,13 +86,19 @@ export function createPanelDetails(doc: Document, area: "team" | "job") {
         trigger.setAttribute("aria-describedby", card.id);
         const rect = trigger.getBoundingClientRect();
         const viewport = doc.documentElement;
+        const above = area === "changes" && rect.top > viewport.clientHeight - rect.bottom;
+        if (area === "changes") {
+          const available = above ? rect.top : viewport.clientHeight - rect.bottom;
+          card.style.maxHeight = Math.max(0,Math.min(272,available - 16)) + "px";
+          card.style.top = above ? "auto" : rect.bottom + 8 + "px";
+          card.style.bottom = above ? viewport.clientHeight - rect.top + 8 + "px" : "auto";
+        } else card.style.top = Math.max(8,Math.min(rect.top,viewport.clientHeight - 280)) + "px";
         const left = rect.left - card.offsetWidth - 8;
-        card.style.left = Math.max(8, left > 8 ? left :
-          Math.min(rect.right + 8, viewport.clientWidth - card.offsetWidth - 8)) + "px";
-        card.style.top = Math.max(8, Math.min(rect.top, viewport.clientHeight - 280)) + "px";
+        const x = area === "changes" ? rect.left : left > 8 ? left : rect.right + 8;
+        card.style.left = Math.max(8,Math.min(x,viewport.clientWidth - card.offsetWidth - 8)) + "px";
         doc.addEventListener("keydown", escape, true);
         doc.addEventListener("scroll", scrolled, true);
-      }, 350);
+      }, area === "changes" ? 500 : 350);
     }
     trigger.onpointerenter = event => { if (event.pointerType !== "touch") enter(); };
     trigger.onpointerleave = () => { if (trigger === anchor) leave(); };

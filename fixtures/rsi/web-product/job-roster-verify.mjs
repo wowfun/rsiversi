@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
-import {startService} from './service.mjs';
+import {reviewedToolReply,startService} from './service.mjs';
 import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -17,6 +17,35 @@ try {
   if (owner) await connectWithLocalLaunch(page, service.launchUrl);
   else await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
   await fixtureDefaultWorkspace(page, service.home);
+  const foreground = process.argv.includes('--foreground');
+  if (foreground) {
+    await page.locator('textarea[name="prompt"]').fill('Observe the active command.');
+    await page.locator('[data-action="send-prompt"]').click();
+    const running = page.locator('.rsi-tool-result[data-phase="running"]');
+    const step = page.locator('[data-action="toggle-step-fold"][aria-expanded="false"]');
+    await running.or(step).first().waitFor();
+    if (!await running.isVisible()) await step.click();
+    const header = running.locator(':scope > summary');
+    await header.getByText('Check the build').waitFor();
+    await header.press('Enter');
+    const tail = running.locator('[data-terminal-output]');
+    await tail.getByText('phase-one').waitFor();
+    await page.screenshot({path:join(report,'foreground-live.png')});
+    await header.press('Space');
+    await tail.waitFor({state:'detached'});
+    await header.press('Enter');
+    await tail.getByText('phase-one').waitFor();
+    await writeFile(join(service.workspace,'next-phase'),'release\n');
+    const settled = page.locator('.rsi-tool-result[data-phase="settled"]').filter({hasText:'Check the build'});
+    await page.getByText(reviewedToolReply).first().waitFor();
+    const turn = page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
+    if (await turn.isVisible()) await turn.click();
+    if (await step.isVisible()) await step.click();
+    if (!await settled.evaluate(row=>row.open)) await settled.locator(':scope > summary').press('Enter');
+    await settled.locator('[data-terminal-output]').filter({hasText:'phase-two'}).waitFor();
+    assert.equal(await settled.locator('.rsi-exit-code').count(),0);
+    await page.screenshot({path:join(report,'foreground-settled.png')});
+  }
   await page.locator('textarea[name="prompt"]').fill('Please observe background job.');
   await page.locator('[data-action="send-prompt"]').click();
   const badge = page.getByRole('button', {name:'Jobs (1)', exact:true});
@@ -74,7 +103,7 @@ try {
   await page.screenshot({path:join(report,owner ? 'cancelled.png' : 'completed.png')});
   await writeBrowserResult(join(report,'result.json'), browser, {
     platform:process.platform, provider_requests:service.provider.requests.length,
-    host_owner:owner, running:true, outcome, header_cleared:true,
+    host_owner:owner, foreground, running:true, outcome, header_cleared:true,
     running_output:'job-ready', retained_output:retained, touch_targets:sizes, binary_sha256:await paired.sha256(),
   });
 } catch (error) {

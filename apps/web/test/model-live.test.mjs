@@ -18,8 +18,7 @@ test("the transcript hands off each live reply only when its own settlement arri
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, _, handlers) {
-      if (path.includes("/model-observe/")) live = handlers.onItem;
-      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) live = observe = handlers.onItem;
       return () => {};
     },
     async call(path) {
@@ -41,7 +40,7 @@ test("the transcript hands off each live reply only when its own settlement arri
       offset: 0,
       status,
     });
-    live({target:"s",body:page}, new Uint8Array());
+    live({source:"model",target:"s",body:page}, new Uint8Array());
   }
   const idle = state();
   emit("reply","conversation",1,{state:"streaming"},attempt.records);
@@ -54,9 +53,9 @@ test("the transcript hands off each live reply only when its own settlement arri
     emit(id,"conversation",2,{state:"committed",fact_seq:seq},[]);
     assert.equal(state(),beforeMarker);
   }
-  observe({target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
+  observe({source:"history",target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
   assert.deepEqual(state().liveEntries.map(e => e.effectId),["b"]);
-  observe({target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
+  observe({source:"history",target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
   assert.deepEqual(state().liveEntries,[]);
   assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
   assert.deepEqual(state().entries.map(e => e.id),["assistant-t/reply","assistant-t/a"]);
@@ -95,7 +94,7 @@ test("model observation binds both Session identifiers and checks EOF before ret
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, _, handlers) {
-      if (path.includes("/model-observe/")) model = handlers;
+      if (path.includes("/session/surface-observe/")) model = handlers;
       return () => {};
     },
     async call(path) {
@@ -111,7 +110,7 @@ test("model observation binds both Session identifiers and checks EOF before ret
   });
   const state = controller.store.getSnapshot;
   try {
-    const deliver = (target, body, bytes = empty) => model.onItem({target,body},bytes);
+    const deliver = (target, body, bytes = empty) => model.onItem({source:"model",target,body},bytes);
     assert.throws(() => deliver("other", first), /target/i);
     assert.throws(() => deliver("s", {...first, session_id:"other"}), /target/i);
     assert.throws(() => deliver("s", first, Uint8Array.of(1)), /binary/i);
@@ -215,8 +214,7 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
     const controller = new WorkbenchController({
       connected:true, onStatusChange:() => () => {}, close() {},
       subscribe(path, _, handlers) {
-        if (path.includes("/model-observe/")) model = handlers;
-        if (path.includes("/session/observe/")) observations = handlers;
+        if (path.includes("/session/surface-observe/")) model = observations = handlers;
         return () => {};
       },
       async call(path) {
@@ -230,7 +228,7 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
       revision:1,offset:0,status:{state:"streaming"},eventCount:1,
       pages:[[{k:"text",i:0,t0:0,s:["answer"]}]],
     });
-    const deliver = body => model.onItem({target:"s",body},empty);
+    const deliver = body => model.onItem({source:"model",target:"s",body},empty);
     deliver(page);
     assert.equal(state().liveEntries[0].text, "answer");
     const original = globalThis.window;
@@ -247,8 +245,8 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
       deliver({...page, revision:2, after_seq:undefined, status:{state:"abandoned"}, events:0, records:[]});
       if (nextTurn) deliver({...page, turn_id:"next", effect_id:"other"});
       assert.equal(queued.size, 1);
-      if (mode === "error") model.onError({kind:"disconnected"});
-      observations.onItem({target:"s",body:{kind:"fact", durable_fact_seq:1,
+      if (mode === "error") model.onItem({target:"s",source:"model",stopped:true});
+      observations.onItem({source:"history",target:"s",body:{kind:"fact", durable_fact_seq:1,
         fact:{seq:1, type:"turn_terminal", turn_id:"t"}}});
       for (const frame of queued.values()) frame();
       assert.deepEqual(state().liveEntries.map(item => item.effectId),nextTurn ? ["other"] : []);
@@ -702,4 +700,34 @@ test("restarting a visible model block cannot reuse an append cursor of the same
   assert.equal(second.content.text,"new");
   assert.equal(second.textCursor.appendedFrom,0);
   assert.notEqual(second.textCursor.streamId,first.textCursor.streamId);
+});
+
+test("named calls publish selected labels before dispatch without copying code, bodies or nested labels", () => {
+  const records = [
+    {k:"event", t:0, e:{type:"content_started", index:0, content:{type:"tool_call",name:"run_code"}}},
+    {k:"tool_args", i:0, t0:1, s:['{"code":"return 42","nested":{"description":"secret"},"description":"Check']},
+    {k:"event", t:2, e:{type:"content_started", index:1, content:{type:"tool_call",name:"write"}}},
+    {k:"tool_args_part", i:1, t:3, s:'{"file_path":"s\\u00',more:false},
+  ];
+  const [page] = buildModelLivePages({revision:1, offset:0, status:{state:"streaming"}, pages:[records], eventCount:4});
+  const decoder = new ModelLiveDecoder();
+  const live = new LiveTurnReconciler();
+  assert(live.applyLiveSnapshot(decoder.push(page),0));
+  const [program,write] = live.visibleLiveMessages();
+  assert.equal(program.toolPhase,"preparing");
+  assert.deepEqual(program.toolMeta,{description:"Check"});
+  assert.equal(write.toolName,"write");
+  assert.equal(write.toolMeta,undefined);
+  const next = decoder.push({...page, revision:2, after_seq:undefined, offset:4, events:6,
+    encoded_bytes:page.encoded_bytes+180, records:[
+      {k:"tool_args",i:0,t0:4,s:[' tests"}']},
+      {k:"tool_args",i:1,t0:5,s:['72c/one.ts","content":"only in the file"}']},
+    ]});
+  assert(live.applyLiveSnapshot(next,0));
+  const rows = live.visibleLiveMessages();
+  assert.deepEqual(rows.map(row=>row.toolMeta),[{description:"Check tests"},{path:"src/one.ts"}]);
+  assert.deepEqual(next.content,{text:"",reasoning:""});
+  assert.doesNotMatch(JSON.stringify(rows),/secret|return 42|only in the file/);
+  assert(live.markDurableSettled(next.id,5));
+  assert.deepEqual(live.visibleLiveMessages(),[]);
 });

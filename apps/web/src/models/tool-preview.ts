@@ -1,0 +1,143 @@
+/** Only the summary field of a named Tool belongs in its streaming row. */
+export interface ToolIntentMeta {
+  taskName?: string;
+  description?: string;
+  path?: string;
+  pattern?: string;
+  url?: string;
+  query?: string;
+  target?: string;
+  message?: string;
+  command?: string;
+  workdir?: string;
+  background?: boolean;
+}
+
+type DisplayKey = "taskName" | "description" | "path" | "pattern" | "url" | "query" | "target";
+function displayField(name:string): DisplayKey | undefined {
+  switch (name) {
+    case "subagent":
+    case "subagent_fork": return "taskName";
+    case "send_message":
+    case "interrupt_agent": return "target";
+    case "bash":
+    case "pwsh":
+    case "run_code": return "description";
+    case "skill": return "description";
+    case "document_render":
+    case "document_convert":
+    case "document_recalculate":
+    case "read":
+    case "write":
+    case "edit":
+    case "file_read": return "path";
+    case "glob":
+    case "grep": return "pattern";
+    case "web_fetch": return "url";
+    case "web_search": return "query";
+  }
+}
+function sourceKey(field:DisplayKey, name:string) {
+  if (name === "skill") return "name";
+  if (name.startsWith("document_")) return "input";
+  return field === "taskName" ? "task_name" : field === "path" ? "file_path" : field;
+}
+
+export function toolIntentMeta(name:string, args:unknown):ToolIntentMeta | undefined {
+  const field = displayField(name);
+  if (!field || !args || typeof args !== "object") return;
+  const obj = args as Record<string, unknown>;
+  const text = obj[sourceKey(field,name)] ?? (name === "file_read" || name === "read" ? obj.path : undefined);
+  const meta:ToolIntentMeta = typeof text === "string" ? {[field]:text} : {};
+  if ((name === "subagent" || name === "subagent_fork" || name === "send_message") &&
+      typeof obj.message === "string") meta.message = obj.message;
+  if (name === "bash" || name === "pwsh") {
+    if (typeof obj.command === "string") meta.command = obj.command;
+    if (typeof obj.workdir === "string") meta.workdir = obj.workdir;
+    if (obj.run_in_background === true) meta.background = true;
+  }
+  if (typeof text === "string" || meta.message || meta.command || meta.workdir || meta.background) return meta;
+}
+
+export interface PreparingTool {
+  id:string;
+  role:"tool";
+  turnId:string;
+  text:"";
+  toolName:string;
+  toolPhase:"preparing";
+  toolMeta?:ToolIntentMeta;
+  streaming:true;
+}
+
+/**
+ * Skip unselected JSON strings and nested values as they arrive. A path or
+ * URL needs its closing quote. Ordinary labels may publish a partial prefix.
+ */
+export class ToolPreview {
+  #depth = 0;
+  #quoted = false;
+  #escaped = false;
+  #key = false;
+  readonly name:string;
+  readonly #display?:DisplayKey;
+  #field?:DisplayKey;
+  #token = "";
+  #done = false;
+  meta?:ToolIntentMeta;
+
+  constructor(name:string) {
+    this.name = name;
+    this.#display = displayField(name);
+    this.#done = !this.#display;
+  }
+
+  append(fragment:string) {
+    if (this.#done) return;
+    let start = 0;
+    for (let i = 0; i < fragment.length && !this.#done; i++) {
+      const ch = fragment[i]!;
+      if (this.#quoted) {
+        if (this.#escaped) { this.#escaped = false; continue; }
+        if (ch === "\\") { this.#escaped = true; continue; }
+        if (ch !== '"') continue;
+        this.#quoted = false;
+        if (this.#depth === 1 && (this.#key || this.#field)) this.#read(fragment.slice(start, i), true);
+      } else if (ch === '"') {
+        this.#quoted = true;
+        this.#token = "";
+        start = i + 1;
+      } else if (ch === "{" || ch === "[") {
+        if (++this.#depth === 1) this.#key = true;
+      } else if (ch === "}" || ch === "]") {
+        if (--this.#depth === 0) this.#done = true;
+      } else if (this.#depth === 1 && ch === ",") {
+        this.#key = true;
+        this.#field = undefined;
+      } else if (this.#depth === 1 && ch === ":") this.#key = false;
+    }
+    if (this.#quoted && this.#depth === 1 && (this.#key || this.#field)) this.#read(fragment.slice(start), false);
+  }
+
+  #read(part:string, closed:boolean) {
+    const target = this.#field === "path" || this.#field === "url";
+    const limit = target ? 8192 : 512;
+    if (this.#token.length + part.length > limit) {
+      this.#done = true;
+      return;
+    }
+    this.#token += part;
+    if (!closed && (this.#key || target || this.#escaped)) return;
+    let value:string;
+    try { value = JSON.parse('"' + this.#token + '"'); }
+    catch { this.#done = closed; return; }
+    if (this.#key && this.#display) {
+      this.#field = value === sourceKey(this.#display,this.name) || ((this.name === "read" || this.name === "file_read") && value === "path")
+        ? this.#display : undefined;
+    }
+    else if (this.#field) {
+      if (value !== this.meta?.[this.#field]) this.meta = {[this.#field]:value};
+      this.#done = closed;
+    }
+  }
+}

@@ -111,10 +111,14 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const tool = page.locator('.rsi-tool-result[data-tool-name="run_code"]');
     const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
     await tool.or(fold).first().waitFor();
-    if (!await tool.isVisible()) await fold.first().click();
+    for (const action of ['toggle-turn-fold','toggle-step-fold','toggle-subcalls']) {
+      const closed = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
+      if (await closed.isVisible()) await closed.click();
+    }
     await tool.locator(':scope > summary').click();
     const output = tool.locator(':scope > div .rsi-tool-output');
     assert.deepEqual(JSON.parse(await output.innerText()), {total:42});
+    assert.match(await tool.locator('.rsi-program-source pre').innerText(), /const rows: number = data.value.total_lines/);
     for (const width of [1440, 390]) {
       await page.setViewportSize({width, height: 900});
       await output.scrollIntoViewIfNeeded();

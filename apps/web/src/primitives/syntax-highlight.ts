@@ -344,6 +344,17 @@ export function createFenceBlock(doc: Document, source: Text, info: string): Fen
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
 }
 
+/** Read-only code from recorded tool arguments and results. */
+export function recordedCode(doc: Document, text: string, language: string) {
+  const source = doc.createTextNode(text);
+  const block = createFenceBlock(doc, source, language);
+  const pre = doc.createElement("pre");
+  pre.tabIndex = 0;
+  pre.append(source);
+  block.append(pre);
+  return block;
+}
+
 /** Exclude a replacement's common prefix and suffix without splitting UTF-16 surrogate pairs. */
 export function innerChange(text: string, other: string) {
   let start = 0;

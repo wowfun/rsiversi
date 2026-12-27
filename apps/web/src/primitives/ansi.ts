@@ -343,33 +343,24 @@ export class AnsiText {
   }
 }
 
-export function hasVisibleAnsiOutput(text: string): boolean {
-  if (!text) return false;
+export function visitAnsi(text:string, emit:(run:string, classes:string)=>void) {
+  if (!text) return;
   controls.lastIndex = 0;
-  if (!controls.test(text) && !NEEDS_REPLAY.test(text)) return text.trim().length > 0;
-  let visible = false;
-  const check = (run: string) => {
-    if (!visible && run.trim().length > 0) visible = true;
-  };
-  if (NEEDS_REPLAY.test(text)) writeReplayed(text, check);
-  else new AnsiText().write(text, check);
-  return visible;
+  if (NEEDS_REPLAY.test(text)) writeReplayed(text, emit);
+  else if (controls.test(text)) new AnsiText().write(text, emit);
+  else emit(text,"");
+}
+
+export function appendAnsiRun(body:HTMLElement, run:string, classes:string) {
+  if (!run) return;
+  if (!classes) return body.append(run);
+  body.classList.add("rsi-ansi");
+  const span = body.ownerDocument.createElement("span");
+  span.className = classes;
+  span.textContent = run;
+  body.append(span);
 }
 
 export function appendAnsi(body: HTMLElement, text: string) {
-  if (!text) return;
-  const replay = NEEDS_REPLAY.test(text);
-  controls.lastIndex = 0;
-  if (!replay && !controls.test(text)) return body.append(text);
-  body.classList.add("rsi-ansi");
-  const emit = (run: string, classes: string) => {
-    if (!run) return;
-    if (!classes) return body.append(run);
-    const span = body.ownerDocument.createElement("span");
-    span.className = classes;
-    span.textContent = run;
-    body.append(span);
-  };
-  if (replay) writeReplayed(text, emit);
-  else new AnsiText().write(text, emit);
+  visitAnsi(text,(run,classes) => appendAnsiRun(body,run,classes));
 }

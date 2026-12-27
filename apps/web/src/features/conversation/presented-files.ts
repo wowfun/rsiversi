@@ -13,7 +13,7 @@ export interface PresentedFile {
   description: string;
 }
 
-export function collectPresentedFiles(entry: ConversationEntry, files?: Map<string, PresentedFile>) {
+export function collectPresentedFiles(entry: Pick<ConversationEntry, "isError" | "toolResult">, files?: Map<string, PresentedFile>) {
   if (entry.isError || entry.toolResult?.is_error) return files;
   const value = entry.toolResult?.value as {presented?: {version?: number; files?: unknown}} | undefined;
   const declaration = value?.presented;

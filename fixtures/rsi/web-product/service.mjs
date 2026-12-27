@@ -196,6 +196,12 @@ async function startProvider(onRequest, scriptedTurn) {
         argumentsValue = {command: 'Set-Content -LiteralPath card.txt -Value "after · 界`n" -Encoding utf8NoBOM -NoNewline'};
       } else if (!completedTool && prompt.includes("record an inline patch")) {
         name = "apply_patch"; argumentsValue = { patch: "*** Begin Patch\n*** Update File: card.txt\n@@\n-before\n+after · 界\n*** End Patch\n" };
+      } else if (!completedTool && prompt === "Observe the active command.") {
+        name = process.platform === "win32" ? "pwsh" : "bash";
+        const command = name === "pwsh"
+          ? "Write-Output phase-one; while (-not (Test-Path -LiteralPath next-phase)) { Start-Sleep -Milliseconds 100 }; Write-Output phase-two"
+          : "printf 'phase-one\\n'; while [ ! -f next-phase ]; do sleep 0.1; done; printf 'phase-two\\n'";
+        argumentsValue = {command,description:"Check the build",foreground_wait_ms:90000,hard_execution_limit_ms:90000};
       } else if (!completedTool && prompt.includes("observe background job")) {
         name = process.platform === "win32" ? "pwsh" : "bash";
         const command = name === "pwsh"

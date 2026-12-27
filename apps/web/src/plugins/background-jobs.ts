@@ -1,15 +1,13 @@
 import { isActiveJob, type Job, type SessionObservations } from "../models/session-observations.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { decodeBase64Strict } from "../kernel/base64.ts";
+import { observeJobOutput } from "../features/conversation/job-output.ts";
 import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails } from "../features/conversation/panel-activity.ts";
 import { durationLabel } from "../primitives/duration.ts";
 import { icon } from "../primitives/icon.ts";
 import { createTerminalBlock } from "../primitives/terminal-block.ts";
 import { SESSION_API } from "../models/session-store.ts";
 
-type Tail = { base64: string; truncated: boolean };
-type Sample = { status: Job["status"]; stdout: Tail; stderr: Tail };
 type Row = {
   node: HTMLLIElement;
   heading: HTMLElement;
@@ -39,41 +37,9 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   panel.append(notice, terminal.element);
   row.node.append(panel);
   row.heading.setAttribute("aria-expanded", "true");
-  const decoder = new TextDecoder();
-  const renderTail = (tail: Tail) => decoder.decode(decodeBase64Strict(tail.base64));
-  let settled = false;
-  let stop: (() => void) | undefined;
-  try {
-    stop = mux.subscribe<{ target: string; body: Sample }>(
-      `/api/v2/${SESSION_API}/session/background-job-output/1/stream`,
-      { target, input: { id: row.job.id, origin: row.job.origin } },
-      {
-        onItem: ({ target: binding, body }) => {
-          if (binding !== target) {
-            throw new Error(t("tasks.outputStopped"));
-          }
-          const stdout = renderTail(body.stdout);
-          const stderr = renderTail(body.stderr);
-          let combined = stdout;
-          if (stdout && stderr && !stdout.endsWith("\n")) combined += "\n";
-          combined += stderr;
-          settled = !isActiveJob(body.status);
-          terminal.update({ output: combined, running: !settled });
-          notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") : "";
-        },
-        onEnd: () => {
-          if (!settled) notice.textContent = t("tasks.outputStopped");
-        },
-        onError: error => {
-          notice.textContent = error.message;
-        },
-      },
-    );
-  } catch (error) {
-    notice.textContent = error instanceof Error ? error.message : String(error);
-  }
+  const stop = observeJobOutput(mux, target, {kind:"background",id:row.job.id,origin:row.job.origin!}, terminal, notice);
   return () => {
-    stop?.();
+    stop();
     terminal.dispose();
     panel.remove();
     row.heading.setAttribute("aria-expanded", "false");

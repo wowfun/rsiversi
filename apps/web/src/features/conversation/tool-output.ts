@@ -1,13 +1,18 @@
-import { appendAnsi } from "../../primitives/ansi.ts";
-import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
-import { createFenceBlock } from "../../primitives/syntax-highlight.ts";
-import { createTerminalBlock, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
+import { observeJobOutput } from "./job-output.ts";
+import type { MuxClient } from "../../kernel/mux-client.ts";
+import { icon } from "../../primitives/icon.ts";
+import { collectPresentedFiles } from "./presented-files.ts";
+import { workspacePathText, workspaceRelative } from "../files/file-path.ts";
+import { activityIcon, inspectButton, toolActivity } from "./tool-activity.ts";
+import { recordedCode } from "../../primitives/syntax-highlight.ts";
+import { createTerminalBlock, terminalStatus, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
 import type { Todo } from "../../models/session-observations.ts";
 import { renderTodoResult } from "../composer/todo-dock.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
-import type { ConversationEntry, RecordedToolResult, ToolIntentMeta } from "../../models/session-store.ts";
-import { sanitizeLinkHref } from "../../plugins/markdown.ts";
+import { toolIntentMeta } from "../../models/tool-preview.ts";
+import type { ConversationEntry } from "../../models/session-store.ts";
+import { sanitizeLinkHref, type MarkdownFiles } from "../../plugins/markdown.ts";
 
 function resolveShellCwd(workdir: string | undefined, sessionCwd: string | undefined): string | undefined {
   if (!workdir) return sessionCwd;
@@ -22,10 +27,6 @@ function firstCommandLine(command: string | undefined): string | undefined {
   return first?.trim();
 }
 
-const SUBAGENT_TOOLS = new Set([
-  "subagent", "subagent_fork", "wait_agent", "list_agents", "list_subagent_models", "send_message", "interrupt_agent",
-]);
-
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
@@ -36,17 +37,6 @@ function lastPathSegment(value: unknown): string | undefined {
     return typeof last === "string" ? last : typeof last === "number" ? String(last) : undefined;
   }
   return str(value);
-}
-
-function toolLeadingIcon(name: string): WorkbenchIcon {
-  if (SUBAGENT_TOOLS.has(name)) return "agents-outline";
-  if (name === "bash" || name === "pwsh") return "terminal";
-  if (name === "read" || name === "file_read") return "browse-outline";
-  if (name === "edit" || name === "write" || name === "apply_patch") return "edit-outline";
-  if (name === "grep" || name === "glob") return "search";
-  if (name === "todo_write") return "list";
-  if (name === "web_fetch" || name === "web_search") return "globe";
-  return "cube";
 }
 
 function createDetailsCard(doc: Document): { root: HTMLElement; list: HTMLUListElement } {
@@ -137,11 +127,14 @@ type RecordedImage = {id:string; mime:string; width:number; height:number; bytes
 export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
-  gallery?: (parent: HTMLElement, images: RecordedImage[]) => void,
-  baseline?: () => Todo[] | null | undefined,
-  onOpenSubagent?: OpenSubagentFromTool,
-  sessionCwd?: string,
-  onTerminal?: (handle: TerminalBlockHandle) => void,
+  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files}: {
+    gallery?: (parent: HTMLElement, images: RecordedImage[]) => void;
+    baseline?: () => Todo[] | null | undefined;
+    onOpenSubagent?: OpenSubagentFromTool;
+    sessionCwd?: string;
+    onTerminal?: (handle: TerminalBlockHandle) => void;
+    files?: MarkdownFiles;
+  } = {},
 ): HTMLElement {
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
@@ -213,7 +206,7 @@ export function renderToolOutput(
         command: entry.toolMeta?.command ?? "",
         cwd: resolveShellCwd(entry.toolMeta?.workdir, sessionCwd),
         streams,
-        exitCode: typeof value.exit_code === "number" ? value.exit_code : undefined,
+        exitCode: typeof value.exit_code === "number" || value.exit_code === null ? value.exit_code : undefined,
         signal: typeof value.signal === "number" || typeof value.signal === "string" ? value.signal : undefined,
         background: entry.toolMeta?.background === true,
         className: "rsi-tool-terminal",
@@ -268,12 +261,7 @@ export function renderToolOutput(
         if (typeof effect?.path === "string") text("strong", effect.path);
         const diff = record(evidence.diffs[nextDiff]);
         if (diff?.effect === index && typeof diff.unified_diff === "string") {
-          const source = doc.createTextNode(diff.unified_diff);
-          const block = createFenceBlock(doc, source, "diff");
-          const pre = doc.createElement("pre");
-          pre.append(source);
-          block.append(pre);
-          body.append(block);
+          body.append(recordedCode(doc, diff.unified_diff, "diff"));
           nextDiff++;
         }
       }
@@ -305,6 +293,26 @@ export function renderToolOutput(
       }
       if (value.truncated || value.omitted) text("p", t("tool.sourcesIncomplete"));
       if (value.sources.length === 0) text("p", t("tool.noSources"));
+      break;
+    }
+    case "present": {
+      const targets = collectPresentedFiles(entry);
+      if (!targets) break;
+      for (const file of targets.values()) {
+        const path = workspacePathText(file.path);
+        const relative = path && files && workspaceRelative(path, files.root);
+        const row = doc.createElement("div");
+        if (relative && files) {
+          const open = doc.createElement("button");
+          open.type = "button";
+          open.dataset.action = "open-tool-file";
+          open.textContent = path;
+          open.onclick = () => files.open(relative);
+          row.append(open);
+        } else text("strong", path ?? "path_hex:" + file.path, row);
+        if (file.description) text("p", file.description, row);
+        body.append(row);
+      }
       break;
     }
     case "todo_write": {
@@ -475,78 +483,22 @@ export function renderToolOutput(
   return body;
 }
 
-type ReadRecordedTool = (signal: AbortSignal) => Promise<RecordedToolResult>;
-
-function recordedResult(doc: Document, read: ReadRecordedTool) {
-  const element = doc.createElement("details");
-  element.className = "rsi-recorded-result";
-  const summary = doc.createElement("summary");
-  summary.append(icon(doc, "chevron-right"), doc.createTextNode(t("tool.raw")));
-  const body = doc.createElement("div");
-  body.className = "rsi-tool-output";
-  element.append(summary, body);
-  let request: AbortController | undefined;
-  const clear = () => {
-    request?.abort();
-    request = undefined;
-    body.replaceChildren();
-  };
-  element.ontoggle = async () => {
-    if (!element.open) return clear();
-    if (request) return;
-    request = new AbortController();
-    const {signal} = request;
-    const status = doc.createElement("p");
-    status.setAttribute("role", "status");
-    status.textContent = t("tool.raw.loading");
-    body.append(status);
-    try {
-      const {contract,raw} = await read(signal);
-      if (signal.aborted) return;
-      status.textContent = contract.kind === "matched"
-        ? t("tool.raw.matched", {id:contract.id, version:contract.version})
-        : t("tool.raw." + contract.kind);
-      if (raw.more && contract.kind === "matched" && contract.fields.length) {
-        const fields = doc.createElement("dl");
-        for (const [label,value] of contract.fields) {
-          const title = doc.createElement("dt");
-          title.textContent = label;
-          const field = doc.createElement("dd");
-          field.textContent = value;
-          fields.append(title,field);
-        }
-        body.append(fields);
-      }
-      const json = doc.createElement("pre");
-      json.textContent = raw.text;
-      json.tabIndex = 0;
-      json.setAttribute("aria-label", t("tool.raw"));
-      body.append(json);
-      if (raw.more) {
-        const note = doc.createElement("p");
-        note.textContent = t("tool.raw.shortened");
-        body.append(note);
-      }
-    } catch {
-      if (!signal.aborted) status.textContent = t("tool.raw.failed");
-    }
-  };
-  return {element, dispose() { element.ontoggle = null; clear(); element.remove(); }};
+interface DisclosureOptions {
+  owner?: SlotAuthorityHandle;
+  files?: MarkdownFiles;
+  imageView?: SlotAuthorityHandle;
+  baseline?: () => Todo[] | null | undefined;
+  onOpenSubagent?: OpenSubagentFromTool;
+  getCwd?: () => string | undefined;
+  readIntent?: (signal: AbortSignal) => Promise<Record<string, unknown> | undefined>;
+  onInspect?: () => void;
+  live?: {mux:MuxClient; target:string};
 }
-
-export type ReadShellIntentMeta = (signal: AbortSignal) => Promise<ToolIntentMeta | undefined>;
 
 export function createToolDisclosure(
   doc: Document,
   entry: ConversationEntry,
-  owner?: SlotAuthorityHandle,
-  read?: ReadRecordedTool,
-  imageView?: SlotAuthorityHandle,
-  baseline?: () => Todo[] | null | undefined,
-  onOpenSubagent?: OpenSubagentFromTool,
-  getCwd?: () => string | undefined,
-  readShellIntent?: ReadShellIntentMeta,
-  onInspect?: () => void,
+  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live}: DisclosureOptions = {},
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -558,18 +510,34 @@ export function createToolDisclosure(
   const leading = doc.createElement("span");
   leading.className = "rsi-process-leading";
   leading.setAttribute("aria-hidden", "true");
-  const baseIcon = icon(doc, toolLeadingIcon(name));
+  const activity = toolActivity(name);
+  const baseIcon = activityIcon(doc, activity);
   baseIcon.classList.add("rsi-tool-icon-base");
   const toggleIcon = icon(doc, "chevron-down");
   toggleIcon.classList.add("rsi-tool-icon-toggle");
   leading.append(baseIcon, toggleIcon);
 
   const value = record(entry.toolResult?.value);
-  let titleText = name === "bash" ? t("tool.bash") : name === "pwsh" ? "PowerShell" : (entry.toolName || t("tool.result"));
-  let summaryText: string | undefined = isShellTool ? firstCommandLine(entry.toolMeta?.command) : undefined;
-  let summaryError = false;
+  const phase = entry.toolPhase;
+  element.dataset.phase = phase ?? "settled";
+  const meta = entry.toolMeta;
+  const hasProgramSource = name === "run_code" && !!readIntent;
+  let titleText = name === "bash" ? t("tool.bash") : name === "pwsh" ? "PowerShell"
+    : name === "web_search" || name === "web_fetch" || name === "write" || name === "apply_patch" || activity === "office"
+      ? t("tool." + name) : t("tool.activity." + activity);
+  const file = activity === "office" ? meta?.path
+    : activity === "read" || name === "write" || name === "edit" ? str(value?.path) ?? meta?.path : undefined;
+  const relative = file && files ? workspaceRelative(file, files.root) : undefined;
+  const url = meta?.url && sanitizeLinkHref(meta.url);
+  let summaryText = meta?.description ?? (isShellTool ? firstCommandLine(meta?.command)
+    : file ?? meta?.pattern ?? meta?.query ?? meta?.url ?? (activity === "call" ? name : undefined));
 
-  if (name === "subagent" || name === "subagent_fork") {
+  if (name === "present") {
+    const targets = collectPresentedFiles(entry);
+    if (targets) summaryText = Array.from(targets.keys(), path => workspacePathText(path) ?? "path_hex:" + path).join(", ");
+  } else if (hasProgramSource && !phase && !meta?.description) {
+    summaryText = t("tool.sourceResult");
+  } else if (name === "subagent" || name === "subagent_fork") {
     titleText = t(name === "subagent" ? "tool.subagent.spawn" : "tool.subagent.fork");
     summaryText = entry.toolMeta?.taskName ?? lastPathSegment(value?.path) ?? str(value?.session_id);
   } else if (name === "wait_agent") {
@@ -580,7 +548,10 @@ export function createToolDisclosure(
     titleText = t("tool.subagent.models");
   } else if (name === "list_agents") {
     titleText = t("tool.subagent.list");
-    if (Array.isArray(value?.agents)) summaryText = t("tool.subagent.listCount", { count: value.agents.length });
+    if (Array.isArray(value?.agents)) {
+      const root = value.agents.some(row => record(row)?.parent_session_id === null);
+      summaryText = t("tool.subagent.listCount", { count: value.agents.length - (root ? 1 : 0) });
+    }
   } else if (name === "send_message") {
     titleText = t("tool.subagent.send");
     summaryText = entry.toolMeta?.target;
@@ -595,110 +566,133 @@ export function createToolDisclosure(
   summary.append(leading, titleEl);
 
   let summaryDetailEl: HTMLElement | undefined;
-  let summaryDotEl: HTMLElement | undefined;
-  const appendDot = () => {
+  if (name === "file_read") {
+    const content = entry.toolResult?.content;
+    const first = Array.isArray(content) ? content[0] : undefined;
+    if (first?.type === "text" && typeof first.text === "string" && first.text.startsWith('File "')) {
+      const end = first.text.indexOf("\n");
+      if (end > 0) summaryText = first.text.slice(0,end);
+    }
+  }
+  if (summaryText) {
     const sep = doc.createElement("span");
     sep.className = "rsi-process-sep";
-    sep.setAttribute("aria-hidden", "true");
-    summary.append(sep);
-    return sep;
-  };
-
-  if (entry.isError) {
-    summaryError = true;
-    appendDot();
+    sep.setAttribute("aria-hidden","true");
+    const label = doc.createElement("bdi");
+    label.textContent = label.title = summaryText;
+    if (relative && files) {
+      const action = doc.createElement("button");
+      action.type = "button";
+      action.dataset.action = "open-tool-file";
+      action.append(label);
+      action.onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        files.open(relative, typeof value?.shown_start === "number" ? value.shown_start : undefined);
+      };
+      summaryDetailEl = action;
+    } else if (url && /^https?:/i.test(url)) {
+      const link = doc.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.append(label);
+      summaryDetailEl = link;
+    } else summaryDetailEl = label;
+    summaryDetailEl.className = "rsi-process-summary";
+    summary.append(sep, summaryDetailEl);
+  }
+  if (phase) {
+    const state = doc.createElement("span");
+    state.className = "rsi-tool-phase";
+    state.textContent = t("tool." + phase);
+    summary.append(state);
+    if (phase === "preparing") {
+      summary.setAttribute("aria-disabled","true");
+      summary.tabIndex = -1;
+      summary.onclick = event => event.preventDefault();
+    }
+  }
+  let exitBadgeEl: HTMLElement | undefined;
+  const status = isShellTool && !phase && !meta?.background && value && value.status !== "promoted" &&
+      !value.job_id && !value.spill && !entry.toolResult?.spill
+    ? terminalStatus(value.exit_code, value.signal) : undefined;
+  if (status) {
+    const badge = doc.createElement("span");
+    badge.className = "rsi-exit-code";
+    badge.textContent = status;
+    exitBadgeEl = badge;
+    summary.append(badge);
+  } else if (entry.isError) {
     const fail = doc.createElement("span");
     fail.className = "rsi-process-summary is-error";
     fail.textContent = t("tool.failed");
     summary.append(fail);
-  } else if (summaryText) {
-    summaryDotEl = appendDot();
-    const detail = doc.createElement("span");
-    detail.className = "rsi-process-summary";
-    detail.textContent = summaryText;
-    summaryDetailEl = detail;
-    summary.append(detail);
-  } else if (name === "read" || name === "file_read") {
-    let label: unknown;
-    if (name === "read") label = value?.path;
-    else {
-      const content = entry.toolResult?.content;
-      const first = Array.isArray(content) ? content[0] : undefined;
-      if (first?.type === "text" && typeof first.text === "string" && first.text.startsWith('File "')) {
-        const end = first.text.indexOf("\n");
-        if (end > 0) label = first.text.slice(0, end);
-      }
-    }
-    if (typeof label === "string" && label) {
-      appendDot();
-      const path = doc.createElement("bdi");
-      path.className = "rsi-process-summary";
-      path.textContent = path.title = label;
-      summary.append(path);
-    }
   }
-  let exitBadgeEl: HTMLElement | undefined;
-  if (!summaryError && isShellTool) {
-    if (typeof value?.signal === "number" || typeof value?.signal === "string") {
-      const badge = doc.createElement("span");
-      badge.className = "rsi-exit-code";
-      badge.textContent = t("tool.signal", { signal: value.signal });
-      exitBadgeEl = badge;
-      summary.append(badge);
-    } else if (typeof value?.exit_code === "number" && value.exit_code !== 0) {
-      const badge = doc.createElement("span");
-      badge.className = "rsi-exit-code";
-      badge.textContent = t("tool.exit", { code: value.exit_code });
-      exitBadgeEl = badge;
-      summary.append(badge);
-    }
-  }
+  const inspect = onInspect && !phase ? inspectButton(doc,onInspect) : undefined;
+  if (inspect) summary.append(inspect);
   const output = doc.createElement("div");
   element.append(summary, output);
   let outlet: SlotOutletController | undefined;
-  let raw: ReturnType<typeof recordedResult> | undefined;
   let terminalHandle: TerminalBlockHandle | undefined;
+  let stopOutput:(()=>void) | undefined;
   let intentFetch: AbortController | undefined;
+  let source: HTMLElement | undefined;
   let mounted = false;
 
   function hydrateShellSummary(cmd: string | undefined) {
     const line = firstCommandLine(cmd);
-    if (!line || summaryError) return;
+    if (!line || entry.isError || entry.toolMeta?.description) return;
     if (!summaryDetailEl) {
       const sep = doc.createElement("span");
       sep.className = "rsi-process-sep";
       sep.setAttribute("aria-hidden", "true");
       const detail = doc.createElement("span");
       detail.className = "rsi-process-summary";
-      summaryDotEl = sep;
       summaryDetailEl = detail;
-      summary.insertBefore(sep, exitBadgeEl ?? null);
-      summary.insertBefore(detail, exitBadgeEl ?? null);
+      summary.insertBefore(sep, exitBadgeEl ?? inspect ?? null);
+      summary.insertBefore(detail, exitBadgeEl ?? inspect ?? null);
     }
     if (summaryDetailEl.textContent !== line) summaryDetailEl.textContent = line;
   }
 
   function sync() {
-    if (element.open && mounted) {
+    if (element.open && mounted && phase !== "preparing") {
       if (outlet || output.childNodes.length) return;
       const cwd = getCwd?.();
-      const bindTerminal = (handle: TerminalBlockHandle) => {
-        terminalHandle = handle;
+      const presentation = {
+        baseline, onOpenSubagent, sessionCwd:cwd, files,
+        onTerminal(handle: TerminalBlockHandle) { terminalHandle = handle; },
       };
-      if (owner) outlet = owner.mountOutlet(output, {
+      if (phase === "running") {
+        if (isShellTool) {
+          terminalHandle = createTerminalBlock(doc, {command:meta?.command ?? "", cwd:resolveShellCwd(meta?.workdir,cwd),
+            running:true, className:"rsi-tool-terminal"});
+          output.append(terminalHandle.element);
+          if (live && entry.turnId && entry.effectId && !meta?.background) {
+            const notice = doc.createElement("p");
+            notice.className = "rsi-job-notice";
+            notice.setAttribute("role","status");
+            output.append(notice);
+            stopOutput = observeJobOutput(live.mux,live.target,{kind:"foreground",turn_id:entry.turnId,effect_id:entry.effectId},terminalHandle,notice);
+          }
+        } else {
+          output.textContent = t("tool.running");
+        }
+      } else if (owner) outlet = owner.mountOutlet(output, {
         entryKey: name,
         instanceId: entry.id,
         props: {toolName: entry.toolName, effectId: entry.effectId, result: entry.toolResult, text:entry.text},
         mountFallback(host) {
           let gallery: SlotOutletController | undefined;
-          host.replaceChildren(renderToolOutput(doc, entry, imageView && ((parent, images) => {
+          host.replaceChildren(renderToolOutput(doc, entry, {...presentation, gallery: imageView && ((parent, images) => {
             const container = doc.createElement("div");
             parent.append(container);
             gallery = imageView.mountOutlet(container, {
               props:{images, align:"start"},
               onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
             });
-          }), baseline, onOpenSubagent, cwd, bindTerminal));
+          })}));
           return () => {
             terminalHandle?.dispose();
             terminalHandle = undefined;
@@ -707,41 +701,49 @@ export function createToolDisclosure(
         },
         onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
       });
-      else output.append(renderToolOutput(doc, entry, undefined, baseline, onOpenSubagent, cwd, bindTerminal));
-      if (isShellTool && !entry.toolMeta?.command && readShellIntent && !intentFetch) {
+      else output.append(renderToolOutput(doc, entry, presentation));
+      const needsCommand = isShellTool && terminalHandle && !meta?.command;
+      const needsTask = !meta?.message && !entry.isError && !phase &&
+        (name === "subagent" || name === "subagent_fork" || name === "send_message");
+      if (readIntent && (needsCommand || needsTask || hasProgramSource)) {
         intentFetch = new AbortController();
-        const { signal } = intentFetch;
-        void readShellIntent(signal).then(meta => {
-          if (signal.aborted || !meta) return;
-          entry.toolMeta = { ...entry.toolMeta, ...meta };
-          hydrateShellSummary(meta.command);
-          terminalHandle?.update({
-            command: meta.command ?? "",
-            cwd: resolveShellCwd(meta.workdir, getCwd?.()),
-            background: meta.background === true,
-          });
-        }).catch(() => {});
-      }
-      if (onInspect && isShellTool) {
-        const inspectBtn = doc.createElement("button");
-        inspectBtn.type = "button";
-        inspectBtn.className = "rsi-tool-inspect";
-        inspectBtn.dataset.action = "inspect-tool";
-        inspectBtn.append(icon(doc, "code-outline"), doc.createTextNode(t("tool.inspect")));
-        inspectBtn.onclick = onInspect;
-        output.append(inspectBtn);
-      }
-      if (read && !isShellTool) {
-        raw = recordedResult(doc, read);
-        element.append(raw.element);
+        const {signal} = intentFetch;
+        void readIntent(signal).then(args => {
+          if (signal.aborted || !args) return;
+          if (hasProgramSource && typeof args.code === "string") {
+            source = recordedCode(doc,args.code,"ts");
+            source.className = "rsi-program-source";
+            element.insertBefore(source, output);
+          } else if (needsTask && typeof args.message === "string") {
+            const item = output.querySelector<HTMLElement>(".rsi-tool-details-item");
+            if (item) appendDetailGroup(doc, item,
+              t(name === "send_message" ? "tool.subagent.messageContent" : "tool.subagent.taskContent"), args.message);
+          } else if (needsCommand && terminalHandle) {
+            const shell = toolIntentMeta(name, args);
+            if (!shell) return;
+            hydrateShellSummary(shell.command);
+            terminalHandle.update({
+              command: shell.command ?? "",
+              cwd: resolveShellCwd(shell.workdir, cwd),
+              background: shell.background === true,
+            });
+          }
+        }).catch(() => {
+          if (signal.aborted) return;
+          const notice = doc.createElement("p");
+          notice.textContent = t("history.unavailable");
+          output.append(notice);
+        });
       }
     } else {
+      stopOutput?.();
+      stopOutput = undefined;
       intentFetch?.abort();
       intentFetch = undefined;
+      source?.remove();
+      source = undefined;
       terminalHandle?.dispose();
       terminalHandle = undefined;
-      raw?.dispose();
-      raw = undefined;
       outlet?.dispose();
       outlet = undefined;
       if (output.childNodes.length) output.replaceChildren();

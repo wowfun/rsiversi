@@ -1,5 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
-import type { ConversationEntry, WorkbenchModelState } from "../../models/session-store.ts";
+import type { createPanelDetails } from "./panel-activity.ts";
+import type { ConversationEntry, ReviewChangedFile, WorkbenchController, WorkbenchModelState } from "../../models/session-store.ts";
 import { createFileTypeIcon } from "../../primitives/file-type-icon.ts";
 import { workspaceRelative } from "../files/file-path.ts";
 
@@ -32,7 +33,8 @@ export function collectEdits(entry:ConversationEntry, edits?:Edits) {
 }
 
 export function changedFilesCard(doc: Document, turn:string, edits:Edits, workspace:string | undefined,
-  open:(path:string) => void, review:(path?:string) => void, snapshot:() => WorkbenchModelState) {
+  open:(path:string) => void, review:(path?:string) => void, snapshot:() => WorkbenchModelState,
+  hover?:ReturnType<typeof createPanelDetails>, preview?:WorkbenchController["previewWorkspaceChange"]) {
   const region = doc.createElement("section");
   region.className = "rsi-changed-files";
   region.dataset.turnId = turn;
@@ -54,7 +56,7 @@ export function changedFilesCard(doc: Document, turn:string, edits:Edits, worksp
     const row = doc.createElement("button");
     row.type = "button";
     row.className = "rsi-edited-file";
-    row.title = path;
+    if (!target || !hover) row.title = path;
     if (target) row.dataset.path = target;
     if (single) {
       const base = (target ?? path).slice((target ?? path).lastIndexOf("/") + 1);
@@ -80,6 +82,38 @@ export function changedFilesCard(doc: Document, turn:string, edits:Edits, worksp
       label.textContent = t("changes." + action);
       row.append(createFileTypeIcon(doc,{path, size:16}), name, label);
       row.onclick = () => target && action !== "deleted" ? open(target) : review(target);
+    }
+    if (target && preview && hover) {
+      row.addEventListener("click",()=>hover.close(row));
+      hover.bind(row, card => {
+        card.dataset.changesHoverPreview = "";
+        const heading = doc.createElement("bdi");
+        heading.dataset.changesPreviewPath = "";
+        heading.textContent = target;
+        const message = doc.createElement("p");
+        message.textContent = t("review.loading");
+        card.append(heading,message);
+        const read = new AbortController();
+        void preview(turn,target,read.signal).then(result=>{
+          if (read.signal.aborted || !row.isConnected) return;
+          if (!result) { message.textContent = t("review.none"); return; }
+          displayCounts(region,result.files);
+          if (!result.hunks.length) { message.textContent = t("review.noHunks"); return; }
+          message.remove();
+          let left = 16;
+          for (const hunk of result.hunks) {
+            for (const line of hunk.lines) {
+              if (!left--) return;
+              const part = doc.createElement("div");
+              part.className = "rsi-diff-line rsi-diff-" + line.kind;
+              part.dataset.diffLine = line.kind;
+              part.textContent = (line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ") + line.text;
+              card.append(part);
+            }
+          }
+        }).catch(()=>{ if (!read.signal.aborted) message.textContent = t("review.none"); });
+        return () => read.abort();
+      });
     }
     host.append(row);
   }
@@ -109,11 +143,13 @@ export function changedFilesCard(doc: Document, turn:string, edits:Edits, worksp
 
 export function showComparisonCounts(region:HTMLElement, state:WorkbenchModelState) {
   const active = state.reviewPage?.turn === region.dataset.turnId && state.reviewPage?.phase === "complete";
-  if (!active && !region.querySelector(".rsi-turn-totals")) return;
+  if (active) displayCounts(region,state.reviewFiles);
+}
+
+function displayCounts(region:HTMLElement, files:ReviewChangedFile[]) {
   for (const row of region.querySelectorAll<HTMLElement>(".rsi-edited-file")) {
-    const file = active && state.reviewFiles.find(file => row.dataset.path === file.path);
+    const file = files.find(file => row.dataset.path === file.path);
     if (file) showTotals(row, file.added, file.removed);
-    else row.querySelector(".rsi-turn-totals")?.remove();
   }
 }
 
