@@ -129,6 +129,65 @@ config_rhai = "#{ data: paths.data, tmp: paths.tmp }"
 }
 
 #[test]
+fn environment_admission_rejects_deep_defines_without_copying_their_contents() {
+    let mut literal = Value::Null;
+    // Count the root defines object and the innermost null.
+    for _ in 2..rsi_meta::MAXIMUM_JSON_DEPTH {
+        literal = Value::Array(vec![literal]);
+    }
+    let environment = |literal| {
+        ProfileEnvironment::without_paths("linux", BTreeMap::from([("deep".into(), literal)]))
+            .unwrap()
+    };
+    let limits = ProfileLimits::default();
+    environment(literal.clone()).validate(&limits).unwrap();
+    literal = Value::Array(vec![literal]);
+    assert!(matches!(
+        environment(literal.clone()).validate(&limits),
+        Err(ProfileError::InvalidProgram(error)) if error.contains("maximum JSON depth")
+    ));
+    for _ in rsi_meta::MAXIMUM_JSON_DEPTH..4_096 {
+        literal = Value::Array(vec![literal]);
+    }
+    assert!(matches!(
+        environment(literal).validate(&limits),
+        Err(ProfileError::InvalidProgram(error)) if error.contains("maximum JSON depth")
+    ));
+}
+
+#[test]
+fn environment_admission_counts_the_outer_map_and_checks_nested_numbers() {
+    let validate = |defines, maximum_config_bytes| {
+        ProfileEnvironment::without_paths("linux", defines)
+            .unwrap()
+            .validate(&ProfileLimits {
+                maximum_config_bytes,
+                ..ProfileLimits::default()
+            })
+    };
+    let defines = BTreeMap::from([("a".into(), json!({"q": ["\n", -11]}))]);
+    let exact = serde_json::to_vec(&defines).unwrap().len();
+    validate(defines.clone(), exact).unwrap();
+    validate(BTreeMap::new(), 2).unwrap();
+    for result in [validate(defines, exact - 1), validate(BTreeMap::new(), 1)] {
+        assert!(matches!(
+            result,
+            Err(ProfileError::CapacityExceeded {
+                resource: "config bytes",
+                ..
+            })
+        ));
+    }
+    for unsupported in [json!(0.5), json!(u64::MAX)] {
+        let invalid = BTreeMap::from([("a".into(), json!({"q": [unsupported]}))]);
+        assert!(matches!(
+            validate(invalid, 64),
+            Err(ProfileError::InvalidEnvironment(_))
+        ));
+    }
+}
+
+#[test]
 fn live_configuration_admission_bounds_expansion_and_returns_replaced_charges() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("profile.toml");
@@ -910,7 +969,8 @@ fn deeply_nested_public_groups_fail_at_the_group_depth_boundary_without_overflow
     drop(program);
 
     assert!(matches!(
-        ProfileCompiler::new(environment(temp.path()), ProfileLimits::default()).compile(&candidate),
+        ProfileCompiler::new(environment(temp.path()), ProfileLimits::default())
+            .compile(&candidate),
         Err(ProfileError::CapacityExceeded {
             resource: "group depth",
             ..

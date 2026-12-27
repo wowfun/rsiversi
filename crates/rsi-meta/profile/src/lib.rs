@@ -207,14 +207,11 @@ impl ProfileEnvironment {
                 maximum: limits.maximum_identifier_bytes,
             });
         }
-        let value = Value::Object(
-            self.defines
-                .clone()
-                .into_iter()
-                .collect::<serde_json::Map<_, _>>(),
-        );
-        validate_define_numbers(&value)?;
-        bounded_json_bytes(&value, limits.maximum_config_bytes)?;
+        // The defines map itself is depth one.
+        for value in self.defines.values() {
+            validate_json(value, 2, true)?;
+        }
+        encoded_size(&self.defines, limits.maximum_config_bytes)?;
         Ok(())
     }
 }
@@ -854,8 +851,7 @@ impl ProfileCompiler {
         root_source: Option<&[u8]>,
         origins: Option<&mut ProfileOrigins>,
     ) -> Result<ProfileCandidate> {
-        validate_limits(&self.limits)?;
-        self.validate_environment()?;
+        self.environment.validate(&self.limits)?;
         let mut state = CompileState::new(
             self,
             source_hasher(&self.environment),
@@ -914,10 +910,6 @@ impl ProfileCompiler {
             state.execute_public_patch(patch)?;
         }
         state.finish()
-    }
-
-    fn validate_environment(&self) -> Result<()> {
-        self.environment.validate(&self.limits)
     }
 }
 
@@ -2412,6 +2404,11 @@ fn contains_datetime(value: &toml::Value) -> bool {
 }
 
 fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
+    validate_json(value, 1, false)?;
+    encoded_size(value, maximum)
+}
+
+fn encoded_size(value: &impl serde::Serialize, maximum: usize) -> Result<usize> {
     struct Counter {
         bytes: usize,
         maximum: usize,
@@ -2429,7 +2426,6 @@ fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
             Ok(())
         }
     }
-    validate_json_depth(value)?;
     let mut counter = Counter { bytes: 0, maximum };
     serde_json::to_writer(&mut counter, value).map_err(|_| ProfileError::CapacityExceeded {
         resource: "config bytes",
@@ -2438,41 +2434,30 @@ fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
     Ok(counter.bytes)
 }
 
-fn validate_json_depth(value: &Value) -> Result<()> {
-    let mut stack = vec![(value, 1_usize)];
-    while let Some((value, depth)) = stack.pop() {
-        if depth > rsi_meta::MAXIMUM_JSON_DEPTH {
-            return Err(ProfileError::InvalidProgram(format!(
-                "configuration exceeds the maximum JSON depth of {}",
-                rsi_meta::MAXIMUM_JSON_DEPTH
-            )));
-        }
-        match value {
-            Value::Array(values) => {
-                stack.extend(values.iter().map(|value| (value, depth + 1)));
-            }
-            Value::Object(values) => {
-                stack.extend(values.values().map(|value| (value, depth + 1)));
-            }
-            _ => {}
-        }
+fn validate_json(value: &Value, depth: usize, define: bool) -> Result<()> {
+    if depth > rsi_meta::MAXIMUM_JSON_DEPTH {
+        return Err(ProfileError::InvalidProgram(format!(
+            "configuration exceeds the maximum JSON depth of {}",
+            rsi_meta::MAXIMUM_JSON_DEPTH
+        )));
     }
-    Ok(())
-}
-
-fn validate_define_numbers(value: &Value) -> Result<()> {
-    let mut stack = vec![value];
-    while let Some(value) = stack.pop() {
-        match value {
-            Value::Number(number) if number.as_i64().is_none() => {
-                return Err(ProfileError::InvalidEnvironment(
-                    "Rhai defines accept only signed 64-bit integers as JSON numbers".to_owned(),
-                ));
-            }
-            Value::Array(values) => stack.extend(values),
-            Value::Object(values) => stack.extend(values.values()),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    match value {
+        Value::Number(number) if define && number.as_i64().is_none() => {
+            return Err(ProfileError::InvalidEnvironment(
+                "Rhai defines accept only signed 64-bit integers as JSON numbers".to_owned(),
+            ));
         }
+        Value::Array(values) => {
+            for child in values {
+                validate_json(child, depth + 1, define)?;
+            }
+        }
+        Value::Object(values) => {
+            for child in values.values() {
+                validate_json(child, depth + 1, define)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }

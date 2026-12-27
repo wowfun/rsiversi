@@ -79,6 +79,11 @@ with tighter limits checks the retained sizes before executing the selected
 root. Reading a bundle document borrows the admitted text. Native file opening
 and watching are excluded from browser builds.
 
+Environment admission reads the original defines in place, including the outer
+map in JSON depth and encoded size. Rhai accepts only signed 64-bit integers as
+JSON numbers. The compiler checks limits and the frozen environment together
+before evaluating any source.
+
 Filesystem environments freeze absolute config, data, state, cache and tmp roots.
 Rhai exposes all five under `paths`; each participates in the source digest.
 Frozen environments may omit filesystem paths. In that case Rhai receives an
