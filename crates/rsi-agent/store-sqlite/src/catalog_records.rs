@@ -52,8 +52,6 @@ pub(super) const AN_PREFIX: &str = "an:";
 pub(super) const AA_PREFIX: &str = "aa:";
 pub(super) const AA_END: &str = "aa;";
 pub(super) const DH_PREFIX: &str = "dh:";
-pub(super) const AP_PREFIX: &str = "ap:";
-pub(super) const AP_END: &str = "ap;";
 pub(super) const PO_PREFIX: &str = "po:";
 pub(super) const PO_END: &str = "po;";
 pub(super) const ST_PREFIX: &str = "st:";
@@ -88,10 +86,7 @@ impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
         if self.enc == 0 {
             return Err(StoreError::Corrupt("empty context checkpoint".into()));
         }
-        if self.generation == 0
-            || self.seq == 0
-            || self.fp.as_ref().len() != 64
-        {
+        if self.generation == 0 || self.seq == 0 || self.fp.as_ref().len() != 64 {
             return Err(StoreError::Corrupt(
                 "invalid session checkpoint metadata".into(),
             ));
@@ -344,9 +339,7 @@ pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
         ));
     }
     let tail_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-    if tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES
-        || 4 + tail_len > blob.len()
-    {
+    if tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES || 4 + tail_len > blob.len() {
         return Err(StoreError::Corrupt(
             "sessions.log_blob tail_frame length out of bounds".into(),
         ));
@@ -468,10 +461,7 @@ pub(super) fn parse_ref_source_session(source_key: &str) -> Result<&str> {
     let (session, suffix) = source_key
         .split_once('\x01')
         .ok_or_else(|| StoreError::Corrupt("reference source_key missing separator".into()))?;
-    if session.is_empty()
-        || session.len() > 256
-        || suffix.len() != 17
-    {
+    if session.is_empty() || session.len() > 256 || suffix.len() != 17 {
         return Err(StoreError::Corrupt("invalid reference source_key".into()));
     }
     Ok(session)
@@ -685,8 +675,6 @@ pub(super) struct ActiveActivationRecord {
     pub ph: StoreActivationPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rb: Option<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub prog: bool,
 }
 
 impl From<ActiveActivationRecord> for StoreActiveActivation {
@@ -697,7 +685,6 @@ impl From<ActiveActivationRecord> for StoreActiveActivation {
             turn_id: record.t,
             phase: record.ph,
             completion_reserved_bytes: record.rb,
-            completion_to_program: record.prog,
         }
     }
 }
@@ -804,10 +791,7 @@ pub(super) struct PurgeOperationRecord {
 
 impl PurgeOperationRecord {
     pub(super) fn validate(&self) -> Result<()> {
-        if self.c > 1
-            || self.sha.len() != 64
-            || self.loc.len() > 256 * 1024
-        {
+        if self.c > 1 || self.sha.len() != 64 || self.loc.len() > 256 * 1024 {
             return Err(StoreError::Corrupt(
                 "invalid purge_operation catalog record".into(),
             ));
@@ -952,7 +936,10 @@ mod scalar_meta_tests {
             ck: None,
         };
         let raw = scalar.encode().unwrap();
-        assert_eq!(parse_scalar_session_meta::<String>(raw.as_bytes()), Some(scalar.clone()));
+        assert_eq!(
+            parse_scalar_session_meta::<String>(raw.as_bytes()),
+            Some(scalar.clone())
+        );
         assert_eq!(SessionCatalogMeta::decode(Some(&raw)).unwrap(), scalar);
 
         assert_eq!(
@@ -960,14 +947,23 @@ mod scalar_meta_tests {
             Some(SessionCatalogMeta::default())
         );
         // Duplicate keys, leading zeros, and string/bool fields fall back to serde_json
-        assert_eq!(parse_scalar_session_meta::<String>(br#"{"fs":1,"fs":2}"#), None);
+        assert_eq!(
+            parse_scalar_session_meta::<String>(br#"{"fs":1,"fs":2}"#),
+            None
+        );
         assert_eq!(parse_scalar_session_meta::<String>(br#"{"fs":01}"#), None);
         let with_title = SessionCatalogMeta {
             t: Some("Workbench".into()),
             ..scalar
         };
         let raw_title = with_title.encode().unwrap();
-        assert_eq!(parse_scalar_session_meta::<String>(raw_title.as_bytes()), None);
-        assert_eq!(SessionCatalogMeta::decode(Some(&raw_title)).unwrap(), with_title);
+        assert_eq!(
+            parse_scalar_session_meta::<String>(raw_title.as_bytes()),
+            None
+        );
+        assert_eq!(
+            SessionCatalogMeta::decode(Some(&raw_title)).unwrap(),
+            with_title
+        );
     }
 }

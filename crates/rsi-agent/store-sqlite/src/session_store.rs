@@ -1,7 +1,7 @@
 use super::session_index_pages::{
-    PagedIndexCache, find_program, find_turn_anywhere, latest_command_fact_seq,
-    latest_settled_for_slot, load_merged_session_index, previous_intent_seq,
-    turn_contains_model_effect, visit_fact_metas_backward, visit_fact_metas_forward,
+    PagedIndexCache, find_turn_anywhere, latest_command_fact_seq, latest_settled_for_slot,
+    load_merged_session_index, previous_intent_seq, turn_contains_model_effect,
+    visit_fact_metas_backward, visit_fact_metas_forward,
 };
 use super::session_log;
 use super::*;
@@ -72,16 +72,6 @@ pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
        AND record_key > 'an:' || ?2 AND record_key < 'an;'
        AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
      ORDER BY record_key LIMIT ?3"
-);
-
-pub(super) const LIST_PROGRAM_NOTICES_SQL: &str = concat!(
-    "SELECT record_key FROM store_records INDEXED BY pending_records WHERE ", pending_record!(),
-    " AND record_key > ?1 AND record_key < 'pm;'
-       AND NOT EXISTS (
-           SELECT 1 FROM store_records t
-           WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
-       )
-     ORDER BY record_key LIMIT ?2"
 );
 
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str = concat!(
@@ -241,7 +231,6 @@ fn blank_tree(id: &SessionId) -> StoreAgentSubtreeSnapshot {
             has_open_turn: false,
             has_active_activation: false,
             has_waking_message: false,
-            has_active_program: false,
         },
         descendants: Vec::new(),
     }
@@ -249,19 +238,55 @@ fn blank_tree(id: &SessionId) -> StoreAgentSubtreeSnapshot {
 
 const EMPTY_FORK: StoreForkBoundary = StoreForkBoundary {
     resolved_after_seq: 0,
-    resolved_terminal_seq: 0,
-    resolved_terminal_control_seq: 0,
+    resolved_fact_seq: 0,
+    resolved_control_seq: 0,
     effective_turns: 0,
 };
 
-fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<StoreForkBoundary> {
+fn resolve_fork(
+    root: &Path,
+    transaction: &Transaction<'_>,
+    key: &ForkBoundaryKey,
+) -> Result<StoreForkBoundary> {
     use rsi_agent_session_protocol::ForkPoint;
 
     let session = &key.session;
     let state = session_log::load_live_session_log_state(transaction, session)?;
     let source = key.point.turn_id();
+    let step = if let ForkPoint::BeforeStep {
+        model_intent_seq, ..
+    } = key.point
+    {
+        if key.selection == ForkTurnSelection::None
+            || model_intent_seq <= 1
+            || model_intent_seq > state.durable_seq
+        {
+            return Err(StoreError::Invalid(
+                "pre-Step fork requires a durable model intent".into(),
+            ));
+        }
+        let intents = session_log::read_facts_admitted(
+            root,
+            transaction,
+            session,
+            &state,
+            &mut PagedIndexCache::default(),
+            &[model_intent_seq],
+        )?;
+        if !matches!(intents[0].body(), SessionFactBody::ModelIntent {
+            turn_id, purpose:rsi_agent_session_protocol::ModelPurpose::Conversation, ..
+        } if turn_id == source)
+        {
+            return Err(StoreError::Invalid(
+                "fork Step does not own this Conversation intent".into(),
+            ));
+        }
+        Some(model_intent_seq - 1)
+    } else {
+        None
+    };
     let cut = |turn: &session_log::IndexedTurn| match key.point {
-        ForkPoint::BeforeTurn { .. } => Ok(turn.accepted_seq - 1),
+        ForkPoint::BeforeTurn { .. } | ForkPoint::BeforeStep { .. } => Ok(turn.accepted_seq - 1),
         ForkPoint::ThroughTurn { .. } => turn.terminal_seq.ok_or_else(|| {
             StoreError::Invalid("through-Turn fork requires a completed source".into())
         }),
@@ -273,7 +298,8 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         ForkTurnSelection::All => usize::MAX,
         ForkTurnSelection::Last(count) => usize::try_from(count.get()).unwrap_or(usize::MAX),
     };
-    if index.page_count != 0
+    if step.is_none()
+        && index.page_count != 0
         && matches!(key.selection, ForkTurnSelection::Last(_))
         && limit <= index.turns.len()
         && let Some((_, invoking)) = index.find_turn(source.as_str())
@@ -305,11 +331,42 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     if limit == 0 {
         return Ok(EMPTY_FORK);
     }
-    fork_interval(&index, through, limit)?.with_imports(
+    let mut boundary = fork_interval(&index, through, limit)?.with_imports(
         &key.selection,
         index.imported_prefix(state.durable_seq),
         index.turns[0].accepted_seq,
-    )
+    )?;
+    if let Some(fact_seq) = step {
+        if fact_seq < invoking.accepted_seq
+            || invoking.terminal_seq.is_some_and(|end| end <= fact_seq)
+            || index.turns.iter().any(|turn| {
+                turn.accepted_seq != invoking.accepted_seq
+                    && turn.accepted_seq <= fact_seq
+                    && turn
+                        .terminal_seq
+                        .is_none_or(|end| end >= invoking.accepted_seq)
+            })
+        {
+            return Err(StoreError::Invalid("unbalanced pre-Step fork".into()));
+        }
+        if boundary.effective_turns == 0 {
+            boundary.resolved_after_seq = through;
+        }
+        boundary.resolved_fact_seq = fact_seq;
+        // Every later append is anchored at or beyond the excluded intent.
+        // Resolve the immutable predecessor without decoding control payloads.
+        let (mut low, mut high) = (0, state.control_seq);
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if index.locate_control(mid)?.0.fact_seq() <= fact_seq {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        boundary.resolved_control_seq = low;
+    }
+    Ok(boundary)
 }
 
 fn fork_interval(
@@ -374,8 +431,8 @@ fn fork_interval(
     }
     Ok(StoreForkBoundary {
         resolved_after_seq: first - 1,
-        resolved_terminal_seq: last,
-        resolved_terminal_control_seq: control
+        resolved_fact_seq: last,
+        resolved_control_seq: control
             .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?,
         effective_turns: count as u64,
     })
@@ -628,107 +685,6 @@ impl SessionStore for SqliteStore {
         self.order_seed(locations, coordinates).await
     }
 
-    async fn list_program_notices(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramNotice>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramNoticePage> {
-        use rsi_agent_store_protocol::{StoreProgramNotice, StoreProgramNoticePage};
-        validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
-            return Ok(StoreProgramNoticePage {
-                notices: Vec::new(),
-                has_more: false,
-            });
-        }
-        let after = after.map(|cursor| {
-            catalog_records::pm_key(cursor.session_id.as_str(), cursor.message_id.as_str())
-        });
-        self.with_reader(move |connection| {
-            let mut statement = connection
-                .prepare_cached(LIST_PROGRAM_NOTICES_SQL)
-                .map_err(sql_error)?;
-            let mut rows = statement
-                .query(params![
-                    after.as_deref().unwrap_or(catalog_records::PM_PREFIX),
-                    with_lookahead(limit)
-                ])
-                .map_err(sql_error)?;
-            let mut notices = Vec::new();
-            while let Some(row) = rows.next().map_err(sql_error)? {
-                let key = crate::text::borrowed_text(row, 0, 520).map_err(sql_error)?;
-                let (sid, mid) =
-                    catalog_records::split_session_suffix(key, catalog_records::PM_PREFIX)?;
-                notices.push(StoreProgramNotice {
-                    session_id: SessionId::new(sid.to_owned())
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                    message_id: MessageId::new(mid.to_owned())
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                });
-            }
-            let has_more = notices.len() > limit;
-            notices.truncate(limit);
-            Ok(StoreProgramNoticePage { notices, has_more })
-        })
-        .await
-    }
-
-    async fn program_run_for_creator(
-        &self,
-        session: &SessionId,
-        turn: &TurnId,
-    ) -> Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        if self.is_blank(session)? {
-            return Ok(None);
-        }
-        self.ensure_catalog_validated(session).await?;
-        let (session, turn) = (session.clone(), turn.clone());
-        self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session)?;
-            Ok(find_program(&transaction, &session, &state.index, |head| {
-                head.creator_turn_id == turn
-            })?
-            .map(|entry| entry.head.run_id.clone()))
-        })
-        .await
-    }
-
-    async fn read_program_records(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
-        self.program_records(session, run).await
-    }
-
-    async fn read_program_records_after(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-        after: u64,
-    ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
-        self.program_records_after(session, run, after).await
-    }
-
-    async fn list_program_history(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramHistoryPage> {
-        self.program_history(session, seed, before, limit).await
-    }
-
-    async fn list_active_program_runs(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramCursor>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramPage> {
-        self.active_programs(after, limit).await
-    }
-
     async fn read_fact_window(
         &self,
         session_id: &SessionId,
@@ -856,8 +812,6 @@ impl SessionStore for SqliteStore {
                             .chain(std::iter::once(&append.session_id))
                     });
                     let promoted = owner.blanks.promote(&transaction, candidates)?;
-                    let graph =
-                        rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
                     for (append, order) in commit.sessions.into_iter().zip(&orders) {
                         sessions.push(apply_atomic_sqlite_append(
@@ -868,10 +822,6 @@ impl SessionStore for SqliteStore {
                             &mut journal,
                         )?);
                     }
-                    graph.validate(&program_graph::Graph {
-                        root: &owner.root,
-                        connection: &transaction,
-                    })?;
                     let quiescence_target = commit.quiescent_descendants_of.as_ref().filter(|g| {
                         promoted.contains(&g.session_id) || !owner.blanks.contains(&g.session_id)
                     });
@@ -1144,7 +1094,7 @@ impl SessionStore for SqliteStore {
         &self,
         session: &SessionId,
         operation: &rsi_agent_session_protocol::QueueOperationId,
-    ) -> Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>> {
+    ) -> Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
         let operation = operation.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_mailbox_snapshot(session, move |db, session| {
@@ -1217,9 +1167,7 @@ impl SessionStore for SqliteStore {
                 let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
                 #[cfg(test)]
                 if let Some((entered, release)) =
-                    owner.reader_snapshot_barrier.lock()
-                        .unwrap()
-                        .take()
+                    owner.reader_snapshot_barrier.lock().unwrap().take()
                 {
                     let _ = entered.send(());
                     let _ = release.recv();
@@ -1246,9 +1194,7 @@ impl SessionStore for SqliteStore {
                         durable_seq.min(after_seq + limit as u64),
                         |seq, meta| {
                             let encoded_len = meta.logical_bytes();
-                            if encoded_len == 0
-                                || encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                            {
+                            if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                                 return Err(StoreError::Corrupt(
                                     "session Fact exceeds its byte bound".into(),
                                 ));
@@ -1291,9 +1237,7 @@ impl SessionStore for SqliteStore {
             })
             .await?;
         #[cfg(feature = "test-support")]
-        let pause = barrier.lock()
-            .unwrap()
-            .take();
+        let pause = barrier.lock().unwrap().take();
         #[cfg(feature = "test-support")]
         let page = if let Some((entered, release)) = pause {
             tokio::task::spawn_blocking(move || {
@@ -1465,9 +1409,7 @@ impl SessionStore for SqliteStore {
                     before_seq - 1,
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0
-                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                        {
+                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));
@@ -1586,9 +1528,7 @@ impl SessionStore for SqliteStore {
                     before_seq - 1,
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0
-                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                        {
+                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));
@@ -1718,9 +1658,7 @@ impl SessionStore for SqliteStore {
                             return Ok(ControlFlow::Continue(()));
                         }
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0
-                            || encoded_len > MAXIMUM_SESSION_FACT_BYTES
-                        {
+                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));
@@ -1866,7 +1804,7 @@ impl SessionStore for SqliteStore {
                         reference_index::available(transaction, &key.session)?;
                         return Ok((None, hit));
                     }
-                    let boundary = resolve_fork(transaction, &key)?;
+                    let boundary = resolve_fork(&owner.root, transaction, &key)?;
                     #[cfg(test)]
                     {
                         owner.fork_resolutions.fetch_add(1, Ordering::Relaxed);
@@ -1887,9 +1825,10 @@ impl SessionStore for SqliteStore {
             )
             .await
         } else {
+            let root = self.inner.root.clone();
             self.with_reader(move |connection| {
                 let transaction = connection.transaction().map_err(sql_error)?;
-                let boundary = resolve_fork(&transaction, &key)?;
+                let boundary = resolve_fork(&root, &transaction, &key)?;
                 transaction.commit().map_err(sql_error)?;
                 Ok(boundary)
             })
@@ -3323,9 +3262,7 @@ impl SessionStore for SqliteStore {
         &self,
         bytes: Arc<[u8]>,
     ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
-        if bytes.is_empty()
-            || bytes.len() > MAXIMUM_STORE_CAS_BYTES
-        {
+        if bytes.is_empty() || bytes.len() > MAXIMUM_STORE_CAS_BYTES {
             return Err(StoreError::Invalid(
                 "CAS bytes must be nonempty and bounded".into(),
             ));
@@ -3619,7 +3556,6 @@ pub(super) fn read_agent_subtree(
                  EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = json_extract(node.payload, '$.p'))
                  ELSE 0 END,
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.ls'), 0) END,
-               EXISTS(SELECT 1 FROM store_records ap WHERE ap.record_key = 'ap:' || subtree.session_id),
                CASE WHEN octet_length(json_extract(node.payload, '$.o')) <= ?5 THEN json_extract(node.payload, '$.o') END,
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
@@ -3649,7 +3585,7 @@ pub(super) fn read_agent_subtree(
         }
         let status = StoreAgentSessionStatus {
             inbox_paused: row
-                .get::<_, Option<bool>>(12)
+                .get::<_, Option<bool>>(11)
                 .map_err(sql_error)?
                 .ok_or_else(|| {
                     StoreError::Corrupt("Agent subtree references a missing Session".into())
@@ -3663,7 +3599,6 @@ pub(super) fn read_agent_subtree(
             has_open_turn: row.get(5).map_err(sql_error)?,
             has_active_activation: row.get(6).map_err(sql_error)?,
             has_waking_message: row.get(7).map_err(sql_error)?,
-            has_active_program: row.get(10).map_err(sql_error)?,
         };
         if &status.session_id == root {
             if row.get::<_, bool>(8).map_err(sql_error)? {
@@ -3679,7 +3614,7 @@ pub(super) fn read_agent_subtree(
                 "execution owner",
                 super::text::optional_borrowed_text(
                     row,
-                    11,
+                    10,
                     super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
                 )
                 .map_err(sql_error)?,

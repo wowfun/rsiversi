@@ -554,8 +554,8 @@ async fn durable_agent_tree_accepts_exactly_its_declared_node_bound() {
                             turn_id: TurnId::new("turn-1").unwrap(),
                         },
                         resolved_after_seq: 0,
-                        resolved_terminal_seq: 0,
-                        resolved_terminal_control_seq: 0,
+                        resolved_fact_seq: 0,
+                        resolved_control_seq: 0,
                         requested_turns: ForkTurnSelection::None,
                         effective_turns: 0,
                     }
@@ -2303,6 +2303,8 @@ fn rejected_schema_in_an_uncheckpointed_wal_preserves_both_canonical_files() {
             "rejection changed {name}"
         );
     }
+    assert!(!target.path().join("sessions.sqlite3-shm").exists());
+    assert!(!target.path().join(".writer.lock").exists());
     drop(writer);
 }
 
@@ -2580,7 +2582,7 @@ async fn queue_store_atomic_order_and_receipt_contract() {
             .queue_mutation_count(&SessionId::new("queue-contract").unwrap())
             .await
             .unwrap(),
-        4101
+        4103 // 4,101 slot edits plus applied and stale resume receipts.
     );
     drop(store);
     let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
@@ -2767,10 +2769,10 @@ async fn sqlite_activity_membership_is_complete_at_64_65_and_1024_and_rejects_10
 }
 
 #[tokio::test]
-async fn workflow_cas_admission_precedes_allocation_and_clones_retain_credit() {
+async fn cas_admission_precedes_allocation_and_clones_retain_credit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let object = store.put_cas(Arc::from(&b"workflow"[..])).await.unwrap();
+    let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
     let budget = rsi_api_protocol::ByteBudget::new(8).unwrap();
     let read = store
         .read_cas(&object, budget.clone().into())
@@ -2792,17 +2794,17 @@ async fn workflow_cas_admission_precedes_allocation_and_clones_retain_credit() {
             .await
             .unwrap()
             .as_bytes(),
-        b"workflow"
+        b"artifact"
     );
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn workflow_cas_rejects_leaf_and_directory_symlinks_without_retaining_credit() {
+async fn cas_rejects_leaf_and_directory_symlinks_without_retaining_credit() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let object = store.put_cas(Arc::from(&b"workflow"[..])).await.unwrap();
+    let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
     let budget = rsi_api_protocol::ByteBudget::new(8).unwrap();
     let cas = root.path().join("cas");
     let leaf = cas.join(&object.sha256);
@@ -2828,79 +2830,6 @@ async fn workflow_cas_rejects_leaf_and_directory_symlinks_without_retaining_cred
             .is_err()
     );
     assert_eq!(budget.used(), 0);
-}
-
-#[tokio::test]
-async fn program_history_projects_bounded_heads_and_rechecks_warm_correlations() {
-    let root = tempfile::tempdir().unwrap();
-    let store = SqliteStore::open(root.path()).unwrap();
-    let (session, run) = Box::pin(rsi_agent_testkit::assert_program_store_contract(
-        &store,
-        &header("history-projection"),
-        &fact(1),
-    ))
-    .await;
-    let seed = store
-        .read_watermarks(&session)
-        .await
-        .unwrap()
-        .durable_control_seq;
-    let page = store
-        .list_program_history(&session, seed, None, 16)
-        .await
-        .unwrap();
-    assert_eq!(
-        page.runs[0],
-        store
-            .read_program_records(&session, &run)
-            .await
-            .unwrap()
-            .unwrap()
-            .head
-    );
-    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let orig_idx = log_tamper::read_index_json(&connection, session.as_str());
-    let orig_head = orig_idx["program_runs"][0]["head"].clone();
-    let mut oversized_head = orig_head.clone();
-    oversized_head["run_id"] = serde_json::json!("x".repeat(4097));
-    let mut flipped_outcome = orig_head.clone();
-    flipped_outcome["terminal"] = serde_json::json!(!orig_head["terminal"].as_bool().unwrap());
-    let mut foreign_creator = orig_head.clone();
-    foreign_creator["creator_turn_id"] = serde_json::json!("");
-    let mut mismatched_first = orig_head.clone();
-    mismatched_first["first_control_seq"] = serde_json::json!(seed + 1);
-    let mut zero_bytes = orig_head.clone();
-    zero_bytes["encoded_bytes"] = serde_json::json!(0);
-
-    for bad_head in [
-        oversized_head,
-        flipped_outcome,
-        foreign_creator,
-        mismatched_first,
-        zero_bytes,
-    ] {
-        log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
-            idx["program_runs"][0]["head"] = bad_head.clone();
-        });
-        assert!(matches!(
-            store.list_program_history(&session, seed, None, 16).await,
-            Err(StoreError::Corrupt(_))
-        ));
-    }
-    log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
-        idx["program_runs"][0]["head"] = orig_head.clone();
-    });
-    assert_eq!(
-        store
-            .list_program_history(&session, seed, None, 16)
-            .await
-            .unwrap()
-            .runs,
-        page.runs
-    );
-    drop(connection);
-    drop(store);
-    SqliteStore::verify(root.path()).unwrap();
 }
 
 #[cfg(unix)]
@@ -2953,7 +2882,7 @@ async fn cas_read_distinguishes_capacity_from_invalid_admission_in_both_stores()
         Arc::new(SqliteStore::open(root.path()).unwrap()),
     ];
     for store in stores {
-        let object = store.put_cas(Arc::from(&b"workflow"[..])).await.unwrap();
+        let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
         let result = store
             .read_cas(
                 &object,

@@ -690,8 +690,8 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
         assert_eq!(
             (
                 b.resolved_after_seq,
-                b.resolved_terminal_seq,
-                b.resolved_terminal_control_seq,
+                b.resolved_fact_seq,
+                b.resolved_control_seq,
                 b.effective_turns
             ),
             expected

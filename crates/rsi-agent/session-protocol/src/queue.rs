@@ -43,6 +43,43 @@ impl QueueSlot {
     }
 }
 
+/// Frozen intent to resume scheduling at the displayed inbox cut.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct QueueResumeRequest {
+    /// Reuse this ID after an unknown reply.
+    pub operation_id: QueueOperationId,
+    /// Last displayed Control in this Session.
+    pub expected_control_seq: u64,
+}
+
+/// Canonical compare-and-set receipt. Its own sequence authenticates the observed cut.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct QueueResumeReceipt {
+    /// Session-local operation identity, shared with slot edits.
+    pub operation_id: QueueOperationId,
+    /// Caller-selected cut.
+    pub expected_control_seq: u64,
+    /// Exact position of the resume attempt, including stale attempts.
+    pub control_seq: u64,
+}
+
+impl QueueResumeReceipt {
+    /// Only a successful compare-and-set clears suspension.
+    pub fn resumed(&self) -> bool {
+        self.expected_control_seq.checked_add(1) == Some(self.control_seq)
+    }
+
+    /// Match the complete intent without re-encoding or hashing scalar fields.
+    pub fn matches(&self, request: &QueueResumeRequest) -> bool {
+        self.operation_id == request.operation_id
+            && self.expected_control_seq == request.expected_control_seq
+    }
+}
+
 /// Caller intent for one still-pending queue slot.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -139,8 +176,6 @@ pub enum QueueMutationRejection {
     Discarded,
     /// Only direct Human input is editable.
     NotHuman,
-    /// A ProgramRun-owned child's initial input requires its paired settlement.
-    ProgramOwned,
     /// New-Turn invocation options prevent conversion into an existing Turn.
     IncompatibleOptions,
     /// The exact requested Turn is absent, stopping or terminal.

@@ -87,10 +87,6 @@ struct MemorySession {
     checkpoint: Option<StoredContextCheckpoint>,
     controls: Vec<AgentControlRecord>,
     control_fact_cursors: Vec<u64>,
-    programs: BTreeMap<
-        rsi_agent_session_protocol::ProgramRunId,
-        (rsi_agent_store_protocol::StoreProgramHead, Vec<u64>),
-    >,
     last_settled_control_seq: u64,
     domain_versions: BTreeMap<String, Vec<rsi_agent_store_protocol::StoreDomainHead>>,
     domain_removals: BTreeMap<String, Vec<u64>>,
@@ -242,7 +238,6 @@ mod contribution;
 pub use activity_contract::{assert_activity_membership_bounds, assert_activity_store_contract};
 mod domain_contract;
 mod memory_store;
-mod program_graph;
 mod store_contract;
 
 pub use contribution::activate_contribution_owner;
@@ -251,7 +246,7 @@ pub use domain_contract::{
 };
 pub use store_contract::{
     assert_inbox_pause_store_contract, assert_mechanical_store_contract,
-    assert_metadata_only_cas_retention, assert_program_store_contract, assert_queue_store_contract,
+    assert_metadata_only_cas_retention, assert_queue_store_contract,
 };
 
 /// Test-only ordinary factory providing one chosen Memory Store instance.

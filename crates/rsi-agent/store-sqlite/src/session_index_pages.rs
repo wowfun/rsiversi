@@ -1,18 +1,17 @@
 //! Paged historical `SessionIndexPage` spilling, bounded SQL loading, and `O(log S)` / range cursors.
 
-use super::catalog_records::read_active_activation;
 use super::session_log::{
     ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedDomainRequest,
-    IndexedDomainVersion, IndexedProgramRun, IndexedTurn, LogSegmentMeta,
-    MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_SESSION_INDEX_RAW_BYTES, SegmentSource, SessionIndex,
-    SettledMessageEntry, append_index_frame, append_log_index, decompress_frame,
-    locate_in_segments_control, locate_in_segments_fact,
+    IndexedDomainVersion, IndexedTurn, LogSegmentMeta, MAXIMUM_SESSION_INDEX_BLOB_BYTES,
+    MAXIMUM_SESSION_INDEX_RAW_BYTES, SegmentSource, SessionIndex, SettledMessageEntry,
+    append_index_frame, append_log_index, decompress_frame, locate_in_segments_control,
+    locate_in_segments_fact,
 };
 use super::{
     Connection, Result, SessionId, StoreError, TurnId, decode_u64, params, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS};
-use rsi_agent_store_protocol::{StoreDomainHead, StoreProgramHead};
+use rsi_agent_store_protocol::StoreDomainHead;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -103,10 +102,6 @@ pub(super) struct SessionIndexPage {
     pub domain_requests: BTreeMap<String, IndexedDomainRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generation_selections: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub program_runs: Vec<IndexedProgramRun>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub activation_controls: BTreeMap<String, Vec<u64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub message_feedback: BTreeMap<u64, Vec<u64>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -129,9 +124,7 @@ pub(super) fn encode_index_page(bounds: PageBounds, page: &SessionIndexPage) -> 
 }
 
 pub(super) fn decode_index_page(blob: &[u8]) -> Result<(PageBounds, SessionIndexPage)> {
-    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5
-        || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES
-    {
+    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5 || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "session_index_pages blob size out of bounds".into(),
         ));
@@ -368,27 +361,6 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
         })
         .collect();
 
-    rsi_counters::observe!(Counting);
-    let prog_cut = index
-        .program_runs
-        .iter()
-        .take_while(|run| run.head.terminal && run.head.last_control_seq <= new_base_control)
-        .count();
-    let spilled_programs: Vec<IndexedProgramRun> = index.program_runs.drain(..prog_cut).collect();
-
-    let spilled_activations = if index.activation_controls.is_empty() {
-        BTreeMap::new()
-    } else {
-        let active = read_active_activation(tx, session_id)?;
-        index
-            .activation_controls
-            .extract_if(.., |id, seqs| {
-                active.as_ref().map(|rec| rec.a.as_str()) != Some(id.as_str())
-                    && seqs.last().is_some_and(|&last| last <= new_base_control)
-            })
-            .collect()
-    };
-
     let mut spilled_feedback = BTreeMap::new();
     index.message_feedback.retain(|&key, seqs| {
         let cut = seqs.partition_point(|&seq| seq <= new_base_control);
@@ -417,8 +389,6 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
         domain_memberships: spilled_memberships,
         domain_requests: spilled_requests,
         generation_selections: spilled_generations,
-        program_runs: spilled_programs,
-        activation_controls: spilled_activations,
         message_feedback: spilled_feedback,
         command_facts: spilled_commands,
     };
@@ -1331,9 +1301,7 @@ pub(super) fn domain_cut(
 }
 
 fn check_membership(names: &[String]) -> Result<()> {
-    if names.len() > MAXIMUM_SESSION_DOMAINS
-        || names.windows(2).any(|pair| pair[0] >= pair[1])
-    {
+    if names.len() > MAXIMUM_SESSION_DOMAINS || names.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(StoreError::Corrupt(
             "domain membership is oversized or unordered".into(),
         ));
@@ -1665,66 +1633,6 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     }
 }
 
-pub(super) fn find_program<'a>(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &'a SessionIndex,
-    matches: impl Fn(&StoreProgramHead) -> bool,
-) -> Result<Option<Cow<'a, IndexedProgramRun>>> {
-    let mut found = None;
-    visit_program_runs_reverse(connection, session_id, index, |entry| {
-        if matches(&entry.head) {
-            found = Some(entry);
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
-    Ok(found)
-}
-
-pub(super) fn visit_program_runs_reverse<'a>(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &'a SessionIndex,
-    mut visit: impl FnMut(Cow<'a, IndexedProgramRun>) -> Result<ControlFlow<()>>,
-) -> Result<()> {
-    for entry in index.program_runs.iter().rev() {
-        if visit(Cow::Borrowed(entry))?.is_break() {
-            return Ok(());
-        }
-    }
-    stream_index_pages(
-        connection,
-        session_id,
-        0..index.page_count,
-        true,
-        |_, page| {
-            for entry in page.program_runs.into_iter().rev() {
-                if visit(Cow::Owned(entry))?.is_break() {
-                    return Ok(ControlFlow::Break(()));
-                }
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )
-}
-
-pub(super) fn find_activation_controls<'a>(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &'a SessionIndex,
-    activation_id: &str,
-) -> Result<Option<Cow<'a, [u64]>>> {
-    if let Some(seqs) = index.activation_controls.get(activation_id) {
-        return Ok(Some(Cow::Borrowed(seqs)));
-    }
-    find_spilled(connection, session_id, 0..index.page_count, |mut page| {
-        page.activation_controls
-            .remove(activation_id)
-            .map(Cow::Owned)
-    })
-}
-
 /// Validates and merges all `0..hot.page_count` pages with `hot` into one contiguous `SessionIndex`
 /// view. Issues **zero** SQL queries when `hot.page_count == 0`.
 #[allow(clippy::too_many_lines)]
@@ -1854,14 +1762,6 @@ pub(super) fn load_merged_session_index(
         merged
             .generation_selections
             .extend(page.generation_selections);
-        merged.program_runs.extend(page.program_runs);
-        for (k, seqs) in page.activation_controls {
-            if merged.activation_controls.insert(k, seqs).is_some() {
-                return Err(StoreError::Corrupt(
-                    "duplicate activation entry in session_index_pages".into(),
-                ));
-            }
-        }
         if fc == 0 && !page.message_feedback.is_empty() {
             return Err(StoreError::Corrupt(
                 "feedback index on a page without controls".into(),
@@ -1931,14 +1831,6 @@ pub(super) fn load_merged_session_index(
     merged
         .generation_selections
         .extend(hot.generation_selections);
-    merged.program_runs.extend(hot.program_runs);
-    for (k, seqs) in hot.activation_controls {
-        if merged.activation_controls.insert(k, seqs).is_some() {
-            return Err(StoreError::Corrupt(
-                "duplicate activation entry across page and hot index".into(),
-            ));
-        }
-    }
     for (k, seqs) in hot.message_feedback {
         merged.message_feedback.entry(k).or_default().extend(seqs);
     }

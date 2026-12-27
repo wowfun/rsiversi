@@ -2,8 +2,8 @@
 use super::{Result, StoreError};
 use rsi_agent_session_protocol::{
     ActivationOutcome, AgentControlRecord, AgentControlRecordBody, AgentMessageContent,
-    AgentMessageSource, InputMessageSource, ProgramRunEvent, ReferenceCollector, SessionFact,
-    SessionFactBody, SessionHeader,
+    AgentMessageSource, InputMessageSource, ReferenceCollector, SessionFact, SessionFactBody,
+    SessionHeader,
 };
 
 /// Projects the immutable Header's typed lineage and execution ownership.
@@ -76,8 +76,7 @@ fn source(
         AgentMessageSource::Human { .. }
         | AgentMessageSource::Application { .. }
         | AgentMessageSource::Command { .. }
-        | AgentMessageSource::Continuation { .. }
-        | AgentMessageSource::Program { .. } => {}
+        | AgentMessageSource::Continuation { .. } => {}
     }
     Ok(())
 }
@@ -123,43 +122,17 @@ pub fn native_control_references(record: &AgentControlRecord) -> Result<Referenc
             AgentControlRecordBody::ActivationSettled { outcome: value, .. } => {
                 outcome(value, &mut output)?;
             }
-            AgentControlRecordBody::ProgramRun { event, .. } => match event {
-                ProgramRunEvent::Accepted { descriptor } => {
-                    output.session(&descriptor.session_id)?;
-                    output.cas(&descriptor.script.sha256, descriptor.script.bytes)?;
-                }
-                ProgramRunEvent::ChildAdmitted {
-                    child_session_id, ..
-                } => output.session(child_session_id)?,
-                ProgramRunEvent::ChildSettled { receipt } => {
-                    output.session(&receipt.child_session_id)?;
-                    if let Some(result) = &receipt.result {
-                        output.session(&result.locator.child_session_id)?;
-                    }
-                }
-                ProgramRunEvent::Terminal { result, .. } => {
-                    if let Some(result) = result {
-                        output.cas(&result.sha256, result.bytes)?;
-                    }
-                }
-                ProgramRunEvent::Started
-                | ProgramRunEvent::Detached
-                | ProgramRunEvent::CancellationRequested
-                | ProgramRunEvent::ChildStarted { .. }
-                | ProgramRunEvent::Progress { .. } => {}
-            },
             AgentControlRecordBody::DomainStateCommitted { .. }
             | AgentControlRecordBody::TurnBoundaryRecorded { .. }
             | AgentControlRecordBody::MessageSuccessor { .. }
             | AgentControlRecordBody::QueueMutationRecorded { .. }
+            | AgentControlRecordBody::QueueResumeRecorded { .. }
             | AgentControlRecordBody::MessageClaimed { .. }
             | AgentControlRecordBody::MessagePromoted { .. }
             | AgentControlRecordBody::MessageDiscarded { .. }
             | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
             | AgentControlRecordBody::WaitParked { .. }
             | AgentControlRecordBody::WaitResumed { .. }
-            | AgentControlRecordBody::ProgramCompletionReserved { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
             | AgentControlRecordBody::MessageFeedbackChanged { .. }
             | AgentControlRecordBody::WorkingDirectoryChanged { .. }
             | AgentControlRecordBody::InboxPaused
@@ -207,7 +180,6 @@ pub fn fact_references(record: &SessionFact) -> Result<ReferenceCollector> {
                     InputMessageSource::Human { .. }
                     | InputMessageSource::Application { .. }
                     | InputMessageSource::Continuation { .. }
-                    | InputMessageSource::Program { .. }
                     | InputMessageSource::AgentInstructions { .. }
                     | InputMessageSource::SkillCatalog { .. }
                     | InputMessageSource::UserSkillInvocation { .. }

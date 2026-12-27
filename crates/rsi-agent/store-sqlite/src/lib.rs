@@ -154,7 +154,6 @@ macro_rules! pending_record {
         "CASE substr(record_key,1,3) \
          WHEN 'po:' THEN json_extract(payload,'$.c')=0 \
          WHEN 'cd:' THEN json_extract(payload,'$.st')='deleting' \
-         WHEN 'pm:' THEN json_extract(payload,'$.src')='program' \
          WHEN 'aa:' THEN json_extract(payload,'$.ph')='waiting' END"
     };
 }
@@ -417,13 +416,9 @@ impl StoreInner {
         let database = filesystem::private_file(&database_path, true).map_err(io_error)?;
         let may_initialize = filesystem::sqlite_file_metadata(&database_path, "SQLite database")?
             .is_none_or(|file| file.len() == 0);
-        let validated_reader = if may_initialize {
-            None
-        } else {
-            let mut reader = open_reader(&database_path)?;
-            initialize_or_validate_schema(&mut reader, false)?;
-            Some(reader)
-        };
+        if !may_initialize {
+            filesystem::validate_catalog(root, &database_path)?;
+        }
         prepare_owned_directory(cas_dir, "CAS directory")?;
         prepare_cas_staging_directory(&cas_dir.join("staging"))?;
         let mut writer_connection = Connection::open_with_flags(
@@ -442,11 +437,7 @@ impl StoreInner {
         }
         session_log::reconcile_staged_log_intents(root, &writer_connection)?;
         session_log::drain_null_operation_reclamations(&writer_connection, root)?;
-        let reader_connection = if let Some(reader) = validated_reader {
-            reader
-        } else {
-            open_reader(&database_path)?
-        };
+        let reader_connection = open_reader(&database_path)?;
         #[cfg(windows)]
         self.namespace.sync_all().map_err(io_error)?;
         let retired = writer_connection
@@ -708,7 +699,7 @@ impl SqliteStore {
 
     fn open_internal(root: &Path, blanks: blanks::BlankStore) -> Result<(Self, bool)> {
         let root = prepare_root(root)?;
-        let writer_lock = acquire_writer_lock(&root)?;
+        let writer_lock = filesystem::acquire_catalog_lock(&root)?;
         #[cfg(windows)]
         let namespace = filesystem::pin_store_root(&root)?;
         let cas_dir = root.join("cas");
@@ -1123,8 +1114,6 @@ mod maintenance;
 mod offline_maintenance;
 pub use offline_maintenance::CompactReceipt;
 mod preparation;
-mod program;
-mod program_graph;
 mod queue;
 mod reference_index;
 mod reference_validation;

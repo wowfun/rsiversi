@@ -310,58 +310,78 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
 }
 
 #[tokio::test]
-async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
-    use crate::session_index_pages::{decode_index_page, append_session_index};
+async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
+    use crate::session_index_pages::{append_session_index, decode_index_page};
     use crate::session_log::SessionIndex;
 
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "spill-selection").await;
-    store.with_writer(move |db| {
-        db.execute(
-            "INSERT INTO store_records(record_key, payload) VALUES (?1, ?2)",
-            params![
-                format!("aa:{}", id.as_str()),
-                serde_json::json!({"a": "live", "ph": "running"}).to_string(),
-            ],
-        )
+    store
+        .with_writer(move |db| {
+            let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
+                "segments": [{"byte_offset": 1, "byte_len": 12, "raw_len": 20,
+                    "first_fact_seq": 0, "first_control_seq": 1, "controls": [[0,10],[0,10]]}],
+                "turns": [{"turn_id":"present","accepted_seq":1}],
+                "domain_requests": {
+                    "live":{"control_seq":1,"control_bytes":10,"source_turn_id":"present"},
+                    "retired":{"control_seq":1,"control_bytes":10,"source_turn_id":"gone"},
+                    "unbound":{"control_seq":2,"control_bytes":10},
+                    "future":{"control_seq":3,"control_bytes":10}
+                },
+                "message_feedback":{"1":[1,3],"2":[2],"3":[3]}
+            }))
+            .unwrap();
+            // Cross the production spill threshold with ordinary queue identities.
+            index.queue_mutations = (0..8000)
+                .map(|i| (format!("queue-mutation-{i}"), 1))
+                .collect();
+            index.queue_mutations.insert("pending".into(), 3);
+            let mut log = Vec::new();
+            append_session_index(db, &id, &mut index, &mut log)?;
+            let (tail, hot) = crate::catalog_records::decode_log_blob(&log)?;
+            assert!(tail.is_none());
+            assert_eq!(crate::session_log::decode_session_index(hot)?, index);
+            let bytes: Vec<u8> = db
+                .query_row(
+                    "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let (_bounds, page) = decode_index_page(&bytes)?;
+            assert_eq!(page.queue_mutations.len(), 8000);
+            assert_eq!(
+                index.queue_mutations,
+                BTreeMap::from([("pending".into(), 3)])
+            );
+            assert_eq!(
+                page.domain_requests
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["retired", "unbound"]
+            );
+            assert_eq!(
+                index
+                    .domain_requests
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["future", "live"]
+            );
+            assert_eq!(
+                page.message_feedback,
+                BTreeMap::from([(1, vec![1]), (2, vec![2])])
+            );
+            assert_eq!(
+                index.message_feedback,
+                BTreeMap::from([(1, vec![3]), (3, vec![3])])
+            );
+            Ok(())
+        })
+        .await
         .unwrap();
-        let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
-            "segments": [{"byte_offset": 1, "byte_len": 12, "raw_len": 20,
-                "first_fact_seq": 0, "first_control_seq": 1, "controls": [[0,10],[0,10]]}],
-            "turns": [{"turn_id":"present","accepted_seq":1}],
-            "activation_controls": {"live":[1],"old":[1,2],"future":[3]},
-            "domain_requests": {
-                "live":{"control_seq":1,"control_bytes":10,"source_turn_id":"present"},
-                "retired":{"control_seq":1,"control_bytes":10,"source_turn_id":"gone"},
-                "unbound":{"control_seq":2,"control_bytes":10},
-                "future":{"control_seq":3,"control_bytes":10}
-            },
-            "message_feedback":{"1":[1,3],"2":[2],"3":[3]}
-        })).unwrap();
-        // Cross the production spill threshold with ordinary queue identities.
-        index.queue_mutations = (0..8000).map(|i| (format!("queue-mutation-{i}"), 1)).collect();
-        index.queue_mutations.insert("pending".into(), 3);
-        let mut log = Vec::new();
-        append_session_index(db, &id, &mut index, &mut log)?;
-        let (tail, hot) = crate::catalog_records::decode_log_blob(&log)?;
-        assert!(tail.is_none());
-        assert_eq!(crate::session_log::decode_session_index(hot)?, index);
-        let bytes: Vec<u8> = db.query_row(
-            "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
-            [id.as_str()], |row| row.get(0),
-        ).unwrap();
-        let (_bounds, page) = decode_index_page(&bytes)?;
-        assert_eq!(page.queue_mutations.len(), 8000);
-        assert_eq!(index.queue_mutations, BTreeMap::from([("pending".into(), 3)]));
-        assert_eq!(page.activation_controls, BTreeMap::from([("old".into(), vec![1, 2])]));
-        assert_eq!(index.activation_controls, BTreeMap::from([("future".into(), vec![3]), ("live".into(), vec![1])]));
-        assert_eq!(page.domain_requests.keys().map(String::as_str).collect::<Vec<_>>(), ["retired", "unbound"]);
-        assert_eq!(index.domain_requests.keys().map(String::as_str).collect::<Vec<_>>(), ["future", "live"]);
-        assert_eq!(page.message_feedback, BTreeMap::from([(1, vec![1]), (2, vec![2])]));
-        assert_eq!(index.message_feedback, BTreeMap::from([(1, vec![3]), (3, vec![3])]));
-        Ok(())
-    }).await.unwrap();
 }
 
 /// R6 + S10: Paged `session_index_pages` spills historical metadata cleanly, keeps `sessions.session_index`
@@ -376,17 +396,25 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     {
         let _spill_guard = TestSpillThresholdGuard::enter(id.as_str(), 2048);
         let store = SqliteStore::open(root.path()).unwrap();
-        store.with_writer(|connection| {
-            connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event: TraceEvent<'_>| {
-                if let TraceEvent::Stmt(_, sql) = event
-                    && sql.trim_start().starts_with("SELECT")
-                    && sql.contains("FROM store_records WHERE record_key = ?1")
-                {
-                    SPILL_ACTIVATION_LOOKUPS.fetch_add(1, Ordering::Relaxed);
-                }
-            })).unwrap();
-            Ok(())
-        }).await.unwrap();
+        store
+            .with_writer(|connection| {
+                connection
+                    .trace_v2(
+                        TraceEventCodes::SQLITE_TRACE_STMT,
+                        Some(|event: TraceEvent<'_>| {
+                            if let TraceEvent::Stmt(_, sql) = event
+                                && sql.trim_start().starts_with("SELECT")
+                                && sql.contains("FROM store_records WHERE record_key = ?1")
+                            {
+                                SPILL_ACTIVATION_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }),
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
         let mut expected_seq = 0_u64;
         for turn_idx in 1..=24_u64 {
             let turn_id = TurnId::new(format!("turn-{turn_idx}")).unwrap();
@@ -522,20 +550,14 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         .await
         .unwrap();
     assert_eq!(boundary.effective_turns, 0);
-    assert_eq!(boundary.resolved_terminal_seq, 0);
+    assert_eq!(boundary.resolved_fact_seq, 0);
     assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
 
     // A one-row read ending on an index-page boundary needs only the selected page.
     let end = {
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
-        state
-            .index
-            .page_bounds
-            .iter()
-            .find(|b| b.0 > 0)
-            .unwrap()
-            .1
+        state.index.page_bounds.iter().find(|b| b.0 > 0).unwrap().1
     };
     static POINT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
     static RANGE_SCANS: AtomicU64 = AtomicU64::new(0);
@@ -672,8 +694,8 @@ async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
             .await
             .unwrap();
         assert_eq!(boundary.effective_turns, n);
-        assert_eq!(boundary.resolved_terminal_seq, end);
-        assert_eq!(boundary.resolved_terminal_control_seq, end / 3);
+        assert_eq!(boundary.resolved_fact_seq, end);
+        assert_eq!(boundary.resolved_control_seq, end / 3);
         assert_eq!(boundary.resolved_after_seq, end - 3 * n);
         assert_eq!(
             FORK_SCANS.swap(0, Ordering::Relaxed),

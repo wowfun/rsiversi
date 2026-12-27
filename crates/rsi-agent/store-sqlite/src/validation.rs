@@ -144,12 +144,6 @@ fn replay_session_controls(
     let mut state = session_log::load_any_session_log_state(connection, session_id)?;
     state.index =
         super::session_index_pages::load_merged_session_index(connection, session_id, state.index)?;
-    rsi_agent_store_protocol::validate_program_header(
-        &super::program_graph::Graph { root, connection },
-        header,
-    )
-    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-
     if state.durable_seq != session.durable_fact_seq
         || state.index.fact_count()? != session.durable_fact_seq
     {
@@ -328,9 +322,7 @@ pub(super) fn read_selected_header(
 ) -> Result<StoreRecentSession> {
     #[cfg(test)]
     HEADER_READS.set(HEADER_READS.get() + 1);
-    let mut rows = statement
-        .query([session_id.as_str()])
-        .map_err(sql_error)?;
+    let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
     let row = rows
         .next()
         .map_err(sql_error)?
@@ -506,9 +498,7 @@ fn validate_turn_index(
         .chain(state.index.tail.facts.iter())
     {
         seq += 1;
-        if meta.logical_bytes() == 0
-            || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES
-        {
+        if meta.logical_bytes() == 0 || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES {
             return Err(StoreError::Corrupt(
                 "Fact metadata logical_bytes out of bounds".into(),
             ));
@@ -771,11 +761,7 @@ fn validate_store_records_integrity(
         } else if key.starts_with(catalog_records::AN_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::AN_PREFIX)?;
             let rec = catalog_records::AgentNodeRecord::decode(Some(&payload))?;
-            if sid.is_empty()
-                || sid.len() > 256
-                || sid == rec.p
-                || sid == rec.r
-            {
+            if sid.is_empty() || sid.len() > 256 || sid == rec.p || sid == rec.r {
                 return Err(StoreError::Corrupt("invalid agent_node lineage key".into()));
             }
             check_session(&mut session_exists, sid)?;
@@ -794,24 +780,10 @@ fn validate_store_records_integrity(
         } else if key.starts_with(catalog_records::DH_PREFIX) {
             let (sid, domain) =
                 catalog_records::split_session_suffix(&key, catalog_records::DH_PREFIX)?;
-            if sid.is_empty()
-                || sid.len() > 256
-                || domain.is_empty()
-                || domain.len() > 256
-            {
+            if sid.is_empty() || sid.len() > 256 || domain.is_empty() || domain.len() > 256 {
                 return Err(StoreError::Corrupt("invalid domain_head key".into()));
             }
             catalog_records::DomainHeadRecord::decode(Some(&payload))?;
-            check_session(&mut session_exists, sid)?;
-        } else if key.starts_with(catalog_records::AP_PREFIX) {
-            let sid = catalog_records::strip_record_prefix(&key, catalog_records::AP_PREFIX)?;
-            if sid.is_empty()
-                || sid.len() > 256
-                || payload.is_empty()
-                || payload.len() > 256
-            {
-                return Err(StoreError::Corrupt("invalid active_program record".into()));
-            }
             check_session(&mut session_exists, sid)?;
         } else if key.starts_with(catalog_records::PO_PREFIX) {
             let op_id = catalog_records::strip_record_prefix(&key, catalog_records::PO_PREFIX)?;
@@ -828,10 +800,7 @@ fn validate_store_records_integrity(
             check_purge_op(&mut record_exists, &rec.op)?;
         } else if key.starts_with(catalog_records::FR_PREFIX) {
             let (sid, ckpt_gen) = catalog_records::parse_fr_key(&key)?;
-            if sid.is_empty()
-                || sid.len() > 256
-                || payload.len() > 256
-            {
+            if sid.is_empty() || sid.len() > 256 || payload.len() > 256 {
                 return Err(StoreError::Corrupt(
                     "invalid pending_file_reclamation key".into(),
                 ));
@@ -1120,6 +1089,7 @@ impl MailboxProjection<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn read_indexed_agent_message(
     root: &Path,
     connection: &Connection,
@@ -1166,11 +1136,11 @@ pub(super) fn validate_pending_message(
         && rec.bt == expected.bound_turn_id
         && rec.at == expected.accepted_timestamp_ms
         && rec.queue_slot(expected.message.message_id.as_str())
-                == (
-                    expected.queue_slot.id.as_str(),
-                    expected.queue_slot.timestamp_ms,
-                    expected.queue_slot.control_seq,
-                )
+            == (
+                expected.queue_slot.id.as_str(),
+                expected.queue_slot.timestamp_ms,
+                expected.queue_slot.control_seq,
+            )
         && rec.o == expected_has_options
         && rec.cmd.as_ref()
             == catalog_records::PendingMessageRecord::command_request(&expected.message.source);
@@ -1409,7 +1379,6 @@ fn validate_agent_indexes_observed(
     };
     let mut activation = None;
     let mut domains = super::domain::Projection::default();
-    let mut programs = super::program::Projection::default();
     let mut decoded = 0_u64;
     let mut previous_anchor = 0_u64;
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
@@ -1420,14 +1389,12 @@ fn validate_agent_indexes_observed(
     let mut inbox_paused = false;
     let mut directory_control_seq = None;
     let mut working_directory = None;
-    let mut expected_activation_controls: BTreeMap<String, Vec<u64>> = BTreeMap::new();
 
     session_log::stream_merged_controls(root, connection, selected, state, |record, anchor| {
         observer.checkpoint()?;
         decoded += 1;
         activity.observe_control(&record);
         match record.body() {
-            AgentControlRecordBody::InboxPaused => inbox_paused = true,
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 if header.coordinates().location()
                     != &rsi_agent_session_protocol::ExecutionLocation::Local
@@ -1439,7 +1406,7 @@ fn validate_agent_indexes_observed(
                 directory_control_seq = std::num::NonZeroU64::new(record.seq());
                 working_directory = Some(cwd.clone());
             }
-            AgentControlRecordBody::InboxResumed => inbox_paused = false,
+            body if let Some(paused) = body.inbox_suspension() => inbox_paused = paused,
             _ => {}
         }
         #[cfg(test)]
@@ -1477,39 +1444,19 @@ fn validate_agent_indexes_observed(
         if validate_terminal_control(&state.index, &record)? {
             terminals += 1;
         }
-        if rsi_agent_store_protocol::needs_program_graph(record.body()) {
-            rsi_agent_store_protocol::validate_program_graph(
-                &super::program_graph::Graph { root, connection },
-                selected,
-                &record,
-            )
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        }
-        if let AgentControlRecordBody::QueueMutationRecorded { receipt } = record.body() {
+        if let Some(operation_id) = record.body().queue_operation_id() {
             queue_receipts += 1;
-            if super::queue::receipt_position(&state.index, &receipt.operation_id)
-                != Some(record.seq())
-            {
+            if super::queue::receipt_position(&state.index, operation_id) != Some(record.seq()) {
                 return Err(StoreError::Corrupt(
                     "queue receipt index differs from canonical controls".into(),
                 ));
             }
         }
-        match record.body() {
-            AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. } => {
-                expected_activation_controls
-                    .entry(activation_id.as_str().to_owned())
-                    .or_default()
-                    .push(record.seq());
-            }
-            AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                last_settled_control_seq = record.seq();
-                expected_activation_controls
-                    .entry(activation_id.as_str().to_owned())
-                    .or_default()
-                    .push(record.seq());
-            }
-            _ => {}
+        if matches!(
+            record.body(),
+            AgentControlRecordBody::ActivationSettled { .. }
+        ) {
+            last_settled_control_seq = record.seq();
         }
         rsi_agent_store_protocol::apply_activation_control(&mut activation, &record, || Ok(header))
             .map_err(|error| match error {
@@ -1517,7 +1464,6 @@ fn validate_agent_indexes_observed(
                 other => other,
             })?;
         domains.apply(root, connection, selected, state, &record)?;
-        programs.apply(selected, &record)?;
         observer.control(selected, &record)?;
         mailbox.apply(header, record)
     })?;
@@ -1525,11 +1471,6 @@ fn validate_agent_indexes_observed(
     if decoded != session.durable_control_seq {
         return Err(StoreError::Corrupt(
             "session control watermark differs from its contiguous control stream".into(),
-        ));
-    }
-    if state.index.activation_controls != expected_activation_controls {
-        return Err(StoreError::Corrupt(
-            "activation counterpart index differs from canonical controls".into(),
         ));
     }
     let session_meta = catalog_records::read_session_meta(connection, selected.as_str())?
@@ -1584,7 +1525,6 @@ fn validate_agent_indexes_observed(
         ));
     }
     domains.finish(connection, selected, &state.index)?;
-    programs.finish(connection, selected, state)?;
     Ok(ControlReplaySummary {
         activity_ms: activity.latest(),
     })

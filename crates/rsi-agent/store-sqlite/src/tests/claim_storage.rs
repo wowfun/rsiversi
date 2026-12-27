@@ -469,7 +469,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
         .await
         .unwrap()
         .facts;
-    assert_eq!(boundary.resolved_terminal_seq, facts.last().unwrap().seq());
+    assert_eq!(boundary.resolved_fact_seq, facts.last().unwrap().seq());
     let child = header
         .forked_independent(
             SessionId::new("selected-fork").unwrap(),
@@ -479,8 +479,8 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
                 parent_header_fingerprint: header.fingerprint().to_owned(),
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
-                resolved_terminal_seq: boundary.resolved_terminal_seq,
-                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                resolved_fact_seq: boundary.resolved_fact_seq,
+                resolved_control_seq: boundary.resolved_control_seq,
                 requested_turns: ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
                 effective_turns: boundary.effective_turns,
             },
@@ -518,10 +518,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
         .unwrap();
     assert_eq!(page.facts, facts);
     assert_eq!(page.facts[2], expected[2]);
-    assert_eq!(
-        page.facts.last().unwrap().seq(),
-        origin.resolved_terminal_seq
-    );
+    assert_eq!(page.facts.last().unwrap().seq(), origin.resolved_fact_seq);
 }
 
 #[tokio::test]

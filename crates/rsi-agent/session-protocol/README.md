@@ -1,6 +1,10 @@
 # rsi-agent-session-protocol
 
-Format 54 adds `ImportedExchange` for a question and its historical reply.
+Session format 56 admits one foreground coordinator with nested Tool effects.
+The durable record contains no detached execution owner or completion sink.
+Older formats are refused without rewriting their bytes.
+
+`ImportedExchange` records a question and its historical reply.
 The Fact time closes the exchange. A positive question time precedes or
 equals it. An optional title on the first Fact carries at most 80 UTF-8
 bytes. An answer can include readable reasoning. Missing, unfinished, empty
@@ -62,7 +66,7 @@ Older schema corpora are retained shape evidence: their hashes are checked, but
 they are not serialized Session inputs and are not decoded as such. The Store
 corpus exercises runtime read/refusal using actual database and payload bytes.
 
-Format 55 adds `ToolReviewStarted` for an explicitly enabled [automatic
+`ToolReviewStarted` records the intent for an explicitly enabled [automatic
 review](../permission/README.md). This atomic intent and start associates
 one prepared Language route and call ID with the pending Tool invocation.
 It carries no Tool authority. It never claims a Tool call or contributes to
@@ -241,7 +245,11 @@ The Session format records inbox suspension independently of message horizons.
 message, changes a steering binding, or belongs to model conversation context.
 New Sessions start unpaused. Kernel owns when a waking operation resumes the
 inbox; queue replacement, non-waking injection and terminal promotion do not
-implicitly resume it. Both transitions replay from the durable control log.
+implicitly resume it. An explicit `QueueResumeRecorded` is a self-contained
+compare-and-set receipt. Its operation ID shares the queue operation namespace.
+Only a receipt immediately following its expected Control sequence clears the
+pause. A stale receipt leaves it unchanged. All transitions replay from the
+durable control log.
 
 The format retains optional original message attribution on command and
 direct application/user inputs, independently of their native identity and
@@ -437,8 +445,11 @@ table. Serialization emits that table explicitly.
 These policy defaults do not admit any earlier Header format.
 
 Historical inheritance and execution ownership are distinct. A history origin
-binds one source Header, a `before_turn` or `through_turn` boundary, the selected
-completed local Turns, and the exact terminal Fact and control positions. Agent spawn adds
+binds one source Header to the selected local Turns and exact paired cursors.
+Independent forks use `before_turn` or `through_turn`. A Tool can also delegate
+with `before_step`, which stops at the Fact immediately preceding its producing
+Conversation model intent. It includes entered input and earlier settled Tool
+batches, excluding the producing model call and all siblings in its batch. Agent spawn adds
 tree membership and a live creator's execution owner; a manual fork has historical
 origin only and starts an independent execution root. History links retain their
 source Session without becoming parent/child control authority. Full traversal is
@@ -475,6 +486,11 @@ deserialization enforce the Header's field relationships and encoded size limit.
 Consumers of a typed Header check its relationship to their own request, pin or
 cursor without re-encoding it to measure its size again.
 
+For a registered Session, the `WorkspaceEnvironmentChanged` initial generation at control sequence 1
+binds the immutable opaque registration identity at creation. Unregistered
+Sessions omit this control. Neither a directory list nor live access is
+durable here. The binding survives folder changes and never resolves by path.
+
 A local plugin child's creation directory follows its parent's creation directory,
 including for nested children. When the plugin selects a different initial working
 directory, its Header retains the creation directory alongside its initial execution
@@ -484,7 +500,7 @@ disappears. A trusted Host plugin can also change an existing local Session's
 working directory. Each move records the canonical target in a control. The
 latest control takes precedence over the initial directory. Moving or recovering
 a Session preserves its immutable Header, workspace membership and lineage fingerprint.
-If this child spawns another Agent or a Program child, the descendant inherits
+If this child spawns another Agent, the descendant inherits
 the same creation directory. Spawning after recovery therefore starts in the
 restored directory, including when the old path has since been recreated.
 
@@ -564,9 +580,7 @@ its original reason text. Readers with access to the Session can recover this
 evidence after restart. A missing reason leaves the origin unknown.
 
 Queue withdrawal preserves the input's source and does not cancel a claimed Turn.
-Only replacement and steering conversion require Human provenance. The initial
-input of a ProgramRun-owned child requires Program cancellation rather than plain
-withdrawal; its execution owner, not the message source, determines that relation.
+Only replacement and steering conversion require Human provenance.
 Withdrawal and steering conversion contain only bounded identifiers and fixed
 tags. Their maximum encoded size fits the Fact limit by construction. Only
 replacement needs an encoded size check during request validation. Every
@@ -718,20 +732,19 @@ history. These coordinates do not authorize an action.
 
 A fork can select no completed Turns, all of them or the last positive
 number of Turns. The wire and durable forms are `"none"`, `"all"` and
-`{"last": N}` with a nonzero unsigned 64-bit integer. The model supplies
-`none`, `all` or one to twenty decimal digits in `fork_turns`. Omission
-selects all. The persistence schema describes the unsigned integer encoding.
-The decoder enforces positivity. Both input paths produce the same typed
-selection. Store adapters consume it directly.
+`{"last": N}` with a nonzero unsigned 64-bit integer. The [Agent Tools](../tools/README.md) select fresh or forked history by
+Tool name. Trusted application callers may also select a positive Turn count.
+The persistence schema describes the unsigned integer encoding and the
+decoder enforces positivity.
 
 Fork lineage records the parent Header fingerprint, tree path, invoking Turn,
-resolved balanced completed-turn interval, and exact terminal Fact/control
-sequences. The [Store contract](../store-protocol/README.md)
+balanced history interval, `resolved_fact_seq` and `resolved_control_seq`. The [Store contract](../store-protocol/README.md)
 owns their atomic correlation. Fork
 seeds retain provider replay events. The child has a new Session identity and
-never mutates or truncates its parent's log. An effective-turn count of zero is
-valid only for the empty interval with zero Fact/control cursors. Every nonempty
-resolved interval retains at least one complete Turn.
+never mutates or truncates its parent's log. The effective count
+includes only complete Turns. A nonempty `before_step` interval also includes
+exactly one balanced history-only prefix of the invoking Turn. This permits a
+first-Turn fork with zero prior Turns. No open execution or mailbox transfers.
 
 Every header carries one required `AgentPresetId`. Its lowercase
 `[a-z0-9][a-z0-9-]*` grammar is also safe as a preset-directory segment, and
@@ -829,9 +842,6 @@ positive call ordinal. It also records the sealed Tool's program role for cold
 validation. A program-origin intent must be Callable. Model-source supersession
 remains specific to Conversation calls and cannot supersede program calls.
 
-Program entered-input Facts obey the same single-text and complete 8 KiB encoded
-notice bound as their mailbox message; entering a Step cannot broaden content.
-
 Queue mutation fingerprints hash the canonical closed envelope while counting its
 encoded bytes in one pass. Shape and content limits apply before hashing; the
 streaming writer enforces the same request byte limit without retaining JSON.
@@ -865,3 +875,8 @@ and `256 KiB` packing target per multi-record segment). Each committed
 `request_sha256` of `(producer, expected_revision, records, sessions, checkpoint)`
 so reconnect retries succeed iff the request payload is byte-equivalent and
 fail with `DomainRequestConflict` if any field diverges.
+
+`DomainMutationSource::WorkspaceChangesRecorded` identifies one observer
+publication after an execution interval. The source names the observed Turn
+and may replace only the `rsi.workspace-review` head. It confers no live
+Turn authority and can settle after the Turn ends.

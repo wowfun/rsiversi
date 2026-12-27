@@ -5,6 +5,33 @@ use rsi_agent_session_protocol::{
     MessageDiscardReason, MessageOptions, QueueMutationOutcome,
 };
 
+/// Indexed committed intent, distinguished before comparing its frozen fields.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum StoreQueueReceipt {
+    /// A pending slot edit.
+    Mutation(rsi_agent_session_protocol::QueueMutationReceipt),
+    /// An explicit resume.
+    Resume(rsi_agent_session_protocol::QueueResumeReceipt),
+}
+
+impl StoreQueueReceipt {
+    /// Checks the index against its canonical Control.
+    pub fn from_record(
+        record: Body,
+        operation: &rsi_agent_session_protocol::QueueOperationId,
+    ) -> Result<Self> {
+        match record {
+            Body::QueueMutationRecorded { receipt } if &receipt.operation_id == operation => {
+                Ok(Self::Mutation(receipt))
+            }
+            Body::QueueResumeRecorded { receipt } if &receipt.operation_id == operation => {
+                Ok(Self::Resume(receipt))
+            }
+            _ => Err(StoreError::Corrupt("queue receipt index differs".into())),
+        }
+    }
+}
+
 fn corrupt() -> StoreError {
     StoreError::Corrupt("queue successor or receipt differs from its canonical boundary".into())
 }

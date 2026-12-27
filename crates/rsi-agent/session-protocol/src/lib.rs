@@ -13,6 +13,7 @@ use rsi_media_protocol::MediaRef;
 pub use rsi_meta_contract::write_bounded_compact_json;
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{ToolCall, ToolResult, ToolResultIdentity};
+pub use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smol_str::SmolStr;
@@ -154,6 +155,8 @@ pub use command::{
     SessionCommandReceipt, SessionCommandsView,
 };
 mod domain;
+mod workspace_review;
+pub use workspace_review::{MAXIMUM_REVIEW_BYTES, WORKSPACE_REVIEW_DOMAIN, WorkspaceReviewRef};
 mod generation;
 pub use generation::GenerationSelection;
 mod extension;
@@ -203,7 +206,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 55;
+pub const SESSION_FORMAT_VERSION: u32 = 56;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -289,7 +292,6 @@ macro_rules! string_identity {
 string_identity!(SessionId, "session");
 string_identity!(TurnId, "turn");
 string_identity!(EffectId, "effect");
-string_identity!(ProgramRunId, "program run");
 string_identity!(MessageId, "message");
 string_identity!(QueueSlotId, "queue slot");
 string_identity!(QueueOperationId, "queue operation");
@@ -334,9 +336,7 @@ impl AgentPath {
 
     /// Creates a root or bounded descendant path.
     pub fn new(segments: Vec<u16>) -> Result<Self> {
-        if segments.len() > MAXIMUM_AGENT_TREE_DEPTH
-            || segments.contains(&0)
-        {
+        if segments.len() > MAXIMUM_AGENT_TREE_DEPTH || segments.contains(&0) {
             return Err(SessionError::Invalid(format!(
                 "Agent path must contain at most {MAXIMUM_AGENT_TREE_DEPTH} nonzero segments"
             )));
@@ -374,23 +374,6 @@ pub enum ForkTurnSelection {
 }
 
 impl ForkTurnSelection {
-    /// Parses the model-facing `fork_turns` value; omission is represented by [`Self::All`].
-    pub fn parse(value: &str) -> Result<Self> {
-        let count = match value {
-            "none" => return Ok(Self::None),
-            "all" => return Ok(Self::All),
-            _ if value.len() <= 20 && !value.starts_with('+') => {
-                value.parse().ok()
-            }
-            _ => None,
-        };
-        count.map(Self::Last).ok_or_else(|| {
-            SessionError::Invalid(
-                "fork_turns must be `none`, `all`, or a positive decimal u64".into(),
-            )
-        })
-    }
-
     fn validate_interval(&self, after: u64, terminal: u64, control: u64, turns: u64) -> Result<()> {
         let valid = if turns == 0 {
             after == 0 && terminal == 0 && control == 0
@@ -437,8 +420,6 @@ pub enum AgentMessageContent {
 pub enum AgentMessageSource {
     /// Input emitted by an admitted Session command.
     Command { source: CommandMessageSource },
-    /// Kernel-issued, generation-bound program completion notification.
-    Program { source: ProgramCompletionSource },
     /// Direct user input.
     Human {
         /// Original application identity and metadata, independent of native identity.
@@ -470,8 +451,6 @@ pub enum AgentMessageSource {
 pub enum AgentMessageSourceKind {
     /// Input emitted by an admitted Session command.
     Command,
-    /// Bounded `ProgramRun` terminal notice.
-    Program,
     /// Direct user input.
     Human,
     /// Unattended direct application input.
@@ -493,7 +472,6 @@ impl AgentMessageSource {
     pub const fn kind(&self) -> AgentMessageSourceKind {
         match self {
             Self::Command { .. } => AgentMessageSourceKind::Command,
-            Self::Program { .. } => AgentMessageSourceKind::Program,
             Self::Human { .. } => AgentMessageSourceKind::Human,
             Self::Application { .. } => AgentMessageSourceKind::Application,
             Self::Continuation { .. } => AgentMessageSourceKind::Continuation,
@@ -556,7 +534,10 @@ impl MessageDelivery {
             Self::NextStep if target == MessageTarget::NextStep && bound_turn_id.is_none() => {}
             Self::Steer
                 if (message.source.is_direct()
-                    || matches!(message.source, AgentMessageSource::Command { .. }))
+                    || matches!(
+                        message.source,
+                        AgentMessageSource::Command { .. } | AgentMessageSource::Agent { .. }
+                    ))
                     && message.options == MessageOptions::default()
                     && (target == MessageTarget::NextStep) == bound_turn_id.is_some() => {}
             _ => {
@@ -626,9 +607,6 @@ impl AgentMessage {
             AgentMessageSource::Command { source } => {
                 InputMessageSource::Command { message_id, source }
             }
-            AgentMessageSource::Program { source } => {
-                InputMessageSource::Program { message_id, source }
-            }
             AgentMessageSource::Continuation { source } => {
                 InputMessageSource::Continuation { message_id, source }
             }
@@ -675,18 +653,6 @@ impl AgentMessage {
             return Err(SessionError::Invalid(
                 "command input requires its exact identity and no overrides".into(),
             ));
-        }
-        if let AgentMessageSource::Program { source } = &self.source {
-            source.validate()?;
-            if self.options != MessageOptions::default()
-                || !matches!(self.content.as_slice(), [AgentMessageContent::Text { .. }])
-            {
-                return Err(SessionError::Invalid(
-                    "program notice requires one bounded text and no overrides".into(),
-                ));
-            }
-            bounded_compact_json_len(self, 8192)
-                .map_err(|_| SessionError::Invalid("program notice exceeds 8 KiB".into()))?;
         }
         if let AgentMessageSource::Continuation { source } = &self.source {
             source.validate()?;
@@ -764,8 +730,7 @@ fn validate_input_content(
     text_limit: usize,
     allow_empty: bool,
 ) -> Result<()> {
-    if (!allow_empty && content.is_empty())
-        || content.len() > MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS
+    if (!allow_empty && content.is_empty()) || content.len() > MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS
     {
         return Err(SessionError::Invalid(format!(
             "Agent message must contain {}..={MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS} content blocks",
@@ -819,8 +784,6 @@ fn validate_input_content(
 pub enum MessageDiscardReason {
     /// Human input was replaced or converted by an atomic queue mutation.
     Replaced,
-    /// Program completion authority belonged to an earlier process generation.
-    ProgramInterrupted,
     /// Caller cancelled the message before claim.
     Cancelled,
     /// Ordinary waking input took priority over pending automatic input.
@@ -839,11 +802,6 @@ pub enum InputMessageSource {
     Command {
         message_id: MessageId,
         source: CommandMessageSource,
-    },
-    /// One typed `ProgramRun` completion, never authority to create a successor.
-    Program {
-        message_id: MessageId,
-        source: ProgramCompletionSource,
     },
     /// Direct user input.
     Human {
@@ -987,7 +945,6 @@ impl InputMessageSource {
                 }
                 Ok(())
             }
-            Self::Program { source, .. } => source.validate(),
             Self::Continuation { source, .. } => source.validate(),
             Self::AgentInstructions { source, sha256, .. } => {
                 validate_safe_text("input source", source, MAXIMUM_WORKSPACE_PATH_BYTES, false)?;
@@ -1117,11 +1074,8 @@ pub enum AgentControlRecordBody {
     InboxPaused,
     /// Restore pending inbox activation after an explicit waking operation.
     InboxResumed,
-    /// Kernel-owned program lifecycle, separate from creator activation lifetime.
-    ProgramRun {
-        run_id: ProgramRunId,
-        event: ProgramRunEvent,
-    },
+    /// Explicit compare-and-set wake and its durable result in one Control.
+    QueueResumeRecorded { receipt: QueueResumeReceipt },
     /// One complete domain mutation request, including its durable receipt identity.
     DomainStateCommitted { commit: DomainStateCommit },
     /// Kernel-owned correlation committed with one terminal Fact. This record is
@@ -1192,23 +1146,34 @@ pub enum AgentControlRecordBody {
         step_id: StepId,
         cause: WaitResumeCause,
     },
-    /// Exact initial child completion is routed exclusively to its immutable Program owner.
-    ProgramCompletionReserved {
-        activation_id: ActivationId,
-        run_id: ProgramRunId,
-        ordinal: u32,
-    },
     /// Parent mailbox capacity is reserved for an eventual child completion.
     CompletionReserved {
         activation_id: ActivationId,
         parent_session_id: SessionId,
         maximum_bytes: u64,
     },
-    /// A workspace comparison found changed files during this Turn.
-    WorkspaceChangesRecorded { turn_id: TurnId },
 }
 
 impl AgentControlRecordBody {
+    /// Replays the only Control transitions that affect inbox suspension.
+    pub fn inbox_suspension(&self) -> Option<bool> {
+        match self {
+            Self::InboxPaused => Some(true),
+            Self::InboxResumed => Some(false),
+            Self::QueueResumeRecorded { receipt } if receipt.resumed() => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Both queue edits and inbox resumes share the operation index.
+    pub fn queue_operation_id(&self) -> Option<&QueueOperationId> {
+        match self {
+            Self::QueueMutationRecorded { receipt } => Some(&receipt.operation_id),
+            Self::QueueResumeRecorded { receipt } => Some(&receipt.operation_id),
+            _ => None,
+        }
+    }
+
     /// Revalidates bounded values independent of Store state.
     #[allow(clippy::too_many_lines)] // One closed control enum validates each owning payload at this boundary.
     pub fn validate(&self) -> Result<()> {
@@ -1226,18 +1191,6 @@ impl AgentControlRecordBody {
                 slot.validate(u64::MAX)
             }
             Self::QueueMutationRecorded { receipt } => receipt.validate(),
-            Self::ProgramRun { run_id, event } => event.validate(run_id),
-            Self::ProgramCompletionReserved { ordinal, .. } => {
-                if *ordinal == 0
-                    || *ordinal > MAXIMUM_PROGRAM_CHILDREN
-                {
-                    Err(SessionError::Invalid(
-                        "program completion ordinal is out of bounds".into(),
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
             Self::TurnBoundaryRecorded {
                 terminal_fact_seq, ..
             } => {
@@ -1327,10 +1280,10 @@ impl AgentControlRecordBody {
                 )))
             }
             Self::WorkingDirectoryChanged { cwd } => validate_canonical_path(cwd),
-            Self::WorkspaceChangesRecorded { .. }
-            | Self::MessageFeedbackChanged { .. }
+            Self::MessageFeedbackChanged { .. }
             | Self::InboxPaused
             | Self::InboxResumed
+            | Self::QueueResumeRecorded { .. }
             | Self::MessageClaimed { .. }
             | Self::DomainStateCommitted { .. }
             | Self::MessagePromoted { .. }
@@ -1403,6 +1356,7 @@ impl AgentControlRecord {
         }
         body.validate()?;
         if matches!(&body, AgentControlRecordBody::QueueMutationRecorded { receipt } if receipt.control_seq != seq)
+            || matches!(&body, AgentControlRecordBody::QueueResumeRecorded { receipt } if receipt.control_seq != seq)
             || matches!(&body, AgentControlRecordBody::MessageSuccessor { slot, .. } if slot.control_seq >= seq)
         {
             return Err(SessionError::Invalid(
@@ -1968,6 +1922,11 @@ impl HeaderData {
             (None, None) => {}
             (Some(SessionOrigin::Independent { history }), None) => {
                 history.validate()?;
+                if matches!(history.point, ForkPoint::BeforeStep { .. }) {
+                    return Err(SessionError::Invalid(
+                        "a pre-Step fork requires its invoking Tool".into(),
+                    ));
+                }
                 if history.parent_session_id == self.session_id {
                     return Err(SessionError::Invalid(
                         "fork cannot name itself as parent".into(),
@@ -1987,10 +1946,14 @@ impl HeaderData {
                 match (owner, origin.parent.history().map(|history| &history.point)) {
                     (
                         ExecutionOwner::TurnActivation { turn_id, .. },
-                        Some(ForkPoint::BeforeTurn { turn_id: source }),
+                        Some(
+                            ForkPoint::BeforeTurn { turn_id: source }
+                            | ForkPoint::BeforeStep {
+                                turn_id: source, ..
+                            },
+                        ),
                     ) if turn_id == source => {}
-                    (ExecutionOwner::ProgramRun { .. }, Some(ForkPoint::BeforeTurn { .. }))
-                    | (ExecutionOwner::Plugin { .. }, _) => {}
+                    (ExecutionOwner::Plugin { .. }, _) => {}
                     _ => {
                         return Err(SessionError::Invalid(
                             "execution owner differs from creator Turn".into(),
@@ -2363,7 +2326,7 @@ impl SessionHeader {
         self.data.execution_owner.as_ref()
     }
 
-    /// Parent receiving Kernel completion through its mailbox or Program.
+    /// Parent receiving Kernel completion through its mailbox.
     pub fn completion_parent(&self) -> Option<&SessionId> {
         self.execution_owner().and_then(|owner| match owner {
             ExecutionOwner::Plugin { .. } => None,
@@ -2570,9 +2533,7 @@ impl TurnOutcome {
                 code,
                 message,
             } => {
-                if media.is_empty()
-                    || media.len() > usize::from(MAX_IMAGE_OUTPUTS)
-                {
+                if media.is_empty() || media.len() > usize::from(MAX_IMAGE_OUTPUTS) {
                     return Err(SessionError::Invalid(format!(
                         "partial image outcome must contain 1..={MAX_IMAGE_OUTPUTS} Media references"
                     )));
@@ -3052,7 +3013,8 @@ impl SessionFactBody {
                 if let Some(prompt) = prompt {
                     prompt.validate()?;
                 }
-                if names.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS || names.windows(2).any(|pair| pair[0] >= pair[1])
+                if names.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS
+                    || names.windows(2).any(|pair| pair[0] >= pair[1])
                 {
                     return Err(SessionError::Invalid(
                         "Step Tool names must be bounded, sorted and unique".into(),
@@ -3332,9 +3294,7 @@ fn validate_turn_model(model: Option<&ModelRef>) -> Result<()> {
 }
 
 fn validate_workspace_touch(paths: &[String]) -> Result<()> {
-    if paths.is_empty()
-        || paths.len() > MAXIMUM_WORKSPACE_TOUCH_PATHS
-    {
+    if paths.is_empty() || paths.len() > MAXIMUM_WORKSPACE_TOUCH_PATHS {
         return Err(SessionError::Invalid(format!(
             "workspace touch must contain 1..={MAXIMUM_WORKSPACE_TOUCH_PATHS} paths"
         )));
@@ -3373,21 +3333,6 @@ fn validate_claimed_message(
     content: &[AgentMessageContent],
 ) -> Result<()> {
     source.validate()?;
-    if let InputMessageSource::Program { message_id, source } = source {
-        // Bound the copy before rebuilding the exact mailbox envelope so both
-        // durable boundaries share one authority-neutral notice validator.
-        bounded_compact_json_len(content, 8192)
-            .map_err(|_| SessionError::Invalid("program notice exceeds 8 KiB".into()))?;
-        AgentMessage {
-            message_id: message_id.clone(),
-            source: AgentMessageSource::Program {
-                source: source.clone(),
-            },
-            content: content.to_vec(),
-            options: MessageOptions::default(),
-        }
-        .validate()?;
-    }
     if !matches!(source, InputMessageSource::Human { .. })
         && content
             .iter()
@@ -3421,7 +3366,6 @@ fn validate_claimed_message(
         InputMessageSource::Agent { .. }
             | InputMessageSource::Command { .. }
             | InputMessageSource::Completion { .. }
-            | InputMessageSource::Program { .. }
     ) {
         MAXIMUM_AGENT_MESSAGE_BYTES
     } else {
@@ -3638,7 +3582,6 @@ where
 
 /// Validates one contiguous Agent-control sequence after an explicit cursor.
 pub fn validate_control_sequence(after_seq: u64, records: &[AgentControlRecord]) -> Result<()> {
-    
     if records.len() > MAXIMUM_FACTS_PER_READ {
         return Err(SessionError::TooLarge {
             kind: "Agent control page",

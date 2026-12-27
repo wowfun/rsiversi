@@ -3,9 +3,7 @@ use crate::{
     ActivationId, AgentControlRecord, Result, SessionHeader, SessionId,
     StoreActivationPhase as Phase, StoreActiveActivation as Active, StoreError,
 };
-use rsi_agent_session_protocol::{
-    AgentControlRecordBody as Body, AgentPath, ExecutionOwner, ProgramRunId, TurnId,
-};
+use rsi_agent_session_protocol::{AgentControlRecordBody as Body, AgentPath, TurnId};
 
 fn matching<'a>(slot: &'a mut Option<Active>, id: &ActivationId) -> Result<&'a mut Active> {
     slot.as_mut()
@@ -40,7 +38,6 @@ impl Active {
             turn_id: None,
             phase: Phase::Running,
             completion_reserved_bytes: None,
-            completion_to_program: false,
         })
     }
 
@@ -51,31 +48,6 @@ impl Active {
             ));
         }
         self.completion_reserved_bytes = Some(maximum_bytes);
-        Ok(())
-    }
-
-    fn reserve_program(
-        &mut self,
-        header: &SessionHeader,
-        run_id: &ProgramRunId,
-        ordinal: u32,
-    ) -> Result<()> {
-        if !matches!(
-            header.execution_owner(),
-            Some(ExecutionOwner::ProgramRun {
-                run_id: expected, ordinal: expected_ordinal, ..
-            }) if expected == run_id && *expected_ordinal == ordinal
-        ) {
-            return Err(StoreError::Invalid(
-                "program completion differs from Header ownership".into(),
-            ));
-        }
-        if self.reserved() {
-            return Err(StoreError::Corrupt(
-                "program sink is already reserved".into(),
-            ));
-        }
-        self.completion_to_program = true;
         Ok(())
     }
 
@@ -103,7 +75,7 @@ impl Active {
     }
 
     fn reserved(&self) -> bool {
-        self.completion_reserved_bytes.is_some() || self.completion_to_program
+        self.completion_reserved_bytes.is_some()
     }
 }
 
@@ -170,13 +142,6 @@ pub fn apply_activation_control<'h>(
             maximum_bytes,
         } => {
             matching(slot, activation_id)?.reserve_completion(parent_session_id, *maximum_bytes)?;
-        }
-        Body::ProgramCompletionReserved {
-            activation_id,
-            run_id,
-            ordinal,
-        } => {
-            matching(slot, activation_id)?.reserve_program(header()?, run_id, *ordinal)?;
         }
         Body::ActivationSettled { activation_id, .. } => {
             let active = matching(slot, activation_id)?;

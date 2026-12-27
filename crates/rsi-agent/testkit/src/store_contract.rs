@@ -28,8 +28,6 @@ pub async fn assert_metadata_only_cas_retention(
     ));
 }
 pub use queue::{assert_inbox_pause_store_contract, assert_queue_store_contract};
-mod program;
-pub use program::assert_program_store_contract;
 
 use super::{
     ActivationId, ActivationOutcome, AgentActivationGuard, AgentControlRecord,
@@ -1147,12 +1145,9 @@ pub async fn assert_mechanical_store_contract(
         )
         .await
         .unwrap();
-    assert_eq!(
-        (none.resolved_after_seq, none.resolved_terminal_seq),
-        (0, 0)
-    );
+    assert_eq!((none.resolved_after_seq, none.resolved_fact_seq), (0, 0));
     assert_eq!(none.effective_turns, 0);
-    assert_eq!(none.resolved_terminal_control_seq, 0);
+    assert_eq!(none.resolved_control_seq, 0);
     let all = store
         .resolve_fork_boundary(
             &session_id,
@@ -1170,7 +1165,7 @@ pub async fn assert_mechanical_store_contract(
         .await
         .unwrap();
     assert_eq!(all, last);
-    assert_eq!((all.resolved_after_seq, all.resolved_terminal_seq), (0, 7));
+    assert_eq!((all.resolved_after_seq, all.resolved_fact_seq), (0, 7));
     assert_eq!(all.effective_turns, 2);
     let completed = message_facts
         .last()
@@ -1217,7 +1212,7 @@ pub async fn assert_mechanical_store_contract(
             "even an empty fork must bind a completed source point"
         );
     }
-    assert_eq!(all.resolved_terminal_control_seq, 8);
+    assert_eq!(all.resolved_control_seq, 8);
     let controls_at_terminal = store
         .read_controls(
             &session_id,
@@ -1234,7 +1229,7 @@ pub async fn assert_mechanical_store_contract(
     assert!(matches!(
         controls_at_terminal.records.last().unwrap().body(),
         AgentControlRecordBody::TurnBoundaryRecorded { terminal_fact_seq, .. }
-            if *terminal_fact_seq == all.resolved_terminal_seq
+            if *terminal_fact_seq == all.resolved_fact_seq
     ));
 
     let child_origin = |task_name: &str| ForkOrigin {
@@ -1245,8 +1240,8 @@ pub async fn assert_mechanical_store_contract(
                 turn_id: invoking_turn.clone(),
             },
             resolved_after_seq: all.resolved_after_seq,
-            resolved_terminal_seq: all.resolved_terminal_seq,
-            resolved_terminal_control_seq: all.resolved_terminal_control_seq,
+            resolved_fact_seq: all.resolved_fact_seq,
+            resolved_control_seq: all.resolved_control_seq,
             requested_turns: ForkTurnSelection::All,
             effective_turns: all.effective_turns,
         }
@@ -1355,8 +1350,8 @@ pub async fn assert_mechanical_store_contract(
                         turn_id: invoking_turn.clone(),
                     },
                     resolved_after_seq: 0,
-                    resolved_terminal_seq: 0,
-                    resolved_terminal_control_seq: 0,
+                    resolved_fact_seq: 0,
+                    resolved_control_seq: 0,
                     requested_turns: ForkTurnSelection::None,
                     effective_turns: 0,
                 }
@@ -2112,7 +2107,6 @@ pub async fn assert_mechanical_store_contract(
         bytes.as_ref()
     );
     assert_unbound_steer_inspection(store, &header).await;
-    assert_program_store_contract(store, &header, &accepted).await;
 }
 
 async fn assert_unbound_steer_inspection(store: &dyn SessionStore, template: &SessionHeader) {

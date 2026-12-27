@@ -43,7 +43,6 @@ impl MemorySession {
             control_fact_cursors: Vec::new(),
             last_settled_control_seq: 0,
             model_coordinates: BTreeSet::new(),
-            programs: BTreeMap::new(),
             domain_versions: BTreeMap::new(),
             domain_removals: BTreeMap::new(),
             generation_selections: BTreeSet::new(),
@@ -401,205 +400,6 @@ impl SessionStore for MemoryStore {
             })
             .collect();
         StoreOrderSeed::from_members(members)
-    }
-    async fn list_program_notices(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramNotice>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramNoticePage> {
-        use rsi_agent_store_protocol::{StoreProgramNotice, StoreProgramNoticePage};
-        validate_session_read_limit(limit)?;
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut notices = state
-            .sessions
-            .iter()
-            .flat_map(|(id, session)| {
-                session
-                    .pending()
-                    .filter(|entry| {
-                        matches!(entry.message.source, AgentMessageSource::Program { .. })
-                    })
-                    .map(move |entry| StoreProgramNotice {
-                        session_id: id.clone(),
-                        message_id: entry.message.message_id.clone(),
-                    })
-            })
-            .filter(|key| after.is_none_or(|after| key > after))
-            .take(limit + 1)
-            .collect::<Vec<_>>();
-        let has_more = notices.len() > limit;
-        notices.truncate(limit);
-        Ok(StoreProgramNoticePage { notices, has_more })
-    }
-    async fn program_run_for_creator(
-        &self,
-        session: &SessionId,
-        turn: &TurnId,
-    ) -> Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let session = state
-            .sessions
-            .get(session)
-            .ok_or_else(|| StoreError::NotFound(session.to_string()))?;
-        Ok(session
-            .programs
-            .values()
-            .find(|(head, _)| &head.creator_turn_id == turn)
-            .map(|(head, _)| head.run_id.clone()))
-    }
-    async fn read_program_records(
-        &self,
-        session_id: &SessionId,
-        run_id: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let session = state
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-        let Some((head, positions)) = session.programs.get(run_id) else {
-            return Ok(None);
-        };
-        let records = positions
-            .iter()
-            .map(|seq| {
-                let index = usize::try_from(*seq - 1).map_err(|_| {
-                    StoreError::Corrupt("program index exceeds address space".into())
-                })?;
-                session
-                    .controls
-                    .get(index)
-                    .cloned()
-                    .ok_or_else(|| StoreError::Corrupt("program record index is absent".into()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let page = rsi_agent_store_protocol::StoreProgramRecords {
-            head: head.clone(),
-            records,
-        };
-        page.validate(session_id, run_id)?;
-        Ok(Some(page))
-    }
-    async fn read_program_records_after(
-        &self,
-        session_id: &SessionId,
-        run_id: &rsi_agent_session_protocol::ProgramRunId,
-        after: u64,
-    ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let session = state
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-        let Some((head, positions)) = session.programs.get(run_id) else {
-            return Ok(None);
-        };
-        let records = positions[positions.partition_point(|seq| *seq <= after)..]
-            .iter()
-            .map(|seq| {
-                let index = usize::try_from(*seq - 1).map_err(|_| {
-                    StoreError::Corrupt("program index exceeds address space".into())
-                })?;
-                session
-                    .controls
-                    .get(index)
-                    .cloned()
-                    .ok_or_else(|| StoreError::Corrupt("program record index is absent".into()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let page = rsi_agent_store_protocol::StoreProgramRecords {
-            head: head.clone(),
-            records,
-        };
-        if after == 0 {
-            page.validate(session_id, run_id)?;
-        }
-        Ok(Some(page))
-    }
-    async fn list_program_history(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramHistoryPage> {
-        if limit == 0
-            || limit > rsi_agent_store_protocol::MAXIMUM_PROGRAM_HISTORY_ROWS
-            || before.is_some_and(|n| n == 0 || n > seed.saturating_add(1))
-        {
-            return Err(StoreError::Invalid(
-                "invalid program history cursor or limit".into(),
-            ));
-        }
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected = state
-            .sessions
-            .get(session)
-            .ok_or_else(|| StoreError::NotFound(session.to_string()))?;
-        let mut runs = Vec::with_capacity(limit + 1);
-        for (head, _) in selected.programs.values() {
-            if head.first_control_seq > seed || before.is_some_and(|n| head.first_control_seq >= n)
-            {
-                continue;
-            }
-            let index =
-                runs.partition_point(|current: &rsi_agent_store_protocol::StoreProgramHead| {
-                    current.first_control_seq > head.first_control_seq
-                });
-            if index <= limit {
-                runs.insert(index, head.clone());
-                runs.truncate(limit + 1);
-            }
-        }
-        let has_more = runs.len() > limit;
-        runs.truncate(limit);
-        Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
-    }
-    async fn list_active_program_runs(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramCursor>,
-        limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreProgramPage> {
-        use rsi_agent_store_protocol::{StoreProgramCursor, StoreProgramPage};
-        validate_session_read_limit(limit)?;
-        let state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut runs = state
-            .sessions
-            .iter()
-            .flat_map(|(id, session)| {
-                session
-                    .programs
-                    .iter()
-                    .filter(|(_, (head, _))| !head.terminal)
-                    .map(|(run, _)| StoreProgramCursor {
-                        session_id: id.clone(),
-                        run_id: run.clone(),
-                    })
-            })
-            .filter(|key| after.is_none_or(|after| key > after))
-            .take(limit + 1)
-            .collect::<Vec<_>>();
-        let has_more = runs.len() > limit;
-        runs.truncate(limit);
-        Ok(StoreProgramPage { runs, has_more })
     }
     async fn read_fact_window(
         &self,
@@ -1105,7 +905,7 @@ impl SessionStore for MemoryStore {
         &self,
         session: &SessionId,
         operation: &rsi_agent_session_protocol::QueueOperationId,
-    ) -> Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>> {
+    ) -> Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
         let state = self
             .inner
             .lock()
@@ -1129,12 +929,11 @@ impl SessionStore for MemoryStore {
             )
             .map(AgentControlRecord::body)
         {
-            Some(AgentControlRecordBody::QueueMutationRecorded { receipt })
-                if &receipt.operation_id == operation =>
-            {
-                Ok(Some(receipt.clone()))
+            Some(body) => {
+                rsi_agent_store_protocol::StoreQueueReceipt::from_record(body.clone(), operation)
+                    .map(Some)
             }
-            _ => Err(StoreError::Corrupt("queue receipt index differs".into())),
+            None => Err(StoreError::Corrupt("queue receipt index differs".into())),
         }
     }
     async fn queue_mutation_count(&self, session: &SessionId) -> Result<usize> {
@@ -1449,7 +1248,8 @@ impl SessionStore for MemoryStore {
                     turn: invoking_turn_id.to_string(),
                 })?;
         let exclusive_before = match point {
-            rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => invoking.accepted_fact,
+            rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. }
+            | rsi_agent_session_protocol::ForkPoint::BeforeStep { .. } => invoking.accepted_fact,
             rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => invoking
                 .terminal_fact
                 .and_then(|seq| seq.checked_add(1))
@@ -1480,7 +1280,7 @@ impl SessionStore for MemoryStore {
             StoreError::Corrupt("effective fork turn count does not fit memory".into())
         })?;
         let selected = &completed[completed.len().saturating_sub(selected_count)..];
-        let (resolved_after_seq, resolved_terminal_seq) = selected
+        let (resolved_after_seq, resolved_fact_seq) = selected
             .first()
             .zip(selected.last())
             .map_or((0, 0), |((_, accepted, _), (terminal, _, _))| {
@@ -1496,16 +1296,14 @@ impl SessionStore for MemoryStore {
                 .iter()
                 .filter(|(_, turn)| {
                     turn.accepted_fact > resolved_after_seq
-                        && turn.accepted_fact <= resolved_terminal_seq
+                        && turn.accepted_fact <= resolved_fact_seq
                 })
                 .map(|(turn_id, _)| turn_id)
                 .collect::<BTreeSet<_>>();
             let interval_fact_turns = session
                 .facts
                 .iter()
-                .filter(|fact| {
-                    fact.seq() > resolved_after_seq && fact.seq() <= resolved_terminal_seq
-                })
+                .filter(|fact| fact.seq() > resolved_after_seq && fact.seq() <= resolved_fact_seq)
                 .filter_map(|fact| fact.body().turn_id())
                 .collect::<BTreeSet<_>>();
             if interval_turns != selected_ids || interval_fact_turns != selected_ids {
@@ -1515,7 +1313,7 @@ impl SessionStore for MemoryStore {
                 ));
             }
         }
-        let resolved_terminal_control_seq = selected.last().map_or_else(
+        let resolved_control_seq = selected.last().map_or_else(
             || Ok(0),
             |(_, _, turn_id)| {
                 session
@@ -1545,13 +1343,47 @@ impl SessionStore for MemoryStore {
             .map(|turn| turn.accepted_fact)
             .min()
             .expect("invoking Turn");
-        StoreForkBoundary {
-            resolved_terminal_control_seq,
+        let mut boundary = StoreForkBoundary {
+            resolved_control_seq,
             resolved_after_seq,
-            resolved_terminal_seq,
+            resolved_fact_seq,
             effective_turns: effective,
         }
-        .with_imports(&selection, prefix, first_native)
+        .with_imports(&selection, prefix, first_native)?;
+        if let rsi_agent_session_protocol::ForkPoint::BeforeStep {
+            model_intent_seq,
+            turn_id,
+        } = point
+        {
+            let fact_seq = model_intent_seq.saturating_sub(1);
+            let intent = session.facts.get(fact_seq as usize);
+            if selection == ForkTurnSelection::None
+                || !matches!(intent.map(|fact| fact.body()),
+                Some(rsi_agent_session_protocol::SessionFactBody::ModelIntent {
+                    turn_id: owner, purpose: rsi_agent_session_protocol::ModelPurpose::Conversation, ..
+                }) if owner == turn_id)
+                || fact_seq < invoking.accepted_fact
+                || invoking.terminal_fact.is_some_and(|end| end <= fact_seq)
+                || session.turns.iter().any(|(id, turn)| {
+                    id != turn_id
+                        && turn.accepted_fact <= fact_seq
+                        && turn
+                            .terminal_fact
+                            .is_none_or(|end| end >= invoking.accepted_fact)
+                })
+            {
+                return Err(StoreError::Invalid("unbalanced pre-Step fork".into()));
+            }
+            if boundary.effective_turns == 0 {
+                boundary.resolved_after_seq = invoking.accepted_fact - 1;
+            }
+            boundary.resolved_fact_seq = fact_seq;
+            boundary.resolved_control_seq = session
+                .control_fact_cursors
+                .partition_point(|seq| *seq <= fact_seq)
+                as u64;
+        }
+        Ok(boundary)
     }
 
     async fn list_open_turns(
@@ -2500,12 +2332,10 @@ impl MemoryState {
         commit: AtomicAgentCommit,
         orders: &[rsi_agent_store_protocol::StoreClaimOrder],
     ) -> Result<AtomicAgentCommitResult> {
-        let graph = rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
         let mut sessions = Vec::with_capacity(commit.sessions.len());
         for (append, order) in commit.sessions.into_iter().zip(orders) {
             sessions.push(apply_atomic_memory_append(self, append, order)?);
         }
-        graph.validate(&super::program_graph::Graph(self))?;
         validate_memory_quiescence_guard(self, commit.quiescent_descendants_of.as_ref())?;
         Ok(AtomicAgentCommitResult { sessions })
     }
@@ -2644,7 +2474,6 @@ fn apply_atomic_memory_append(
     }
     let mut active = state.active_activations.remove(&session_id);
     for (index, record) in append.controls.iter().enumerate() {
-        apply_program_update(state, &session_id, record)?;
         apply_message_update(
             state,
             &session_id,
@@ -2694,7 +2523,7 @@ fn apply_atomic_memory_append(
                         .is_some_and(|fact| fact.body().is_feedback_target()))
                 })?;
             }
-            AgentControlRecordBody::InboxPaused => session.inbox_paused = true,
+
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 session.working_directory =
                     Some(rsi_agent_store_protocol::WorkingDirectoryChange::new(
@@ -2703,7 +2532,7 @@ fn apply_atomic_memory_append(
                         cwd.clone(),
                     )?);
             }
-            AgentControlRecordBody::InboxResumed => session.inbox_paused = false,
+            body if let Some(paused) = body.inbox_suspension() => session.inbox_paused = paused,
             _ => {}
         }
     }
@@ -2738,61 +2567,6 @@ fn apply_atomic_memory_append(
         durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
         durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
     })
-}
-
-fn apply_program_update(
-    state: &mut MemoryState,
-    session_id: &SessionId,
-    record: &AgentControlRecord,
-) -> Result<()> {
-    let AgentControlRecordBody::ProgramRun { run_id, event } = record.body() else {
-        return Ok(());
-    };
-    let accepted = matches!(
-        event,
-        rsi_agent_session_protocol::ProgramRunEvent::Accepted { .. }
-    );
-    if accepted {
-        let occupied = state.sessions[session_id].pending().count()
-            + state
-                .active_activations
-                .values()
-                .filter(|active| {
-                    active.parent_session_id.as_ref() == Some(session_id)
-                        && active.completion_reserved_bytes.is_some()
-                })
-                .count();
-        if occupied >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
-            return Err(StoreError::Invalid(
-                "program completion notice has no reserved mailbox slot".into(),
-            ));
-        }
-    }
-    let session = state
-        .sessions
-        .get_mut(session_id)
-        .expect("program update Session");
-    let previous = session.programs.get(run_id).map(|(head, _)| head);
-    let head = rsi_agent_store_protocol::program_head_after(session_id, previous, record)?;
-    if accepted
-        && session
-            .programs
-            .values()
-            .any(|(old, _)| !old.terminal || old.creator_turn_id == head.creator_turn_id)
-    {
-        return Err(StoreError::Invalid(
-            "program acceptance repeats a creator Turn or overlaps an unfinished run".into(),
-        ));
-    }
-    if let Some(entry) = session.programs.get_mut(run_id) {
-        entry.0 = head;
-        entry.1.push(record.seq());
-    } else {
-        session
-            .programs
-            .insert(run_id.clone(), (head, vec![record.seq()]));
-    }
-    Ok(())
 }
 
 fn index_agent_child(state: &mut MemoryState, header: &SessionHeader) {
@@ -2873,14 +2647,20 @@ fn apply_message_update(
                 control_seq: record.seq(),
             };
         }
-        AgentControlRecordBody::QueueMutationRecorded { receipt } => {
+        body @ (AgentControlRecordBody::QueueMutationRecorded { .. }
+        | AgentControlRecordBody::QueueResumeRecorded { .. }) => {
             let session = state
                 .sessions
                 .get_mut(session_id)
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
             if session
                 .queue_mutations
-                .insert(receipt.operation_id.clone(), record.seq())
+                .insert(
+                    body.queue_operation_id()
+                        .expect("matched queue receipt")
+                        .clone(),
+                    record.seq(),
+                )
                 .is_some()
             {
                 return Err(StoreError::Invalid(
@@ -3038,9 +2818,6 @@ fn apply_message_update(
         | AgentControlRecordBody::CompletionReserved { .. }
         | AgentControlRecordBody::TurnBoundaryRecorded { .. }
         | AgentControlRecordBody::DomainStateCommitted { .. }
-        | AgentControlRecordBody::ProgramRun { .. }
-        | AgentControlRecordBody::ProgramCompletionReserved { .. }
-        | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
         | AgentControlRecordBody::MessageFeedbackChanged { .. }
         | AgentControlRecordBody::WorkingDirectoryChanged { .. }
         | AgentControlRecordBody::InboxPaused
@@ -3073,22 +2850,13 @@ fn validate_memory_quiescence_guard(
 ) -> Result<()> {
     if let Some(root) = root {
         let snapshot = memory_agent_subtree(state, &root.session_id)?;
-        if !root.activation_owned_only && snapshot.session.has_active_program {
-            return Err(StoreError::SessionNotQuiescent {
-                session: root.session_id.to_string(),
-            });
-        }
         for descendant in snapshot
             .descendants
             .iter()
             .filter(|child| !root.activation_owned_only || snapshot.activation_owns(child))
         {
             let status = &descendant.status;
-            if status.has_active_activation
-                || status.has_open_turn
-                || status.has_waking_message
-                || status.has_active_program
-            {
+            if status.has_active_activation || status.has_open_turn || status.has_waking_message {
                 return Err(StoreError::SessionNotQuiescent {
                     session: status.session_id.to_string(),
                 });
@@ -3244,7 +3012,6 @@ fn memory_agent_subtree(
             durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
             has_open_turn: session.has_open_turn(),
             has_active_activation: state.active_activations.contains_key(id),
-            has_active_program: session.programs.values().any(|(head, _)| !head.terminal),
             has_waking_message: session.waking(),
         })
     };
@@ -3291,13 +3058,6 @@ fn memory_completion_reservations(state: &MemoryState, parent: &SessionId) -> us
                 && active.completion_reserved_bytes.is_some()
         })
         .count()
-        + state.sessions.get(parent).map_or(0, |session| {
-            session
-                .programs
-                .values()
-                .filter(|(head, _)| !head.terminal)
-                .count()
-        })
 }
 
 fn index_activity(state: &mut MemoryState, session_id: &SessionId, previous: Option<u64>) {

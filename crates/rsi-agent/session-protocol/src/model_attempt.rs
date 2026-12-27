@@ -865,9 +865,7 @@ struct LivePages {
 
 impl LivePages {
     fn push(&mut self, record: ModelLiveRecord, bytes: usize) {
-        if self.pages.is_empty()
-            || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES
-        {
+        if self.pages.is_empty() || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES {
             self.pages.push(Vec::new());
             self.used = 2; // JSON array delimiters
         }
@@ -1308,8 +1306,7 @@ impl ModelAttemptBuilder {
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
         if self.open.as_ref().is_some_and(|run| {
-            run.json_bytes >= MAX_OPEN_RUN_BYTES
-                || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
+            run.json_bytes >= MAX_OPEN_RUN_BYTES || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
         }) {
             self.seal_open();
         }

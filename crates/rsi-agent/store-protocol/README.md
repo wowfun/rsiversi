@@ -142,10 +142,14 @@ controls. Controls sharing an anchor keep their control order. This is a
 commit-order relation, independent of timestamps and caller timing; it adds no
 control message to the model's conversation context.
 
-Fork boundary selection accepts a typed point before an invoking Turn or through
-an already terminal Turn. Both modes resolve the same balanced completed-Turn
-window and paired Fact and control horizons in one read snapshot. An open through-Turn
-is rejected; selection never advances to a later terminal. Historical references
+A fork before a Turn or through a terminal Turn resolves its balanced
+completed-Turn window and paired Fact and control horizons in one read
+snapshot. A `BeforeStep` point instead identifies an exact Conversation model
+intent in the invoking Turn. Its immutable cut contains all Facts before that
+intent and the controls whose canonical Fact anchors fall within that prefix.
+It includes the invoking Turn's balanced history prefix after the selected
+complete Turns. No later sibling or message can advance the cut. An open
+through-Turn or mismatched invoking identity is rejected. Historical references
 and Agent-tree membership remain separate Store edges.
 
 Command input is part of the canonical domain request digest. Every bound message
@@ -299,7 +303,8 @@ Fact interval again. A retry cannot change Facts while retaining the same
 domain request identity. Baselines and external commands do not claim Turn Facts.
 
 The initial generation selection is control one of the atomic fresh Header
-commit, including an empty Domain set. A durable command can start with the
+commit, including an empty Domain set. Registered Sessions bind the Workspace
+identity in that same initial generation. A durable command can start with the
 selection alone. A first input publishes its acceptance with the selection.
 Generation adoption can
 introduce and explicitly remove Domains. Ordinary mutations require an existing
@@ -365,9 +370,9 @@ without constructing another index.
 
 Mailbox entries retain immutable delivery intent, original acceptance timestamp,
 and an optional bound steering Turn separately from their mutable current
-target. Pending next-Step completions, program notices and bound human steers can be
+target. Pending next-Step completions and bound human steers can be
 promoted at terminal settlement. A bound human steer retains the timestamp
-and sequence of its queue slot. Completion and program notices take the
+and sequence of its queue slot. Completion notices take the
 promotion timestamp and sequence. The decision depends on the projected
 source, delivery, binding and queue position. Both adapters validate this
 against the canonical control stream. A bound steer
@@ -460,10 +465,9 @@ checks observe controls in sequence order, including slots released or consumed
 earlier in that append. The same activation transitions govern append
 and replay. A claim binds one Turn, further claims keep that binding,
 and Steer requires a matching Running or Parked Turn. Before settlement,
-a child with a completion parent must have reserved a mailbox slot or a
-Program sink. An independently owned plugin child has no completion parent.
-Program graph counterparts are checked after all paired
-appends are installed. The Store maintains mechanical indexes with
+a child with a completion parent must have reserved a mailbox slot.
+An independently owned plugin child has no completion parent.
+The Store maintains mechanical indexes with
 bounded query and atomic-update surfaces for ready messages, immutable
 parent-child lineage, terminal Fact and control positions,
 a byte-bounded prefix plus the exact pending-mailbox count and direct message
@@ -598,41 +602,9 @@ without validating history or decoding payloads. Consumers use those cursors for
 CAS; commits and indexed history operations retain their validation obligations.
 `StoreSessionWatermarks` represents both a read snapshot and committed cursors.
 
-ProgramRun controls retain exact per-run descriptor, lifecycle, initial-child
-receipts and cumulative run-record byte accounting. Stores index these controls
-mechanically and compare their canonical replay during validation; they do not
-mint live authority or schedule scripts. Paired parent-run and child mailbox
-appends atomically admit and settle children. A terminal run cannot admit another
-child. Ordinary parent-mailbox reservation accounting excludes run-owned receipts.
-Execution-owned descendant quiescence is distinct from complete tree idleness;
-both guards validate membership and activity in the committing transaction.
-Complete-idleness guards include active Programs in the root and descendants;
-activation-owned guards exclude the root Program and independently owned branches.
-
-Program record reads may select only controls strictly after a retained cursor.
-Each atomic snapshot returns the current mechanical head and all later indexed
-records, bounded by the run's 8 MiB / 4096-record limit. Consumers validate the
-delta against the previously validated head; an empty delta must preserve it.
-
-Program-owned child Headers require atomic Agent commits with their paired parent admission and initial input; ordinary Fact-only creation cannot express this graph.
-Program graph validation runs after every affected atomic append, so paired parent
-and child controls may appear in either write order. It proves child Headers and
-initial messages against parent admissions (new admissions must leave a pending,
-waking NextTurn input), initial claims against exclusive
-Program completion sinks, child receipts against the exact discard or activation
-outcome and complete structured-result binding,
-and notice coordinates against one matching terminal run. The same mechanical
-checks run during SQLite verification; they do not decide execution policy.
-
-At most one Program per Session may be unfinished. The active-run cursor
-orders by Session and then run identity, including when a different run in
-the same Session is active on the next page. `program_run_for_creator`
-consults the Session's indexed run history before CAS publication. Run and
-creator-Turn identities remain unique after a run terminalizes. Reusing
-either is rejected as `StoreError::Invalid` without changing durable cursors.
-
-SQLite indexes Program activation counterparts by Session, control kind and exact
-activation identity. Proof lookup does not scan unrelated activation history.
+Execution-owned descendant quiescence excludes independently owned branches.
+Complete tree idleness includes them. Both guards validate membership and
+activity in the committing transaction.
 
 ## Queue successors and receipts
 
@@ -643,9 +615,6 @@ original ready-order key: root grouping, timestamp, SessionId and ready control
 sequence. Neither original payload nor delivery intent is rewritten, including
 prefixes already pinned by a fork. Steer promotion preserves that same order.
 Withdrawal permits every pending source and never changes the original source.
-Kernel refuses ordinary withdrawal of a ProgramRun-owned child's initial input;
-its cancellation commits the discard and parent settlement together. Store's
-Program graph validation checks that settlement against the discarded child input.
 
 Store admission removes the predecessor from the mailbox and scheduler before accepting the
 successor in one transaction. A full 64-message mailbox can therefore replace an
@@ -668,8 +637,9 @@ grow with use; indexed reads and bounded append batches do not load that history
 into memory. SQLite's offline verifier checks derived indices against canonical
 controls. Receipt counts are an inspection/validation operation, not admission.
 The Store returns a validated receipt for the requested operation, including
-its control sequence and successor boundary. The Kernel compares the frozen
-request fingerprint on replay.
+its control sequence and any successor boundary. Slot edits and explicit
+resume share this index. For resume the scalar expected Control sequence is
+the complete intent. The Kernel compares that scalar directly on retry.
 
 `agent_message_exists` checks an indexed identity without loading message content.
 It uses the Store's validated Session boundary; callers reserve only metadata
@@ -686,11 +656,7 @@ Groups are unique, referenced and in first-member order. The caller applies its
 publication byte limit after selecting authorized members and their groups.
 Summary pages are independent later read snapshots.
 
-Program history selects at most sixteen canonical mechanical heads in descending
-acceptance-control order within one Session and a fixed watermark. Store owns the
-index and checks its acceptance projection; Kernel validates page count, descending
-order, cursor membership and progress before allocating views, and owns lifecycle folding. CAS
-reads accept ByteAdmission, reserve in the actual owning worker before payload
+CAS reads accept ByteAdmission, reserve in the actual owning worker before payload
 allocation, and return RetainedBytes whose shared lease survives the last clone. Missing metadata or a missing
 CAS file returns `NotFound`; malformed files and inconsistent metadata remain
 `Corrupt`, and other filesystem faults remain `Io`.
@@ -743,7 +709,7 @@ The saved child binds its preset and permission ceiling at creation.
 
 ## Store schema version
 
-`AGENT_STORE_SCHEMA_VERSION` is `78`. The [compact catalog](../store-sqlite/README.md)
+`AGENT_STORE_SCHEMA_VERSION` is `79`. The [compact catalog](../store-sqlite/README.md)
 has five tables and 18 columns. An open tail may contain multiple Zstandard
 frames. Earlier
 schemas are refused during read-only preflight without automatic migration.

@@ -18,6 +18,13 @@ pub enum ForkPoint {
         /// Exact invoking identity.
         turn_id: TurnId,
     },
+    /// Inherits this Turn only up to the producing Conversation model intent.
+    BeforeStep {
+        /// Exact invoking identity.
+        turn_id: TurnId,
+        /// Canonical Fact sequence of the excluded model intent.
+        model_intent_seq: u64,
+    },
     /// Includes this completed Turn and excludes every later Turn.
     ThroughTurn {
         /// Exact terminal identity.
@@ -40,12 +47,14 @@ impl ForkPoint {
     /// Borrows the source Turn selected by this point.
     pub const fn turn_id(&self) -> &TurnId {
         match self {
-            Self::BeforeTurn { turn_id } | Self::ThroughTurn { turn_id } => turn_id,
+            Self::BeforeTurn { turn_id }
+            | Self::BeforeStep { turn_id, .. }
+            | Self::ThroughTurn { turn_id } => turn_id,
         }
     }
 }
 
-/// Exact selected history with source Header, terminal Fact and control positions.
+/// Exact selected history with source Header and paired Fact and control positions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -56,12 +65,12 @@ pub struct HistoryOrigin {
     pub parent_header_fingerprint: String,
     /// Exact source Turn and whether its terminal is included.
     pub point: ForkPoint,
-    /// Exclusive parent Fact cursor before the first inherited completed Turn.
+    /// Exclusive parent Fact cursor before the inherited interval.
     pub resolved_after_seq: u64,
-    /// Last inherited terminal session sequence, or zero for `none`.
-    pub resolved_terminal_seq: u64,
-    /// Exact canonical control horizon recorded with the selected terminal, or zero.
-    pub resolved_terminal_control_seq: u64,
+    /// Last inherited session sequence, or zero for `none`.
+    pub resolved_fact_seq: u64,
+    /// Exact canonical control horizon at the selected cut, or zero.
+    pub resolved_control_seq: u64,
     /// Caller-requested selection.
     pub requested_turns: ForkTurnSelection,
     /// Number of completed turns actually retained.
@@ -72,10 +81,25 @@ impl HistoryOrigin {
     /// Revalidates the immutable lineage boundary.
     pub fn validate(&self) -> Result<()> {
         validate_sha256("parent header fingerprint", &self.parent_header_fingerprint)?;
+        if let ForkPoint::BeforeStep {
+            model_intent_seq, ..
+        } = self.point
+        {
+            if self.requested_turns == ForkTurnSelection::None
+                || self.resolved_after_seq >= self.resolved_fact_seq
+                || self.resolved_fact_seq.checked_add(1) != Some(model_intent_seq)
+                || self.resolved_control_seq == 0
+            {
+                return Err(SessionError::Invalid(
+                    "inconsistent pre-Step fork cursors".into(),
+                ));
+            }
+            return Ok(());
+        }
         self.requested_turns.validate_interval(
             self.resolved_after_seq,
-            self.resolved_terminal_seq,
-            self.resolved_terminal_control_seq,
+            self.resolved_fact_seq,
+            self.resolved_control_seq,
             self.effective_turns,
         )
     }

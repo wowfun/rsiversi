@@ -51,8 +51,8 @@ pub async fn capture_inherited_intervals(
             .await?;
         if parent.fingerprint() != origin.parent_header_fingerprint
             || boundary.resolved_after_seq != origin.resolved_after_seq
-            || boundary.resolved_terminal_seq != origin.resolved_terminal_seq
-            || boundary.resolved_terminal_control_seq != origin.resolved_terminal_control_seq
+            || boundary.resolved_fact_seq != origin.resolved_fact_seq
+            || boundary.resolved_control_seq != origin.resolved_control_seq
             || boundary.effective_turns != origin.effective_turns
         {
             return Err(InheritedReadError::Binding);

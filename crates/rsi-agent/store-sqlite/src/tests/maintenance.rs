@@ -234,9 +234,7 @@ async fn warm_integrity_proof_does_not_dispatch_an_extra_reader_after_purge() {
 
 #[tokio::test]
 async fn cached_integrity_never_exposes_retiring_secondary_rows() {
-    use rsi_agent_session_protocol::{
-        DomainRequestId, ProgramRunId, QueueOperationId, QueueSlotId,
-    };
+    use rsi_agent_session_protocol::{DomainRequestId, QueueOperationId, QueueSlotId};
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let request = seed(&store, "retiring-reads", 200).await;
@@ -259,7 +257,6 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
             );
         };
     }
-    unavailable!(store.program_run_for_creator(id, &turn));
     unavailable!(store.read_domain_request(id, &DomainRequestId::new("request").unwrap()));
     unavailable!(store.read_queue_slot(id, &QueueSlotId::new("slot").unwrap()));
     unavailable!(store.read_queue_mutation(id, &QueueOperationId::new("mutation").unwrap()));
@@ -270,8 +267,6 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
         &rsi_agent_session_protocol::ForkPoint::before(&turn),
         ForkTurnSelection::None
     ));
-    unavailable!(store.read_program_records_after(id, &ProgramRunId::new("run").unwrap(), 0));
-    unavailable!(store.list_program_history(id, 100, None, 10));
 }
 
 #[tokio::test]
@@ -285,14 +280,12 @@ async fn record_pages_isolate_families_and_parent_reservations() {
         connection
             .execute_batch(
                 r#"INSERT INTO store_records VALUES
-                ('ap:other', 'raw-run-id'),
                 ('po:done', '{"c":9}'),
                 ('cd:done', '{"st":"deleted"}'),
                 ('aa:a', '{"p":"parent","ph":"waiting","rb":1}'),
                 ('aa:b', '{"p":"parent","ph":"running"}'),
                 ('aa:c', '{"p":"other","ph":"running","rb":1}'),
                 ('an:z', '{"p":"parent","t":"task","path":[1]}'),
-                ('pm:p'||char(1)||'notice', '{"src":"program"}'),
                 ('pm:q'||char(1)||'user', '{"src":"user"}')"#,
             )
             .unwrap();
@@ -317,17 +310,6 @@ async fn record_pages_isolate_families_and_parent_reservations() {
     assert_eq!(children.children[0].session_id.as_str(), "z");
     let waiting = store.list_waiting_activations(None, 4).await.unwrap();
     assert_eq!(waiting.sessions, [SessionId::new("a").unwrap()]);
-    let page = store.list_program_notices(None, 4).await.unwrap();
-    assert_eq!(page.notices.len(), 1);
-    assert_eq!(page.notices[0].message_id.as_str(), "notice");
-    assert!(
-        store
-            .list_program_notices(page.notices.first(), 4)
-            .await
-            .unwrap()
-            .notices
-            .is_empty()
-    );
     assert_eq!(store.pending_purges(None, 4).await.unwrap(), ["purge"]);
     assert_eq!(
         store.pending_cas_collections(None, 4).await.unwrap(),
@@ -569,7 +551,6 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
         ("dh:", true, "r", "USING PRIMARY KEY"),
         ("pm:", true, "r", "USING PRIMARY KEY"),
         ("ot:", true, "r", "USING PRIMARY KEY"),
-        ("ap:", false, "r", "USING PRIMARY KEY"),
         ("aa:", false, "r", "USING PRIMARY KEY"),
         ("session_index_pages", true, "p", "USING PRIMARY KEY"),
     ] {
@@ -891,8 +872,8 @@ async fn purge_blockers_are_exact_and_refusals_do_not_latch_cached_proof_checks(
                     turn_id: TurnId::new("turn-0").unwrap(),
                 },
                 resolved_after_seq: 0,
-                resolved_terminal_seq: 0,
-                resolved_terminal_control_seq: 0,
+                resolved_fact_seq: 0,
+                resolved_control_seq: 0,
                 requested_turns: ForkTurnSelection::None,
                 effective_turns: 0,
             }
@@ -1260,16 +1241,10 @@ async fn cas_unlink_failure_keeps_deleting_and_missing_namespace_resume_is_idemp
 }
 
 #[tokio::test]
-async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
+async fn mixed_domain_references_validate_rebuild_and_preserve_cas_roots() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let header = test_header("mixed-program");
-    let (id, _) = Box::pin(rsi_agent_testkit::assert_program_store_contract(
-        &store,
-        &header,
-        &test_fact(1),
-    ))
-    .await;
+    let (id, _, _) = super::inspection::seed_domain_references(&store).await;
     let header = store.header(&id).await.unwrap();
     let self_edges: u32 = store.test_catalog().writer.lock().unwrap().connection.as_ref().unwrap().query_row(
         "SELECT COUNT(*) FROM reference_edges WHERE substr(target_key, 1, 2) = '0:' AND substr(target_key, 3) = substr(source_key, 1, instr(source_key, char(1)) - 1)",

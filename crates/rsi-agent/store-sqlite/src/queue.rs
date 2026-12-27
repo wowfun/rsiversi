@@ -2,10 +2,8 @@
 
 use super::session_index_pages::find_queue_mutation_seq;
 use super::session_log::{self, SessionIndex};
-use super::{AgentControlRecordBody as Body, Connection, Path, Result, SessionId, StoreError};
-use rsi_agent_session_protocol::{
-    MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES, QueueMutationReceipt, QueueOperationId,
-};
+use super::{Connection, Path, Result, SessionId, StoreError};
+use rsi_agent_session_protocol::{MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES, QueueOperationId};
 
 const MAXIMUM_RECEIPT_CONTROL_BYTES: usize = MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES + 1024;
 
@@ -22,7 +20,7 @@ pub(super) fn read(
     connection: &Connection,
     session: &SessionId,
     operation: &QueueOperationId,
-) -> Result<Option<QueueMutationReceipt>> {
+) -> Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
     let state = session_log::load_live_session_log_state(connection, session)?;
     let Some(seq) = find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
     else {
@@ -33,33 +31,24 @@ pub(super) fn read(
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;
-    let Body::QueueMutationRecorded { receipt } = record.into_body() else {
-        return Err(StoreError::Corrupt(
-            "queue receipt index points to another control".into(),
-        ));
-    };
-    if &receipt.operation_id != operation {
-        return Err(StoreError::Corrupt(
-            "queue receipt operation differs".into(),
-        ));
-    }
-    Ok(Some(receipt))
+    rsi_agent_store_protocol::StoreQueueReceipt::from_record(record.into_body(), operation)
+        .map(Some)
 }
 
 pub(super) fn insert(
     connection: &Connection,
     session: &SessionId,
     index: &mut SessionIndex,
-    receipt: &QueueMutationReceipt,
+    operation: &QueueOperationId,
+    control_seq: u64,
 ) -> Result<()> {
-    if find_queue_mutation_seq(connection, session, index, receipt.operation_id.as_str())?.is_some()
-    {
+    if find_queue_mutation_seq(connection, session, index, operation.as_str())?.is_some() {
         return Err(StoreError::Invalid(
             "queue receipt operation already exists".into(),
         ));
     }
     index
         .queue_mutations
-        .insert(receipt.operation_id.to_string(), receipt.control_seq);
+        .insert(operation.to_string(), control_seq);
     Ok(())
 }

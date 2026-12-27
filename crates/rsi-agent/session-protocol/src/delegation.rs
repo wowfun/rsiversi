@@ -224,11 +224,11 @@ mod tests {
         let role = DelegationRole {
             name: "reader".into(),
             persona: Some("Inspect evidence".into()),
-            allow: Some(names(&["read", "spawn_agent"])),
+            allow: Some(names(&["read", "subagent"])),
             deny: BTreeSet::new(),
         };
         let parent =
-            DelegationPolicy::freeze(Some(&role), names(&["read", "write", "spawn_agent"]), None)
+            DelegationPolicy::freeze(Some(&role), names(&["read", "write", "subagent"]), None)
                 .unwrap();
         let child =
             DelegationPolicy::freeze(None, names(&["read", "write", "new_tool"]), Some(&parent))

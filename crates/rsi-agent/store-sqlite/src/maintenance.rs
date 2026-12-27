@@ -1,10 +1,10 @@
 //! Bounded explicit retirement transactions. Live-owner policy belongs to Session.
 
 use super::catalog_records::{
-    self, AA_PREFIX, AN_PREFIX, AP_PREFIX, CD_END, CD_PREFIX, DH_PREFIX,
-    MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX, PM_PREFIX, PO_END,
-    PO_PREFIX, PurgeOperationRecord, SessionTombstoneRecord, fr_key, parse_ref_source_session,
-    pending_ids, po_key, ref_source_key, ref_source_session_bounds, ref_target_session, st_key,
+    self, AA_PREFIX, AN_PREFIX, CD_END, CD_PREFIX, DH_PREFIX, MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES,
+    MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX, PM_PREFIX, PO_END, PO_PREFIX, PurgeOperationRecord,
+    SessionTombstoneRecord, fr_key, parse_ref_source_session, pending_ids, po_key, ref_source_key,
+    ref_source_session_bounds, ref_target_session, st_key,
 };
 use super::session_index_pages::visit_fact_metas_forward;
 use super::session_log;
@@ -136,8 +136,7 @@ fn preview(
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1)
                          OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2))
-                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'pm:' || ?1 || char(1) AND record_key < 'pm:' || ?1 || char(2))
-                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'ap:' || ?1)",
+                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'pm:' || ?1 || char(1) AND record_key < 'pm:' || ?1 || char(2))",
                     [id.as_str()],
                     |row| row.get::<_, bool>(0),
                 )
@@ -403,18 +402,12 @@ impl StoreMaintenance for SqliteStore {
                     return Ok((Err(admission), false));
                 }
                 #[cfg(feature = "test-support")]
-                if let Some((started, wait)) =
-                    owner.purge_admission_pause.lock()
-                        .unwrap()
-                        .take()
-                {
+                if let Some((started, wait)) = owner.purge_admission_pause.lock().unwrap().take() {
                     let _ = started.send(());
                     let _ = wait.recv();
                 }
                 #[cfg(feature = "test-support")]
-                let fault = owner.purge_admission_fault.lock()
-                    .unwrap()
-                    .take();
+                let fault = owner.purge_admission_fault.lock().unwrap().take();
                 #[cfg(feature = "test-support")]
                 if fault == Some(false) {
                     owner
@@ -734,7 +727,6 @@ const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
 const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
     (DH_PREFIX, true),
     (PM_PREFIX, true),
-    (AP_PREFIX, false),
     (AA_PREFIX, false),
     (OT_PREFIX, true),
     (AN_PREFIX, false),

@@ -227,7 +227,6 @@ async fn capture_current_writer() {
         "generations",
         "model-tools",
         "open-tail",
-        "program",
         "queue",
     ] {
         let path = root.join(scenario);
@@ -281,14 +280,6 @@ async fn capture_current_writer() {
             "model-tools" => execution::capture(&store, &path).await,
             "open-tail" => {
                 open_tail::capture(&store).await;
-            }
-            "program" => {
-                rsi_agent_testkit::assert_program_store_contract(
-                    &store,
-                    &header(scenario),
-                    &accepted,
-                )
-                .await;
             }
             "queue" => {
                 rsi_agent_testkit::assert_queue_store_contract(&store, header(scenario)).await;
@@ -752,6 +743,13 @@ async fn retained_writer_corpus() {
                         if expected == AGENT_STORE_SCHEMA_VERSION && actual == baseline.store_schema)
                     );
                 }
+                if baseline.store_schema != AGENT_STORE_SCHEMA_VERSION {
+                    assert!(matches!(
+                        SqliteStore::open(copy.path()),
+                        Err(StoreError::SchemaMismatch { expected, actual })
+                            if expected == AGENT_STORE_SCHEMA_VERSION && actual == baseline.store_schema
+                    ));
+                }
                 assert_eq!(
                     file_hashes(copy.path()),
                     before,
@@ -878,8 +876,8 @@ async fn retained_writer_corpus() {
                             )
                             .await
                             .unwrap();
-                        assert_eq!(boundary.resolved_terminal_seq, last.seq());
-                        assert!(boundary.resolved_terminal_control_seq > 0);
+                        assert_eq!(boundary.resolved_fact_seq, last.seq());
+                        assert!(boundary.resolved_control_seq > 0);
                         assert!(facts.iter().any(|fact| matches!(fact.body(),
                             SessionFactBody::ToolResult {result,..}
                                 if result.spills.len() == 1 && result.spills[0].bytes == 100_000)));
@@ -990,7 +988,9 @@ async fn inbox_pause_survives_reopen_and_rejects_projection_tampering() {
     assert!(SqliteStore::verify(temporary.path()).is_err());
     let store = SqliteStore::open(temporary.path()).unwrap();
     assert!(matches!(
-        store.read_agent_mailbox(&id, rsi_agent_store_protocol::MailboxRead::All).await,
+        store
+            .read_agent_mailbox(&id, rsi_agent_store_protocol::MailboxRead::All)
+            .await,
         Err(StoreError::Corrupt(_))
     ));
 }

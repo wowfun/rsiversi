@@ -244,25 +244,19 @@ recovery and scheduling state in five `STRICT` tables.
 - `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` for historical Fact and control seeks. Catalog decoding checks the directory length against the stored page count once. A page read matches its header to the chosen directory entry. Binary search probes a logarithmic number of populated ranges. A stream with gaps also skips empty ranges encountered along the search path. Forward and backward Fact cursors begin on the covering page. Point and range reads in one snapshot share the last eight loaded pages in insertion order. Only a miss reads a bounded row by primary key.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
 - `cas_objects` (`3` cols, `WITHOUT ROWID`): `(generation, sha256, byte_len)`. A digest identifies the current generation. Offline inspection streams this primary tree once in digest order and identifies malformed entries by their one-based position in that scan. SQLite checks `octet_length(sha256)` before returning a key. Inspection never uses a malformed digest as a file name or a paging key.
-- `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `ap:` active programs, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with primary or partial expression indexes for uniqueness and ordered cursor seeks without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
+- `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with primary or partial expression indexes for uniqueness and ordered cursor seeks without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
 
-An active Program occupies one `ap:<SessionId>` row. Its payload is the run ID.
-The primary key enforces the single unfinished run per Session. The row
-reserves one completion slot and is removed with the terminal control.
-A page of run history checks that row once in the same read snapshot.
-Only terminal runs may spill out of the hot index. Admission checks the
-run and creator Turn together in the indexed history. All later events
-advance the unfinished tail directly. Verification replays the canonical
-controls and compares both the full run index and the active ID.
+Schema 79 keeps the catalog at five tables and eighteen columns. The writer
+checks prior schema versions before changing database or payload files.
+The Session index has no independent script lifecycle or completion routing.
 
 Per-Session active boundaries, recent mailbox metadata, Domain versions and
 frame-offset directories live in the bounded compressed `session_index` inside
 `sessions.log_blob` (`16 MiB` raw / `2 MiB` compressed symmetric admission),
 spilling immutable historical prefixes above `128 KiB` raw into
 `session_index_pages` so conversation length is not bounded by a single row.
-Spills move complete historical entries into a page and keep current activation
-controls in the live index. A history with no indexed activation controls needs
-no current-activation lookup to spill. Header and execution-owner JSON
+The current activation is projected once in `store_records`. Index spills do
+not need a second activation history or lookup. Header and execution-owner JSON
 projections check the stored byte length in SQLite before returning the text
 for decoding. Page and frame admission validate physical extents before
 allocating buffers, and metadata batches read validated catalog scalars without
@@ -379,9 +373,8 @@ indexed byte offset.
 
 Control pages retain admitted positions in order and write records and
 Fact cursors straight to the result. Only metadata is needed to reject a
-record at the byte boundary. Domain, Program, reference and purge scans
+record at the byte boundary. Domain, reference and purge scans
 consume selected controls in sequence and release each body after use.
-Program counterpart selection must still reject a second match.
 
 Atomic append stages Facts in contiguous sequence order with their index
 metadata. Claim controls use the Fact sequence to address the corresponding
@@ -412,7 +405,6 @@ For each live Session, offline verification and reference-index rebuilding
 read the log state once. Control and Fact replay share its merged index. With
 no spilled pages, the decoded catalog index is already the complete index.
 Offline rebuild writes the edges in one transaction after read-only preflight.
-The activation lookup indexes only controls carrying an activation identity.
 Purge removes Facts before their
 accepted controls. Unsupported schemas are rejected during
 read-only preflight; no automatic migration or reset is performed.
@@ -470,8 +462,8 @@ source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection; protected Headers are never admitted.
-A single partial index orders pending purges, deleting CAS receipts,
-Program notices and waiting activations by their existing record keys.
+A single partial index orders pending purges, deleting CAS receipts
+and waiting activations by their existing record keys.
 Each family occupies a disjoint range. Membership depends only on that
 family's predicate, so unrelated payloads need no JSON decoding. Completed
 receipts and unrelated mailbox traffic do not enlarge a recovery scan.
@@ -644,7 +636,7 @@ Staging cleanup is separate from existing-object publication.
 `SqliteStore::inspect_cas` is an explicit offline, read-only inspection under the
 existing writer lease, with the same no-create and nonempty-WAL refusal as
 `verify`. Default `Metadata` mode reports bounded registry/file observations;
-optional `Full` mode also hashes registered bodies and checks typed Program and
+optional `Full` mode also hashes registered bodies and checks typed
 frozen-reference addresses in canonical Facts and controls. It does not interpret
 opaque domain payloads or change lightweight `verify`. Inspection streams bounded
 events to a visitor and reports completion, cancellation or visitor stop; fatal
@@ -659,12 +651,13 @@ and hash chunks, and cannot interrupt an active syscall or visitor callback.
 
 SQLite and filesystem-CAS ordinary plugin for
 `rsi-agent-store-protocol`. Opening the Store acquires one cross-process writer
-lease for the entire root before schema validation or recovery reads. Only the
-current schema is accepted. For an existing nonempty database, the retained read-only
-foreground connection validates the exact schema before opening a writer or
-cleaning CAS staging. Rejected-version database bytes and staging contents stay
-unchanged. A current WAL is read in that preflight snapshot before ordinary
-writer recovery. Open validates root ownership and the exact schema without
+lease for the entire root before recovery reads. Only the current schema is
+accepted. The exact schema is checked before writer startup or CAS cleanup.
+A checkpointed database opens immutably. If the WAL contains commits, SQLite
+reads them with a private WAL index and checkpoint-on-close disabled. Rejection
+neither changes catalog or staging bytes nor creates WAL or shared-memory files.
+Copies missing the optional writer lock are checked before creating it and
+admitted under the same lease as any other root. Open validates root ownership and the exact schema without
 scanning dormant session history. Header and recent-session reads validate only bounded immutable metadata.
 The factory retains one startup failure category and its configured root for its
 direct owner. Schema diagnostics include expected and actual versions; other
@@ -737,7 +730,7 @@ terminal control marker against its indexed Turn and Fact sequence and reconstru
 the mailbox, the Session's optional active activation and bounded domain heads.
 An activation start must match the immutable Header's lineage. A child
 whose execution owner requires completion can settle only with a mailbox
-or Program reservation. Replay checks this even after settlement removed
+reservation. Replay checks this even after settlement removed
 the active row. It compares the resulting identity, parent, Turn, phase and
 reservation to one indexed activation read. The compact record uses typed identities and the existing
 `running`, `parked`, and `waiting` spellings at the storage boundary. Its three
@@ -899,7 +892,11 @@ commit publishes its proof even if its last waiter subsequently leaves. Long col
 therefore do not hold the foreground reader or writer.
 Multi-statement reads, including fork selection,
 use a deferred transaction so watermarks and rows come from one WAL snapshot.
-A fork selects by terminal sequence. The accepted Turns in a balanced interval
+For a Step fork, the Store checks the producing Conversation model intent
+and Turn against canonical history. The existing ordered control anchors
+resolve its paired control position without an extra checkpoint or a scan of
+control payloads. Only the invoking Turn may be open at the resulting cut.
+For a Turn fork, selection uses terminal sequence. The accepted Turns in a balanced interval
 are the contiguous suffix ending at the last selected terminal. Its first
 acceptance must own the earliest selected terminal. Only an earlier Turn
 that overlaps this interval can contribute stray Facts, so only overlapping
@@ -1068,13 +1065,6 @@ bound both lengths and reserve the exact original byte count before fetching the
 blob in the same read transaction. Decompression writes directly into the
 admitted buffer and must reconstruct that exact length. Byte pressure returns
 `ReadCapacity`. Invalid framing or a length mismatch is corruption.
-
-Program reads borrow hot entries and move spilled entries out of decoded
-pages. A fixed-seed history page walks that same index newest first, checking
-acceptance against the first recorded sequence even when skipping to a cursor.
-Selected heads and lookahead must agree with the indexed count, final sequence,
-cumulative byte total and unfinished tail. Replay checks the index against the
-canonical controls.
 
 CAS reads reject symlinks, metadata/length
 changes, unexpected trailing bytes and digest mismatches while holding worker

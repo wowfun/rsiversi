@@ -191,8 +191,6 @@ async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurre
     store.list_waiting_activations(None, 8).await.unwrap();
     store.list_ready_roots(None, 8).await.unwrap();
     store.list_open_sessions(None, 8).await.unwrap();
-    store.list_active_program_runs(None, 8).await.unwrap();
-    store.list_program_notices(None, 8).await.unwrap();
     store
         .list_recent_sessions(&locations, None, 8, None)
         .await
@@ -1001,8 +999,7 @@ fn offline_identity_pages_classify_non_text_and_invalid_utf8_as_corruption() {
 }
 #[cfg(unix)]
 use crate::session_store::{
-    LIST_AGENT_CHILDREN_SQL, LIST_PROGRAM_NOTICES_SQL, LIST_READY_MESSAGES_AFTER_SQL,
-    LIST_READY_ROOTS_AFTER_SQL,
+    LIST_AGENT_CHILDREN_SQL, LIST_READY_MESSAGES_AFTER_SQL, LIST_READY_ROOTS_AFTER_SQL,
 };
 #[cfg(any(unix, windows))]
 use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
@@ -1290,18 +1287,6 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
     assert!(
         children.contains("INDEX child_records (<expr>=? AND record_key>? AND record_key<?)"),
         "{children}"
-    );
-
-    let notices = connection
-        .query_row(
-            &format!("EXPLAIN QUERY PLAN {LIST_PROGRAM_NOTICES_SQL}"),
-            params!["pm:session", 8_i64],
-            |row| row.get::<_, String>(3),
-        )
-        .unwrap();
-    assert!(
-        notices.contains("INDEX pending_records (record_key>? AND record_key<?)"),
-        "{notices}"
     );
 
     let ready_roots = connection
@@ -2710,8 +2695,8 @@ fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
                         turn_id: TurnId::new("turn-1").unwrap(),
                     },
                     resolved_after_seq: 0,
-                    resolved_terminal_seq: 0,
-                    resolved_terminal_control_seq: 0,
+                    resolved_fact_seq: 0,
+                    resolved_control_seq: 0,
                     requested_turns: rsi_agent_session_protocol::ForkTurnSelection::None,
                     effective_turns: 0,
                 }
@@ -3561,10 +3546,6 @@ async fn warm_reader_case(fact_count: usize, text_bytes: usize, iterations: usiz
     );
 }
 
-#[path = "tests/program.rs"]
-#[cfg(unix)]
-mod program;
-
 #[tokio::test]
 #[cfg(unix)]
 async fn warm_subtree_reads_no_full_headers_and_cold_owner_corruption_is_rejected() {
@@ -3884,13 +3865,6 @@ async fn live_index_reads_and_checkpoint_writes_use_the_session_row_for_retireme
     assert_eq!(
         store
             .previous_model_intent(&id, 1, ModelEventPurpose::Conversation)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .program_run_for_creator(&id, &TurnId::new("t").unwrap())
             .await
             .unwrap(),
         None

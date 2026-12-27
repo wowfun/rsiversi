@@ -31,7 +31,6 @@ pub(super) fn mailbox_slots(
             child_record!(),
             " AND json_extract(payload,'$.p') = ?1
                    AND record_key > 'aa:' AND record_key < 'aa;')
-              + EXISTS(SELECT 1 FROM store_records WHERE record_key = 'ap:' || ?1)
               + CASE WHEN ?2 THEN (SELECT COUNT(*) FROM store_records
                   WHERE record_key >= 'pm:' || ?1 || char(1)
                   AND record_key < 'pm:' || ?1 || char(2)) ELSE 0 END"
@@ -104,7 +103,6 @@ impl ActivationRow {
             t: active.turn_id,
             ph: active.phase,
             rb: active.completion_reserved_bytes,
-            prog: active.completion_to_program,
         };
         let changed = transaction
             .prepare_cached(query)
@@ -137,22 +135,13 @@ pub(super) fn validate_sqlite_quiescence_guard(
 ) -> Result<()> {
     if let Some(root) = root {
         let snapshot = super::session_store::read_agent_subtree(transaction, &root.session_id)?;
-        if !root.activation_owned_only && snapshot.session.has_active_program {
-            return Err(StoreError::SessionNotQuiescent {
-                session: root.session_id.to_string(),
-            });
-        }
         for descendant in snapshot
             .descendants
             .iter()
             .filter(|child| !root.activation_owned_only || snapshot.activation_owns(child))
         {
             let status = &descendant.status;
-            if status.has_active_activation
-                || status.has_open_turn
-                || status.has_waking_message
-                || status.has_active_program
-            {
+            if status.has_active_activation || status.has_open_turn || status.has_waking_message {
                 return Err(StoreError::SessionNotQuiescent {
                     session: status.session_id.to_string(),
                 });
@@ -414,11 +403,8 @@ pub(super) fn apply_atomic_sqlite_append(
             AgentControlRecordBody::ActivationSettled { .. } => {
                 settled_seq = Some(record.seq());
             }
-            AgentControlRecordBody::InboxPaused => {
-                inbox_paused_update = Some(true);
-            }
-            AgentControlRecordBody::InboxResumed => {
-                inbox_paused_update = Some(false);
+            body if let Some(paused) = body.inbox_suspension() => {
+                inbox_paused_update = Some(paused)
             }
             _ => {}
         }
@@ -566,29 +552,15 @@ impl ControlIndexer<'_, '_, '_> {
                     MessageDiscardReason::Replaced,
                     following,
                 ),
-            AgentControlRecordBody::QueueMutationRecorded { receipt } => super::queue::insert(
+            body @ (AgentControlRecordBody::QueueMutationRecorded { .. }
+            | AgentControlRecordBody::QueueResumeRecorded { .. }) => super::queue::insert(
                 self.transaction,
                 self.session_id,
                 &mut self.state.index,
-                receipt,
+                body.queue_operation_id().expect("matched queue receipt"),
+                self.record.seq(),
             ),
-            AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. }
-            | AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                self.project_activation()?;
-                self.state
-                    .index
-                    .activation_controls
-                    .entry(activation_id.as_str().to_owned())
-                    .or_default()
-                    .push(self.record.seq());
-                Ok(())
-            }
-            AgentControlRecordBody::ProgramRun { .. } => super::program::insert(
-                self.transaction,
-                self.session_id,
-                &mut self.state.index,
-                self.record,
-            ),
+            AgentControlRecordBody::ActivationSettled { .. } => self.project_activation(),
             AgentControlRecordBody::DomainStateCommitted { commit } => super::domain::insert(
                 self.transaction,
                 self.session_id,
@@ -597,8 +569,7 @@ impl ControlIndexer<'_, '_, '_> {
                 self.record,
                 commit,
             ),
-            AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::InboxPaused
+            AgentControlRecordBody::InboxPaused
             | AgentControlRecordBody::InboxResumed
             | AgentControlRecordBody::TurnBoundaryRecorded { .. } => Ok(()),
             AgentControlRecordBody::MessageAccepted {
@@ -1170,7 +1141,6 @@ pub(super) const fn mailbox_target(ready: bool) -> MessageTarget {
 pub(super) fn decode_message_source(bytes: &[u8]) -> Result<AgentMessageSourceKind> {
     Ok(match bytes {
         b"command" => AgentMessageSourceKind::Command,
-        b"program" => AgentMessageSourceKind::Program,
         b"human" => AgentMessageSourceKind::Human,
         b"application" => AgentMessageSourceKind::Application,
         b"agent" => AgentMessageSourceKind::Agent,

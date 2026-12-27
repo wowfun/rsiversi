@@ -20,7 +20,6 @@ pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
 };
-use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -214,13 +213,6 @@ pub(super) struct IndexedDomainRequest {
     pub control_bytes: usize,
 }
 
-/// Per-session ProgramRun history entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct IndexedProgramRun {
-    pub head: StoreProgramHead,
-    pub records: Vec<(u64, u64)>,
-}
-
 /// Standalone manual compaction Fact entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct IndexedCommandFact {
@@ -270,10 +262,6 @@ pub(super) struct SessionIndex {
     pub domain_requests: BTreeMap<String, IndexedDomainRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generation_selections: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub program_runs: Vec<IndexedProgramRun>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub activation_controls: BTreeMap<String, Vec<u64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub message_feedback: BTreeMap<u64, Vec<u64>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -506,10 +494,7 @@ fn control_line_overhead(fact_seq: u64) -> usize {
 pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
     let byte_len = seg.byte_len as usize;
     let raw_len = seg.raw_len as usize;
-    if byte_len == 0
-        || raw_len == 0
-        || raw_len > MAXIMUM_SEGMENT_RAW_BYTES
-    {
+    if byte_len == 0 || raw_len == 0 || raw_len > MAXIMUM_SEGMENT_RAW_BYTES {
         return Err(StoreError::Corrupt(
             "session log segment length out of bounds".into(),
         ));
@@ -642,7 +627,11 @@ pub fn trim_idle_caches() {
     if !HAS_IDLE_CACHES.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
-    for pool in [&PLAIN_COMPRESSORS, &DICT_COMPRESSORS, &SEALED_DICT_COMPRESSORS] {
+    for pool in [
+        &PLAIN_COMPRESSORS,
+        &DICT_COMPRESSORS,
+        &SEALED_DICT_COMPRESSORS,
+    ] {
         if let Ok(mut guard) = pool.lock() {
             *guard = Vec::new();
         }
@@ -733,8 +722,7 @@ pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<
 }
 
 fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<Vec<u8>> {
-    if expected_len > MAXIMUM_SEGMENT_RAW_BYTES
-        || frame.len() > max_zstd_frame_bytes(expected_len)
+    if expected_len > MAXIMUM_SEGMENT_RAW_BYTES || frame.len() > max_zstd_frame_bytes(expected_len)
     {
         return Err(StoreError::Corrupt(
             "Zstandard session frame exceeds bounded allocation limit".into(),
@@ -785,16 +773,12 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
 }
 
 pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8]) -> Result<()> {
-    if json.is_empty()
-        || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES
-    {
+    if json.is_empty() || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES {
         return Err(StoreError::Invalid(
             "session index exceeds 16 MiB uncompressed byte bound".into(),
         ));
     }
-    blob.reserve_exact(
-        header.len() + 4 + zstd::compress_bound(json.len()),
-    );
+    blob.reserve_exact(header.len() + 4 + zstd::compress_bound(json.len()));
     blob.extend_from_slice(header);
     let start = blob.len();
     let raw_len = u32::try_from(json.len()).expect("bounded session index");
@@ -827,8 +811,7 @@ impl TailBuffers {
             existing / TAIL_BLOCK * TAIL_BLOCK
         };
         for block in self.raw[start..].chunks(TAIL_BLOCK) {
-            self.log
-                .reserve(4 + zstd::compress_bound(block.len()));
+            self.log.reserve(4 + zstd::compress_bound(block.len()));
             if self.log.is_empty() {
                 self.log.extend_from_slice(&[0; 4]);
             }
@@ -857,9 +840,7 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
     if blob.is_empty() {
         return Ok(SessionIndex::default());
     }
-    if blob.len() < 5
-        || blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES
-    {
+    if blob.len() < 5 || blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "session_index blob size out of bounds".into(),
         ));
@@ -2293,8 +2274,13 @@ fn read_sealed_segment_bytes(
         ));
     }
     let seg_cache = SEGMENT_CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(8)));
-    let cache_key = (seg.raw_len as usize <= 256 * 1024)
-        .then(|| (session_log_path(root, session_id), seg.byte_offset, seg.byte_len));
+    let cache_key = (seg.raw_len as usize <= 256 * 1024).then(|| {
+        (
+            session_log_path(root, session_id),
+            seg.byte_offset,
+            seg.byte_len,
+        )
+    });
     if let Some(ref key) = cache_key
         && let Ok(mut guard) = seg_cache.lock()
         && let Some(hit) = guard.get(key)
@@ -2636,16 +2622,14 @@ fn decode_logical_fact(
         let max_body = MAXIMUM_SESSION_FACT_BYTES.saturating_sub(extra);
         let body_bytes = if let Some(fast_len) = fast_claimed_body_json_len(&body) {
             if fast_len > max_body {
-                return Err(StoreError::Corrupt("session Fact exceeds byte bound".into()));
+                return Err(StoreError::Corrupt(
+                    "session Fact exceeds byte bound".into(),
+                ));
             }
             fast_len
         } else {
-            rsi_agent_session_protocol::write_bounded_compact_json(
-                std::io::sink(),
-                &body,
-                max_body,
-            )
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+            rsi_agent_session_protocol::write_bounded_compact_json(std::io::sink(), &body, max_body)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?
         };
         if body_bytes + extra != length {
             return Err(StoreError::Corrupt(
@@ -2811,9 +2795,7 @@ pub(super) fn read_facts_admitted_mode(
 
     for &seq in seqs {
         let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
-        if meta.logical_bytes() == 0
-            || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES
-        {
+        if meta.logical_bytes() == 0 || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES {
             return Err(StoreError::Corrupt(
                 "session Fact exceeds its byte bound".into(),
             ));
@@ -3201,7 +3183,8 @@ impl ControlSegmentLru {
             let controls = FrameControls::scan(&raw)?;
             let len = raw.len() + controls.allocated_bytes();
             while !self.entries.is_empty()
-                && (self.entries.len() >= STREAM_FACTS_CONTROL_LRU_SEGMENTS || self.total_bytes + len > STREAM_FACTS_CONTROL_LRU_BYTES)
+                && (self.entries.len() >= STREAM_FACTS_CONTROL_LRU_SEGMENTS
+                    || self.total_bytes + len > STREAM_FACTS_CONTROL_LRU_BYTES)
             {
                 if let Some((_, evicted, offsets)) = self.entries.pop_front() {
                     self.total_bytes -= evicted.len() + offsets.allocated_bytes();
@@ -3382,10 +3365,7 @@ pub(super) fn verify_session_log_file(
     let expected_raw = read_header_frame(connection, session_id)?;
     let frame0_len = usize::try_from(first_seg.byte_offset)
         .ok()
-        .filter(|&len| {
-            len > 0
-                && len <= max_zstd_frame_bytes(expected_raw.len())
-        })
+        .filter(|&len| len > 0 && len <= max_zstd_frame_bytes(expected_raw.len()))
         .ok_or_else(|| StoreError::Corrupt("Frame 0 byte offset out of bounds".into()))?;
 
     let mut expected_offset = first_seg.byte_offset;
@@ -3469,18 +3449,14 @@ pub(super) fn read_checkpoint_file(
     uncompressed_len: Option<usize>,
     reservation: rsi_api_protocol::ByteReservation,
 ) -> Result<rsi_api_protocol::RetainedBytes> {
-    if encoded_len == 0
-        || encoded_len > max_zstd_frame_bytes(MAXIMUM_CONTEXT_CHECKPOINT_BYTES)
-    {
+    if encoded_len == 0 || encoded_len > max_zstd_frame_bytes(MAXIMUM_CONTEXT_CHECKPOINT_BYTES) {
         return Err(StoreError::Corrupt(
             "checkpoint encoded_bytes out of bounds".into(),
         ));
     }
     match uncompressed_len {
         Some(raw_len) => {
-            if raw_len <= encoded_len
-                || raw_len > MAXIMUM_CONTEXT_CHECKPOINT_BYTES
-            {
+            if raw_len <= encoded_len || raw_len > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
                 return Err(StoreError::Corrupt(
                     "checkpoint uncompressed_bytes out of bounds".into(),
                 ));

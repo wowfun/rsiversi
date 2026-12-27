@@ -99,7 +99,6 @@ impl AtomicSessionAppend {
             if let SessionFactBody::InputMessageClaimed { source, .. } = fact.body() {
                 use rsi_agent_session_protocol::InputMessageSource as Source;
                 if let Source::Command { message_id, .. }
-                | Source::Program { message_id, .. }
                 | Source::Human { message_id, .. }
                 | Source::Application { message_id, .. }
                 | Source::Continuation { message_id, .. }

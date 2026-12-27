@@ -301,8 +301,8 @@ fn redirected_plugin_children_keep_the_creation_directory_across_nested_delegati
                 parent_header_fingerprint: child.fingerprint().to_owned(),
                 point: ForkPoint::before(&TurnId::new("turn").unwrap()),
                 resolved_after_seq: 0,
-                resolved_terminal_seq: 0,
-                resolved_terminal_control_seq: 0,
+                resolved_fact_seq: 0,
+                resolved_control_seq: 0,
                 requested_turns: ForkTurnSelection::None,
                 effective_turns: 0,
             }
@@ -408,8 +408,8 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
                 turn_id: TurnId::new("turn").unwrap(),
             },
             resolved_after_seq: 0,
-            resolved_terminal_seq: 0,
-            resolved_terminal_control_seq: 0,
+            resolved_fact_seq: 0,
+            resolved_control_seq: 0,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
         }
@@ -1248,36 +1248,15 @@ fn entered_agent_and_completion_messages_keep_the_agent_text_bound() {
 }
 
 #[test]
-fn fork_selection_checks_the_count_when_parsing_and_decoding() {
-    for (text, encoded) in [
-        ("none", json!("none")),
-        ("all", json!("all")),
-        ("00000000000000000001", json!({"last": 1})),
-        ("18446744073709551615", json!({"last": u64::MAX})),
+fn fork_selection_checks_the_count_when_decoding() {
+    for encoded in [
+        json!("none"),
+        json!("all"),
+        json!({"last": 1}),
+        json!({"last": u64::MAX}),
     ] {
-        let selection = ForkTurnSelection::parse(text).unwrap();
+        let selection: ForkTurnSelection = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(serde_json::to_value(selection).unwrap(), encoded);
-        assert_eq!(
-            serde_json::from_value::<ForkTurnSelection>(encoded).unwrap(),
-            selection
-        );
-    }
-    for invalid in [
-        "",
-        "0",
-        "00",
-        "01x",
-        "+1",
-        "-1",
-        " 1",
-        "1 ",
-        "000000000000000000001",
-        "18446744073709551616",
-    ] {
-        assert!(
-            ForkTurnSelection::parse(invalid).is_err(),
-            "accepted {invalid:?}"
-        );
     }
     for invalid in [json!(0), json!(-1), json!("1"), json!(1.5)] {
         assert!(serde_json::from_value::<ForkTurnSelection>(json!({"last": invalid})).is_err());
@@ -1294,8 +1273,8 @@ fn fork_lineage_is_exact_and_tamper_evident() {
                 turn_id: TurnId::new("turn-first").unwrap(),
             },
             resolved_after_seq: 0,
-            resolved_terminal_seq: 0,
-            resolved_terminal_control_seq: 0,
+            resolved_fact_seq: 0,
+            resolved_control_seq: 0,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
         }
@@ -1323,8 +1302,8 @@ fn fork_lineage_is_exact_and_tamper_evident() {
                 turn_id: TurnId::new("turn-spawn").unwrap(),
             },
             resolved_after_seq: 0,
-            resolved_terminal_seq: 7,
-            resolved_terminal_control_seq: 1,
+            resolved_fact_seq: 7,
+            resolved_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 2,
         }
@@ -1336,10 +1315,10 @@ fn fork_lineage_is_exact_and_tamper_evident() {
     .unwrap();
     assert_named_spawn_header(&child);
     assert_eq!(child.format_version(), SESSION_FORMAT_VERSION);
-    assert_eq!(child.history_origin().unwrap().resolved_terminal_seq, 7);
+    assert_eq!(child.history_origin().unwrap().resolved_fact_seq, 7);
     assert_independent_fork(&child);
     {
-        let (field, value) = ("resolved_terminal_control_seq", json!(0));
+        let (field, value) = ("resolved_control_seq", json!(0));
         let mut encoded = serde_json::to_value(&child).unwrap();
         encoded["fork_origin"]["origin"]["history"][field] = value;
         assert!(
@@ -1365,8 +1344,8 @@ fn fork_lineage_rejects_nonempty_intervals_with_zero_effective_turns() {
                 turn_id: TurnId::new("turn-1").unwrap(),
             },
             resolved_after_seq: 0,
-            resolved_terminal_seq: 7,
-            resolved_terminal_control_seq: 1,
+            resolved_fact_seq: 7,
+            resolved_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
         }
@@ -1702,51 +1681,6 @@ fn assert_named_spawn_header(child: &SessionHeader) {
             serde_json::from_value::<SessionHeader>(invalid).is_err(),
             "{path}"
         );
-    }
-}
-
-#[test]
-fn entered_program_notice_preserves_mailbox_content_and_envelope_bounds() {
-    let source = ProgramCompletionSource {
-        run_id: ProgramRunId::new("run").unwrap(),
-        generation: "a".repeat(64),
-        terminal_control_seq: 4,
-    };
-    for content in [
-        vec![AgentMessageContent::Text {
-            text: "done".into(),
-        }],
-        vec![
-            AgentMessageContent::Text { text: "a".into() },
-            AgentMessageContent::Text { text: "b".into() },
-        ],
-        vec![AgentMessageContent::Text {
-            text: "x".repeat(8000),
-        }],
-        vec![AgentMessageContent::Text {
-            text: "x".repeat(8193),
-        }],
-    ] {
-        let message = AgentMessage {
-            message_id: MessageId::new("notice").unwrap(),
-            source: AgentMessageSource::Program {
-                source: source.clone(),
-            },
-            content: content.clone(),
-            options: MessageOptions::default(),
-        };
-        let valid = message.validate().is_ok();
-        let entered = SessionFact::new(
-            1,
-            1,
-            SessionFactBody::InputMessageClaimed {
-                turn_id: TurnId::new("turn").unwrap(),
-                step_id: StepId::new("step").unwrap(),
-                source: message.claimed_source(),
-                content,
-            },
-        );
-        assert_eq!(entered.is_ok(), valid);
     }
 }
 

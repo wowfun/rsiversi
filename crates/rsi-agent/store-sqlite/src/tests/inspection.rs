@@ -1,13 +1,10 @@
 use super::*;
 
-#[tokio::test]
-async fn offline_inspection_includes_unloaded_domain_cas_references() {
+pub(super) async fn seed_domain_references(store: &SqliteStore) -> (SessionId, SessionId, String) {
     use rsi_agent_session_protocol::{
         DomainIdentity, DomainMutationSource, DomainSnapshot, DomainStateCommit, DomainStateUpdate,
         DomainStateValue, ReferenceCollector,
     };
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("domain-inspection");
     let id = header.session_id().clone();
     let object = store
@@ -16,7 +13,7 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
         .unwrap();
     let mut references = ReferenceCollector::default();
     references.cas(&object.sha256, object.byte_len).unwrap();
-    let other = seed_session(&store, "retained-by-domain").await;
+    let other = seed_session(store, "retained-by-domain").await;
     references.session(&id).unwrap();
     references.session(&other).unwrap();
     let snapshot = DomainSnapshot::new(
@@ -33,7 +30,7 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
     store
         .commit_agent(rsi_agent_store_protocol::AtomicAgentCommit {
             sessions: vec![rsi_agent_store_protocol::AtomicSessionAppend {
-                session_id: id,
+                session_id: id.clone(),
                 expected_fact_seq: 0,
                 expected_control_seq: 0,
                 header: Some(header),
@@ -55,6 +52,14 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
     let digest = object.sha256.clone();
     store.validate_references().await.unwrap();
     drop(object);
+    (id, other, digest)
+}
+
+#[tokio::test]
+async fn offline_inspection_includes_unloaded_domain_cas_references() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (_, other, digest) = seed_domain_references(&store).await;
     drop(store);
     fs::remove_file(root.path().join("cas").join(&digest)).unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
@@ -367,22 +372,11 @@ async fn inspection_bounds_corrupt_keys_and_streams_the_digest_primary_tree() {
 }
 
 #[tokio::test]
-async fn full_inspection_checks_canonical_program_references_beyond_sqlite_verify() {
+async fn full_inspection_checks_canonical_domain_references_beyond_sqlite_verify() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    Box::pin(rsi_agent_testkit::assert_program_store_contract(
-        &store,
-        &test_header("inspection-program"),
-        &test_fact(1),
-    ))
-    .await;
-    let object = store
-        .put_cas(Arc::from(b"0123456789".as_slice()))
-        .await
-        .unwrap();
-    fs::remove_file(root.path().join("cas").join(&object.sha256)).unwrap();
-    let digest = object.sha256.clone();
-    drop(object);
+    let (_, _, digest) = seed_domain_references(&store).await;
+    fs::remove_file(root.path().join("cas").join(&digest)).unwrap();
     drop(store);
     Connection::open(root.path().join("sessions.sqlite3"))
         .unwrap()
@@ -409,7 +403,7 @@ async fn full_inspection_checks_canonical_program_references_beyond_sqlite_verif
         CasInspectionLocation::Reference { .. }
     ) && event.issue
         == Some(CasInspectionIssue::LengthMismatch {
-            expected: 10,
+            expected: 20,
             actual: 11
         })));
 }

@@ -279,6 +279,49 @@ pub(super) fn reject_uncheckpointed_wal(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_catalog(root: &Path, path: &Path) -> Result<()> {
+    let mut catalog = if sqlite_file_metadata(&root.join("sessions.sqlite3-wal"), "SQLite WAL")?
+        .is_some_and(|file| file.len() != 0)
+    {
+        // Immutable mode skips the WAL. SQLite needs a writable descriptor for
+        // exclusive locking, which keeps the WAL index in memory instead of -shm.
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql_error)?;
+        connection
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .map_err(sql_error)?;
+        connection
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA query_only = ON;")
+            .map_err(sql_error)?;
+        connection
+    } else {
+        open_verification_database(path)?
+    };
+    initialize_or_validate_schema(&mut catalog, false)?;
+    Ok(())
+}
+
+pub(super) fn acquire_catalog_lock(root: &Path) -> Result<WriterLease> {
+    match acquire_existing_writer_lock(root) {
+        Err(StoreError::NotFound(_)) => {
+            // A restored backup can omit the lock. Reject an old copy without
+            // leaving a new inode behind, then perform normal admission under lease.
+            let path = root.join("sessions.sqlite3");
+            if sqlite_file_metadata(&path, "SQLite database")?.is_some_and(|file| file.len() != 0) {
+                validate_catalog(root, &path)?;
+            }
+            acquire_writer_lock(root)
+        }
+        lease => lease,
+    }
+}
+
 pub(super) fn acquire_writer_lock(root: &Path) -> Result<WriterLease> {
     open_writer_lock(root, true)
 }

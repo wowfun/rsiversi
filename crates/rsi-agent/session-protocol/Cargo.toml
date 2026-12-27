@@ -10,8 +10,12 @@ publish = false
 path = "src/lib.rs"
 doctest = false
 
+[[test]]
+name = "persistence"
+required-features = ["schema"]
+
 [features]
-schema = ["dep:schemars", "rsi-ai-protocol/schema", "rsi-approval-protocol/schema", "rsi-execution-protocol/schema", "rsi-media-protocol/schema", "rsi-sandbox/schema", "rsi-tools-protocol/schema"]
+schema = ["dep:schemars", "rsi-ai-protocol/schema", "rsi-approval-protocol/schema", "rsi-execution-protocol/schema", "rsi-workspace-protocol/schema", "rsi-media-protocol/schema", "rsi-sandbox/schema", "rsi-tools-protocol/schema"]
 parity-counters = ["rsi-counters/enabled"]
 
 [dependencies]
@@ -20,6 +24,7 @@ schemars = { workspace = true, optional = true }
 rsi-meta-contract = { path = "../../rsi-meta/contract" }
 rsi-execution-protocol = { path = "../../rsi-execution/protocol" }
 jsonschema.workspace = true
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-approval-protocol = { path = "../../rsi-approval/protocol" }
@@ -34,6 +39,7 @@ hex.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["schema"] }
 schemars.workspace = true
 rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
 rsi-approval-protocol = { path = "../../rsi-approval/protocol", features = ["schema"] }

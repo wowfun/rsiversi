@@ -45,11 +45,9 @@ mod prompt_title;
 pub use activity::*;
 pub use prompt_title::{MAXIMUM_PROMPT_TITLE_BYTES, prompt_title};
 mod queue;
-pub use queue::{validate_queue_successor, validate_queue_suffix, validate_queue_withdrawal};
-mod program;
-pub use program::*;
-mod program_graph;
-pub use program_graph::*;
+pub use queue::{
+    StoreQueueReceipt, validate_queue_successor, validate_queue_suffix, validate_queue_withdrawal,
+};
 mod evidence;
 mod suffix;
 mod window;
@@ -95,7 +93,7 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 78;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 79;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.
@@ -322,14 +320,6 @@ impl AppendBatch {
             ));
         }
         if let Some(header) = &self.header {
-            if matches!(
-                header.execution_owner(),
-                Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun { .. })
-            ) {
-                return Err(StoreError::Invalid(
-                    "Program child creation requires a paired atomic Agent commit".into(),
-                ));
-            }
             if header.session_id() != &self.session_id || self.expected_seq != 0 {
                 return Err(StoreError::Invalid(
                     "a creation header must match the session and expected sequence zero".into(),
@@ -600,7 +590,7 @@ pub struct AtomicAgentCommit {
 pub struct AgentQuiescenceGuard {
     /// Subtree whose strict descendants are checked in the write transaction.
     pub session_id: SessionId,
-    /// True excludes every branch crossing a `ProgramRun` ownership edge.
+    /// True excludes every branch crossing an independent plugin ownership edge.
     pub activation_owned_only: bool,
 }
 impl From<SessionId> for AgentQuiescenceGuard {
@@ -612,7 +602,7 @@ impl From<SessionId> for AgentQuiescenceGuard {
     }
 }
 impl AgentQuiescenceGuard {
-    /// Activation settlement excludes independently owned Program branches.
+    /// Activation settlement excludes independently owned plugin branches.
     pub const fn activation(session_id: SessionId) -> Self {
         Self {
             session_id,
@@ -710,8 +700,6 @@ pub struct StoreActiveActivation {
     pub phase: StoreActivationPhase,
     /// Parent-mailbox bytes reserved for this activation's completion.
     pub completion_reserved_bytes: Option<u64>,
-    /// Exact initial completion uses the immutable Header Program sink and no mailbox slot.
-    pub completion_to_program: bool,
 }
 
 /// One bounded lexical page of sessions waiting for descendant settlement.
@@ -937,7 +925,6 @@ pub fn message_permits_promotion(
     matches!(
         source,
         rsi_agent_session_protocol::AgentMessageSourceKind::Completion
-            | rsi_agent_session_protocol::AgentMessageSourceKind::Program
     ) || delivery == MessageDelivery::Steer && bound_turn.is_some()
 }
 
@@ -1428,8 +1415,6 @@ pub struct StoreAgentSessionStatus {
     pub has_active_activation: bool,
     /// At least one message requires activation.
     pub has_waking_message: bool,
-    /// An independent program run remains unfinished.
-    pub has_active_program: bool,
 }
 
 /// Immutable descendant lineage with activity from the same snapshot.
@@ -1763,15 +1748,15 @@ pub struct StoreTurnBoundary {
     durable_seq: u64,
 }
 
-/// Immutable completed-parent boundary resolved for one fork request.
+/// Immutable paired parent boundary resolved for one fork request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreForkBoundary {
     /// Exclusive Fact cursor before the first selected completed Turn.
     pub resolved_after_seq: u64,
-    /// Latest inherited terminal sequence, or zero for no inherited turns.
-    pub resolved_terminal_seq: u64,
-    /// Exact canonical control horizon recorded with the selected terminal, or zero.
-    pub resolved_terminal_control_seq: u64,
+    /// Last inherited Fact sequence, or zero for no inherited history.
+    pub resolved_fact_seq: u64,
+    /// Exact canonical control horizon at the selected cut, or zero.
+    pub resolved_control_seq: u64,
     /// Completed turns selected by the request.
     pub effective_turns: u64,
 }
@@ -1794,8 +1779,8 @@ impl StoreForkBoundary {
             return Ok(self);
         }
         if self.effective_turns == 0 {
-            self.resolved_terminal_seq = prefix;
-            self.resolved_terminal_control_seq = 1;
+            self.resolved_fact_seq = prefix;
+            self.resolved_control_seq = 1;
         } else if self.resolved_after_seq >= first_native {
             return Err(StoreError::Invalid(
                 "fork would span an unselected execution".into(),
@@ -2468,7 +2453,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         &self,
         session: &SessionId,
         operation: &rsi_agent_session_protocol::QueueOperationId,
-    ) -> Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>> {
+    ) -> Result<Option<StoreQueueReceipt>> {
         let _ = (session, operation);
         Err(StoreError::Invalid(
             "Store does not support queue receipts".into(),
@@ -2996,75 +2981,6 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Agent Store does not support waiting-activation listing".into(),
         ))
     }
-    /// Looks up the unique durable run for one creator Turn, including terminal runs.
-    async fn program_run_for_creator(
-        &self,
-        _session: &SessionId,
-        _turn: &TurnId,
-    ) -> Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        Err(StoreError::Invalid(
-            "Program creator lookup is unsupported".into(),
-        ))
-    }
-    /// Reads all records of one run, bounded by its independent byte and count budgets.
-    async fn read_program_records(
-        &self,
-        session_id: &SessionId,
-        run_id: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<Option<StoreProgramRecords>> {
-        let _ = (session_id, run_id);
-        Err(StoreError::Invalid(
-            "this Store does not support program records".into(),
-        ))
-    }
-    /// Reads the complete bounded indexed suffix after one retained control cursor.
-    /// The returned head and records share a Store snapshot; no old payload is read.
-    async fn read_program_records_after(
-        &self,
-        session_id: &SessionId,
-        run_id: &rsi_agent_session_protocol::ProgramRunId,
-        after: u64,
-    ) -> Result<Option<StoreProgramRecords>> {
-        let _ = (session_id, run_id, after);
-        Err(StoreError::Invalid(
-            "this Store does not support indexed Program suffix reads".into(),
-        ))
-    }
-    /// Enumerates pending typed Program notices, including non-waking next-Step input.
-    async fn list_program_notices(
-        &self,
-        after: Option<&StoreProgramNotice>,
-        limit: usize,
-    ) -> Result<StoreProgramNoticePage> {
-        let _ = after;
-        validate_session_read_limit(limit)?;
-        Err(StoreError::Invalid(
-            "this Store does not support Program notice indexing".into(),
-        ))
-    }
-    /// Lists one Session's acceptance positions in descending order at a fixed seed.
-    async fn list_program_history(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> Result<StoreProgramHistoryPage> {
-        let _ = (session, seed, before, limit);
-        Err(StoreError::Invalid("program history is unavailable".into()))
-    }
-    /// Enumerates unfinished runs without scanning dormant Session history.
-    async fn list_active_program_runs(
-        &self,
-        after: Option<&StoreProgramCursor>,
-        limit: usize,
-    ) -> Result<StoreProgramPage> {
-        let _ = after;
-        validate_session_read_limit(limit)?;
-        Err(StoreError::Invalid(
-            "this Store does not support active program indexing".into(),
-        ))
-    }
     /// Returns the live durable tail for a terminal Turn when the nonempty
     /// suffix after `after_seq` meets either minimum in the same snapshot.
     /// A Store without checkpoint maintenance returns `None`.
@@ -3546,7 +3462,6 @@ mod tests {
             (Kind::Continuation, MessageDelivery::NextStep, false, false),
             (Kind::Agent, MessageDelivery::NextStep, false, false),
             (Kind::Completion, MessageDelivery::NextStep, false, true),
-            (Kind::Program, MessageDelivery::NextStep, false, true),
         ] {
             assert_eq!(
                 super::message_permits_promotion(source, delivery, bound.then_some(&turn)),
@@ -3848,7 +3763,7 @@ mod tests {
     }
     #[test]
     fn indexed_activation_membership_matches_lineage_at_the_tree_bound() {
-        use rsi_agent_session_protocol::{ExecutionOwner, ProgramRunId};
+        use rsi_agent_session_protocol::ExecutionOwner;
         let status = |name: &str| StoreAgentSessionStatus {
             inbox_paused: false,
             session_id: SessionId::new(name).unwrap(),
@@ -3857,7 +3772,6 @@ mod tests {
             has_open_turn: false,
             has_active_activation: false,
             has_waking_message: false,
-            has_active_program: false,
         };
         let mut tree = StoreAgentSubtreeSnapshot {
             session: status("root"),
@@ -3867,25 +3781,21 @@ mod tests {
             let mut parent = tree.session.session_id.clone();
             for depth in 1_usize..=3 {
                 let name = format!("node-{:03}", group * 3 + 4 - depth);
-                let execution_owner =
-                    if (group % 3 == 0 && depth == 2) || (group % 3 == 1 && depth == 1) {
-                        ExecutionOwner::ProgramRun {
-                            session_id: parent.clone(),
-                            run_id: ProgramRunId::new("run").unwrap(),
-                            ordinal: 1,
-                        }
-                    } else if group % 3 == 2 && depth == 3 {
-                        ExecutionOwner::Plugin {
-                            session_id: parent.clone(),
-                            plugin: "@example/reviewer".into(),
-                            tool: None,
-                        }
-                    } else {
-                        ExecutionOwner::TurnActivation {
-                            session_id: parent.clone(),
-                            turn_id: TurnId::new("turn").unwrap(),
-                        }
-                    };
+                let execution_owner = if (group % 3 == 0 && depth == 2)
+                    || (group % 3 == 1 && depth == 1)
+                    || (group % 3 == 2 && depth == 3)
+                {
+                    ExecutionOwner::Plugin {
+                        session_id: parent.clone(),
+                        plugin: "@example/reviewer".into(),
+                        tool: None,
+                    }
+                } else {
+                    ExecutionOwner::TurnActivation {
+                        session_id: parent.clone(),
+                        turn_id: TurnId::new("turn").unwrap(),
+                    }
+                };
                 let mut path = vec![u16::try_from(group + 1).unwrap()];
                 path.resize(depth, 1);
                 tree.descendants.push(StoreAgentDescendantStatus {

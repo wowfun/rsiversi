@@ -229,6 +229,13 @@ impl DomainSnapshot {
 pub enum DomainMutationSource {
     /// Frozen complete initial domain set in the fresh Session commit.
     Baseline,
+    /// Initial generation bound to one saved registration, with no durable file grants.
+    WorkspaceEnvironmentChanged {
+        /// Executable selection of the first generation.
+        selection: crate::GenerationSelection,
+        /// Opaque registration assigned at Session creation.
+        workspace_id: crate::WorkspaceId,
+    },
     /// Kernel commits one executable selection with changed states and explicit removals.
     Generation {
         /// Diagnostic executable identity retained by this canonical commit.
@@ -262,6 +269,11 @@ pub enum DomainMutationSource {
         /// Kernel-bound originating Turn, including Hook and Tool contributions.
         turn_id: crate::TurnId,
     },
+    /// Settled, read-only observer evidence for a potentially completed Turn.
+    WorkspaceChangesRecorded {
+        /// Turn observed by the review owner.
+        turn_id: crate::TurnId,
+    },
     /// Authenticated plugin-owned CAS record append, allowed while idle or active.
     PluginRecords {
         /// Registered producer owning the appended slice.
@@ -276,7 +288,9 @@ impl DomainMutationSource {
     pub const fn is_initial(&self) -> bool {
         matches!(
             self,
-            Self::Baseline | Self::Generation { turn_id: None, .. }
+            Self::Baseline
+                | Self::WorkspaceEnvironmentChanged { .. }
+                | Self::Generation { turn_id: None, .. }
         )
     }
 
@@ -287,13 +301,28 @@ impl DomainMutationSource {
 
     /// A generation selection with changed states and explicit removals.
     pub const fn is_generation(&self) -> bool {
-        matches!(self, Self::Generation { .. } | Self::Recovery { .. })
+        matches!(
+            self,
+            Self::WorkspaceEnvironmentChanged { .. }
+                | Self::Generation { .. }
+                | Self::Recovery { .. }
+        )
+    }
+
+    /// Initial Workspace registration, if this Session follows one.
+    pub const fn workspace_environment(&self) -> Option<&crate::WorkspaceId> {
+        match self {
+            Self::WorkspaceEnvironmentChanged { workspace_id, .. } => Some(workspace_id),
+            _ => None,
+        }
     }
 
     /// Diagnostic digest selected by a generation commit.
     pub const fn generation_selection(&self) -> Option<&crate::GenerationSelection> {
         match self {
-            Self::Generation { selection, .. } | Self::Recovery { selection } => Some(selection),
+            Self::WorkspaceEnvironmentChanged { selection, .. }
+            | Self::Generation { selection, .. }
+            | Self::Recovery { selection } => Some(selection),
             _ => None,
         }
     }
@@ -313,6 +342,8 @@ impl DomainMutationSource {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Baseline
+            | Self::WorkspaceChangesRecorded { .. }
+            | Self::WorkspaceEnvironmentChanged { .. }
             | Self::Turn { .. }
             | Self::Generation { .. }
             | Self::Recovery { .. } => Ok(()),
@@ -696,11 +727,20 @@ impl DomainStateCommit {
             ));
         }
         if let DomainMutationSource::Continuation { domain, .. } = &source
-            && (updates.len() != 1
-                || updates[0].snapshot().identity() != domain)
+            && (updates.len() != 1 || updates[0].snapshot().identity() != domain)
         {
             return Err(SessionError::Invalid(
                 "continuation commit must replace exactly its owning domain".into(),
+            ));
+        }
+        if matches!(
+            &source,
+            DomainMutationSource::WorkspaceChangesRecorded { .. }
+        ) && (updates.len() != 1
+            || updates[0].snapshot().identity() != &crate::WorkspaceReviewRef::identity())
+        {
+            return Err(SessionError::Invalid(
+                "review publication requires one review head".into(),
             ));
         }
         if matches!(&source, DomainMutationSource::PluginRecords { .. })

@@ -76,9 +76,7 @@ impl ReferenceSnapshotRef {
             ));
         }
         validate_sha256("reference snapshot", &self.sha256)?;
-        if self.byte_len == 0
-            || self.byte_len > MAXIMUM_REFERENCE_SNAPSHOT_BYTES as u64
-        {
+        if self.byte_len == 0 || self.byte_len > MAXIMUM_REFERENCE_SNAPSHOT_BYTES as u64 {
             return Err(SessionError::Invalid(
                 "invalid reference snapshot length".into(),
             ));
@@ -246,7 +244,7 @@ impl ReferenceReadRequest {
             .filter(|origin| {
                 origin.parent_session_id == self.recorded_session_id
                     && self.fact_seq > origin.resolved_after_seq
-                    && self.fact_seq <= origin.resolved_terminal_seq
+                    && self.fact_seq <= origin.resolved_fact_seq
             })
             .ok_or_else(|| {
                 SessionError::Invalid(

@@ -608,7 +608,9 @@ pub async fn assert_queue_store_contract(store: &dyn SessionStore, header: Sessi
             .read_queue_mutation(&session, &saved.operation_id)
             .await
             .unwrap(),
-        Some(saved.clone())
+        Some(rsi_agent_store_protocol::StoreQueueReceipt::Mutation(
+            saved.clone()
+        ))
     );
     let duplicate = receipt(
         "replace",
@@ -642,7 +644,9 @@ pub async fn assert_queue_store_contract(store: &dyn SessionStore, header: Sessi
             .read_queue_mutation(&session, &saved.operation_id)
             .await
             .unwrap(),
-        Some(saved.clone())
+        Some(rsi_agent_store_protocol::StoreQueueReceipt::Mutation(
+            saved.clone()
+        ))
     );
     // Rejections remain replayable without exhausting this Session’s editing lifetime.
     let mut seq = 67;
@@ -694,7 +698,56 @@ pub async fn assert_queue_store_contract(store: &dyn SessionStore, header: Sessi
             .read_queue_mutation(&session, &saved.operation_id)
             .await
             .unwrap(),
-        Some(saved)
+        Some(rsi_agent_store_protocol::StoreQueueReceipt::Mutation(saved))
     );
+    assert_resume_index(store, &session, seq + 1).await;
     store.validate_session(&session).await.unwrap();
+}
+
+async fn assert_resume_index(store: &dyn SessionStore, session: &SessionId, mut seq: u64) {
+    use rsi_agent_session_protocol::QueueResumeReceipt;
+    use rsi_agent_store_protocol::StoreQueueReceipt;
+
+    append(
+        store,
+        session,
+        seq,
+        None,
+        vec![record(seq + 1, AgentControlRecordBody::InboxPaused)],
+    )
+    .await
+    .unwrap();
+    seq += 1;
+    for (id, current) in [("stale-resume", false), ("fresh-resume", true)] {
+        let receipt = QueueResumeReceipt {
+            operation_id: QueueOperationId::new(id).unwrap(),
+            expected_control_seq: if current { seq } else { seq - 1 },
+            control_seq: seq + 1,
+        };
+        let resume = record(
+            seq + 1,
+            AgentControlRecordBody::QueueResumeRecorded {
+                receipt: receipt.clone(),
+            },
+        );
+        append(store, session, seq, None, vec![resume])
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .read_queue_mutation(session, &receipt.operation_id)
+                .await
+                .unwrap(),
+            Some(StoreQueueReceipt::Resume(receipt))
+        );
+        assert_eq!(
+            store
+                .read_inbox_control_state(session, false)
+                .await
+                .unwrap()
+                .inbox_paused,
+            !current
+        );
+        seq += 1;
+    }
 }

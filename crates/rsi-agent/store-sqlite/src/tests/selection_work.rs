@@ -44,37 +44,17 @@ fn sparse_record_reads_do_not_scan_a_busy_family_after_analyze() {
         )
         .unwrap();
         db.execute_batch("ANALYZE").unwrap();
-        let children = empty_page(
+        empty_page(
             &db,
             session_store::LIST_AGENT_CHILDREN_SQL,
             params!["busy", format!("{:05}", size * 7 / 8), 4],
-        );
-        db.execute_batch("DELETE FROM store_records").unwrap();
-        db.execute(
-            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1*16)
-             INSERT INTO store_records
-             SELECT 'po:'||i,json_object('c',0) FROM n
-             UNION ALL
-             SELECT 'pm:'||i||char(1)||'user',json_object('src','user','s',i,'ac',1)
-             FROM n WHERE i<=?1",
-            [size],
         )
-        .unwrap();
-        db.execute_batch("ANALYZE").unwrap();
-        let notices = empty_page(
-            &db,
-            session_store::LIST_PROGRAM_NOTICES_SQL,
-            params!["pm:", 4],
-        );
-        [children, notices]
     });
-    eprintln!("empty child and Program notice pages vm={samples:?}");
-    for (small, large) in samples[0].iter().zip(&samples[1]) {
-        assert!(
-            *small > 0 && *large > 0 && *large <= small + 64,
-            "unrelated rows changed selection work: {samples:?}"
-        );
-    }
+    let [small, large] = samples;
+    assert!(
+        small > 0 && large > 0 && large <= small + 64,
+        "unrelated rows changed selection work: {samples:?}"
+    );
 }
 
 async fn completed_history(store: &SqliteStore, count: u64) -> (SessionId, TurnId) {
