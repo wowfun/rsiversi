@@ -4676,6 +4676,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
     var(--rsi-bg) 36px
   );
 }
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-composer-seat.is-inline {
+  position: relative;
+  will-change: auto;
+}
 @media (pointer: coarse) {
   .rsi-pane-main:not(.rsi-new-conversation) .rsi-composer {
     font-size: max(16px, var(--rsi-font-size));
@@ -5979,7 +5983,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
 }
 
 @media (pointer: coarse) and (width < 768px) {
-  .rsi-mine-rail { will-change: transform; }
   .rsi-composer-bar { margin-inline: -6px; }
   .rsi-stat-dock { justify-content: space-between; }
   .rsi-composer-bar .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }

@@ -922,8 +922,11 @@ and enforce the complete client composition contract:
     codepoints + packed style attributes, `1..=500` cols × `1..=200` rows,
     `<= 1,000` scrollback + visible rows for O(1) full-screen scroll, alternate
     screen buffer, East Asian double-width CJK glyphs, CSI/SGR/DECSTBM, and
-    constant-space control string discard) with zero-clamp macrotask-coalesced
-    dirty-row DOM projection for high-throughput PTY output.
+    constant-space control string discard). Visible panes project dirty rows
+    once per animation frame. Hidden panes retain the screen but skip paint.
+    Wheel and Shift+Page navigation address the same ring without copying
+    history. Fresh input returns to the live cursor. Font changes remeasure
+    the same line box and cell width used for rendering and pointer hits.
   - Ignore application strings (OSC, DCS, APC, PM and SOS) through their
     terminator or cancellation even when split across writes. No string
     content becomes visible text or terminal input. The [Host output
@@ -937,7 +940,12 @@ and enforce the complete client composition contract:
   - The renderer resolves extended indices to the 216-color cube or grayscale
     ramp. It projects RGB values through fixed CSS classes, with no inline
     styles or growing stylesheet. The cursor takes its contrast from the
-    rendered cell background without reading layout on repaint.
+    rendered cell background without reading layout on repaint. An explicit
+    OSC cursor fill retains a contrasting perimeter.
+  - DECCKM changes arrow and Home/End input to SS3. SGR mouse mode 1006
+    with tracking 1000, 1002 or 1003 reports button presses, releases,
+    wheel and requested movement at one-based cells, once per changed cell.
+    Shift preserves native selection. Read-only panes send no mouse input.
   - The viewport makes visible HTTP(S) text clickable with isolated,
     referrer-free links. Control strings cannot supply destinations. Find
     reads the active ring only on demand, so ongoing output does not

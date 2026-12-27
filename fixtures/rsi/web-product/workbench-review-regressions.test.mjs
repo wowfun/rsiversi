@@ -1758,10 +1758,10 @@ Object.assign(window.__E2E__, {
     assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);
 
     await page.evaluate(() => {
-      const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
+      const source = [...window.__E2E__.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7);
       const question = {id:"input", session_id:"sess_a", turn_id:"turn", questions:[{id:"first", prompt:"Which file?", options:[]}]};
       const waiting = request => ({request, deadline_ms:null});
-      const publish = approvals => source.handlers.onItem({target:source.req.target, body:{approvals:approvals.map(waiting), questions:[waiting(question)]}});
+      const publish = approvals => source.handlers.onItem({source:"interactions",target:source.req.target, body:{approvals:approvals.map(waiting), questions:[waiting(question)]}});
       publish([]);
       const field = document.querySelector('input[aria-label="Which file?"]');
       field.focus();
@@ -1776,7 +1776,7 @@ Object.assign(window.__E2E__, {
       if (document.querySelector('[data-approval-id="approval"] p')?.textContent !== "Inspect README.md") {
         throw new Error("The approval reason was lost");
       }
-      source.handlers.onItem({target:source.req.target, body:{approvals:[], questions:[]}});
+      source.handlers.onItem({source:"interactions",target:source.req.target, body:{approvals:[], questions:[]}});
     });
     await checkToolApproval(page, locale);
     await checkPendingQuestion(page, locale);
@@ -3238,7 +3238,7 @@ Object.assign(window.__E2E__, {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/9/stream')).map(s => s.req.input.sources);
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -3252,7 +3252,7 @@ Object.assign(window.__E2E__, {
     assert.deepEqual(jobStreamCounts, [[8],[104],[],[104]]);
     const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
       page.evaluate(({enabled,cursor}) => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
         stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
           {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
       }, {enabled,cursor});
@@ -3313,7 +3313,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
     }, {value,control_seq});
@@ -3382,7 +3382,7 @@ Object.assign(window.__E2E__, {
     assert(await goalRegion.isHidden());
     assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       if (stream.req.input.sources !== 104) throw new Error('Expected one shared projection, job and Agent terminal subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
@@ -3458,7 +3458,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/9/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -3474,8 +3474,8 @@ Object.assign(window.__E2E__, {
     await refreshReview.focus();
     await page.evaluate(() => {
       window.__E2E__.reviewPending = false;
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
-      stream.handlers.onItem({target:stream.req.target,body:{kind:"control",durable_control_seq:13,
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
+      stream.handlers.onItem({target:stream.req.target,source:"history",body:{kind:"control",durable_control_seq:13,
         record:{type:"domain_state_committed",commit:{source:{type:"workspace_changes_recorded",turn_id:"changed"}}}}});
     });
     const readyFile = page.locator('[data-review-control="file"]');
@@ -3927,7 +3927,7 @@ Object.assign(window.__E2E__, {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s => s.path.endsWith('/session/surface-observe/9/stream'))
+      .filter(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7)
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 104]]);
     const screen = page.locator('.rsi-terminal-view:visible');
     await screen.focus();
@@ -4046,7 +4046,7 @@ Object.assign(window.__E2E__, {
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
     const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
@@ -11415,15 +11415,15 @@ async function checkQuotaNotice(browser, origin, locale) {
   try {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => [...(window.__E2E__?.streams.values() ?? [])]
-      .some(s => s.path.endsWith('/session/observe/10/stream')));
+      .some(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7));
     const notice = page.locator('[data-slot="shell.quota-notice"]');
     const input = page.locator('textarea[name="prompt"]');
     await input.focus();
     await page.evaluate(() => {
       const env = window.__E2E__;
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
       env.failTurn = (seq,code = 'provider.quota',status = 'failed') => {
-        stream.handlers.onItem({target:stream.req.target,body:{kind:'fact',durable_fact_seq:seq,
+        stream.handlers.onItem({target:stream.req.target,source:"history",body:{kind:'fact',durable_fact_seq:seq,
           fact:{seq,body:{type:'turn_terminal',turn_id:'failure-'+seq,outcome:{status,code}}}}});
       };
       env.failTurn(100,'provider.rate_limited');
@@ -11882,7 +11882,7 @@ async function checkQueuedPreset(context, origin, locale) {
       await f.controller.submitPrompt("Hold for review");
     });
     const stream = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith("/session/surface-observe/9/stream") &&
+      s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7 &&
       s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
     const emit = (control_seq, fact_seq, selected_preset) => stream.evaluate(({handlers,req},cut) =>
       handlers.onItem({target:req.target,source:"projections",body:{cursor:{kind:"durable",control_seq:cut.control_seq,
@@ -11962,7 +11962,7 @@ async function checkSessionPreset(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
     const label = page.locator('.rsi-fixed-preset');
     const report = id => page.evaluate(id => {
-      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       surface.handlers.onItem({target:surface.req.target,source:'projections',body:{
         cursor:{kind:'durable',fact_seq:2,control_seq:1},selected_preset:id,entries:[]
       }});
@@ -12092,7 +12092,7 @@ async function checkSessionPreset(context, origin, locale) {
       return window.__E2E__.controller.submitPrompt('Pending first input');
     });
     const observe = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.includes('/session/observe/') && s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
+      s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7 && s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
     assert(await page.locator('.rsi-input-queue').isVisible());
     assert(await page.locator('.rsi-empty-state').isHidden());
     assert.deepEqual(await log('preset-view'),prior,'First send and queued input need no preset read');
@@ -13417,8 +13417,8 @@ async function checkComposerSubmission(context, origin, locale) {
     assert.deepEqual(await submissions(), [['idle','next_turn']]);
     assert(await page.locator('[data-action=stop-turn]').isHidden());
     await page.evaluate(() => {
-      const obs = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/observe/'));
-      obs.handlers.onItem({target:obs.req.target,body:{kind:'fact',durable_fact_seq:1,
+      const obs = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
+      obs.handlers.onItem({source:"history",target:obs.req.target,body:{kind:'fact',durable_fact_seq:1,
         fact:{seq:1,body:{type:'message_turn_accepted',turn_id:'turn'}}}});
     });
     await input.fill('busy');
@@ -13518,8 +13518,8 @@ async function checkComposerSubmission(context, origin, locale) {
     await stop.click();
     assert(await stop.isVisible(), 'the request receipt has not ended the turn');
     await page.evaluate(() => {
-      const obs = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/observe/'));
-      obs.handlers.onItem({target:obs.req.target,body:{kind:'fact',durable_fact_seq:2,
+      const obs = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
+      obs.handlers.onItem({source:"history",target:obs.req.target,body:{kind:'fact',durable_fact_seq:2,
         fact:{seq:2,body:{type:'turn_terminal',turn_id:'turn'}}}});
     });
     assert(await stop.isHidden());
@@ -14117,7 +14117,16 @@ async function checkCompactQueue(page, locale, touchTargets) {
   for (const button of [rows.first(), rows.last()]) {
     await check(button);
     await button.tap();
-    await page.locator('.rsi-queue-editor').waitFor();
+    const editor = page.locator('.rsi-queue-editor textarea');
+    await editor.waitFor();
+    if (await button.getAttribute('data-queue-slot') === 'item9') {
+      await page.evaluate(() => {
+        const {controller} = window.__E2E__;
+        controller.store.setState(s => ({...s, queue:{...s.queue,items:s.queue.items.slice(1)}}));
+      });
+      await page.locator('[data-queue-slot=item0]').waitFor({state:'detached'});
+      assert(await editor.evaluate(el => el === document.activeElement));
+    }
     await page.keyboard.press('Escape');
     await page.locator('.rsi-queue-editor').waitFor({state:'detached'});
   }
@@ -15651,7 +15660,7 @@ async function checkTeamIndicator(page, locale, compact) {
   const button = page.locator('.rsi-model-trigger');
   const indicator = button.locator('[data-slot="conversation.input.model.teamIcon"]');
   const team = async enabled => page.evaluate(enabled => {
-    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
     const cursor = {kind:'durable',control_seq:enabled ? 7 : 8,fact_seq:21};
     const value = {enabled, total:0, completed:0, tasks:[]};
     entry.handlers.onItem({target:entry.req.target,source:'projections',body:{
@@ -16188,8 +16197,8 @@ async function checkPlugins(page, locale, compact) {
 
 async function checkToolApproval(page, locale) {
   const publish = (digest, tool, args) => page.evaluate(({digest, tool, args}) => {
-    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
-    source.handlers.onItem({target: source.req.target, body: {questions:[], approvals:[{deadline_ms:null,request:{
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7);
+    source.handlers.onItem({source:"interactions",target: source.req.target, body: {questions:[], approvals:[{deadline_ms:null,request:{
       id:"prepared", subject:{session_id:"child", turn_id:"turn", effect_id:"effect"},
       action:tool ? "run tool " + tool : digest[0] === "a" ? "run tool read_file" : "Read file",
       reason:digest[0] === "a" ? "Required by the execution policy" : "Check release notes",
@@ -16240,8 +16249,8 @@ async function checkToolApproval(page, locale) {
 
 async function checkPendingQuestion(page, locale) {
   await page.evaluate(() => {
-    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
-    source.handlers.onItem({target: source.req.target, body: {approvals: [], questions: [
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7);
+    source.handlers.onItem({source:"interactions",target: source.req.target, body: {approvals: [], questions: [
       {deadline_ms: Date.now()+30000,request:{id:"choices",turn_id:"question-turn",session_id:source.req.target, questions:[
         {id:"color",prompt:"Accent color",options:["Teal","Blue"]},
         {id:"notes",prompt:"Describe the effect",options:[]},
@@ -16304,8 +16313,8 @@ async function checkClosedReview(page, locale) {
     return entries;
   });
   const publish = (binding, prompt) => page.evaluate(({binding, prompt}) => {
-    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
-    source.handlers.onItem({target: source.req.target, body: {approvals: [], questions: [
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7);
+    source.handlers.onItem({source:"interactions",target: source.req.target, body: {approvals: [], questions: [
       {deadline_ms:null,request:{id:"review", turn_id:"turn", session_id:"sess_a", questions:[{id:"doc", prompt, options:[]}],
         review:{binding, choices:[{id:"approve_execute",label:"Approve and execute"}, {id:"request_changes",label:"Revise"}]}}},
     ]}});
@@ -17118,7 +17127,7 @@ async function checkPickerSeats(context, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.controller.hostOwner.setState(true);
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:10,fact_seq:10},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox:'read-only',approval:'ask'}}}]}});
@@ -17691,7 +17700,7 @@ async function checkRecordedEdits(context, origin, locale) {
         ]}}}),
         entry(4,"assistant",{text:"Summary in `notes.md`. See `README.md` and `other.md`."}),
       ]}));
-      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/9/stream"));
+      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7);
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',
           content:{kind:'value',value:[{content:"Publish the notes",status:"completed"},
@@ -17979,7 +17988,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const activity=page.locator('[data-panel-section=activity]');
     await activity.locator('.rsi-open-subagent').first().click();
     const streamTargets = () => page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s=>s.path.includes("/session/observe/")).map(s=>s.req.target).sort());
+      .filter(s=>s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7).map(s=>s.req.target).sort());
     const pane = page.locator('.rsi-child-chat');
     const editor = pane.locator('.rsi-child-composer');
     const input = editor.locator('textarea');
@@ -18006,8 +18015,8 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert.deepEqual(submission.input.model, {deployment:"lab",model:"reasoner"});
     assert.deepEqual(submission.input.content, [{kind:"text",text:"Review the changes"}]);
     await page.evaluate(input => {
-      const live = [...window.__E2E__.streams.values()].find(s=>s.path.includes("/session/observe/") && s.req.target==="sess_child_1");
-      live.handlers.onItem({target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"input_message_claimed",
+      const live = [...window.__E2E__.streams.values()].find(s=>s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources === 7 && s.req.target==="sess_child_1");
+      live.handlers.onItem({source:"history",target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"input_message_claimed",
         turn_id:"current",source:{type:"human",message_id:input.message_id},content:input.content}}}});
     },submission.input);
     await pane.getByText("Review the changes",{exact:true}).waitFor();
@@ -18132,7 +18141,7 @@ async function checkTeamBoard(context, origin, locale) {
       const {controller,streams} = window.__E2E__;
       controller.store.setState(s => ({...s, workspaces:s.workspaces.map(ws => ws.id === s.activeWorkspaceId
         ? {...ws,extraPaths:["/tmp/design","/tmp/screenshots"]} : ws)}));
-      const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       const tasks = [
         {id:2,revision:3,subject:"Review the layout",owner:stream.req.target,status:"in_progress"},
         {id:3,revision:1,subject:"Check typography",blocked:true,status:"pending"},
@@ -18234,7 +18243,7 @@ async function checkPanelJobs(context, origin, locale) {
     const command = 'printf "checking package configuration" && npm run test:integration';
     const emit = (status, finished_ms = null) => page.evaluate(({name,status,finished_ms}) => {
       const env = window.__E2E__;
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
       env.started ??= Date.now() - 63000;
       const job = {id:'build',origin:'run',name,description:'Validating the package',status,started_ms:env.started,
         finished_ms:finished_ms == null ? null : env.started + finished_ms,output_retained:true};
@@ -18270,7 +18279,7 @@ async function checkPanelJobs(context, origin, locale) {
       const streams = [...env.streams.values()];
       const outputs = streams.filter(s => s.path.includes('/session/job-output/'));
       return outputs.length === 1 && outputs[0] === env.jobStream &&
-        streams.filter(s => s.path.endsWith('/session/surface-observe/9/stream')).length === 1;
+        streams.filter(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7).length === 1;
     });
     await page.locator('[data-action=open-session-jobs]').click();
     await page.locator('#rsi-inspector .rsi-job-output').waitFor();
@@ -18467,8 +18476,8 @@ async function checkSavedApproval(page, locale, compact) {
   await page.evaluate(scope => {
     const env = window.__E2E__;
     const streams = [...env.streams.values()];
-    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/9/stream'));
-    const src = streams.find(s => s.path.includes('/interactions/'));
+    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources !== 7);
+    const src = streams.find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
     const rule = {allow:true,scope};
     env.controller.hostOwner.setState(true);
     const value = {sandbox:scope.sandbox,approval:"ask",rules:[rule]};
@@ -18479,7 +18488,7 @@ async function checkSavedApproval(page, locale, compact) {
       action:"run tool bash",reason:"Required by the execution policy",
       review:{can_remember:true,cwd:scope.coordinates.path,arguments:{command:"npm test"},sandbox:scope.sandbox,
         request_sha256:"b".repeat(64)}};
-    src.handlers.onItem({target:src.req.target,body:{approvals:[{request,deadline_ms:Date.now()+30000}],questions:[]}});
+    src.handlers.onItem({source:"interactions",target:src.req.target,body:{approvals:[{request,deadline_ms:Date.now()+30000}],questions:[]}});
     env.choice = [];
     env.controller.answerApproval = async (approval, allow, remember) => {
       env.choice.push([approval.id,allow,remember]);
@@ -18531,7 +18540,7 @@ async function checkTerminalReturn(page,locale,compact) {
   }});
   await page.evaluate(()=>{
     const env = window.__E2E__;
-    const surface = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream"));
+    const surface = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7);
     const frame = {target:surface.req.target,source:"agent_terminals",body:[{id:"agent-build",key:"executor",shell:"bash",title:"Build"}]};
     surface.handlers.onItem(frame);
     surface.handlers.onItem(frame);

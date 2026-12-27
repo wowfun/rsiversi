@@ -109,7 +109,9 @@ control back to the selected tab's native view. If replacement removes
 the focused control, focus returns to the selected tab. Standard action
 buttons in the replacement have a 44 pixel minimum on touch devices.
 
-At 560 pixels of available panel width the split action opens another open side
+Dock tabs keep the selected title visible on resize. Header controls have
+non-overlapping 44 pixel targets on touch devices. At desktop widths and
+560 pixels of available panel width the split action opens another open side
 chat beside an active side chat when available, Diff Review beside other views,
 or Files beside Diff Review; tab drags to the trailing split zone and Session
 row drops onto the dock can also place any `RightDockTab` into the secondary
@@ -733,8 +735,10 @@ place. Incomplete fields in an extension cannot block sending the draft.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench shows the submitted message while acceptance is in flight.
 While a turn runs, pending messages appear immediately above the composer
-and follow its reading column. The queue scrolls separately. Accepting
-another input or editing an input in place retains the existing row controls.
+and follow its reading column. Show one row directly. Multiple items start
+collapsed under a count. Expanding mounts the scrollable list. A pending
+local submission shows its text with actions unavailable until accepted.
+An open editor keeps its row visible as other inputs arrive.
 A claim moves the input to the transcript. The current queue
 survives a reconnect or reopening the conversation. Stop requests cancellation
 and pauses the queue. A new waking message lets retained input run first.
@@ -744,19 +748,26 @@ A changed Session, completed Turn, pending approval or question, other key,
 focus or pointer interaction breaks the sequence. Composition, terminal
 input, dialogs, suggestion lists, menus and open overlays keep their own
 Escape handling.
-A paused queue offers **Resume queue** next to the retained inputs.
+A paused queue offers a primary **Resume queue** action at its header,
+including while collapsed.
 The action binds the displayed Session and Control cursor. A lost reply
 keeps that operation available for an identical retry. A newer Stop never
 inherits the earlier operation. A newer paused snapshot offers a fresh
 Resume action even if the successful reply arrives out of order or the
 intervening running snapshot never reached the view. Activating a queued item reads
-that exact message. A single text block can be edited in place. Mixed
+that exact message. A single text block can be edited inline. Enter saves,
+Shift+Enter inserts a line, Escape cancels and IME composition keeps control
+of these keys. Mixed
 content remains intact and can be withdrawn as a unit. An edit preserves the
 original delivery and invocation settings. Editing or removing a pending
 message never cancels a turn that already claimed it. A stale edit cannot
 replace the newer message. Closing the editor restores keyboard focus to the
 slot, another queued input or the composer when the queue is empty. A
 rejected edit retains the proposed text and leaves focus inside the editor.
+If an input is withdrawn, replaced or claimed while being edited, append any
+unsaved nonblank changes to that Session's in-memory composer draft. Switching
+Sessions follows the same rule. A pending save first resolves its own outcome.
+A successful save and an explicit cancel never duplicate the edit in the draft.
 Submissions and cancellation use
 Host history and live observations for turn activity. A rejected message
 leaves the current turn's controls available. The composer leaves its busy state when it observes the
@@ -821,6 +832,13 @@ only matches in their original order, including new live records and earlier
 pages. Filtering out an open tool releases its mounted output. Clearing the
 query restores the rows and their disclosure state. Leaving Trajectory clears
 the query.
+Trajectory includes each recorded language request, even a Tool-only
+reply, retry or compaction. A request split across pages occupies one row.
+Opening its details reads the recorded configuration, system prompt or Tool
+schemas for that intent on demand. Resolve earlier references through the
+Host. Show an unavailable section honestly. Display first output and
+elapsed time from the same attempt as its token counts. Do not infer
+attempt timing from adjacent conversation rows.
 Trajectory shows a compact table in Fact order. Include the role, Turn boundary,
 elapsed time when known and a short preview. Label System records by their
 source, including the kind of context added. Keep the same credential masks as Chat. Inspect in Trajectory
@@ -841,8 +859,10 @@ native marker or left border bar). Structured data expands one branch at a time,
 in pages. Never stringify a record just to show its collapsed preview. Inspecting
 the arguments of a local program reads the original intent on demand. For
 `run_code`, show the highlighted TypeScript body and the original arguments
-as alternative views. Chat shows the program's returned JSON or a concise
-failure. Inspect opens the matching Trajectory record. An inherited row cannot use its coordinates to read
+as alternative views. The local Chat disclosure shows highlighted source and the
+program's returned JSON or a concise failure. Opening a local shell,
+program or subagent disclosure can request the original intent once
+when its command, source or task text is missing from the live view. Inspect opens the matching Trajectory record. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
@@ -858,7 +878,11 @@ A collapsed file read names the path from its result. Byte reads use the recorde
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
-Todo results list their declared states. [Subagent tools](../../../crates/rsi-agent/tools/README.md)
+Todo results list their declared states. A successful Present row names
+its recorded files and opens only reachable workspace targets. A Skill
+row names the skill and shows its recorded output without a catalog lookup.
+Document render, convert and recalculate rows identify their input, never
+a temporary output, as the file to open. [Subagent tools](../../../crates/rsi-agent/tools/README.md)
 use the leading agents glyph and localized titles. A summary distinguishes
 fresh and forked tasks, availability of input, tree size or message target.
 The tree displays the root and counts only its descendants. A recorded child Session ID can open in the
@@ -943,8 +967,8 @@ focused when invoked by keyboard. A repeated click during the same write
 does not send it again. A streaming code block copies the text visible at
 each new click, including changes made while an earlier write was pending.
 Copy feedback belongs to the mounted button and never enters the transcript.
-General controls action cards for Chat. Turning them off leaves the original
-Markdown fence in the answer and removes the interactive offer. It does not
+Display → Personalized recommendations controls action cards in Chat. Turning
+it off leaves the original Markdown fence and avoids plugin decision reads. It does not
 change a recorded decision or undo a completed action.
 An optional action card follows a normally completed Turn on its own root
 Session. The first valid `action-card` fence in an assistant answer
@@ -956,15 +980,15 @@ Trajectory and Copy preserve the original text. The model cannot trigger a
 write or submit another prompt by proposing a card.
 
 The user can dismiss any proposal, including an unavailable action.
-`create_personalized_page` offers a readable Session page with a choice of
-placement on the left, on the right or in the main area. The page uses the
-existing safe Markdown renderer and contains no executable module.
-`enable_official_plugin` names a plugin. Enabling it requires an exact,
-unambiguous disabled leaf in the active Profile, permission to enable it
-and review of the specific target. The result distinguishes a saved change
-from runtime activation. Undo checks the
-[reviewed source version](../../../crates/rsi/configuration-api/README.md).
-Changed or uncertain outcomes offer inspection without an automatic replay.
+`create_personalized_page` offers a right sidebar, Session tab, global page
+or a written placement request. A simple page renders the proposal's Markdown
+without executing code. A written request is editable before sending.
+`enable_official_plugin` and pages naming an installable package resolve only
+against a signed index selected by the operator. The card shows the actual
+repository, package and dependencies before installation. Installation uses
+the exact [review](../../../crates/rsi/configuration-api/README.md) and one-use
+operation ID. Lost replies require checking the existing operation. Undo checks
+the exact installed manifest. Neither model text nor a link selects an index.
 
 The answer remains the proposal. Only explicit decisions are saved through
 [Session plugin records](../../../crates/rsi/session-api/README.md).
@@ -1021,9 +1045,13 @@ subsequent changes supply the approval and question cards. An approval shows
 the requested action and reason. Where the Host supplies a prepared review,
 the operator can inspect its arguments, working directory, requested sandbox
 and supplied execution location before deciding. For Bash and PowerShell
-the prepared command is literal, selectable text with its line breaks and
-quotes intact. Additional arguments stay visible alongside the command.
-Other tools show the complete arguments as JSON. Standard tool and policy
+the prepared command appears in a terminal block with its literal line breaks
+and quotes intact. Additional arguments stay visible alongside the command.
+Patch previews distinguish removals and additions. Show any remaining tool
+arguments as JSON. A warning explains sensitive authority beside the action.
+Within the approval card Enter accepts and Escape declines the current request.
+Focused buttons keep their own Enter action. Typed input, text composition,
+menus and dialogs retain their keyboard handling. Standard tool and policy
 wording follows the selected language. Custom reasons are displayed verbatim.
 Both buttons address the exact owning Session and
 request and are disabled while a decision is being sent. A transport failure
@@ -1032,10 +1060,11 @@ stale request and tells the operator it has ended. HTTP-only access reads the tw
 Pending questions, approvals and reviews share the active composer's width
 and placement when the Session panel is open or the reading width changes.
 Question cards render an elevated `R20` composer takeover (`--rsi-elevation-panel`
-on `--rsi-surface-layer-2`) with header eyebrow/title, minimize and close/cancel
-icon controls, `20x20` numbered or checkbox option rows (extracting `(Recommended)`
-badges) followed by an inline custom free-text answer row, and a footer with
-question pager (`1 / N`), Skip, and Submit/Next actions.
+on `--rsi-surface-layer-2`) with a single collapse action, `20x20` numbered
+or checkbox option rows with `(Recommended)` badges, an inline custom free-text
+answer row, and a footer with a question pager (`1 / N`) and Submit/Next.
+Skip defers an unanswered question when there is another unanswered prompt.
+It never sends an empty answer.
 Long documents scroll within the card. Answers and decision buttons wrap
 within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
@@ -1045,13 +1074,18 @@ at a time, with progress, Back and Next. Answers survive paging, refresh
 and reconnection for that request using [tab-local draft rescue](persistence.md).
 Closed reviews keep their binding and feedback in memory.
 Ordinary questions preserve the operator's nonblank answers verbatim.
-Choosing an option fills the editable answer. An option indicates selection
-visually and to assistive technology while the answer exactly matches it.
-Editing the answer updates that indication. A pending submission locks the
+A single-choice selection advances to the next question. Multiple-choice
+questions allow independent selections and explicit advancement. The last
+question always requires Submit. A custom answer remains editable. Combine multiple
+selections in display order and append any nonblank custom answer per the
+[question contract](../../../crates/rsi-user-questions/protocol/README.md).
+Options
+communicate selection visually and to assistive technology. A pending submission locks the
 answers, suggestions and submit button together. A failed send restores the
 editable answers so the operator can retry. A closed
 review displays the complete submitted text, its offered decisions and optional
-feedback. Only an explicit decision sends the displayed binding and choice ID.
+feedback. A plan chip opens the matching document in the inspector without
+sending a decision. Only an explicit decision sends the displayed binding and choice ID.
 The binding stays in the live request and answer handling. It never becomes
 a DOM attribute. Retired controls cannot submit a decision. While it is
 being sent the choices are disabled. A rejected answer leaves the
@@ -1519,23 +1553,19 @@ and RGB colors and explicit color pairs keep their requested values. The active 
 cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
-On touchscreens the tab actions and shell chooser offer at least 44 pixels
-in each dimension. The controller and sandbox labels have at least 4.5 to 1 text contrast. The tab strip scrolls
-independently of the shell chooser. In a phone drawer without a split,
-the shell tabs, Add, panel options and Close share one row. Panel options
-opens the same inspector tabs and the shell picker for new tabs. Opening
-the options focuses the current inspector tab. Activating that tab or
-pressing Escape dismisses the options and restores focus to the button.
-Changing the shell affects only new tabs. The screen fills the remaining
-height. Each tab identifies the execution target (`Local` or `SSH`) and
-actual OS sandbox
-(explicitly distinguishing unconfined current-user permissions from restricted
-`Bubblewrap` sandboxes), a
-`+` shell selector populated from
-`session/terminal-shells/1/read`, inline tab renaming (`1..=120` chars via
-`session/terminal/5/mutation` `rename`), read-only / **Take control**
-controller-epoch transfer and a clean screen reset after slow-follower
-recovery. Show **Return to agent** only on a live writer with a positive
+Each shell has its own Dockkit tab, including on compact screens. Two shells
+can remain visible in a split or floating pane. The title shows Agent control
+and a restricted sandbox when applicable. Double-click the title or use
+Rename in the tab menu to rename it inline (1–120 characters). The Guide
+offers a terminal action and a separate chooser. Opening the chooser reads
+`session/terminal-shells/1/read` on demand. The choice applies to new shells
+in the displayed Session. A live Agent terminal opens in that Session only.
+The shell viewport uses the full available height. A shield identifies the
+execution target (Local or SSH), controller and OS sandbox, distinguishing
+current-user permissions from restricted sandboxes. Touch controls are at
+least 44 pixels and controller and sandbox text meet 4.5 to 1 contrast.
+Read-only shells offer **Take control**. Slow followers reset to a clean screen.
+Overlay **Return to agent** only on a live writer with a positive
 `can_hand_back` takeover receipt. The confirmation explains that the
 foreground program can receive the Agent's input. A successful return
 makes the user read-only. Only an attached writer may send input. Accept a write only for
@@ -2293,23 +2323,24 @@ The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the My plugins view. Arrow keys stay within the settings
 tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]`)
 from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
-carrying underline tabs (`Plugins` while installed plugins are active, or `My plugins` | `Discover` when `Discover` is active) on the left and `Refresh` plus a primary `Add plugin` split
+carrying a Plugins heading or, once Custom plugin indexes have been saved,
+My plugins and Discover tabs. The right side holds a primary Add plugin split
 menu (`320px` menu with two-line action items and `plugins.add.actions` slot) on
 the right. On a compact screen Plugins can open the navigation
 drawer in place. Closing the drawer returns focus to its toggle. Back still
 returns to the conversation. Neither scrolling a long list nor resizing the
 window hides Back. Arrow keys move focus across the top tab list and Enter or
-Space selects a tab. Touch
-controls in the header provide 44 CSS pixels in each dimension.
+Space selects a tab. On compact screens the shell navigation sits in its own 48px row above
+the plugin panel. Touch controls in the header provide 44 CSS pixels in each dimension.
 
 My plugins (`#rsi-plugins-installed`) presents a two-column split workspace
 (`grid-template-columns: var(--mine-sidebar-width, 228px) minmax(0, 1fr)`,
 collapsing to a single column with a mobile back bar below 768px): a sticky left
 navigation rail resizable between 228px and 320px via an 8px `role="separator"`
 handle, containing a 32px `R12` search box and 34px `R12` entry rows (`22×22px`
-artwork icon, title, update dot, and hover `Switch` toggle) grouped into
+artwork icon, title and an update dot or enabled switch only when supported) grouped into
 `data-mine-group="installed"`, `"builtin"` (`Shell`, `Agent loop`, `Subagent`,
-`Web search and fetch`), `"connectors"` (with a `+` `Add MCP server` header
+`Web search and fetch`, `Session titles`), `"connectors"` (with a `+` `Add MCP server` header
 action and configured server entries), and `"experimental"` (official
 enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
 the left rail matches names, package IDs, and English setting keys locally without
@@ -2375,7 +2406,11 @@ control are independent of the source form. Closing Discover releases
 observation. Reopening restores the most recent [operation](../../../crates/rsi/configuration-api/README.md#package-selection)
 without submitting the change again.
 Installed opens individual settings for Shell, Agent loop, Subagent,
-Web search and fetch, MCP and local diagnostics. An extension section starts at least 12px below the preceding
+Web search and fetch, Session titles, MCP and local diagnostics.
+Session titles controls generation for new Sessions through
+[Auxiliary Models](../../../crates/rsi/auxiliary-models/README.md). The setting
+describes the potential model charge and sharing the first prompt.
+An extension section starts at least 12px below the preceding
 configuration. An empty section takes no space. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
 the root control on return to the list or when the detail page closes.
@@ -2388,7 +2423,7 @@ entry returns to the list and restores focus to the filter if focus was in
 the removed content. Closing the workspace retires its navigation callbacks.
 
 Numeric controls use their owners' ranges. Built-in plugin settings pages
-(Shell, Agent loop, Subagent and Web search and fetch) read `settings/describe/2`
+(Shell, Agent loop, Subagent, Session titles and Web search and fetch) read `settings/describe/2`
 alongside `settings/read/1` to mark user-overridden fields with an Overridden
 badge and an explicit per-field Reset action (`settings/reset_field/1`) that
 restores the inherited value without rewriting unrelated overrides. Read-only
@@ -2415,36 +2450,27 @@ server account, leaving its list or switching tabs ends the account
 interaction and cancels a pending sign-in, including one whose link arrives
 late. Expanding it again reads credential availability afresh. Retired
 controls cannot submit a saved or discarded value.
-Connectors and the Installed MCP shortcut open the same HTTP server page.
-A tab selection keeps focus in the tab list. The shortcut moves focus to
-the heading. The server list owns Add, Edit, Remove, explicit Tool selection
-and per-server authentication. Cancelling an edit returns focus to its
-opener. A save returns focus to that server, removal to Add and a refresh
-to its trigger unless focus has moved elsewhere. If the Host status
-read fails, keep the saved list and disabled labels visible. The Host
-cannot confirm readiness in this state. Retry status reads only the local
-observation. Contacting servers requires a separate, explicit refresh.
+Official connectors open a service detail page with setup, sign-in and
+connection actions. Custom server rows show a real enable switch and open an
+HTTP or local stdio editor. The Host supplies each caller's available transports.
+A confirmation shows the actual executable, cwd and argv before a launch.
+Cancel restores the previous switch state and returns focus without saving.
+The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
+candidates by source and import selected rows together. Review keeps conflicts,
+unreadable files and empty sources distinct and preserves choices on conflict.
 
-Import HTTP servers opens a local file picker for Codex TOML and Claude
-Code JSON. Review shows names and complete URLs. Existing name and URL
-pairs are omitted. A saved name with a different URL is unavailable. Among
-repeated IDs only one endpoint can be selected. Initially pick the first
-eligible endpoint per ID, leaving project entries, disabled sources and
-URLs with a query for individual review. Names follow the MCP owner's
-exact ID comparison. Distinguish unreadable files, empty files, skipped
-entries and servers already present. Cancel returns to the import button.
-Keep confirmation and cancellation in reach during review and keyboard focus
-clear of those actions. Confirm adds the selected servers together, enabled with no tools, resource
-templates or authentication. A settings conflict leaves the review intact.
-[Local processing](runtime.md#mcp-server-files) keeps private configuration
-out of requests.
+A save updates the committed server separately from its live connection state.
+Show pending reload and failure with a retry action. Keep Test connection
+available after saving a secret. Discard submitted secret text, reconcile a
+lost save reply from the Host and never automatically resubmit. Tool selection
+starts empty and preserves saved names missing from the discovered catalog.
 
-Saving an MCP server and refreshing its tool catalog are separate decisions. Empty
-selection exposes no tools. List saved tools first, even if the last catalog
-omits them, then the remaining catalog choices. Save checked names in that
-display order so toggling a choice back preserves the stored selection.
-A bearer token is sent separately to the saved
-credential slot. Removing a server leaves its stored credential intact.
+The Connectors and Custom plugin indexes detail pages explain the feature
+and expose a switch using accepted
+[Profile settings](../../../crates/rsi/client-preferences/README.md). Hiding a
+section preserves its configured servers and saved signing authorities.
+Counts are shown only when they describe observed items.
+
 Local diagnostics has an explicit switch and Clear action, and describes
 the [short-lived, local record](runtime.md#local-diagnostics). Leaving the
 detail releases its controls and event observer without changing the
@@ -2978,9 +3004,11 @@ user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
 The dock aligns its left and right edges with the composer in both empty
 and active conversations. The Goal editor and the queue share that width.
-The saved objective appears as a command bubble with a single highlighted
-`/goal` prefix. Its body is literal text. It has no message actions and
-creates no transcript entry.
+A single-line Goal bar shows the phase, literal objective and labelled edit,
+clear and pause or resume controls. The editor exposes the full objective
+and the round limit. A completed Goal leaves the bar. The bar creates no
+transcript entry. A collapsed Todo panel reports nonzero status counts.
+Expanding it shows the individual tasks and a labelled state dot per row.
 When the keyboard reduces the available height, the conversation scrolls
 between the transcript, input dock and prompt. The transcript keeps room
 for a touch target between its vertical insets. Its contents and session

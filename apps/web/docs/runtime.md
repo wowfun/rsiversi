@@ -184,7 +184,9 @@ its top-level display fields. The transcript text never includes argument
 fragments. Nested data, program source and write bodies stay out of the
 preview. A recorded intent replaces preparation metadata and its recorded
 start enables the running view. Only an open, visible running command
-reads the matching job and a bounded preview. Closing it releases that work. Streaming, settlement and history replay derive the same reply ID
+subscribes to `session/job-output/1` for its exact Turn and effect.
+The same subscription serves an expanded background job by job and origin.
+Closing the row releases that work. Streaming, settlement and history replay derive the same reply ID
 `assistant-<turn_id>/<effect_id>`. The separator is outside the Agent
 identity alphabet. A [history row](../../../crates/rsi/session-protocol/README.md)
 for a user, Tool or imported reply uses `user-`, `tool-` or `imported-`
@@ -244,9 +246,12 @@ retrying.
 Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
-runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
-`session-surfaces/observe`) start after first paint anchored at the snapshot's
-exact `(durable_seq, durable_control_seq)` watermarks. The latest page seeds
+runtimes, each primary or embedded view follows history, model and pending
+interactions through one `surface-observe/9` subscription. It starts after
+first paint at the snapshot's exact `(durable_seq, durable_control_seq)`
+watermarks. A stopped interaction source falls back to the two pending
+lists. A stopped model source leaves history and interactions attached.
+`session-surfaces/observe` remains independent for plugin-owned surfaces. The latest page seeds
 the Human input queue at this same cut. Acceptance, replacement, claim,
 discard, pause and resume arrive through the existing control stream. A
 claim ahead of the observed Fact cursor starts the running indication in
@@ -500,7 +505,12 @@ opens the comparison for that Turn. Selecting it reads the authorized Turn on
 demand. A missing or evicted comparison leaves the Turn's result unavailable.
 The Turn reuses the currently displayed comparison's summary. A returning
 virtual row picks up any changes made while it was outside the visible window.
-Mounting or scrolling the transcript never issues comparison requests. Starting a new
+Mounting or scrolling the transcript never issues comparison requests.
+Hovering a changed file for 500 ms or focusing it with the keyboard
+previews the recorded comparison. Reuse the selected file's parsed patch
+when available. Otherwise one `workspace_review/preview/1` read supplies
+the file totals and the start of its patch. This does not select a review
+pane. Leaving the row or changing Session releases the preview. Starting a new
 comparison clears the previous capture before awaiting the Host. A failed read
 keeps the requested Turn selected for retry and cannot show another Turn's
 files or patch.
@@ -555,8 +565,12 @@ An interrupted transport can still lose that request. The [PTY owner](../../../c
 handles abandoned followers. A temporary disconnect retains the current
 screen and cursor for reconnection.
 One VT100 screen owns the grid, styles and cursor of each attached tab.
-Output invalidates the active viewport directly. Selecting a tab reuses
-its screen. Only changes to tab metadata update the workbench model.
+Output invalidates only the viewport for that terminal key. Selecting or
+splitting a tab reuses its screen. An open terminal receives its own Dockkit
+identity. A displayed published Session opts into Agent terminal notices on
+its existing Session surface. It attaches unseen keys without creating a
+shell, discovering shell options or granting input. A failed attachment can
+be retried by opening the catalog. Only changes to tab metadata update the workbench model.
 Close uses the Host's idempotent creation key. A failed or missing
 receipt keeps the original attachment and reports the error. A late
 reply cannot remove a new attachment for the same key.
@@ -738,8 +752,10 @@ workspace when creating the draft.
 
 The conversation host owns the scroll element marked `data-conversation-scroll`.
 Chat, its virtual rows, quote selection and Trajectory use this element for
-position and viewport geometry. The tabpanel holds content only. The sticky
-composer reports its block size on resize. Detached views and hidden sessions
+position and viewport geometry. The tabpanel holds content only. A shared
+resize observer compares composer and scrollport block sizes. When pinning
+would leave less than one 44-pixel target visible above it, the composer
+scrolls in normal flow without reserving a sticky inset. Detached views and hidden sessions
 cannot mark a position as read.
 
 One connected workbench follows the [Host attention page](../../../crates/rsi/navigation-api/README.md)
@@ -779,19 +795,12 @@ discards the entries. Reconnecting the same client keeps the log.
 
 ## MCP server files
 
-Only the files chosen for [Connectors](presentation.md) enter a short-lived
-worker. It reads UTF-8 Codex `mcp_servers` and Claude Code `mcpServers`
-(including project entries) sequentially. A selection fits 64 files and
-16 MiB combined before parsing, with up to 1,024 endpoints for the review
-list. An oversized selection fails as a whole. This limits local parser
-memory and the number of controls mounted from external files.
-
-The worker returns only HTTP endpoint candidates and review hints. It drops
-commands, headers, OAuth data and environment variables, skips unresolved
-templates and remote Codex environments, and never reports parser messages
-or file paths. Closing the editor releases the worker. No profile scan or
-upload occurs. Only confirmation writes IDs and URLs using the current
-MCP settings revision and the ordinary [MCP limits](../../../crates/rsi-mcp/protocol/README.md).
+The owner starts a Host-side [connector scan](../../../crates/rsi/configuration-api/README.md#connector-management)
+from Import servers. The browser holds the returned candidate list in memory
+for review. Leaving the dialog discards the list. Import saves only the selected
+rows at the observed version. A connection probe is an explicit, separate action.
+The editor never persists local drafts, credentials or scan results. A dropped
+save reply triggers a read of the current settings and status before another edit.
 
 ## DeepSeek chat archives
 

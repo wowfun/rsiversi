@@ -1897,16 +1897,16 @@ test("one interaction subscription updates pending cards independently of tool f
     },
   });
   await controller.selectSession("root");
-  const facts = streams.find(s => s.path.includes("/session/observe/"));
+  const facts = streams.find(s => s.path.includes("/session/surface-observe/"));
   for (const [i, type] of ["tool_intent","tool_started","tool_result","turn_terminal"].entries()) {
-    facts.handlers.onItem({target:"root",body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
+    facts.handlers.onItem({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
   }
   assert.equal(calls.filter(c => /\/session\/(approvals|questions)\//.test(c.path)).length, 0);
-  const interactionStreams = streams.filter(s => s.path.includes("/interactions/3/stream"));
+  const interactionStreams = streams.filter(s => s.path.includes("/surface-observe/") && s.req.input.sources === 7);
   assert.equal(interactionStreams.length, 1);
   const source = interactionStreams[0];
   const publish = (stream, approvals, questions) =>
-    stream.handlers.onItem({target:stream.req.target, body:{approvals:approvals.map(waiting), questions:questions.map(waiting)}});
+    stream.handlers.onItem({target:stream.req.target, source:"interactions", body:{approvals:approvals.map(waiting), questions:questions.map(waiting)}});
   const waiting = request => ({request, deadline_ms:Date.now()+30000});
   publish(source, [approval("a"), approval("b")], [question]);
   const state = controller.store.getSnapshot();
@@ -1917,7 +1917,7 @@ test("one interaction subscription updates pending cards independently of tool f
   assert.deepEqual(controller.store.getSnapshot().questions, []);
   await controller.selectSession("other");
   assert.equal(source.stopped, true);
-  const current = streams.find(s => s.path.includes("/interactions/") && s.req.target === "other");
+  const current = streams.find(s => s.path.includes("/surface-observe/") && s.req.target === "other");
   publish(current, [approval("other")], []);
   publish(source, [], []);
   receipt.resolve({target:"root",body:true});
@@ -2233,7 +2233,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     subscribe(path, _, handlers) {
-      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) observe = handlers.onItem;
       return () => {};
     },
     async call(path, req) {
@@ -2256,7 +2256,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   assert.equal(await pending,"child");
   assert.equal(projected,0,"a fork lookup reads the cursor without projecting unused messages");
   assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
-  observe({target:"parent",body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
+  observe({source:"history",target:"parent",body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
   await controller.forkLatestTurn();
   assert.equal(forks[1].point.turn_id,"running");
   assert.deepEqual(olderReads,[10]);
@@ -2310,7 +2310,7 @@ test("selecting the attached conversation keeps its live streams and active summ
     },
     subscribe(path, req, handlers) {
       subscriptions++;
-      if (path.includes("/session/observe/")) observer = handlers;
+      if (path.includes("/session/surface-observe/")) observer = handlers;
       if (path.includes("/session-surfaces/observe/")) surfaces = handlers;
       return () => { closes++; };
     },
@@ -2327,7 +2327,7 @@ test("selecting the attached conversation keeps its live streams and active summ
   assert.deepEqual([histories,subscriptions,closes], [2,attached,0]);
   for (let seq = 1; seq <= 6; seq++) {
     surfaces.onEnd();
-    observer.onItem({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
+    observer.onItem({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
   }
   assert.equal(subscriptions,attached+6);
   await controller.selectSession("root");
@@ -2350,7 +2350,7 @@ test("the first Fact retires the draft before settlement, even if a blank naviga
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, request, handlers) {
-      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
       return () => {};
     },
     async call(path, req) {
@@ -2375,7 +2375,7 @@ test("the first Fact retires the draft before settlement, even if a blank naviga
   await controller.selectSession("first");
   check("first", "shared");
   const late = controller.refreshRecentSessions();
-  publish({target:"first",body:{kind:"fact",fact:{seq:1,body:{type:"turn_accepted",turn_id:"first-turn"}}}});
+  publish({source:"history",target:"first",body:{kind:"fact",fact:{seq:1,body:{type:"turn_accepted",turn_id:"first-turn"}}}});
   assert.equal(current().activeSessionRunning, true);
   check("first", undefined);
   pending.resolve({entries:sessions.map(row => ({session:row.sessionId, path:row.cwd, metadata:{title:null}, blank:true}))});
@@ -2397,7 +2397,7 @@ test("human claims in one turn resolve only their own optimistic message", async
       return {body:[]};
     },
     subscribe(path, req, handlers) {
-      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
       return () => {};
     },
   });
@@ -2405,11 +2405,11 @@ test("human claims in one turn resolve only their own optimistic message", async
   controller.store.setState(s => ({...s,entries:["alpha","beta"].map(id => ({
     id:"optimistic-" + id, role:"user", text:"the same text",
   }))}));
-  const claim = (seq, source, text) => publish({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
+  const claim = (seq, source, text) => publish({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
     type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
   }}});
   const ids = () => controller.store.getSnapshot().entries.filter(row => row.role === "user").map(e => e.id);
-  const claimed = () => publish({target:"root",body:{kind:"control", durable_control_seq:1,
+  const claimed = () => publish({source:"history",target:"root",body:{kind:"control", durable_control_seq:1,
     record:{type:"message_claimed",message_id:"alpha",claimed_fact_seq:2}}});
   claimed();
   assert(controller.store.getSnapshot().activeSessionRunning);
@@ -2422,7 +2422,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   assert.deepEqual(ids(), ["user-2","user-3"]);
   const file = {type:"file", file:{name:"map.png", id:"a".repeat(64), bytes:12}};
   for (const [seq, content] of [[4, [file]], [5, [{type:"text",text:"left "}, file, {type:"text",text:"right"}]]]) {
-    publish({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
+    publish({source:"history",target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
       turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
   }
   const all = controller.store.getSnapshot().entries;
@@ -2432,7 +2432,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
     ["[map.png]", "", [file.file]], ["left \n[map.png]\nright", "left right", [file.file]],
   ]);
-  publish({target:"root",body:{kind:"fact",fact:{seq:6,type:"turn_terminal",turn_id:"one-turn"}}});
+  publish({source:"history",target:"root",body:{kind:"fact",fact:{seq:6,type:"turn_terminal",turn_id:"one-turn"}}});
   claimed();
   assert.equal(controller.store.getSnapshot().activeSessionRunning,false);
 });
@@ -2443,7 +2443,7 @@ test("live tool results retain intent metadata from the opening and earlier hist
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, request, handlers) {
-      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) observe = handlers.onItem;
       return () => {};
     },
     async call(path, {target,input}) {
@@ -2457,10 +2457,10 @@ test("live tool results retain intent metadata from the opening and earlier hist
   });
   await controller.selectSession("cross-cut");
   await controller.loadEarlierHistory();
-  observe({target:"cross-cut",body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
-  observe({target:"cross-cut",body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
+  observe({source:"history",target:"cross-cut",body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
+  observe({source:"history",target:"cross-cut",body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
   for (const [seq,effect_id] of [[6,"read"],[7,"mount"]]) {
-    observe({target:"cross-cut",body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",timestamp_ms:seq*10,
+    observe({source:"history",target:"cross-cut",body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",timestamp_ms:seq*10,
       result:{value:null,content:[],is_error:false}}}});
   }
   const [read,mount] = controller.store.getSnapshot().entries;
@@ -2478,7 +2478,7 @@ test("pending tool phases hand off a selected label to the settled result withou
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, request, handlers) {
-      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) observe = handlers.onItem;
       return () => {};
     },
     async call(path, request) {
@@ -2493,7 +2493,7 @@ test("pending tool phases hand off a selected label to the settled result withou
   });
   await controller.selectSession("first");
   const state = () => controller.store.getSnapshot();
-  const send = (seq,type,body={}) => observe({target:"first",body:{kind:"fact",fact:{seq,type,turn_id:"t",effect_id:"e",...body}}});
+  const send = (seq,type,body={}) => observe({source:"history",target:"first",body:{kind:"fact",fact:{seq,type,turn_id:"t",effect_id:"e",...body}}});
   assert.equal(state().liveEntries[0].toolPhase,"running");
   assert.equal(state().entries.at(0).toolMeta.description,"Verify build");
   send(4,"tool_intent",{name:"write",arguments:{file_path:"one.ts",content:"private body"},
@@ -2569,7 +2569,7 @@ test("a child pages immutable parent entries without taking the parent observati
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     close() {},
-    subscribe(path, req) { if (path.includes("/session/observe/")) observed.push(req); return () => {}; },
+    subscribe(path, req) { if (path.includes("/session/surface-observe/")) observed.push(req); return () => {}; },
     async call(path, {target,input}) {
       if (path.includes("/session/conversation-history/")) return {target:target,
         has_inherited:target === "child", body:{entries:[],durable_control_seq:0, durable_seq:0,running:false}};
@@ -2588,7 +2588,7 @@ test("a child pages immutable parent entries without taking the parent observati
   assert.equal(entry.text, "retained answer");
   assert.equal(entry.factSeq, undefined);
   assert.equal(entry.turnId, undefined);
-  assert.deepEqual(observed[0].input, {control_seq:0,fact_seq:0});
+  assert.deepEqual(observed[0].input, {sources:7,cursor:{control_seq:0,fact_seq:0}});
   const paging = controller.loadEarlierHistory();
   await controller.selectSession("other");
   unblock();
@@ -2715,7 +2715,7 @@ test("a workspace change resumes only its pending review and preserves the reque
   const calls = [];
   let observe;
   const history = () => ({entries:[], durable_control_seq:0, durable_seq:0, running:false});
-  const publish = turn_id => observe({body:{kind:"control",durable_control_seq:7,
+  const publish = turn_id => observe({source:"history",body:{kind:"control",durable_control_seq:7,
     record:{type:"domain_state_committed",commit:{source:{type:"workspace_changes_recorded", turn_id}}}}});
   let pending = true;
   let racing = false;
@@ -2724,7 +2724,7 @@ test("a workspace change resumes only its pending review and preserves the reque
     connected:true,
     close() {},
     subscribe(path, {target}, {onItem}) {
-      if (path.endsWith("/session/observe/10/stream")) observe = item => onItem({target,...item});
+      if (path.endsWith("/session/surface-observe/9/stream")) observe = item => onItem({target,...item});
       return () => {};
     },
     async call(path, request) {
@@ -2827,7 +2827,7 @@ test("live history and reattachment retain notice addresses, with one read for a
   const controller = new WorkbenchController({
     connected:true, onStatusChange:()=>()=>{}, close() {},
     subscribe(path, request, handlers) {
-      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
       return () => {};
     },
     async call(path, req) {
@@ -2857,7 +2857,7 @@ test("live history and reattachment retain notice addresses, with one read for a
     {type:"step_ended",turn_id:"t",outcome:{status:"max_tokens"}},
     {type:"manual_compaction",event:{stage:"settled",attempt}},
   ];
-  facts.forEach((body, i) => publish({target:"first",body:{kind:"fact",fact:{seq:i+1,body}}}));
+  facts.forEach((body, i) => publish({source:"history",target:"first",body:{kind:"fact",fact:{seq:i+1,body}}}));
   const entries = () => controller.store.getSnapshot().entries;
   const expected = entries().map(row => row.notice);
   assert.deepEqual(expected.map(item => item.kind), ["system_prompt","compaction","context","retry","max_tokens","compact_command"]);

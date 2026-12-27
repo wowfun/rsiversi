@@ -1141,16 +1141,24 @@ export function mountWorkbenchApp(
   scrollBody.append(sharedReading, sessionReading, transcript, composerSeat);
   transcriptArea.append(sessionPanel.panel, toBottom);
   conversationBody.append(scrollBody, transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle);
-  let composerHeight = 0;
-  const seatSize = new doc.defaultView!.ResizeObserver(([seat]) => {
-    const height = seat!.borderBoxSize[0]!.blockSize;
-    if (height === composerHeight) return;
-    const wasFollowing = displayedChat !== null && nearListEnd(scrollBody, height - composerHeight);
-    composerHeight = height;
-    transcriptArea.style.bottom = height + "px";
-    scrollBody.style.scrollPaddingBottom = height + "px";
-    if (wasFollowing) scrollBody.scrollTop = scrollBody.scrollHeight;
+  let composerHeight = 0, viewportHeight = 0;
+  const seatSize = new doc.defaultView!.ResizeObserver(entries => {
+    const before = viewportHeight - composerHeight;
+    for (const entry of entries) {
+      const height = entry.borderBoxSize[0]!.blockSize;
+      if (entry.target === composerSeat) composerHeight = height;
+      else viewportHeight = height;
+    }
+    const room = viewportHeight - composerHeight;
+    const following = displayedChat !== null && nearListEnd(scrollBody, before - room);
+    const pinned = room >= 44;
+    composerSeat.classList.toggle("is-inline", !pinned);
+    const inset = pinned ? composerHeight + "px" : "0px";
+    transcriptArea.style.bottom = inset;
+    scrollBody.style.scrollPaddingBottom = inset;
+    if (following) scrollBody.scrollTop = scrollBody.scrollHeight;
   });
+  seatSize.observe(scrollBody, {box:"border-box"});
   seatSize.observe(composerSeat, {box:"border-box"});
   function syncStatistics() {
     if (composerCard.hidden) {
@@ -3716,7 +3724,7 @@ export function mountWorkbenchApp(
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
         onOpenSubagent: openSubagent,
         getCwd: () => sessionCwd(controller.store.getSnapshot()),
-        readIntent, onInspect: inspectTool,
+        readIntent, onInspect: inspectTool, sourceTitle:displayText,
         live: liveTarget ? {mux:controller.mux, target:liveTarget} : undefined,
       }] as const;
       if (toolOutputModCache) {
@@ -4134,7 +4142,8 @@ export function mountWorkbenchApp(
         const item = projected ? source : undefined;
         const turnNumber = item?.turnNumber ?? 0;
         const showReasoning = item?.showReasoning ?? true;
-        const displayText = item?.displayText;
+        const displayText = item?.programSource && ownHistory && entry.intentSeq && !entry.toolPhase
+          ? t("tool.sourceResult") : item?.displayText;
         let existing = reconciledEntries.get(entry.id);
         if (!existing && mode === "chat" && entry.role === "assistant" && !entry.streaming && entry.turnId) {
           for (const [k, candidate] of reconciledEntries) {

@@ -1,4 +1,6 @@
 import type { ScheduleMark } from "./schedule.ts";
+import { joinRequests, requestStage, type ModelRequest, type RequestEvidencePage, type RequestSection } from "./model-requests.ts";
+export type { ModelRequest, RequestEvidencePage, RequestSection } from "./model-requests.ts";
 import { appendEntry, flatEntries, prependEntries, transcript, type EntryList } from "./conversation-entries.ts";
 import { questionDrafts } from "./question-drafts.ts";
 import { AttentionStore } from "./attention-store.ts";
@@ -440,6 +442,7 @@ export interface PendingQuestionPrompt {
   id: string;
   prompt: string;
   options: string[];
+  multi_select?: boolean;
 }
 
 export interface PendingQuestionItem {
@@ -630,6 +633,7 @@ export interface WorkbenchModelState {
   inheritedEntries: ConversationEntry[];
   loadingEarlierHistory: boolean;
   entries: EntryList;
+  modelRequests: readonly ModelRequest[];
   liveEntries: ConversationEntry[];
   liveSurfaces: PublishedSurfaceWire[];
   workspacePluginsSupported: boolean;
@@ -739,7 +743,7 @@ function projectConversationFact(
   factWrapper: Record<string, unknown>,
   turnUsage: TurnUsageWindow | undefined,
   pendingTools: PendingTools,
-): { sawTurnAccepted: boolean; failureCode?: string; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
+): { sawTurnAccepted: boolean; failureCode?: string; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry; request?: ModelRequest } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -748,6 +752,7 @@ function projectConversationFact(
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
   let settledId: string | undefined;
+  let request: ModelRequest | undefined;
   const system = (notice: ConversationNotice): ConversationEntry => ({
     id:"system-" + seq, role:"system", factSeq:seq, turnId, notice, text:"",
   });
@@ -813,19 +818,22 @@ function projectConversationFact(
     entry = system({kind:"compaction", summary_seq:factBody.settlement_seq as number});
   } else if (kind === "plugin_context_compacted") {
     entry = system({kind:"plugin_compaction"});
+  } else if (kind === "model_intent" || kind === "model_started") {
+    request = requestStage(factBody, seq, factWrapper.timestamp_ms as number);
+    if (kind === "model_started" && turnId) turnUsage?.start(turnId);
   } else if (kind === "manual_compaction") {
+    request = requestStage(factBody, seq, factWrapper.timestamp_ms as number);
     const event = factBody.event as {stage:string; attempt?:{records:{k:string; e?:{type:string}}[]}};
     if (event.stage === "settled") {
       entry = system({kind:"compact_command"});
       if (event.attempt?.records.at(-1)?.e?.type === "failed") entry.isError = true;
     }
-  } else if (kind === "model_started" && turnId) {
-    turnUsage?.start(turnId);
   } else if (kind === "model_attempt_settled" && turnId && typeof factBody.effect_id === "string") {
     const visible = factBody.purpose === "conversation";
     if (visible) settledId = assistantEntryId(turnId, factBody.effect_id);
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
-    if (turnId) turnUsage?.settle(turnId, decoded.usage);
+    request = requestStage(factBody, seq, factWrapper.timestamp_ms as number, decoded.usage);
+    turnUsage?.settle(turnId, decoded.usage);
     if (settledId && (decoded.text || decoded.reasoning)) {
       entry = {
         id: settledId,
@@ -838,7 +846,7 @@ function projectConversationFact(
         reasoning: decoded.reasoning || undefined,
       };
     }
-    const retry = (factBody.attempt as {scheduled_retry?:{number:number; delay_ms:number}})?.scheduled_retry;
+    const retry = request?.retry;
     if (retry) {
       const notice = {kind:"retry" as const, number:retry.number, delay_ms:retry.delay_ms};
       if (entry) entry.notice = notice;
@@ -902,7 +910,7 @@ function projectConversationFact(
   if (entry && typeof factWrapper.timestamp_ms === "number") {
     entry.timestampMs = factWrapper.timestamp_ms;
   }
-  return { sawTurnAccepted, failureCode, kind, turnId, messageId, settledId, entry };
+  return { sawTurnAccepted, failureCode, kind, turnId, messageId, settledId, entry, request };
 }
 
 function isSafeExportFilename(filename: string): boolean {
@@ -1072,6 +1080,7 @@ interface HistoryPageSnapshot {
   queue: InputQueue;
   coordinates?: WorkspaceCoordinates;
   entries: HistoryEntryWire[];
+  modelRequests: readonly ModelRequest[];
   lastSettledSeq: number;
   turnUsage?: TurnUsagePage;
   isRoot: boolean;
@@ -1100,6 +1109,7 @@ async function readHistoryPage(
       entries: HistoryEntryWire[];
       last_settled_seq?: number;
       turn_usage?: TurnUsagePage;
+      model_requests?:ModelRequest[];
       is_root: boolean;
       unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
       pending?: QueueSlot[];
@@ -1155,6 +1165,7 @@ async function readHistoryPage(
     coordinates: reply.coordinates,
     entries,
     turnUsage: reply.body.turn_usage,
+    modelRequests: reply.body.model_requests ?? [],
     isRoot: reply.body.is_root === true,
     lastSettledSeq: last_settled_seq,
     unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
@@ -1169,7 +1180,7 @@ async function readHistoryPage(
 }
 
 type SessionViewState = Pick<WorkbenchModelState,
-  "activeSessionId" | "draft" | "queue" | "entries" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
+  "activeSessionId" | "draft" | "queue" | "entries" | "modelRequests" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
   "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
   "loadingEarlierHistory" | "approvals" | "questions" | "lastError">;
 
@@ -1193,8 +1204,7 @@ export class SessionViewController {
   readonly #owner:WorkbenchController;
   readonly #pendingTools:PendingTools = new Map();
   #scope = new AbortController();
-  #stopInteractions?: () => void;
-  #stopModel?: () => void;
+  #historyStopped = false;
   #stopObservation?: () => void;
   #liveFrame?: number;
   #liveDirty = false;
@@ -1218,7 +1228,7 @@ export class SessionViewController {
   }
 
   get signal() { return this.#scope.signal; }
-  get observing() { return !!this.#stopObservation; }
+  get observing() { return !!this.#stopObservation && !this.#historyStopped; }
   get writable() { return this.#writable && !this.signal.aborted; }
   get mux() { return this.#owner.mux; }
   get hostOwner() { return this.#owner.hostOwner; }
@@ -1263,7 +1273,7 @@ export class SessionViewController {
       if (page.isRoot !== !parent) throw Error(t("childChat.outsideTree"));
       this.#writable = page.isRoot || continuable;
       const liveEntries = this.acceptPage(page);
-      this.store.setState(s => ({...s, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),
+      this.store.setState(s => ({...s, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),modelRequests:page.modelRequests,
         queue:page.queue, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0,before:null} : null),
         lastError:s.draft.error}));
@@ -1287,26 +1297,11 @@ export class SessionViewController {
       readInteractionLists = true;
       void this.refreshInteractions();
     };
-    this.#stopInteractions = this.mux.subscribe<{
-      target:string; body: {approvals: Waiting<PendingApprovalItem>[]; questions: Waiting<PendingQuestionItem>[]};
-    }>(
-      `/api/v2/${SESSION_API}/session/interactions/3/stream`, { target, input: null },
-      {
-        onItem: ({target:reply,body}) => {
-          if (signal.aborted) return;
-          if (reply !== target || body.questions.some(q => q.request.session_id !== target)) {
-            throw Error("Interaction target mismatch");
-          }
-          const approvals = pending<PendingApprovalItem>(body.approvals);
-          const questions = pending<PendingQuestionItem>(body.questions);
-          this.questionDrafts.reconcile(target, questions);
-          this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
-            ? s : {...s, approvals, questions});
-        },
-        onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
-        onEnd: resumeWithLists,
-      },
-    );
+    type InteractionPage = {approvals:Waiting<PendingApprovalItem>[]; questions:Waiting<PendingQuestionItem>[]};
+    type Frame = {source:"history"; body:Record<string, unknown>; stopped?:false}
+      | {source:"model"; body:ModelLivePage; stopped?:false}
+      | {source:"interactions"; body:InteractionPage; stopped?:false}
+      | {source:"history" | "model" | "interactions"; stopped:true};
     const reconciler = new LiveTurnReconciler(page.lastSettledSeq);
     const flushLiveEntries = () => {
       if (signal.aborted) return;
@@ -1318,56 +1313,62 @@ export class SessionViewController {
         activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
       }));
     };
-    this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-      `/api/v2/${SESSION_API}/session/model-observe/6/stream`,
-      { target, input: null },
+    this.#historyStopped = false;
+    this.#stopObservation = this.mux.subscribe<Frame & {target:string}>(
+      `/api/v2/${SESSION_API}/session/surface-observe/9/stream`,
+      {target, input:{sources:7, cursor:{control_seq:durableControlSeq, fact_seq:durableSeq}}},
       {
-        onItem: ({target: reply, body}, binary) => {
-          if (signal.aborted) return;
-          if (reply !== target || body.session_id !== target) throw Error("Model stream target mismatch");
-          if (binary.length) throw Error("Unexpected binary model data");
-          if (body.purpose === "context_compaction") return;
-          const snapshot = liveDecoder.push(body);
-          const prevLive = this.store.getSnapshot().liveEntries;
-          if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.factSeq)) {
-            const firstVisibleContent =
-              (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
-              !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
-            if (typeof window === "undefined") {
-              flushLiveEntries();
-            } else if (this.#liveFrame === undefined || firstVisibleContent) {
-              if (this.#liveFrame !== undefined) {
-                window.cancelAnimationFrame(this.#liveFrame);
-              }
-              flushLiveEntries();
-              this.#liveFrame = window.requestAnimationFrame(() => {
-                this.#liveFrame = undefined;
-                if (this.#liveDirty) flushLiveEntries();
-              });
-            } else {
-              this.#liveDirty = true;
-            }
-          }
-        },
-        onEnd: () => {
-          if (signal.aborted) return;
-          this.#stopModel = undefined;
-          liveDecoder.finish();
-        },
-        onError: () => {
-          if (signal.aborted) return;
-          this.#stopModel = undefined;
-          liveDecoder.resetForReconnect();
-        },
-      },
-    );
-    this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
-      `/api/v2/${SESSION_API}/session/observe/10/stream`,
-      { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
-      {
-        onItem: wrapper => {
+        onItem: (wrapper, binary) => {
           if (signal.aborted) return;
           if (wrapper.target !== target) throw Error("Observation target mismatch");
+          if (wrapper.stopped) {
+            switch (wrapper.source) {
+              case "model": return liveDecoder.resetForReconnect();
+              case "interactions": return resumeWithLists();
+              case "history":
+                this.#historyStopped = true;
+                this.store.setState(s => ({...s,lastError:t("history.unavailable")}));
+                return;
+            }
+          }
+          if (wrapper.source === "interactions") {
+            const {body} = wrapper;
+            if (body.questions.some(q => q.request.session_id !== target)) throw Error("Interaction target mismatch");
+            const approvals = pending<PendingApprovalItem>(body.approvals);
+            const questions = pending<PendingQuestionItem>(body.questions);
+            this.questionDrafts.reconcile(target, questions);
+            this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
+              ? s : {...s, approvals, questions});
+            return;
+          }
+          if (wrapper.source === "model") {
+            const {body} = wrapper;
+            if (body.session_id !== target) throw Error("Model stream target mismatch");
+            if (binary.length) throw Error("Unexpected binary model data");
+            if (body.purpose === "context_compaction") return;
+            const snapshot = liveDecoder.push(body);
+            const prevLive = this.store.getSnapshot().liveEntries;
+            if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.factSeq)) {
+              const firstVisibleContent =
+                (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
+                !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
+              if (typeof window === "undefined") {
+                flushLiveEntries();
+              } else if (this.#liveFrame === undefined || firstVisibleContent) {
+                if (this.#liveFrame !== undefined) {
+                  window.cancelAnimationFrame(this.#liveFrame);
+                }
+                flushLiveEntries();
+                this.#liveFrame = window.requestAnimationFrame(() => {
+                  this.#liveFrame = undefined;
+                  if (this.#liveDirty) flushLiveEntries();
+                });
+              } else {
+                this.#liveDirty = true;
+              }
+            }
+            return;
+          }
           const obs = wrapper.body;
           if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
             this.observeRevision({kind:"durable", control_seq:obs.durable_control_seq});
@@ -1399,9 +1400,9 @@ export class SessionViewController {
             if (readInteractionLists && (toolChanged || signals.kind === "tool_rejected" || terminal)) {
               void this.refreshInteractions();
             }
-            const { entry } = signals;
+            const { entry, request } = signals;
             const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
-            if (published || entry || retired || terminal || toolChanged || signals.sawTurnAccepted) {
+            if (published || entry || request || retired || terminal || toolChanged || signals.sawTurnAccepted) {
               if (retired) this.#cancelLiveFrame();
               if (terminal) {
                 this.#durableTurnRunning = false;
@@ -1420,6 +1421,7 @@ export class SessionViewController {
                 }
                 return {
                   ...s, ...published, liveEntries, entries,
+                  modelRequests: request ? joinRequests(s.modelRequests,[request]) : s.modelRequests,
                   lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
                   completedThrough: terminal ? factSeq : s.completedThrough,
                   activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
@@ -1433,10 +1435,17 @@ export class SessionViewController {
         onError: err => {
           if (signal.aborted) return;
           this.#stopObservation = undefined;
-          if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
+          liveDecoder.resetForReconnect();
+          if (err.kind !== "disconnected") {
+            resumeWithLists();
+            this.store.setState(s => ({...s, lastError:err.message}));
+          }
         },
         onEnd: () => {
-          if (!signal.aborted) this.#stopObservation = undefined;
+          if (signal.aborted) return;
+          this.#stopObservation = undefined;
+          resumeWithLists();
+          liveDecoder.finish();
         },
       },
     );
@@ -1500,6 +1509,7 @@ export class SessionViewController {
         return {
           ...s,
           entries: merged,
+          modelRequests: joinRequests(page.modelRequests,s.modelRequests),
           lastTerminalTurn: s.lastTerminalTurn ?? page.lastTerminalTurn,
           earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
           loadingEarlierHistory: false,
@@ -1668,17 +1678,15 @@ export class SessionViewController {
     if (this.signal.aborted) return;
     this.#scope.abort();
     this.#writable = false;
-    this.#stopInteractions?.();
-    this.#stopModel?.();
     this.#stopObservation?.();
-    this.#stopInteractions = this.#stopModel = this.#stopObservation = undefined;
+    this.#stopObservation = undefined;
     this.#cancelLiveFrame();
     this.#pendingTools.clear();
     this.usage.clear();
     this.factSeq = 0;
     this.commandRevision = null;
     this.runningTurn = undefined;
-    if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,historyLoaded:false,entries:[],
+    if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,historyLoaded:false,entries:[],modelRequests:[],
       inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,queue:emptyQueue,
       earlierHistoryBefore:null,loadingEarlierHistory:false,lastError:null}));
   }
@@ -1714,7 +1722,7 @@ export class WorkbenchController {
     viewMode: "chat",
     sessionModelSelection: null,
     sessionModelUnavailableReason: null,
-    entries: [],
+    entries: [], modelRequests: [],
     inheritedEntries: [], earlierHistoryBefore: null,
     loadingEarlierHistory: false,
     liveEntries: [],
@@ -2349,7 +2357,7 @@ export class WorkbenchController {
       activeSessionRunning: false,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
-      entries: [],
+      entries: [], modelRequests: [],
       inheritedEntries: [], earlierHistoryBefore: null,
       loadingEarlierHistory: false,
       liveEntries: [],
@@ -2930,6 +2938,7 @@ export class WorkbenchController {
       historyLoaded: false,
       queue: emptyQueue,
       entries: bindingPending ? s.entries : [],
+      modelRequests: bindingPending ? s.modelRequests : [],
       earlierHistoryBefore: null,
       reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
       sessionModelSelection: null,
@@ -2971,7 +2980,7 @@ export class WorkbenchController {
       const labels = page.durableSeq ? this.#publishedLabels(current.activeSummary) : undefined;
       this.store.setState(s => ({
         ...s, ...resolved, ...labels,
-        historyLoaded:true, liveEntries, entries:transcript(entries), queue:page.queue,
+        historyLoaded:true, liveEntries, entries:transcript(entries), modelRequests:page.modelRequests, queue:page.queue,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
         completedThrough:page.lastTerminalTurn ? page.durableSeq : undefined,
@@ -3262,7 +3271,7 @@ export class WorkbenchController {
     this.#sideDrafts.set(id, draft);
     const store = createStore<SessionViewState>({
       activeSessionId:id, draft, queue:emptyQueue, historyLoaded:false,
-      entries:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
+      entries:[], modelRequests:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
       liveEntries:[], approvals:[], questions:[], activeSessionRunning:false, lastError:null,
     });
     const view = new SessionViewController(this, id, store, new TurnUsageWindow(), parentSessionId);
@@ -3700,6 +3709,21 @@ export class WorkbenchController {
       }
     } catch { /* A missing optional skills provider leaves commands available. */ }
     return [];
+  }
+
+  async requestEvidence(intentSeq:number, section:RequestSection, signal:AbortSignal, offset=0, toolSummary=false) {
+    const target = this.store.getSnapshot().activeSessionId;
+    if (!target) throw new Error(t("history.unavailable"));
+    const attachment = this.#primary?.signal;
+    const reply = await this.mux.call<{
+      target:string; body:{intent_seq:number; section:RequestSection; content:RequestEvidencePage};
+    }>(`/api/v2/${SESSION_API}/session/evidence/1/read`, {target,input:{
+      intent_seq:intentSeq,section,offset,maximum_bytes:262144,tool_summary:toolSummary,
+    }},attachment ? AbortSignal.any([signal, attachment]) : signal);
+    if (reply.target !== target || reply.body.intent_seq !== intentSeq || reply.body.section !== section) {
+      throw new Error(t("history.unavailable"));
+    }
+    return reply.body.content;
   }
 
   async recordedFact(seq: number, signal: AbortSignal) {
