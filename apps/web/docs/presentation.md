@@ -2750,6 +2750,8 @@ the last accepted values locally. One accepted reply updates the displayed
 values and controls together. A stale draft stays available until reloaded.
 Leaving the plugin retires pending edits and their UI callbacks.
 Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
+The output limit hint distinguishes the end of each stream returned in the
+result from the full output that may be saved to a file.
 Numeric hints and disclosures are associated with their inputs.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with

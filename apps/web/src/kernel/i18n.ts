@@ -703,7 +703,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.timeout_ms": "Foreground wait (ms)",
     "pluginSettings.timeout_ms.hint": "Longer direct commands continue in the background.",
     "pluginSettings.output_bytes": "Output cap per stream (bytes)",
-    "pluginSettings.output_bytes.hint": "Keeps the most recent bytes. Full output may spill to a file.",
+    "pluginSettings.output_bytes.hint": "Keeps the most recent bytes. Full output may be saved to a file.",
     "pluginSettings.loop": "Agent loop",
     "pluginSettings.loop.hint": "Control how the Agent dispatches tool calls.",
     "pluginSettings.max_parallel_tool_calls": "Parallel tool calls",

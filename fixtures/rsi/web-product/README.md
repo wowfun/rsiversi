@@ -127,6 +127,8 @@ itself negotiates the service connection.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell timeout both survive.
   Make a distinct concurrent edit to the output limit in each language.
+  Check that its associated hint describes the returned tail and the
+  optional file containing the full output.
   Reload the newer value before saving the timeout against it.
   The MCP shortcut and Connectors must share the same server editor.
   Import synthetic Codex and Claude Code files there. Verify local review,

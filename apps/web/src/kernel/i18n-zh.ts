@@ -698,7 +698,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.timeout_ms": "前台等待时间（毫秒）",
     "pluginSettings.timeout_ms.hint": "超时后，直接调用的命令转到后台。",
     "pluginSettings.output_bytes": "单流输出上限（字节）",
-    "pluginSettings.output_bytes.hint": "超出部分可能转存到文件，结果保留末尾内容。",
+    "pluginSettings.output_bytes.hint": "结果保留末尾内容，完整输出可能另存为文件。",
     "pluginSettings.loop": "Agent 循环",
     "pluginSettings.loop.hint": "控制 Agent 派发工具调用的方式。",
     "pluginSettings.max_parallel_tool_calls": "并行工具调用数",

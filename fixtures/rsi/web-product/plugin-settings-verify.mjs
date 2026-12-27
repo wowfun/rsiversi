@@ -138,6 +138,9 @@ async function exercise(locale) {
   await back();
   await open('shell');
   const shell = await read('rsi.shell');
+  const outputHint = await input('output_bytes').evaluate(el =>
+    document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
+  assert.match(outputHint, zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
   await input('timeout_ms').fill('4111');
   await detail.locator('[data-action=discard-plugin-settings]').click();
   assert.equal(await input('timeout_ms').inputValue(),String(shell.value.timeout_ms));
