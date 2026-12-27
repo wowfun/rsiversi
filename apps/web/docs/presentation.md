@@ -2137,8 +2137,14 @@ model override for one message. The override uses the main composer's
 grouped model list, search threshold, selected checkmark and keyboard
 navigation. It opens in a bounded popover so the message, send button and
 conversation stay in place. A pending override remains visible and clearable
-even if the catalog becomes empty. Without an override the button names
-the agent's own model choice generically. The prompt identifies the follow-up target
+even if the catalog becomes empty. Without an override the button shows
+the side Session’s current model when available, and otherwise identifies
+the agent’s model choice generically. Its footer offers the same activity,
+usage and context breakdowns when the Host supplies complete readings.
+Each pane owns its controls and dismissal focus. Hiding it closes both
+Session and Turn breakdowns. A delayed footer reading leaves an open Turn
+breakdown intact. On phones the prompt and its controls retain separate
+44 px rows using the main editor’s text inset. The prompt identifies the follow-up target
 and shares the main composer's hint contrast in both themes.
 Long model labels truncate before the attachment and send controls.
 Interaction cards belong to their displayed
@@ -2147,7 +2153,9 @@ In Detailed mode the final reply of a complete side Turn opens the same token
 breakdown as the main transcript. Use the side conversation's own loaded
 history, excluding inherited records, and close its breakdown when the row
 or pane retires. The breakdown stays focusable when the side pane fills the
-window. Keep the token count visible in the shorter side action row.
+window. Keep the token count visible in the shorter side action row. Narrow
+mouse-driven panes use closer spacing to fit the time and the full count.
+Larger targets or longer labels wrap onto a second line.
 Loading older history can complete an earlier partial Turn.
 A side follow-up keeps its target-specific model choice and quote action.
 Stop addresses the displayed running Turn, keeping queued inputs intact.

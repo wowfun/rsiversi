@@ -735,7 +735,7 @@ export function mountWorkbenchApp(
           quotePreview.addQuote(text);
           if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
           promptInput.focus();
-        }, attachmentThumbnail, statistics,
+        }, attachmentThumbnail,
       ));
     }));
   };

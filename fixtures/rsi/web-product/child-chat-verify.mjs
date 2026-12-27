@@ -48,6 +48,14 @@ try {
   const history = await rsiApi(page,protocols.session,'session','conversation-history',15,'read',
     {target:id,input:{before:null,limit:32,include_inherited:false}});
   const message = history.body.body.entries.findLast(row => row.role === 'assistant').fact_seq;
+  const childTokens = pane.locator('[data-composer-stat=usage] button');
+  await childTokens.waitFor();
+  assert.match(await childTokens.getAttribute("aria-label"),/50 tok/);
+  await childTokens.click();
+  const details = pane.locator('.rsi-stat-popup:popover-open');
+  assert.equal(await details.locator("dd").first().innerText(),"50");
+  await page.keyboard.press("Escape");
+  assert(await childTokens.evaluate(button=>document.activeElement===button));
   const rating = pane.getByRole('button',{name:'Helpful',exact:true}).last();
   const read = async target => {
     const result = await rsiApi(page,protocols.session,'session','message-feedback',1,'read',{target,input:message});
@@ -75,6 +83,7 @@ try {
   await input.press('Enter');
   await waitUntil(async () => (await terminals()).length === 2, 'follow-up completion');
   await pane.locator('.rsi-quote-answer').nth(1).waitFor();
+  await pane.locator('[data-composer-stat=usage] button').filter({hasText:"100 tok"}).waitFor();
   await page.screenshot({path:join(report,'child-answered.png')});
   await input.fill('Please hold this turn');
   await input.press('Enter');
@@ -92,6 +101,7 @@ try {
   await writeBrowserResult(join(report,'result.json'),browser,{
     execution:child.execution_owner.kind, outcomes, parentSources:claimed(parentFacts).map(f=>f.source.type),
     rating:{fact:message,version:saved.version,retracted:true,parentUnchanged:true},
+    childTokenTotals:[50,100],
     parentInputs:parentBefore, childInputs:human(await facts(id)),
     quotes:await page.locator('.rsi-quote-chip').count(), answers:await pane.locator('.rsi-quote-answer').count(),
   });

@@ -3086,6 +3086,8 @@ small.rsi-turn-trigger-head { cursor: default; }
   box-shadow: none;
   font-size: 14px;
 }
+.rsi-child-composer:has(> .rsi-stat-dock:not([hidden])) { gap: 2px; padding-bottom: 0; }
+.rsi-child-composer > .rsi-stat-dock { width: 100%; }
 .rsi-child-composer-card {
   display: flex;
   flex-direction: column;
@@ -3210,6 +3212,13 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   .rsi-child-chat button { min-width: 44px; min-height: 44px; }
   .rsi-child-chat > .rsi-child-history { padding-block: 10px; }
   .rsi-child-composer-card { gap: 8px; }
+  .rsi-child-composer-card:has(+ .rsi-stat-dock:not([hidden])) {
+    padding-top: 0;
+    gap: 0;
+    & .rsi-attachments { padding-top: 8px; }
+    & textarea { padding-block: 14px 6px; }
+    & .rsi-child-composer-bar { padding-bottom: 0; }
+  }
   .rsi-child-composer-bar { padding-block-start: 0; }
   .rsi-child-composer textarea { font-size: 16px; min-height: 44px; }
   .rsi-child-composer :is(.rsi-send, .rsi-child-plus) {
@@ -4949,6 +4958,11 @@ button[data-ref-chip]:hover { text-decoration: underline; }
     opacity: 0;
   }
 }
+@media (pointer: fine) {
+  @container (width < 360px) {
+    .rsi-child-history .rsi-entry-actions { column-gap: 4px; }
+  }
+}
 @media (pointer: coarse) {
   .rsi-entry-actions { row-gap: 16px; }
   .rsi-message-action {
@@ -6079,6 +6093,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   .rsi-composer-bar { margin-inline: -6px; }
   .rsi-composer-bar .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
   .rsi-stat-dock { margin-block-end: env(safe-area-inset-bottom, 0px); }
+  .rsi-child-composer:has(> .rsi-stat-dock:not([hidden])) { gap: 0; }
   .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) {
     margin-block-end: 0;
     padding-block: 0;

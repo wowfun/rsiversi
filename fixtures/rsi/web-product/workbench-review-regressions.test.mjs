@@ -1728,7 +1728,22 @@ const mockMux = {
       (this._selectedModels ??= new Map()).set(req.target, req.input.selection);
       return { ok: true };
     }
+    if (window.__E2E__.childPaneProbe && req.target === "sess_child_1" && path.endsWith("/session/metrics/2/read")) {
+      return {target:req.target,body:{current_model:{
+        selection:{model:{deployment:"lab",model:"fast"},reasoning_effort:null},availability:{status:"available"},
+      },complete:true,summary:{attempts:1,reported_attempts:1,timing:{turns:1},
+        tokens:{input_tokens:39,output_tokens:11,cache_read_tokens:9},
+        last_context:{input_tokens:39,description:{profile:{context_window_tokens:1000}}},
+      }}};
+    }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/2/read")) {
+      if (window.__E2E__.pauseMeter) {
+        window.__E2E__.pauseMeter=false;
+        await new Promise(resolve => {
+          window.__E2E__.meterSignal = signal;
+          window.__E2E__.finishMeter = resolve;
+        });
+      }
       const current_model = {
         selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},
         availability:{status:"unavailable",reason:"from meter"},
@@ -1793,7 +1808,7 @@ const mockMux = {
         },{once:true}));
       }
       const initial = req.input.before === null;
-      const entry = initial ? {turn_id:"child",effect_id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
+      const entry = initial ? {turn_id:"child",effect_id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2,timestamp_ms:Date.now()}
         : {turn_id:"child",role:"user",text:"Review the notes",fact_seq:1};
       const usage = initial ? {end:{status:"completed",at_ms:2010},started:0,settled:1,
         tokens:{input_tokens:39,output_tokens:11,cache_read_tokens:9}} : {admitted_ms:1000,started:1,settled:0};
@@ -2201,6 +2216,7 @@ Object.assign(window.__E2E__, {
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkChildFollowUp(context, serverOrigin, locale);
+    await checkSideMeterVisibility(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
@@ -19845,6 +19861,59 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
   } finally { await page.close(); }
 }
 
+async function checkSideMeterVisibility(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await openWorkbench(page,origin);
+    const open = () => page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"chat",id:"usage-fixture"}));
+    const hide = () => page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"guide"}));
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.req.target === "usage-fixture" && c.path.endsWith("/session/metrics/2/read")).length);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.pauseMeter = true;
+      env.app.dock.openChatTab({id:"usage-fixture",title:"Usage"}, {mode:"background-eager"});
+    });
+    const pane = page.locator('[data-sidebar-chat="usage-fixture"]');
+    await pane.locator(".rsi-entry-assistant").last().waitFor({state:"attached"});
+    assert(await pane.isHidden());
+    assert.equal(await reads(),0);
+    await open();
+    await page.waitForFunction(() => !!window.__E2E__.meterSignal);
+    await hide();
+    await page.waitForFunction(() => window.__E2E__.meterSignal.aborted);
+    await page.evaluate(() => {
+      window.__E2E__.finishMeter();
+      window.__E2E__.pauseMeter = true;
+    });
+    await open();
+    await page.waitForFunction(() => !window.__E2E__.pauseMeter);
+    const turn = pane.locator('[data-action="turn-usage"]');
+    await turn.click();
+    const popup = pane.locator('.rsi-stat-popup:popover-open');
+    await popup.waitFor();
+    await page.evaluate(() => window.__E2E__.finishMeter());
+    const usage = pane.locator('[data-composer-stat=usage] button');
+    await usage.waitFor();
+    assert.equal(await popup.count(),1,"the first Session reading preserves the open Turn");
+    assert.equal(await popup.locator("dd").first().textContent(),"120");
+    await page.keyboard.press("Escape");
+    assert.match(await usage.textContent(),/240 tok/);
+    assert.equal(await reads(),2);
+    await usage.click();
+    await hide();
+    await pane.locator('.rsi-stat-popup:popover-open').waitFor({state:"detached"});
+    await open();
+    await usage.waitFor();
+    assert.equal(await reads(),2,"revealing settled readings avoids a repeat scan");
+    await pane.locator('[data-action="turn-usage"]').click();
+    await pane.locator('.rsi-stat-popup:popover-open').waitFor();
+    await hide();
+    await pane.locator('.rsi-stat-popup:popover-open').waitFor({state:"detached",timeout:3000});
+  } finally { await page.close(); }
+}
+
 async function checkChildFollowUp(context, origin, locale, compact = false) {
   const page = await context.newPage();
   try {
@@ -19877,6 +19946,23 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       await tree.locator('[data-agent-id="' + id + '"]').press("Enter");
     };
     assert(await input.evaluate(el => el.placeholder === el.getAttribute("aria-label")));
+    const meter = editor.locator('[data-composer-stat=usage] button');
+    await meter.waitFor();
+    assert.match(await meter.getAttribute("aria-label"),/50 tok/);
+    assert.match(await editor.locator(".rsi-child-model-trigger").textContent(),/fast/);
+    await meter.click();
+    assert.equal(await pane.locator('.rsi-stat-popup:popover-open dd').first().textContent(),"50");
+    await page.keyboard.press("Escape");
+    assert(await meter.evaluate(el => el === document.activeElement));
+    if (compact) {
+      const rows = await editor.evaluate(el => {
+        const box = selector => el.querySelector(selector).getBoundingClientRect();
+        const field = box("textarea"), bar = box(".rsi-child-composer-bar"), stats = box(".rsi-stat-dock");
+        return [field.height,bar.height,stats.height, bar.top-field.bottom, stats.top-bar.bottom,
+          getComputedStyle(el.querySelector("textarea")).paddingTop];
+      });
+      assert.deepEqual(rows,[44,44,44,0,0,"14px"]);
+    }
     for (const scheme of ["dark","light"]) {
       await emulateTheme(page,scheme);
       const hint = await input.evaluate(el => [
@@ -19927,6 +20013,8 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await pane.getByText("Review the notes",{exact:true}).waitFor();
     assert(await header.isHidden(), "same-level tabs replace duplicate switcher");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.req.target === "sess_child_1" && c.path.endsWith("/session/metrics/2/read")).length),1);
     const beforeUsage = await page.evaluate(() => window.__E2E__.rpcLog.length);
     assert.match(await usage.getAttribute("aria-label"),/50/);
     assert.match(await usage.innerText(),/50/);
@@ -19963,6 +20051,16 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert.deepEqual(await ratings(),[["sess_child_1",2]]);
     if (compact) await page.setViewportSize({width:390,height:844});
     await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs(tab => tab.id === "second"));
+    if (!compact) {
+      const split = page.locator('[data-dock-action="split"]');
+      await split.click();
+      const clock = await pane.locator(".rsi-entry-assistant time").boundingBox();
+      const tokens = await usage.boundingBox();
+      assert(Math.abs(clock.y + clock.height/2 - tokens.y - tokens.height/2) <= 1,JSON.stringify({clock,tokens}));
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+        `child-actions-${locale}-split.png`)});
+      await split.click();
+    }
     assert(await pane.locator(".rsi-agent-switcher").isVisible());
     await switchTo(pane,'second');
     await input.waitFor();

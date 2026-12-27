@@ -136,7 +136,7 @@ test("partial Session metrics never turn reported subsets into exact totals", as
     async call(path) {
       calls++;
       assert.match(path,/metrics\/2\/read$/);
-      return {body:{complete,summary}};
+      return {target:"selected",body:{complete,summary}};
     },
   });
   t.after(() => controller.dispose());
@@ -159,7 +159,7 @@ test("a visible metrics scan stops when the shared cursor stops advancing or the
     async call() {
       const through_seq = pages.shift();
       if (through_seq === 384) cancel.abort();
-      return {body:{complete:false, watermark:512, summary:{through_seq}}};
+      return {target:"selected",body:{complete:false, watermark:512, summary:{through_seq}}};
     },
   });
   t.after(() => controller.dispose());

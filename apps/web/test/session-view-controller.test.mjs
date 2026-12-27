@@ -158,6 +158,29 @@ test("overlapping refresh cancels stale history, revoked descendants cannot subm
   assert(signals.every(signal => signal.aborted));
 });
 
+test("one bounded side reading cannot present a partial total or select the parent model", async t => {
+  const selected = {deployment:"local",model:"child-model"};
+  let target = "childA";
+  const {controller,requests} = setup(op => {
+    if (op === "metrics") return {target,body:{
+      current_model:{selection:{model:selected},availability:{status:"available"}},
+      complete:false,summary:{through_seq:100,attempts:1,reported_attempts:1,tokens:{input_tokens:7,output_tokens:8}},
+    }};
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("parent");
+  const before = controller.store.getSnapshot().sessionModelSelection;
+  const side = controller.openSessionView("parent",child("childA"));
+  await flush();
+  assert.deepEqual(await side.readMetrics(side.signal),{
+    summary:{sessionId:"childA",incomplete:true},model:selected,
+  });
+  assert.deepEqual(requests.filter(r=>r.op==="metrics"),[{op:"metrics",target:"childA",input:null}]);
+  assert.equal(controller.store.getSnapshot().sessionModelSelection,before);
+  target = "parent";
+  assert.deepEqual(await side.readMetrics(side.signal),{summary:{sessionId:"childA"},model:undefined});
+});
+
 test("feedback on an exact answer follows its originating view, even across parent selection", async t => {
   const receipt = Promise.withResolvers();
   const {controller,requests} = setup((op,{target}) => {

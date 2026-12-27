@@ -383,6 +383,14 @@ missing predecessor, an absent meter or a failed initial read use the
 dedicated model-selection read. Model changes still read back a fresh
 selection and predecessor.
 
+A visible, writable side conversation issues one bounded metrics read for
+its own loaded history and again after a later Turn settles. Its footer
+uses only complete Session totals. An incomplete reply may still identify
+the current model. The side view never follows a partial scan, requests a
+second model read, changes the primary selection or shares the primary
+meter. Hiding the pane cancels the pending read. Ordinary renders, older
+history pages and reopening a settled pane reuse its current reading.
+
 Model observation accepts only the selected Session in both the reply target
 and the page. It displays conversation output only. A single header tracks
 page order and the last complete revision under the

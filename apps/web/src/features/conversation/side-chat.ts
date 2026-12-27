@@ -13,14 +13,14 @@ import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
-import type { createUsageControls } from "./usage-controls.ts";
+import { createUsageControls } from "./usage-controls.ts";
 import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
 import { workDisclosures } from "./work-disclosure.ts";
 import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "./copy-button.ts";
 
-type Readings = Pick<ReturnType<typeof createUsageControls>, "turnButton" | "release">;
+type Readings = ReturnType<typeof createUsageControls>;
 type Thumbnail = Parameters<typeof createAttachmentRow>[3];
 
 function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]) {
@@ -34,7 +34,8 @@ function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]
   return button;
 }
 
-function mountComposer(doc: Document, controller: WorkbenchController, view: SessionViewController, thumbnail: Thumbnail) {
+function mountComposer(doc: Document, controller: WorkbenchController, view: SessionViewController,
+  thumbnail: Thumbnail, statistics:Readings) {
   const {draft} = view.store.getSnapshot();
   const form = doc.createElement("form");
   form.className = "rsi-child-composer";
@@ -84,7 +85,38 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   actions.className = "rsi-child-composer-bar";
   actions.append(plus, pickerInput, model, menu, right);
   card.append(attachments.element, input, actions);
-  form.append(card);
+  form.append(card, statistics.dock);
+
+  let terminal: string | null | undefined;
+  let reading: AbortController | undefined;
+  let meter: Awaited<ReturnType<typeof view.readMetrics>> | undefined;
+  function showReadings() {
+    statistics.update(view.targetSessionId, meter?.summary ?? null,
+      controller.preferences.displayStore.getSnapshot().performance_usage);
+  }
+  function refreshMeter(visible:boolean) {
+    if (!visible) {
+      if (reading) {
+        reading.abort();
+        reading = undefined;
+        terminal = undefined;
+      }
+      return;
+    }
+    const {lastTerminalTurn,activeSessionRunning} = view.store.getSnapshot();
+    const settled = lastTerminalTurn ?? null;
+    if (activeSessionRunning || terminal === settled) return;
+    reading?.abort();
+    terminal = settled;
+    const request = reading = new AbortController();
+    void view.readMetrics(request.signal).then(result => {
+      if (request.signal.aborted) return;
+      reading = undefined;
+      meter = result;
+      showReadings();
+      showModel();
+    });
+  }
 
   let picker: ReturnType<typeof createSearchableModelPicker> | undefined;
   function updateSubmit() {
@@ -92,14 +124,18 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     submit.disabled = !!draft.submitting || !!uploading || !files.every(isPublished) ||
       (!files.length && !draft.text.trim());
   }
+  function showModel() {
+    const choice = draft.messageModel ?? meter?.model;
+    modelText.textContent = choice
+      ? modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, choice) : t("childChat.modelShort");
+    model.title = choice ? modelRouteKey(choice) : t("childChat.model");
+  }
   function render() {
     const busy = !!draft.submitting;
     input.readOnly = model.disabled = plus.disabled = busy;
     if (input.value !== draft.text) input.value = draft.text;
     const setup = controller.setup.store.getSnapshot();
-    modelText.textContent = draft.messageModel
-      ? modelDisplayName(setup.modelDisplayNames, draft.messageModel) : t("childChat.modelShort");
-    model.title = draft.messageModel ? modelRouteKey(draft.messageModel) : t("childChat.model");
+    showModel();
     reset.hidden = !draft.messageModel;
     model.hidden = !setup.configuredModels.length && reset.hidden;
     if (picker) {
@@ -176,8 +212,11 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   };
   const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
   const unwatchSetup = controller.setup.store.subscribe(render);
+  showReadings();
   render();
-  return {form, render, dispose() {
+  return {form, render, refreshMeter, showReadings, dispose() {
+    reading?.abort();
+    statistics.release(form);
     unwatchMedia();
     unwatchSetup();
     if (picker) menu.hidePopover();
@@ -188,7 +227,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  dock: ReturnType<typeof createDockStore>, statistics: Readings, trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, trail?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -222,7 +261,8 @@ function mountHistory(
   const readOnly = doc.createElement("div");
   readOnly.className = "rsi-subagent-readonly";
   readOnly.textContent = t("childChat.readOnly");
-  region.append(header, body, notice, interactions, readOnly);
+  const statistics = createUsageControls(doc);
+  region.append(header, body, notice, interactions, readOnly, statistics.popup);
   host.append(region);
   const {render: renderUser, conceal} = createUserText();
   const props = (valid: () => boolean) => {
@@ -243,6 +283,13 @@ function mountHistory(
   const disclosures = new Map<string, number | boolean>();
   const tools = new Map<HTMLElement, ReturnType<typeof createToolDisclosure>>();
   let composer: ReturnType<typeof mountComposer> | undefined;
+  let visible = false;
+  const visibility = new IntersectionObserver(entries => {
+    visible = entries[entries.length-1]!.isIntersecting;
+    if (!visible) statistics.release(region);
+    composer?.refreshMeter(visible);
+  });
+  visibility.observe(region);
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
   let rows = new Map<string, ChatRow>();
@@ -396,13 +443,17 @@ function mountHistory(
       readOnly.hidden = !historyLoaded || view.writable;
       if (view.writable) {
         if (!composer) {
-          composer = mountComposer(doc, controller, view, thumbnail);
+          composer = mountComposer(doc, controller, view, thumbnail, statistics);
           region.append(composer.form);
         } else composer.render();
       } else {
         composer?.dispose();
         composer = undefined;
       }
+    }
+    if (visible && (snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
+        snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
+      composer?.refreshMeter(true);
     }
     const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length ? t("childChat.empty") : "");
     if (notice.textContent !== message) notice.textContent = message;
@@ -411,17 +462,22 @@ function mountHistory(
     previous = snap;
   }
   const unsubscribe = view.store.subscribe(render);
-  const unsubscribeDisplay = controller.preferences.displayStore.subscribe(renderHistory);
+  const unsubscribeDisplay = controller.preferences.displayStore.subscribe(() => {
+    renderHistory();
+    composer?.showReadings();
+  });
   const unsubscribeOwner = controller.hostOwner.subscribe(() => cards.render(true));
   render();
   return {updateHeader, dispose() {
     unsubscribe();
     unsubscribeDisplay();
     unsubscribeOwner();
+    visibility.disconnect();
     composer?.dispose();
+    composer = undefined;
     cards.dispose();
     for (const tool of tools.values()) tool.setMounted(false);
-    statistics.release(scroll, body);
+    statistics.dispose();
     conceal();
     release();
     region.remove();
@@ -430,7 +486,7 @@ function mountHistory(
 
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
-  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail, statistics: Readings,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
 ) {
   const records = new Map<string, {
     view: SessionViewController;
@@ -485,7 +541,7 @@ export function createSideChat(
         close(id);
         open(root, sibling, sibling.taskName || sibling.sessionId, tree);
       }) : undefined;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, statistics, trail);
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
       record.syncTabs = () => {

@@ -3143,7 +3143,7 @@ test("invalid or missing context observations do not hide complete Session total
     const controller = new WorkbenchController({
       onStatusChange() {},
       async call() {
-        return {body:{complete:true, summary:{attempts:1, reported_attempts:1, tokens,
+        return {target:"selected",body:{complete:true, summary:{attempts:1, reported_attempts:1, tokens,
           last_context:{input_tokens:used, description:{profile:{context_window_tokens:window}}}}}};
       },
     });
@@ -3169,7 +3169,7 @@ test("session telemetry reads the host's model usage, descendant activity and re
         ]};
       }
       assert.deepEqual(payload, {target: "selected", input: null});
-      if (path.endsWith("/session/metrics/2/read")) return {body: {complete:true, summary: {
+      if (path.endsWith("/session/metrics/2/read")) return {target:payload.target,body: {complete:true, summary: {
         attempts: 1, reported_attempts:1, tokens: {input_tokens: 110, output_tokens: 12, reasoning_tokens: 4, cache_read_tokens: 92},
         last_context: {input_tokens: 110, description: {profile: {context_window_tokens: 8192}}},
       }}};

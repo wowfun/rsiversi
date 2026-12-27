@@ -203,6 +203,40 @@ interface SessionModelRead {
     | { status: "unavailable"; reason: string };
 }
 
+type SessionMetricsPage = MetricsRead & {current_model:SessionModelRead};
+
+async function readMetricsPage(mux:MuxClient, target:string, signal?:AbortSignal) {
+  const reply = await mux.call<{target:string;body:SessionMetricsPage}>(
+    `/api/v2/${SESSION_API}/session/metrics/2/read`, {target,input:null}, signal).catch(() => null);
+  return reply?.target === target ? reply.body : undefined;
+}
+
+function summarizeMetrics(sessionId:string, metrics?:MetricsRead): SessionMetrics {
+  const snapshot:SessionMetrics = {sessionId};
+  if (metrics?.complete && metrics.summary) {
+    const {attempts, reported_attempts, failed_attempts, timing, tokens, last_context} = metrics.summary;
+    if (isCount(attempts)) {
+      snapshot.attempts = attempts;
+      if (isCount(failed_attempts) && failed_attempts <= attempts) snapshot.failedAttempts = failed_attempts;
+      if (attempts && attempts === reported_attempts) snapshot.tokens = readTokenCounts(tokens);
+    }
+    if (timing) snapshot.timing = timing;
+    const used = last_context?.input_tokens;
+    const window = last_context?.description?.profile?.context_window_tokens;
+    if (isCount(used) && isCount(window) && window > 0) {
+      snapshot.context = {used, window};
+      const mix = last_context?.composition;
+      if (mix && isCount(mix.system) && isCount(mix.tools) && isCount(mix.messages)) {
+        snapshot.context.composition = mix;
+      }
+    }
+  } else if (metrics?.complete === false) {
+    snapshot.incomplete = true;
+  }
+
+  return snapshot;
+}
+
 export const MAXIMUM_MESSAGE_REFERENCES = 4;
 
 export function canReference(references:readonly DraftReference[], sessionId:string) {
@@ -1314,6 +1348,14 @@ export class SessionViewController {
           {target,input:{message_seq:factSeq, if_version:observed?.version ?? null, value}});
         return {status:body.status,current:remember(reply,body.current)};
       },
+    };
+  }
+
+  async readMetrics(signal:AbortSignal) {
+    const data = await readMetricsPage(this.mux, this.targetSessionId, signal);
+    return {
+      summary:summarizeMetrics(this.targetSessionId, data),
+      model:data?.current_model?.availability.status === "available" ? data.current_model.selection.model : undefined,
     };
   }
 
@@ -3638,7 +3680,6 @@ export class WorkbenchController {
   }
 
   async readSessionMetrics(sessionId: string, signal?: AbortSignal, continueScan?: () => boolean): Promise<SessionMetrics> {
-    const snapshot: SessionMetrics = { sessionId };
     const state = this.store.getSnapshot();
     const seq = this.#selectionSeq;
     const edit = this.#modelEdit;
@@ -3646,14 +3687,12 @@ export class WorkbenchController {
       && this.#commandRevision?.kind === "durable"
       ? this.setup.store.getSnapshot().configuredModels : null;
     if (catalog) this.#modelFromMeterSeq = seq;
-    let metrics: MetricsRead | undefined;
+    let metrics: SessionMetricsPage | undefined;
     let through = 0;
     for (;;) {
-      const response = await this.mux.call<{body: MetricsRead & {current_model: SessionModelRead}}>(`/api/v2/${SESSION_API}/session/metrics/2/read`,
-        {target: sessionId, input: null}, signal).catch(() => null);
-      metrics = response?.body;
+      metrics = await readMetricsPage(this.mux, sessionId, signal);
       if (catalog && through === 0 && !signal?.aborted && seq === this.#selectionSeq && edit === this.#modelEdit) {
-        if (response?.body.current_model) this.#applySessionModel(response.body.current_model, catalog);
+        if (metrics?.current_model) this.#applySessionModel(metrics.current_model, catalog);
         else void this.refreshSessionModelAndRevision(sessionId, seq);
       }
       if (metrics?.complete !== false || signal?.aborted || !continueScan?.()) break;
@@ -3661,28 +3700,7 @@ export class WorkbenchController {
       if (!isCount(next) || next <= through) break;
       through = next;
     }
-    if (metrics?.complete && metrics.summary) {
-      const {attempts, reported_attempts, failed_attempts, timing, tokens, last_context} = metrics.summary;
-      if (isCount(attempts)) {
-        snapshot.attempts = attempts;
-        if (isCount(failed_attempts) && failed_attempts <= attempts) snapshot.failedAttempts = failed_attempts;
-        if (attempts && attempts === reported_attempts) snapshot.tokens = readTokenCounts(tokens);
-      }
-      if (timing) snapshot.timing = timing;
-      const used = last_context?.input_tokens;
-      const window = last_context?.description?.profile?.context_window_tokens;
-      if (isCount(used) && isCount(window) && window > 0) {
-        snapshot.context = {used, window};
-        const mix = last_context?.composition;
-        if (mix && isCount(mix.system) && isCount(mix.tools) && isCount(mix.messages)) {
-          snapshot.context.composition = mix;
-        }
-      }
-    } else if (metrics?.complete === false) {
-      snapshot.incomplete = true;
-    }
-
-    return snapshot;
+    return summarizeMetrics(sessionId,metrics);
   }
 
   async #readAgentSubtree(sessionId: string, signal?: AbortSignal) {

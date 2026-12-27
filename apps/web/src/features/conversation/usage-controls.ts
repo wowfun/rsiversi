@@ -98,7 +98,7 @@ function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
   return svg;
 }
 
-export function createUsageControls(doc: Document, slots: SlotRegistry) {
+export function createUsageControls(doc: Document, slots?: SlotRegistry) {
   const dock = doc.createElement("div");
   dock.className = "rsi-stat-dock";
   const popup = doc.createElement("section");
@@ -298,24 +298,37 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
     updateReading(control, id, label, primary && rate, detail);
   }
 
-  const plugin = "rsi.chat.statistics";
-  const slot = "conversation.composer.dock";
-  const registrar = slots.forGeneration(plugin, plugin);
-  const remove = (["activity", "usage", "context"] as const).map((id, order) => registrar.register({
-    slot, id, order,
-    render(host) {
-      hosts.set(id, host);
-      showReading(id, host);
-      return () => {
-        release(host);
-        hosts.delete(id);
-      };
-    },
-  }));
-  const show = slotList<string>(dock, slots, slot, (item, host) => {
-    host.dataset.composerStat = item.id;
-    return slots.mountContribution(item, host, `stat:${item.pluginId}:${item.id}`);
-  }, {fallbackPlugin:plugin});
+  const ids = ["activity", "usage", "context"] as const;
+  let show: ((id: string | undefined) => void) | undefined;
+  const remove: Array<() => void> = [];
+  if (slots) {
+    const plugin = "rsi.chat.statistics";
+    const slot = "conversation.composer.dock";
+    const registrar = slots.forGeneration(plugin, plugin);
+    ids.forEach((id,order) => remove.push(registrar.register({
+      slot, id, order,
+      render(host) {
+        hosts.set(id, host);
+        showReading(id, host);
+        return () => {
+          release(host);
+          hosts.delete(id);
+        };
+      },
+    })));
+    show = slotList<string>(dock, slots, slot, (item, host) => {
+      host.dataset.composerStat = item.id;
+      return slots.mountContribution(item, host, `stat:${item.pluginId}:${item.id}`);
+    }, {fallbackPlugin:plugin});
+  } else {
+    dock.hidden = true;
+    for (const id of ids) {
+      const host = doc.createElement("span");
+      host.dataset.composerStat = id;
+      hosts.set(id,host);
+      dock.append(host);
+    }
+  }
 
   return {
     dock, popup, release,
@@ -339,12 +352,13 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
       snapshot = next;
       mode = nextMode;
       locale = language;
-      if (moved) show(id ?? undefined);
+      if (moved && show) show(id ?? undefined);
       else for (const [key, host] of hosts) showReading(key, host);
+      if (!show) dock.hidden = ids.every(key => hosts.get(key)!.hidden);
     },
     dispose() {
       if (opener) popup.hidePopover();
-      show(undefined);
+      show?.(undefined);
       for (const dispose of remove) dispose();
     },
   };
