@@ -445,6 +445,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "composer.dropFolder": "请选择文件夹内的文件作为附件。",
     "composer.progress": "正在上传 {name}",
     "childChat.prompt": "向这个智能体追问",
+    "childChat.earlier": "更早",
     "childChat.parent": "上级会话",
     "childChat.siblings": "切换智能体",
     "childChat.quote": "引用到主对话",

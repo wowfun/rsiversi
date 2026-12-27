@@ -450,6 +450,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "composer.dropFolder": "Choose files inside the folder to attach them.",
     "composer.progress": "Uploading {name}",
     "childChat.prompt": "Follow up with this agent",
+    "childChat.earlier": "Earlier",
     "childChat.parent": "Parent",
     "childChat.siblings": "Switch agent",
     "childChat.quote": "Quote in main chat",

@@ -19750,6 +19750,34 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       ]);
       assert(colorContrast(...hint) >= 4.5, hint.join(" on "));
     }
+    if (compact) {
+      await page.setViewportSize({width:320,height:260});
+      await input.fill("Long reply\n".repeat(8));
+      const targets = await pane.evaluate(el => {
+        const controls = el.querySelectorAll(".rsi-child-history-actions button:enabled, .rsi-child-composer textarea, .rsi-send");
+        return [...controls].map(node => {
+          const {x,y,width,height} = node.getBoundingClientRect();
+          return {x,y,width,height,hit:node.contains(document.elementFromPoint(x+width/2,y+height/2))};
+        });
+      });
+      assert(targets.length >= 6 && targets.every(t => t.hit && t.width >= 44 && t.height >= 44 &&
+        t.x >= 0 && t.x + t.width <= 320 && t.y >= 0 && t.y + t.height <= 260), JSON.stringify(targets));
+      await page.route("**/api/v2/media/publish-file", route =>
+        route.fulfill({json:{id:"a".repeat(64),name:"notes.txt",bytes:3}}));
+      await editor.locator('input[type=file]').setInputFiles({name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("abc")});
+      await editor.locator(".rsi-file-card[data-file-id]").waitFor();
+      await page.mouse.move(304,166);
+      await page.mouse.wheel(0,240);
+      await page.waitForFunction(() => {
+        const send = document.querySelector(".rsi-child-composer .rsi-send");
+        const {x,y,width,height} = send.getBoundingClientRect();
+        return y + height <= innerHeight && send.contains(document.elementFromPoint(x+width/2,y+height/2));
+      });
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+        `child-attachment-${locale}-short.png`)});
+      await editor.locator(".rsi-chip-remove").click();
+      await page.setViewportSize({width:390,height:844});
+    }
     await input.fill("Review the changes");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab(

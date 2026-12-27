@@ -193,7 +193,8 @@ function mountHistory(
   region.className = "rsi-child-chat";
   region.dataset.sidebarChat = view.targetSessionId;
   region.setAttribute("aria-label", t("childChat.title"));
-  const earlier = action(doc, t("history.earlier"));
+  const earlier = action(doc, t("childChat.earlier"));
+  earlier.setAttribute("aria-label", earlier.title = t("history.earlier"));
   earlier.className = "rsi-btn";
   earlier.onclick = () => void view.loadEarlierHistory();
   const refresh = action(doc, t("tasks.refresh"), "refresh-sm");

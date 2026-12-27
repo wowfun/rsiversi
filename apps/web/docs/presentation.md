@@ -2090,7 +2090,12 @@ cannot reopen the child,
 the pane clears its previous rows and cursor. Replacing a child presentation
 keeps loaded pages. If the outgoing presentation had focus, it returns
 to Refresh when available and otherwise to the history. On touch screens
-the actions within this pane have a 44 pixel minimum target. An accessible
+the actions within this pane have a 44 pixel minimum target. Keep paging
+and refresh beside the lineage controls on phones. The concise paging label
+retains the full accessible name. On a short screen the history scrolls so
+the reply field and Send stay reachable even with a multiline draft.
+If attachments or an outstanding review leave too little height for the
+controls, the entire pane can scroll. An accessible
 lineage tree lets the user return to the parent or inspect another descendant
 without changing the primary Session. When every direct child already has
 a tab, the tabs serve as the switcher. Closing a tab makes the tree
