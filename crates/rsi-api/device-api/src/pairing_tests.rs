@@ -49,10 +49,7 @@ fn open() -> (Arc<Devices>, PairingEndpoint) {
 
 fn invite(endpoint: &PairingEndpoint) -> (u64, String) {
     let hub = &endpoint.service;
-    hub.invite(Invite {
-        listener: endpoint.id,
-    })
-    .unwrap();
+    hub.invite(endpoint.id).unwrap();
     let offer = hub
         .snapshot()
         .unwrap()
@@ -250,6 +247,9 @@ async fn inviting_the_next_browser_preserves_only_live_approved_deliveries() {
 #[tokio::test]
 async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invitation() {
     let (devices, endpoint) = open();
+    let claim = |secret: &str, code: &str| {
+        endpoint.exchange("claim", secret, Some(code), BrowserDescription::default())
+    };
     let hub = endpoint.service.clone();
     let (first, code) = invite(&endpoint);
     let other = hub.listen("https://other.invalid".into());
@@ -265,55 +265,21 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
         PairingReply::Expired
     ));
     drop(other);
-    assert!(
-        endpoint
-            .exchange("claim", "short", Some(&code), BrowserDescription::default())
-            .is_err()
-    );
-    assert!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_A,
-                Some("1234"),
-                BrowserDescription::default()
-            )
-            .is_err()
-    );
+    assert!(claim("short", &code).is_err());
+    assert!(claim(SECRET_A, "1234").is_err());
     let wrong = if code == "123456" { "654321" } else { "123456" };
     for _ in 1..ATTEMPTS {
         assert!(matches!(
-            endpoint
-                .exchange(
-                    "claim",
-                    SECRET_A,
-                    Some(wrong),
-                    BrowserDescription::default()
-                )
-                .unwrap(),
+            claim(SECRET_A, wrong).unwrap(),
             PairingReply::Invalid
         ));
     }
     assert!(matches!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_A,
-                Some(wrong),
-                BrowserDescription::default()
-            )
-            .unwrap(),
+        claim(SECRET_A, wrong).unwrap(),
         PairingReply::Exhausted
     ));
     assert!(matches!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_A,
-                Some(&code),
-                BrowserDescription::default()
-            )
-            .unwrap(),
+        claim(SECRET_A, &code).unwrap(),
         PairingReply::Exhausted
     ));
     let (second, code) = invite(&endpoint);
@@ -325,14 +291,7 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
     .await
     .unwrap();
     assert!(matches!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_A,
-                Some(&code),
-                BrowserDescription::default()
-            )
-            .unwrap(),
+        claim(SECRET_A, &code).unwrap(),
         PairingReply::Pending { .. }
     ));
     assert!(matches!(
@@ -343,14 +302,7 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
     ));
     let (_, code) = invite(&endpoint);
     assert!(matches!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_B,
-                Some(&code),
-                BrowserDescription::default()
-            )
-            .unwrap(),
+        claim(SECRET_B, &code).unwrap(),
         PairingReply::Pending { .. }
     ));
     {
@@ -380,14 +332,7 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
     .await
     .unwrap();
     assert!(matches!(
-        endpoint
-            .exchange(
-                "claim",
-                SECRET_B,
-                Some(&code),
-                BrowserDescription::default()
-            )
-            .unwrap(),
+        claim(SECRET_B, &code).unwrap(),
         PairingReply::Cancelled
     ));
     drop(endpoint);

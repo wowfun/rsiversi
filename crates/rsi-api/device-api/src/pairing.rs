@@ -398,10 +398,9 @@ impl PairingEndpoint {
         } else if matches!(action, GuestAction::Request) {
             listener.requests.retain(|request| request.expires > now);
             if listener.requests.len() >= REQUESTS_PER_LISTENER
-                || listener
-                    .requests
-                    .last()
-                    .is_some_and(|last| last.expires > now + (LIFETIME - REQUEST_INTERVAL))
+                || listener.requests.last().is_some_and(|last| {
+                    last.expires > now + LIFETIME.saturating_sub(REQUEST_INTERVAL)
+                })
             {
                 return Ok(PairingReply::RateLimited);
             }
@@ -599,13 +598,13 @@ impl BrowserPairing {
         })
     }
 
-    fn invite(&self, request: Invite) -> Result<()> {
+    fn invite(&self, listener_id: u64) -> Result<()> {
         let mut state = self.state();
         let now = Instant::now();
         let id = state.sequence + 1;
         let listener = state
             .listeners
-            .get_mut(&request.listener)
+            .get_mut(&listener_id)
             .ok_or(ApiError::Unavailable)?;
         if let Some(previous) = &mut listener.invitation {
             previous.expire(now);
@@ -755,7 +754,9 @@ impl BrowserPairing {
                 "invite",
                 Control,
                 Mutation,
-                self.handler(|service, request| async move { service.invite(request) }),
+                self.handler(
+                    |service, Invite { listener }| async move { service.invite(listener) },
+                ),
             ),
             (
                 "decide",
