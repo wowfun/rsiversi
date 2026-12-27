@@ -4073,6 +4073,7 @@ dependencies = [
  "rsi-files-native-fs",
  "rsi-history-api",
  "rsi-meta",
+ "rsi-navigation",
  "rsi-process",
  "rsi-session-protocol",
  "rsi-tools-protocol",

@@ -172,6 +172,37 @@ impl Navigation {
         }
         Ok(groups)
     }
+    /// Returns display titles and archive flags in input order for up to
+    /// 64 already authorized Sessions. The caller holds the protection leases
+    /// and checks publication authority. These labels grant no access.
+    pub async fn labels_for_visible_sessions(
+        &self,
+        sessions: &[SessionId],
+    ) -> Vec<(Option<String>, bool)> {
+        let document = self.document();
+        let mut labels = Vec::with_capacity(sessions.len());
+        let mut missing = Vec::new();
+        for id in sessions {
+            let metadata = document.records.get(id);
+            let title = metadata.and_then(|row| row.title.clone());
+            if title.is_none() {
+                missing.push(id.clone());
+            }
+            labels.push((title, metadata.is_some_and(|row| row.archived)));
+        }
+        if !missing.is_empty()
+            && let Ok(rows) = self.store.session_activity_summaries(&missing).await
+        {
+            for ((title, _), row) in labels
+                .iter_mut()
+                .filter(|(title, _)| title.is_none())
+                .zip(rows)
+            {
+                *title = row.and_then(|row| row.prompt_title);
+            }
+        }
+        labels
+    }
     /// Reads up to 64 exact summaries in requested order under one metadata revision.
     pub fn summaries(
         self: &Arc<Self>,

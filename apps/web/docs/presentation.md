@@ -1477,7 +1477,15 @@ order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
 previous search. Composing text with an IME waits for commitment. The same
 debounce starts a [History stream](../../../crates/rsi/history-api/README.md)
-in parallel with saved title matches. Pressing Enter submits immediately.
+in parallel with saved title matches. Enter submits immediately, as does
+pasting, dropping or replacing the whole query in one committed multi-character
+edit. These actions run one pair of requests. Ordinary typing, synthetic input
+events and IME commits use the same idle delay. An input event that leaves
+the trimmed query unchanged preserves the current results and any search
+already in progress. Enter returns from an opened original to that query.
+Changing the query starts at the top. Starting the body search or appending
+another page keeps the user's position in the results. Asking the Host to
+index more starts a fresh result list.
 The archive filter limits the view to archived title matches. Streamed
 message results appear below local and saved conversation titles. Once a
 message matches, its excerpt takes the place of the duplicate title entry
@@ -1488,9 +1496,10 @@ Native hits share one conversation
 button across pages in order of first match. Show the first matching excerpt
 under its title. Keep subsequent excerpts in a single disclosure in result order
 so long conversations cannot crowd out other hits. External hits open different original
-records and keep separate buttons. Within a page, missing native labels share one
-[Navigation summaries read](../../../crates/rsi/navigation-api/README.md).
-An unavailable label falls back to the authorized identity. External matches
+records and keep separate buttons. The first match includes its current native label from
+Navigation when available. Use that label while rendering the first excerpt
+without a follow-up request. Fall back to a loaded label or the authorized
+identity. Discard streamed labels with their result rows. External matches
 never trigger a native lookup. Ordinary previews occupy at most two lines.
 Mask controls remain reachable even when the excerpt is longer.
 The sidebar offers the next page and further indexing

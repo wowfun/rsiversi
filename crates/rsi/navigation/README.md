@@ -101,6 +101,14 @@ limit on its stored records. Navigation admits at most 8,192 metadata records,
 stored rows and seeds the pin and membership counts for subsequent edits.
 Only affected records and the revision are encoded and committed in one batch
 (including coalesced concurrent `attach_workspace_session` mutations).
+History labels come from the same committed metadata. This local read
+requires a page of already authorized native Session IDs. It supplies
+only the display title and archive flag in caller order. A missing saved
+title falls back to the first prompt through one indexed activity batch
+for the affected IDs. If that read fails, saved titles and archive flags
+remain usable. The caller retains visibility and protection leases and
+rechecks them before disclosing a label. Labels confer no access.
+
 Directory observers receive a coalesced notification after the updated metadata
 is visible. Archive observers wake only when archive membership changes.
 Publication follows durability. Readers retain immutable snapshots; a concurrent

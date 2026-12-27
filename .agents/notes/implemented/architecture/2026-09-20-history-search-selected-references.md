@@ -24,6 +24,16 @@ entire selected field regardless of the excerpt. Check workspace scope separatel
 for searching, reading and freezing a reference. Never manufacture native Facts
 from external observations.
 
+A native message hit can be older than the loaded sidebar directory.
+Storing its title in FTS would require updating that cache on every rename.
+Waiting for a second client request rendered a raw ID until another network
+response arrived. The human search stream instead reads current labels in
+the committed Navigation document for already authorized native matches.
+Only missing saved titles need a first-prompt lookup. Hydrating full
+directory summaries would also read access, workspace and schedule data
+that the search never uses. Revocation still stops publication and
+unavailable metadata leaves the authorized hit usable.
+
 Give History a read-only view of the ACP journal. A live peer's pending
 permission requests have no role in identifying a searchable source. Reading
 a page to infer its extent would decode text before deciding whether to

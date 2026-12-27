@@ -20,14 +20,19 @@ remain candidates.
 Read and freeze reread the original through its source owner and reject a changed
 Header, observed epoch, text digest, content coordinate or byte length.
 
-The human `history/search-stream/1` subscription accepts
+The human `history/search-stream/2` subscription accepts
 `{scope,query,after?,continuation?}`. An initial call or a discovery
 continuation advances the disposable index. A query cursor reads already
 indexed results. Callers supply at most one continuation kind. Zero or more
-`{type:"matches",matches}` frames of up to eight candidates precede a single
+`{type:"matches",matches,labels}` frames of up to eight candidates precede a single
 `{type:"done",progress,next}` frame. A stale query cursor yields a terminal
 `{type:"stale",reason}`. No candidate, count or continuation may be emitted
 after origin, protected Session or execution location authority is revoked.
+`labels` maps native Session IDs in the same frame to their current
+`{title,archived}` from Navigation. A nullable title follows Navigation's
+256-byte title contract. The first match for a Session carries its label
+when authorized and available. Missing labels do not suppress matches.
+An external conversation never supplies or consumes a native label.
 Match `highlights` are ordered, non-overlapping half-open UTF-16 code-unit
 ranges in `hit.preview`. They carry no original-selection authority.
 

@@ -1780,6 +1780,19 @@ async fn archive_admission_preserves_title_clears_pin_and_repeats_without_a_writ
     let document = owner.document();
     assert_eq!(document.revision, 2);
     assert_eq!(document.records[&id].title.as_deref(), Some("keep"));
+    let sessions = [
+        SessionId::new("row-002").unwrap(),
+        id.clone(),
+        SessionId::new("row-003").unwrap(),
+    ];
+    assert_eq!(
+        owner.labels_for_visible_sessions(&sessions).await,
+        [
+            (Some("input".into()), false),
+            (Some("keep".into()), true),
+            (Some("input".into()), false)
+        ]
+    );
     assert!(!document.records[&id].pinned);
     owner.close().await;
 }

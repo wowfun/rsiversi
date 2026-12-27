@@ -44,6 +44,13 @@ visible assistant prose and sanitized visible Tool text enter the index.
 The Tool surface excludes serialized JSON objects and arrays, terminal controls
 and hidden structured output. Reasoning, provider requests, permissions and
 raw Tool arguments never enter the database. Navigation titles stay in memory.
+After authorizing the page, a human search subscription reads the
+[Navigation labels](../navigation/README.md) for the distinct native
+matches, at most 64 IDs. Each label accompanies its first matching
+excerpt. An absent owner leaves the label absent. History rechecks
+execution and Session protection before publishing every frame, including
+the terminal count. Ordinary lexical reads and Agent Tools make no
+Navigation call.
 When this export surface changes the derived database is rebuilt in place under
 the same lease.
 Malformed source bodies instead leave that source unavailable without advancing

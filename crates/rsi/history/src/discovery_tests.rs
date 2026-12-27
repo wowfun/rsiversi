@@ -940,10 +940,26 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
             matches: matches.clone(),
             next: None,
         };
-        let mut frames = crate::stream::frames(page, |frame| {
+        let labels = matches
+            .iter()
+            .filter_map(rsi_history_api::Match::native_session)
+            .map(|id| {
+                (
+                    id.clone(),
+                    rsi_history_api::SessionLabel {
+                        title: Some("Private".into()),
+                        archived: false,
+                    },
+                )
+            })
+            .collect();
+        let mut frames = crate::stream::frames(page, labels, |frame| {
             publication.check(&authority, fixture.as_ref())?;
             Ok(match frame {
-                rsi_history_api::SearchFrame::Matches { matches } => matches.len(),
+                rsi_history_api::SearchFrame::Matches { matches, labels } => {
+                    assert_eq!(labels.len(), matches.len());
+                    matches.len()
+                }
                 _ => 0,
             })
         });
@@ -955,7 +971,10 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         assert!(matches!(frames.next(), Some(Err(ApiError::Unauthorized))));
         assert!(frames.next().is_none());
     }
-    let handler = crate::stream::SearchHandler(owner.clone());
+    let handler = crate::stream::SearchHandler {
+        owner: owner.clone(),
+        context: runtime.root(),
+    };
     let request = rsi_history_api::SearchRequest {
         scope: range.clone(),
         query: "needle-token-1k".into(),
@@ -982,7 +1001,9 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     let frame = stream.next().await.unwrap().unwrap();
     let batch: rsi_history_api::SearchFrame =
         serde_json::from_slice(frame.json.as_bytes()).unwrap();
-    assert!(matches!(batch,rsi_history_api::SearchFrame::Matches{matches} if matches.len()==8));
+    assert!(
+        matches!(batch,rsi_history_api::SearchFrame::Matches{matches,labels} if matches.len()==8 && labels.is_empty())
+    );
 
     fixture.gets.store(0, Ordering::SeqCst);
     let Reply::Progress {

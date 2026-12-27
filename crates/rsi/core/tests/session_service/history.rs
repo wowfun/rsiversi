@@ -61,6 +61,79 @@ async fn check_assistant_original(running: &RunningRsi, scope: &Scope) {
     assert_eq!(text, "hello");
 }
 
+async fn check_streamed_label(running: &RunningRsi, scope: &Scope, expected: &str) {
+    let ConversationIdentity::Native(id) = &scope.conversation else {
+        panic!("native source")
+    };
+    let spec = rsi_history_api::search_stream();
+    let request = rsi_history_api::SearchRequest {
+        scope: QueryScope::Conversation {
+            source: scope.clone(),
+        },
+        query: "inspect".into(),
+        after: None,
+        continuation: None,
+    };
+    let input = ByteBudget::default()
+        .encode(&request, spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(mut stream) = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap()
+        .invoke(input)
+        .await
+        .unwrap()
+    else {
+        panic!("stream")
+    };
+    let message = stream.next().await.unwrap().unwrap();
+    let rsi_history_api::SearchFrame::Matches { labels, .. } =
+        serde_json::from_slice(message.json.as_bytes()).unwrap()
+    else {
+        panic!("expected native excerpt")
+    };
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[id].title.as_deref(), Some(expected));
+    assert!(!labels[id].archived);
+}
+
+async fn check_live_rename(running: &RunningRsi, scope: &Scope) {
+    use rsi_navigation_api::{NavigationOperation, RenameOutcome, RenameRequest};
+    let ConversationIdentity::Native(id) = &scope.conversation else {
+        panic!("native source")
+    };
+    let prompt = "inspect workspace context";
+    let title = "New title after indexing";
+    check_streamed_label(running, scope, prompt).await;
+    let spec = NavigationOperation::Rename.spec();
+    let request = RenameRequest {
+        session: id.clone(),
+        expected_title: Some(prompt.into()),
+        title: title.into(),
+    };
+    let input = ByteBudget::default()
+        .encode(&request, spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Reply(receipt) = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap()
+        .invoke(input)
+        .await
+        .unwrap()
+    else {
+        panic!("rename receipt")
+    };
+    assert_eq!(
+        serde_json::from_slice::<RenameOutcome>(receipt.json.as_bytes()).unwrap(),
+        RenameOutcome::Applied
+    );
+    check_streamed_label(running, scope, title).await;
+}
+
 async fn check_discovery_continuation(running: &RunningRsi, range: QueryScope) {
     let Reply::Progress { progress, .. } = call(
         running,
@@ -215,6 +288,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     };
     assert_eq!(text, "inspect workspace context");
     check_assistant_original(&running, &scope).await;
+    check_live_rename(&running, &scope).await;
     let target_id = target.header().await.unwrap().session_id().clone();
     let freeze = || Request::Freeze {
         scope: scope.clone(),
@@ -688,11 +762,13 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
         })
         .await
         .unwrap();
-    let rsi_history_api::SearchFrame::Matches { matches } = frames.next().await.unwrap().unwrap()
+    let rsi_history_api::SearchFrame::Matches { matches, labels } =
+        frames.next().await.unwrap().unwrap()
     else {
         panic!("expected replayed match")
     };
     assert_eq!(matches.len(), 1);
+    assert!(labels.is_empty());
     let first = &matches[0].highlights[0];
     assert_eq!(first.end - first.start, "replayed".len());
     let rsi_history_api::SearchFrame::Done { progress, next } =

@@ -6909,6 +6909,7 @@ dependencies = [
  "rsi-files-protocol",
  "rsi-history-api",
  "rsi-meta",
+ "rsi-navigation",
  "rsi-process",
  "rsi-sandbox",
  "rsi-session-protocol",

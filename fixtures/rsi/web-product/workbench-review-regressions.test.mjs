@@ -2067,7 +2067,7 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
-    if (path.endsWith("/history/search-stream/1/stream")) {
+    if (path.endsWith("/history/search-stream/2/stream")) {
       window.__E2E__.rpcLog.push({path,req});
       const paging = req.query === "paged query";
       const second = Boolean(req.after);
@@ -2075,7 +2075,7 @@ const mockMux = {
       let cancelled=false;
       queueMicrotask(()=>{
         if(cancelled) return;
-        handlers.onItem({type:"matches",
+        handlers.onItem({type:"matches",labels:paging ? {sess_b:{title:"Indexed session",archived:false}} : {},
           matches:[{label:"/repo/b",scope:{workspace:wsB,conversation:paging
             ? {kind:"native",id:"sess_b"} : {kind:"external",id:"External conversation"}},
             hit:{preview:second?"second page":"indexed excerpt"}, highlights:second?[{start:7,end:11}]:[]}],
@@ -5601,7 +5601,8 @@ Object.assign(window.__E2E__, {
       el.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true}));
     });
     await new Promise(resolve => setTimeout(resolve, 350));
-    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c => c.req?.filter?.query === '候')), false);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c =>
+      c.req?.filter?.query === '候' || c.req?.query === '候')), false);
     await query.evaluate(el => {
       el.value = 'delayed';
       el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
@@ -5633,6 +5634,8 @@ Object.assign(window.__E2E__, {
     await search.getByRole('button', {name:'External conversation'}).click();
     await search.getByText('Source-owned original', {exact: true}).waitFor();
     assert.equal(await search.locator('[data-history=recent]').isVisible(), false);
+    await query.press('Enter');
+    await search.getByText('indexed excerpt', {exact:true}).waitFor();
     await query.fill('paged query');
     await query.press('Enter');
     await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
@@ -5640,6 +5643,7 @@ Object.assign(window.__E2E__, {
     const grouped = search.locator('[data-history="messages"] > div');
     assert.equal(await grouped.count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
+    assert.equal(await grouped.locator('button[data-session-id="sess_b"]').textContent(), 'Indexed session');
     assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt','second page']);
     assert(await grouped.locator('p').last().isHidden());
     await grouped.locator('summary').click();
@@ -5649,7 +5653,7 @@ Object.assign(window.__E2E__, {
     await search.locator('[data-action="index-history"]').waitFor({state:'detached'});
     assert.equal(await search.locator('[data-history="messages"] > div').count(), 1);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
-      .filter(({path,req}) => path.endsWith("/history/search-stream/1/stream") && req?.query === 'paged query')
+      .filter(({path,req}) => path.endsWith("/history/search-stream/2/stream") && req?.query === 'paged query')
       .map(({req}) => [req.after, req.continuation])), [
       [null, null], [{after:'64'},null], [null,'resume-after-page-two'],
     ]);
@@ -7446,8 +7450,8 @@ async function checkAuxiliaryMasks(context, origin) {
         : request(path,...args);
       const subscribe=controller.mux.subscribe.bind(controller.mux);
       controller.mux.subscribe=(path,body,handlers)=>{
-        if (!path.endsWith("/history/search-stream/1/stream")) return subscribe(path,body,handlers);
-        handlers.onItem({type:"matches",matches:[{scope:{conversation:{kind:"external",id:"source"}},
+        if (!path.endsWith("/history/search-stream/2/stream")) return subscribe(path,body,handlers);
+        handlers.onItem({type:"matches",labels:{},matches:[{scope:{conversation:{kind:"external",id:"source"}},
           hit:{preview:example},highlights:[{start:0,end:example.length}],label:"History"}]});
         handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
         handlers.onEnd?.();

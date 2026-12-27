@@ -105,7 +105,10 @@ impl PluginFactory for HistoryApiFactory {
                     registrar
                         .register(
                             spec,
-                            std::sync::Arc::new(crate::stream::SearchHandler(owner)),
+                            std::sync::Arc::new(crate::stream::SearchHandler {
+                                owner,
+                                context: plan.context().clone(),
+                            }),
                         )
                         .map_err(meta)?,
                 );

@@ -935,7 +935,7 @@ test("workspace-browser persists rsi.workspace.view lazily only when non-default
   browser2.dispose();
 });
 
-test("history groups native replies under one label, looks up missing sessions once and keeps external records separate", async () => {
+test("history renders the current native label with its first excerpt without another lookup and keeps external records separate", async () => {
   const { doc, win } = createFakeEnv();
   const prevWindow = globalThis.window;
   globalThis.window = win;
@@ -945,16 +945,14 @@ test("history groups native replies under one label, looks up missing sessions o
     store: createStore({ sessions: [{ sessionId: "loaded", title: "Loaded title", cwd: "/ws" }] }),
     mux: {
       async call(path, body) {
-        if (path.endsWith("/summaries/6/read")) {
-          lookups.push(body.sessions);
-          return { entries: [{ session: "older", metadata: { title: "Saved title", archived: true } }, null] };
-        }
+        lookups.push([path, body]);
         throw new Error(path);
       },
       subscribe(path, body, handlers) {
-        assert.ok(path.endsWith("/history/search-stream/1/stream"));
+        assert.ok(path.endsWith("/history/search-stream/2/stream"));
         handlers.onItem({
           type: "matches",
+          labels: body.query === "retry" ? {} : { loaded: { title: "Fresh title", archived: false }, older: { title: "Saved title", archived: true } },
           matches: ["loaded", "older", "remote", "missing", "older", "remote"].map((id, i) => ({
             label: "Workspace",
             scope: { conversation: { kind: id === "remote" ? "external" : "native", id } },
@@ -978,9 +976,9 @@ test("history groups native replies under one label, looks up missing sessions o
     search.element.querySelector("form").dispatchEvent({ type: "submit" });
     await new Promise(resolve => setImmediate(resolve));
     const rows = search.element.querySelector("[data-history='messages']").children;
-    assert.deepEqual(lookups, [["older", "missing"]]);
+    assert.deepEqual(lookups, []);
     assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
-      ["Loaded title", "Saved title", "remote", "missing", "remote"]);
+      ["Fresh title", "Saved title", "remote", "missing", "remote"]);
     assert.equal(rows[1].querySelector("summary").textContent, "+1");
     assert.deepEqual(Array.from(rows[1].querySelectorAll("p"), child => child.textContent),
       ["match 1", "match 4"]);
@@ -988,9 +986,72 @@ test("history groups native replies under one label, looks up missing sessions o
     assert.equal(selected.sessionId, "older");
     assert.equal(selected.title, "Saved title");
     assert.equal(selected.archived, true);
+    input.value = "retry";
+    input.dispatchEvent({type:"input"});
+    search.element.querySelector("form").dispatchEvent({type:"submit"});
+    const fresh = search.element.querySelector("[data-history='messages']").children;
+    assert.deepEqual(Array.from(fresh, row => row.children[0].textContent),
+      ["Loaded title", "older", "remote", "missing", "remote"],
+      "an unavailable label may fall back to the loaded directory but never to another query's metadata");
   } finally {
     search.dispose();
     globalThis.window = prevWindow;
+  }
+});
+
+test("history commits a whole-field edit once and debounces typing, synthetic events and IME", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  let timer;
+  win.setTimeout = (callback, ms) => { assert.equal(ms, 150); timer = callback; return 1; };
+  win.clearTimeout = () => { timer = undefined; };
+  const calls = [];
+  const controller = {
+    store: createStore({ sessions: [] }),
+    mux: { subscribe(_path, {query}) { calls.push(["body",query]); return () => {}; } },
+    searchConversations(query) { calls.push(["title",query]); return new Promise(() => {}); },
+  };
+  const search = createHistorySearch(doc, controller, () => {});
+  try {
+    const input = search.element.querySelector("input[role='searchbox']");
+    const submit = () => search.element.querySelector("form").dispatchEvent({type:"submit"});
+    const fill = (text, more={}) => {
+      input.value = text;
+      input.dispatchEvent({type:"input",isTrusted:true,inputType:"insertText",data:text,...more});
+    };
+    fill("q");
+    fill("🔥");
+    fill("abc", {data:"bc"});
+    fill("synthetic", {isTrusted:false});
+    assert.deepEqual(calls, []);
+    timer();
+    assert.deepEqual(calls.splice(0), [["title","synthetic"],["body","synthetic"]]);
+    fill("候选", {isComposing:true});
+    submit();
+    assert.equal(timer, undefined);
+    input.dispatchEvent({type:"compositionend"});
+    fill("候选", {inputType:"insertCompositionText"});
+    assert.deepEqual(calls, []);
+    timer();
+    assert.deepEqual(calls.splice(0), [["title","候选"],["body","候选"]]);
+    for (const inputType of ["insertFromPaste", "insertFromDrop", "insertText"]) {
+      const text = inputType.toLowerCase();
+      fill(text, {inputType});
+      assert.equal(timer, undefined);
+      assert.equal(calls.length, 2);
+      fill(text);
+      fill(" "+text+" ", {isTrusted:false});
+      submit();
+      assert.deepEqual(calls.splice(0), [["title",text],["body",text]]);
+    }
+    fill("", {inputType:"insertFromPaste"});
+    submit();
+    assert.deepEqual(calls, []);
+    assert.equal(timer, undefined);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
   }
 });
 
@@ -1013,14 +1074,14 @@ test("live history starts alongside title search and resumes result or discovery
     store,
     mux: {
       subscribe(path, body, handlers) {
-        assert.ok(path.endsWith("/history/search-stream/1/stream"));
+        assert.ok(path.endsWith("/history/search-stream/2/stream"));
         const request={path,body,cancelled:false};
         muxCalls.push(request);
         const n=muxCalls.filter(c=>c.body.query==="BODY_ONLY_TOKEN_42").length;
         const partial = n < 3;
         queueMicrotask(()=>{
           if (request.cancelled) return;
-          if (n) handlers.onItem({type:"matches",matches:[{
+          if (n) handlers.onItem({type:"matches",labels:{},matches:[{
             label:"Session One",scope:{workspace:"ws-1",conversation:{kind:"native",id:"s-1"}},
             hit:{preview:"🔥BODY_ONLY_TOKEN_42 matched in message"},highlights:[{start:2,end:20}],
           }]});
@@ -1056,15 +1117,19 @@ test("live history starts alongside title search and resumes result or discovery
     input.dispatchEvent({ type: "input", isComposing: false });
     const recent = dialog.querySelector("[data-history='recent']");
     const local = recent.children[0];
+    const scroll = recent.parentElement;
+    scroll.scrollTop = 73;
     local.focus();
     runTitleSearch();
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scroll.scrollTop, 73, "debounced body search preserves the local reading position");
     assert.deepEqual(titleSearchCalls, ["session one"]);
     assert.ok(recent.children[0] === local && doc.activeElement === local,
       "an empty title scan must preserve the focused local result");
 
     input.value = "BODY_ONLY_TOKEN_42";
     input.dispatchEvent({ type: "input", isComposing: false });
+    assert.equal(scroll.scrollTop, 0, "a new query starts at the top");
     assert.ok(runTitleSearch);
     form.dispatchEvent({ type: "submit" });
     assert.equal(runTitleSearch, undefined, "Enter must flush the debounce immediately");
@@ -1075,14 +1140,17 @@ test("live history starts alongside title search and resumes result or discovery
     const rows = dialog.querySelector("[data-history='messages']");
     assert.equal(rows.children.length, 1);
     assert.equal(rows.querySelector("mark").textContent,"BODY_ONLY_TOKEN_42");
+    scroll.scrollTop = 40;
     dialog.querySelector("footer").children[0].click();
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scroll.scrollTop, 40, "the next page keeps the current reading position");
     assert.equal(rows.children.length, 1);
     const more = rows.children[0].querySelector("details");
     assert.equal(more.querySelector("summary").textContent, "+1");
     assert.equal(rows.children[0].children.length, 3, "one session action, first excerpt and other matches");
     dialog.querySelector("[data-action='index-history']").click();
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scroll.scrollTop, 0, "indexing again starts a new result set");
     assert.equal(rows.children.length, 1);
     assert.equal(dialog.querySelector("[data-action='index-history']"), null);
     assert.equal(rows.children[0].children.length, 2, "new discovery replaces all old excerpts");

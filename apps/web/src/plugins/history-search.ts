@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { HISTORY_API } from "../kernel/wire-contracts.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, matchesTitle, readNavigationEntries, searchRow, workspaceLabels } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, searchRow, workspaceLabels } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -19,8 +19,9 @@ interface Match {
   hit: { preview: string };
   highlights: Highlight[];
 }
+type MatchLabels = Record<string, { title: string | null; archived: boolean }>;
 type SearchFrame =
-  | { type: "matches"; matches: Match[] }
+  | { type: "matches"; matches: Match[]; labels: MatchLabels }
   | { type: "done"; progress: Coverage; next: object | null }
   | { type: "stale"; reason: string };
 
@@ -116,12 +117,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   }
   const range = { kind: "accessible_host" };
   const api = `/api/v2/${HISTORY_API}/history/`;
-  const titles = new Map<string, ConversationLabel>();
   type Row = ConversationLabel & {cwd: string};
   function indexSessions(sessions: SessionSummaryItem[]) {
     return sessions.map(item => {
       const {sessionId, title, draftKind, cwd} = item;
-      titles.set(sessionId, item);
       return {item, title:conversationTitle(title, draftKind).toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
     });
   }
@@ -134,7 +133,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   let pending: AbortController | undefined;
   let stopStream: (() => void) | undefined;
   let trigger: (() => void) | undefined;
-  const rows = new Map<string, HTMLElement>();
+  const rows = new Map<string, { row: HTMLElement; activate: () => void }>();
   const recentRows = new Map<string, HTMLButtonElement>();
   let currentQuery = "";
 
@@ -159,7 +158,8 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     return (pending ??= new AbortController()).signal;
   }
 
-  function filterRecent(composing = false) {
+  function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
+    scroll.scrollTop = 0;
     cancel();
     currentQuery = input.value.trim();
     const query = currentQuery.toLowerCase();
@@ -173,7 +173,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     if (sessions !== currentSessions) {
       sessions = currentSessions;
       index = undefined;
-      titles.clear();
     }
     let found: Row[] = [];
     if (!archived.checked) {
@@ -185,7 +184,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       } else found = sessions;
     }
     if (recent.hidden) recent.hidden = false;
-    if (scroll.scrollTop !== 0) scroll.scrollTop = 0;
     let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
@@ -274,7 +272,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           }
           for (const hit of matches.entries) {
             const item = searchRow(hit);
-            titles.set(hit.session, item);
             const position = positions.get(hit.session) ?? found.length;
             positions.set(hit.session, position);
             found[position] = item;
@@ -299,23 +296,25 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       }
     }
     page();
-    if (!composing) {
-      if (query) {
-        titleSkeleton.hidden = false;
-        trigger = () => {
-          window.clearTimeout(titleTimer);
-          titleTimer = undefined;
-          trigger = undefined;
-          void searchTitles(null);
-          if (!archived.checked) search();
-        };
-        titleTimer = window.setTimeout(trigger, 150);
-      } else if (archived.checked) void searchTitles(null);
-    }
     if (form.hasAttribute("aria-busy")) form.removeAttribute("aria-busy");
     if (results.childElementCount) clearResults();
     if (actions.childElementCount) actions.replaceChildren();
     if (status.textContent) status.textContent = "";
+    if (mode === "composing") return;
+    if (!query) {
+      if (archived.checked) void searchTitles(null);
+      return;
+    }
+    titleSkeleton.hidden = false;
+    trigger = () => {
+      window.clearTimeout(titleTimer);
+      titleTimer = undefined;
+      trigger = undefined;
+      void searchTitles(null);
+      if (!archived.checked) search();
+    };
+    if (mode === "submit") trigger();
+    else titleTimer = window.setTimeout(trigger, 150);
   }
 
   function failure(signal: AbortSignal, error: unknown) {
@@ -346,24 +345,25 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
   }
 
-  function search(after: object | null = null, continuation: string | null = null) {
+  function search(page?: {after: object} | {continuation: string | null}) {
     const query = currentQuery;
     if (!query || form.hasAttribute("aria-busy")) return;
+    const after = page && "after" in page ? page.after : null;
+    const continuation = page && "continuation" in page ? page.continuation : null;
     const signal = requestSignal();
-    form.setAttribute("aria-busy", "true");
-    actions.replaceChildren();
-    if (!after) {
-      clearResults();
-      if (rows.size) {
+    if (page) {
+      if (!after) {
+        scroll.scrollTop = 0;
+        clearResults();
         for (const candidate of recentRows.values()) candidate.hidden = false;
         rows.clear();
       }
-      scroll.scrollTop = 0;
+      actions.replaceChildren();
+      titleSkeleton.hidden = false;
+      status.textContent = "";
     }
-    titleSkeleton.hidden = false;
-    status.textContent = "";
+    form.setAttribute("aria-busy", "true");
     let complete = false;
-    const missing = new Map<string, HTMLButtonElement>();
     function finish() {
       complete = true;
       titleSkeleton.hidden = true;
@@ -372,29 +372,37 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     function fail(error: unknown) {
       if (signal.aborted || complete) return;
       finish();
+      rows.clear();
       clearResults();
       failure(signal, error);
     }
-    function add(match: Match) {
+    function add(match: Match, labels: MatchLabels) {
       const {id, kind} = match.scope.conversation;
-      let row = kind === "native" ? rows.get(id) : undefined;
-      if (!row) {
-        row = doc.createElement("div");
-        const open = button(id, kind === "native" ? () => select(titles.get(id) ?? id) : () => void readOriginal(match));
+      let result = kind === "native" ? rows.get(id) : undefined;
+      if (!result) {
+        const row = doc.createElement("div");
+        let label: ConversationLabel | undefined;
+        if (kind === "native") {
+          const current = Object.hasOwn(labels, id) ? labels[id] : undefined;
+          label = current ? {sessionId:id, title:current.title, archived:current.archived}
+            : sessions.find(item => item.sessionId === id);
+        }
+        const activate = kind === "native" ? () => select(label ?? id) : () => void readOriginal(match);
+        const open = button(id, activate);
         open.title = match.label;
+        result = {row, activate};
         if (kind === "native") {
           open.dataset.sessionId = id;
-          rows.set(id, row);
+          rows.set(id, result);
           if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
-          const label = titles.get(id);
           if (label) markTitle(open, conversationTitle(label.title, label.draftKind), query.toLowerCase());
-          else missing.set(id, open);
           const candidate = recentRows.get(id);
           if (candidate && candidate !== doc.activeElement) candidate.hidden = true;
         }
         row.append(open);
         results.append(row);
       }
+      const {row, activate} = result;
       const excerpt = doc.createElement("p");
       mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset) => {
         if (kind === "text") mark(host, part, match.highlights, offset);
@@ -402,8 +410,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       });
       excerpt.addEventListener("click", event => {
         if ((event.target as Element).closest("button") || doc.getSelection()?.isCollapsed === false) return;
-        if (kind === "native") select(titles.get(id) ?? id);
-        else void readOriginal(match);
+        activate();
       });
       if (row.children.length < 2) {
         row.append(excerpt);
@@ -421,23 +428,12 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         more.children[0]!.textContent = "+" + (more.children.length - 1);
       }
     }
-    async function labelMissing() {
-      const entries = await readNavigationEntries(controller.mux, [...missing.keys()], signal).catch(() => []);
-      if (signal.aborted) return;
-      for (const entry of entries) {
-        if (!entry) continue;
-        const label = searchRow(entry);
-        titles.set(entry.session, label);
-        const button = missing.get(entry.session);
-        if (button) markTitle(button, conversationTitle(label.title, label.draftKind), query.toLowerCase());
-      }
-    }
     try {
-      stopStream = controller.mux.subscribe<SearchFrame>(api + "search-stream/1/stream", {scope: range, query, after, continuation}, {
+      stopStream = controller.mux.subscribe<SearchFrame>(api + "search-stream/2/stream", {scope: range, query, after, continuation}, {
         onItem(frame) {
           if (signal.aborted || complete) return;
           if (frame.type === "matches") {
-            for (const match of frame.matches) add(match);
+            for (const match of frame.matches) add(match, frame.labels);
             return;
           }
           if (frame.type === "stale") {
@@ -445,13 +441,12 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
             return;
           }
           finish();
-          if (missing.size) void labelMissing();
           const {progress, next} = frame;
           const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
           status.textContent = partial ? t("history.partial") : results.childElementCount || recent.childElementCount ? "" : t("history.none");
-          if (next) actions.append(button(t("history.more"), () => search(next)));
+          if (next) actions.append(button(t("history.more"), () => search({after:next})));
           if (partial) {
-            const more = button(t("history.index"), () => search(null, progress.continuation));
+            const more = button(t("history.index"), () => search({continuation:progress.continuation}));
             more.dataset.action = "index-history";
             actions.append(more);
           }
@@ -461,13 +456,20 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       });
     } catch (error) { fail(error); }
   }
-  input.addEventListener("input", event => filterRecent((event as InputEvent).isComposing));
+  input.addEventListener("input", event => {
+    const { isComposing, inputType, data } = event as InputEvent;
+    if (isComposing) return filterRecent("composing");
+    if (!recent.hidden && currentQuery === input.value.trim()) return;
+    const committed = event.isTrusted && (inputType === "insertFromPaste" || inputType === "insertFromDrop"
+      || (inputType === "insertText" && data === input.value && /^../u.test(data)));
+    filterRecent(committed ? "submit" : "typing");
+  });
   input.addEventListener("compositionend", () => filterRecent());
   archived.onchange = () => filterRecent();
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (currentQuery !== input.value.trim()) filterRecent();
-    trigger?.();
+    if (recent.hidden || currentQuery !== input.value.trim()) filterRecent("submit");
+    else trigger?.();
   });
   filterRecent();
   function focus() {

@@ -1,12 +1,14 @@
 use super::{
     CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, check, invalid, source,
 };
+use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, Result,
     RetainedBytes,
 };
 use rsi_execution::{ExecutionCoordinates, ExecutionResolver};
-use rsi_history_api::{SEARCH_BATCH, SearchFrame, SearchRequest};
+use rsi_history_api::{Match, SEARCH_BATCH, SearchFrame, SearchRequest, SessionLabel};
+use rsi_navigation::NavigationContract;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A page discloses both matches and aggregate progress. Retain every scoped
@@ -51,7 +53,36 @@ impl Publication {
 }
 
 #[derive(Debug)]
-pub(super) struct SearchHandler(pub(super) Arc<ProductHistorySearch>);
+pub(super) struct SearchHandler {
+    pub(super) owner: Arc<ProductHistorySearch>,
+    pub(super) context: rsi_meta::Context,
+}
+
+impl SearchHandler {
+    async fn labels(&self, reply: &Reply) -> BTreeMap<SessionId, SessionLabel> {
+        let Reply::Matches { matches, .. } = reply else {
+            return BTreeMap::new();
+        };
+        let mut ids: Vec<_> = matches
+            .iter()
+            .filter_map(Match::native_session)
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return BTreeMap::new();
+        }
+        let Some(navigation) = self.context.lookup_local::<NavigationContract>() else {
+            return BTreeMap::new();
+        };
+        ids.sort_unstable();
+        ids.dedup();
+        let labels = navigation.labels_for_visible_sessions(&ids).await;
+        ids.into_iter()
+            .zip(labels)
+            .map(|(id, (title, archived))| (id, SessionLabel { title, archived }))
+            .collect()
+    }
+}
 
 #[async_trait::async_trait]
 impl ApiHandler for SearchHandler {
@@ -69,7 +100,7 @@ impl ApiHandler for SearchHandler {
             .into_query()?;
         let authority = HistoryAuthority::Caller(context.origin);
         let ((reply, publication), authority) = self
-            .0
+            .owner
             .dispatch(
                 false,
                 context.retiring.clone(),
@@ -79,9 +110,10 @@ impl ApiHandler for SearchHandler {
                 },
             )
             .await?;
-        let resolver = self.0.resolver.clone();
-        let stop = self.0.stop.clone();
-        let stream = frames(reply, move |frame| {
+        let resolver = self.owner.resolver.clone();
+        let stop = self.owner.stop.clone();
+        let labels = self.labels(&reply).await;
+        let stream = frames(reply, labels, move |frame| {
             let json = budget.encode(frame, maximum)?;
             check(&context.retiring)?;
             check(&stop)?;
@@ -98,6 +130,7 @@ impl ApiHandler for SearchHandler {
 /// remaining candidates or coverage data can be observed.
 pub(super) fn frames<T>(
     reply: Reply,
+    mut labels: BTreeMap<SessionId, SessionLabel>,
     mut publish: impl FnMut(&SearchFrame) -> Result<T>,
 ) -> impl Iterator<Item = Result<T>> {
     let (matches, terminal) = match reply {
@@ -116,9 +149,13 @@ pub(super) fn frames<T>(
         let frame = if matches.len() == 0 {
             terminal.take()?
         } else {
-            SearchFrame::Matches {
-                matches: matches.by_ref().take(SEARCH_BATCH).collect(),
-            }
+            let matches: Vec<_> = matches.by_ref().take(SEARCH_BATCH).collect();
+            let labels = matches
+                .iter()
+                .filter_map(Match::native_session)
+                .filter_map(|session| labels.remove_entry(session))
+                .collect();
+            SearchFrame::Matches { matches, labels }
         };
         let item = publish(&frame);
         if item.is_err() {

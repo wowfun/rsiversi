@@ -10,7 +10,7 @@ use rsi_api_protocol::{
 pub use rsi_conversation::ConversationIdentity;
 use rsi_workspace_protocol::WorkspaceKey;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 #[cfg(test)]
 mod tests;
 
@@ -240,18 +240,40 @@ impl SearchRequest {
 /// Maximum candidates published under a single access check.
 pub const SEARCH_BATCH: usize = 8;
 
+/// Navigation metadata for the first native match on a page.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLabel {
+    /// Manual, generated or first-prompt title, when one exists.
+    pub title: Option<String>,
+    /// The Session is hidden in ordinary navigation.
+    pub archived: bool,
+}
+
+fn validate_labels(matches: &[Match], labels: &BTreeMap<SessionId, SessionLabel>) -> Result<()> {
+    for (id, label) in labels {
+        let in_frame = matches.iter().any(|item| item.native_session() == Some(id));
+        if !in_frame
+            || label.title.as_ref().is_some_and(|title| {
+                title.is_empty() || title.len() > 256 || title.chars().any(char::is_control)
+            })
+        {
+            return Err(invalid("invalid history Session label"));
+        }
+    }
+    Ok(())
+}
+
 /// Streamed search candidates or the terminal outcome for the page.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Each frame is encoded once and sent directly. Boxing the terminal cursor would allocate on every page."
-)]
 pub enum SearchFrame {
     /// Authorized results in stable query order.
     Matches {
         /// One to eight candidates.
         matches: Vec<Match>,
+        /// Current labels, restricted to native identities in this frame.
+        labels: BTreeMap<SessionId, SessionLabel>,
     },
     /// No more candidates on this page.
     Done {
@@ -483,8 +505,7 @@ fn operation_spec(name: &str) -> OperationSpec {
     let subscription = name == "search-stream";
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("history", name, if subscription { 1 } else { 2 })
-            .expect("static history operation"),
+        id: OperationId::new("history", name, 2).expect("static history operation"),
         access: OperationAccess::Authenticated,
         class: if subscription {
             OperationClass::Subscription
@@ -602,7 +623,7 @@ impl Client {
                     _ => unreachable!("validated history stream"),
                 };
                 match &frame {
-                    SearchFrame::Matches { matches } => {
+                    SearchFrame::Matches { matches, labels } => {
                         count += matches.len();
                         if !(1..=SEARCH_BATCH).contains(&matches.len()) || count > 64 {
                             return Err(invalid("invalid search batch size"));
@@ -610,6 +631,7 @@ impl Client {
                         for item in matches {
                             item.validate(scope)?;
                         }
+                        validate_labels(matches, labels)?;
                     }
                     SearchFrame::Done { progress, next } => {
                         validate_progress(progress)?;
@@ -818,6 +840,14 @@ fn source_matches(scope: &Scope, source: &ReferenceSource) -> bool {
     }
 }
 impl Match {
+    /// Session identity for a native hit, independent of coincident external IDs.
+    pub fn native_session(&self) -> Option<&SessionId> {
+        match &self.scope.conversation {
+            ConversationIdentity::Native(session) => Some(session),
+            ConversationIdentity::External(_) => None,
+        }
+    }
+
     fn validate(&self, scope: &QueryScope) -> Result<()> {
         self.hit.validate()?;
         if self.label.len() > 512

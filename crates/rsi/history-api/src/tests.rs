@@ -125,6 +125,28 @@ fn history_client_rejects_uncorrelated_duplicate_candidates_and_incomplete_cover
 }
 
 #[test]
+fn streamed_labels_are_bound_to_native_matches_in_the_same_frame() {
+    let (request, hit, _) = fixture();
+    let mut item = candidate(&request, hit);
+    let session = SessionId::new("history").unwrap();
+    let mut labels = BTreeMap::from([(
+        session.clone(),
+        SessionLabel {
+            title: Some("title".into()),
+            archived: true,
+        },
+    )]);
+    assert!(
+        validate_labels(std::slice::from_ref(&item), &labels).is_err(),
+        "external IDs may collide"
+    );
+    item.scope.conversation = ConversationIdentity::Native(session.clone());
+    validate_labels(std::slice::from_ref(&item), &labels).unwrap();
+    labels.get_mut(&session).unwrap().title = Some("界".repeat(86));
+    assert!(validate_labels(&[item], &labels).is_err());
+}
+
+#[test]
 fn history_highlights_use_utf16_without_splitting_surrogate_pairs() {
     let (request, mut hit, _) = fixture();
     hit.preview = "🔥".into();
