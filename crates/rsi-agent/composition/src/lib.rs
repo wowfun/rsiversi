@@ -218,9 +218,8 @@ impl AgentComposition for CompositionService {
             .any(|generation| {
                 generation.pin.same_generation(current)
                     && generation.identity.matches_source(
-                        &prepared.program_digest,
                         &prepared.snapshot.contributions,
-                        &prepared.selection,
+                        &prepared.compiled.selection,
                     )
             });
         if unchanged {
@@ -315,7 +314,6 @@ struct CompiledSelection {
     application: bool,
     candidate: Arc<rsi_meta_profile::ProfileCandidate>,
     catalog: Arc<AgentContributionCatalog>,
-    program_digest: String,
     selection: rsi_agent_session_protocol::GenerationSelection,
 }
 
@@ -328,13 +326,10 @@ type PrepareFlight = futures_util::future::Shared<
 
 #[derive(Clone)]
 struct PreparedGeneration {
-    application: bool,
     preset_id: AgentPresetId,
     row: Arc<PresetRow>,
     snapshot: Arc<AgentCompositionSnapshot>,
-    candidate: Arc<rsi_meta_profile::ProfileCandidate>,
-    program_digest: String,
-    selection: rsi_agent_session_protocol::GenerationSelection,
+    compiled: Arc<CompiledSelection>,
 }
 
 fn native_preset_required(id: &AgentPresetId) -> AgentCompositionError {
@@ -351,14 +346,14 @@ struct GenerationCandidate {
 impl fmt::Debug for GenerationCandidate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("GenerationCandidate")
-            .field(&self.prepared.selection)
+            .field(&self.prepared.compiled.selection)
             .finish()
     }
 }
 #[async_trait]
 impl rsi_agent_composition_protocol::AgentGenerationCandidate for GenerationCandidate {
     fn selection(&self) -> &rsi_agent_session_protocol::GenerationSelection {
-        &self.prepared.selection
+        &self.prepared.compiled.selection
     }
 
     async fn build(
@@ -427,7 +422,6 @@ impl PresetRow {
         let compiled = Arc::new(CompiledSelection {
             selection: selection::identify(snapshot, &program_digest, application)?,
             application,
-            program_digest,
             candidate,
             catalog: snapshot.contributions.clone(),
         });
@@ -881,13 +875,10 @@ impl CompositionState {
             row.selection(&snapshot, candidate, true)?
         };
         Ok(PreparedGeneration {
-            application: compiled.application,
             preset_id,
             row,
             snapshot,
-            candidate: compiled.candidate.clone(),
-            program_digest: compiled.program_digest.clone(),
-            selection: compiled.selection.clone(),
+            compiled,
         })
     }
 
@@ -897,13 +888,10 @@ impl CompositionState {
         seed: Option<&AgentGenerationSeed>,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         let PreparedGeneration {
-            application,
             preset_id,
             row,
             snapshot,
-            candidate,
-            program_digest,
-            selection,
+            compiled,
         } = prepared;
         let restored = seed
             .map(|saved| restored_seed(saved, snapshot.generation_seed().ok()))
@@ -932,12 +920,9 @@ impl CompositionState {
             row.current.lock().expect("composition row poisoned")[usize::from(restoring)]
                 .as_ref()
                 .filter(|generation| {
-                    generation.identity.matches(
-                        &program_digest,
-                        &snapshot.contributions,
-                        &seed,
-                        &selection,
-                    )
+                    generation
+                        .identity
+                        .matches(&snapshot.contributions, &seed, &compiled.selection)
                 })
                 .cloned()
         };
@@ -953,16 +938,16 @@ impl CompositionState {
             },
         };
         let inputs = Arc::new(AgentGenerationInputs::new(seed.into_owned(), restoring));
-        let manifest = Arc::new(snapshot.manifest(&candidate.snapshot())?);
+        let manifest = Arc::new(snapshot.manifest(&compiled.candidate.snapshot())?);
         let resolver: Arc<dyn ProfileResolver> = snapshot.contributions.clone();
-        let generation_plan = ProfileGenerationPlan::resolve((*candidate).clone(), resolver)
-            .map_err(|error| profile_unavailable(preset_id, &error))?;
+        let generation_plan =
+            ProfileGenerationPlan::resolve((*compiled.candidate).clone(), resolver)
+                .map_err(|error| profile_unavailable(preset_id, &error))?;
         let identity = snapshot::GenerationIdentity::new(
-            &program_digest,
             Arc::clone(&snapshot.contributions),
             &inputs,
             manifest,
-            selection,
+            compiled.selection.clone(),
         );
         let cancellation = self.shutdown.child_token();
         let mut cancel_on_drop = CancelBuildOnDrop::new(cancellation.clone());
@@ -990,7 +975,7 @@ impl CompositionState {
             preset_id.clone(),
             identity,
             unpublished,
-            application,
+            compiled.application,
         )
         .await
     }

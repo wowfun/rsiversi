@@ -114,9 +114,12 @@ retires both slots. A changed seed replaces only its own slot. External pins
 retain their existing independent lifetime.
 Catalog identity includes every linked revision/native artifact digest and update
 mode, exact nominal Local/event bindings, and declared fresh Portable service
-keys. The process-local pin digest combines the evaluated program and selection with this catalog identity;
-nominal Rust identities are process-local and have no cross-build encoding
-guarantee. Cache equality also compares the complete typed catalog signature.
+keys. The durable selection binds the evaluated program, its origin and the
+ordered executable catalog. Builds share the compiled selection, resolving
+against the exact snapshot captured for this build. The process-local pin
+adds the seed, restoration mode and nominal Rust bindings to this selection.
+Nominal bindings have no cross-build encoding guarantee. Cache equality also
+compares the complete typed catalog signature.
 Replacing a factory object without changing its declared executable identity is
 not a code update. Applications must publish a new linked revision or native
 artifact identity when its implementation changes.
@@ -147,7 +150,11 @@ dependencies retain their inherited mapping. The declaration participates in cac
 identity, and private snapshot derivation preserves it.
 Standard Agent addon marker declarations populate this same catalog. Catalogs
 contain at most 4,096 factories. Explicit Portable generation-isolation keys use
-the same per-lane entry bound and contain 1–256 UTF-8 bytes. Each hidden Scope
+the same per-lane entry bound and contain 1–256 UTF-8 bytes. The catalog exposes
+this per-key check for declaration and manifest intake. Local and event marker
+names borrow static keys. Comparing two handles to the same frozen catalog
+requires no signature traversal. Distinct catalogs still compare every binding.
+Each hidden Scope
 allocates fresh mappings for these keys before activating any leaf, so overlapping
 old/new native providers and their bridges resolve inside their own generation.
 Profile group mappings can further isolate an explicitly selected subtree.

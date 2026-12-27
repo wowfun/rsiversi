@@ -190,7 +190,6 @@ impl AgentCompositionSource for AgentCompositionSnapshot {
 pub(crate) struct GenerationIdentity {
     pub(crate) manifest: Arc<rsi_agent_composition_protocol::CompositionManifest>,
     pub(crate) selection: rsi_agent_session_protocol::GenerationSelection,
-    program_digest: String,
     seed_sha256: [u8; 32],
     restoring: bool,
     pub(crate) catalog: Arc<AgentContributionCatalog>,
@@ -203,32 +202,27 @@ impl GenerationIdentity {
     }
 
     pub(crate) fn same_source(&self, other: &Self) -> bool {
-        self.matches_source(&other.program_digest, &other.catalog, &other.selection)
+        self.matches_source(&other.catalog, &other.selection)
     }
 
     pub(crate) fn matches_source(
         &self,
-        program_digest: &str,
         catalog: &AgentContributionCatalog,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> bool {
-        self.program_digest == program_digest
-            && self.catalog.same_identity(catalog)
-            && &self.selection == selection
+        &self.selection == selection && self.catalog.same_identity(catalog)
     }
 
     pub(crate) fn new(
-        program_digest: &str,
         catalog: Arc<AgentContributionCatalog>,
         inputs: &rsi_agent_composition_protocol::AgentGenerationInputs,
         manifest: Arc<rsi_agent_composition_protocol::CompositionManifest>,
         selection: rsi_agent_session_protocol::GenerationSelection,
     ) -> Self {
         let mut digest = Sha256::new();
-        digest.update(b"rsi.agent.generation.v3");
-        crate::catalog::hash_field(&mut digest, program_digest.as_bytes());
-        crate::catalog::hash_field(&mut digest, catalog.digest().as_bytes());
+        digest.update(b"rsi.agent.generation.v4");
         crate::catalog::hash_field(&mut digest, selection.sha256().as_bytes());
+        catalog.hash_nominal_bindings(&mut digest);
         digest.update([u8::from(inputs.restoring)]);
         crate::catalog::hash_field(&mut digest, inputs.seed.sha256());
         Self {
@@ -236,7 +230,6 @@ impl GenerationIdentity {
             selection,
             seed_sha256: *inputs.seed.sha256(),
             restoring: inputs.restoring,
-            program_digest: program_digest.to_owned(),
             catalog,
             effective_digest: format!("{:x}", digest.finalize()).into(),
         }
@@ -244,12 +237,10 @@ impl GenerationIdentity {
 
     pub(crate) fn matches(
         &self,
-        program_digest: &str,
         catalog: &AgentContributionCatalog,
         seed: &rsi_agent_composition_protocol::AgentGenerationSeed,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> bool {
-        self.seed_sha256 == *seed.sha256()
-            && self.matches_source(program_digest, catalog, selection)
+        self.seed_sha256 == *seed.sha256() && self.matches_source(catalog, selection)
     }
 }

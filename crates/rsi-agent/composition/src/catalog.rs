@@ -3,6 +3,7 @@ use rsi_meta::{FactoryIdentity, PluginId, ResolvedFactory};
 use rsi_meta_profile::{ProfileError, ProfileResolver};
 use sha2::{Digest, Sha256};
 use std::any::TypeId;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -11,10 +12,16 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[derive(Clone)]
 pub struct AgentContributionCatalog {
     factories: BTreeMap<PluginId, ResolvedFactory>,
-    local_contracts: BTreeMap<String, TypeId>,
-    local_isolations: BTreeSet<String>,
-    local_events: BTreeMap<String, TypeId>,
+    local_contracts: BTreeMap<&'static str, TypeId>,
+    local_isolations: BTreeSet<&'static str>,
+    local_events: BTreeMap<&'static str, TypeId>,
     portable_isolations: BTreeSet<String>,
+}
+
+fn plugin_id(factory: &ResolvedFactory) -> &PluginId {
+    match factory.identity() {
+        FactoryIdentity::Linked { plugin, .. } | FactoryIdentity::Native { plugin, .. } => plugin,
+    }
 }
 
 impl AgentContributionCatalog {
@@ -25,11 +32,7 @@ impl AgentContributionCatalog {
         let mut derived = self.clone();
         let mut seen = BTreeSet::new();
         for factory in replacements {
-            let plugin = match factory.identity() {
-                FactoryIdentity::Linked { plugin, .. } | FactoryIdentity::Native { plugin, .. } => {
-                    plugin.clone()
-                }
-            };
+            let plugin = plugin_id(&factory).clone();
             if !seen.insert(plugin.clone()) {
                 return Err(ProfileError::InvalidProgram(
                     "duplicate private factory identity".into(),
@@ -67,15 +70,16 @@ impl AgentContributionCatalog {
                     maximum: MAXIMUM_CATALOG_FACTORIES,
                 });
             }
-            let plugin = match factory.identity() {
-                FactoryIdentity::Linked { plugin, .. } | FactoryIdentity::Native { plugin, .. } => {
-                    plugin.clone()
+            match by_plugin.entry(plugin_id(&factory).clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(factory);
                 }
-            };
-            if by_plugin.insert(plugin.clone(), factory).is_some() {
-                return Err(ProfileError::InvalidProgram(format!(
-                    "Agent contribution factory `{plugin}` appears more than once"
-                )));
+                Entry::Occupied(entry) => {
+                    return Err(ProfileError::InvalidProgram(format!(
+                        "Agent contribution factory `{}` appears more than once",
+                        entry.key()
+                    )));
+                }
             }
         }
         Ok(Self {
@@ -105,7 +109,7 @@ impl AgentContributionCatalog {
         &mut self,
     ) -> rsi_meta_profile::Result<()> {
         self.register_local_contract::<C>()?;
-        self.local_isolations.insert(C::KEY.to_owned());
+        self.local_isolations.insert(C::KEY);
         Ok(())
     }
 
@@ -119,6 +123,19 @@ impl AgentContributionCatalog {
         register_marker(&mut self.local_events, E::KEY, TypeId::of::<E>())
     }
 
+    /// Checks a Portable key before its owner retains or registers it.
+    ///
+    /// # Errors
+    /// Rejects empty names and names exceeding the catalog byte limit.
+    pub fn validate_portable_key(key: &str) -> rsi_meta_profile::Result<()> {
+        if key.is_empty() || key.len() > MAXIMUM_CATALOG_KEY_BYTES {
+            return Err(ProfileError::InvalidProgram(
+                "invalid Agent Portable isolation key".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Declares a Portable key shared privately by leaves in each generation.
     ///
     /// # Errors
@@ -126,13 +143,9 @@ impl AgentContributionCatalog {
     /// is idempotent. The Runtime may impose a stricter Context budget.
     pub fn isolate_portable(&mut self, key: impl Into<String>) -> rsi_meta_profile::Result<()> {
         let key = key.into();
-        if key.is_empty() || key.len() > MAXIMUM_CATALOG_KEY_BYTES {
-            return Err(ProfileError::InvalidProgram(
-                "invalid Agent Portable isolation key".into(),
-            ));
-        }
-        if !self.portable_isolations.contains(&key)
-            && self.portable_isolations.len() >= MAXIMUM_CATALOG_MARKERS
+        Self::validate_portable_key(&key)?;
+        if self.portable_isolations.len() >= MAXIMUM_CATALOG_MARKERS
+            && !self.portable_isolations.contains(&key)
         {
             return Err(ProfileError::CapacityExceeded {
                 resource: "Agent Portable isolation keys",
@@ -147,7 +160,7 @@ impl AgentContributionCatalog {
         &self,
         mut context: rsi_meta::Context,
     ) -> rsi_meta::Result<rsi_meta::Context> {
-        for key in &self.local_isolations {
+        for &key in &self.local_isolations {
             (context, _) = context.isolate_local_type_fresh(self.local_contracts[key], key)?;
         }
         for key in &self.portable_isolations {
@@ -157,6 +170,9 @@ impl AgentContributionCatalog {
     }
 
     pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
         self.factories.len() == other.factories.len()
             && self
                 .factories
@@ -173,35 +189,18 @@ impl AgentContributionCatalog {
             && self.portable_isolations == other.portable_isolations
     }
 
-    pub(crate) fn digest(&self) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"rsi.agent.catalog.v1");
-        digest.update((self.factories.len() as u64).to_le_bytes());
-        for factory in self.factories.values() {
-            hash_field(
-                &mut digest,
-                &serde_json::to_vec(&(factory.identity(), factory.update_mode()))
-                    .expect("factory identity serializes"),
-            );
+    // Selection already binds the keys, in each lane's iteration order.
+    // These process-local types are compared directly on every cache hit.
+    pub(crate) fn hash_nominal_bindings(&self, digest: &mut Sha256) {
+        for nominal in self
+            .local_contracts
+            .values()
+            .chain(self.local_events.values())
+        {
+            let mut hasher = DefaultHasher::new();
+            nominal.hash(&mut hasher);
+            digest.update(hasher.finish().to_le_bytes());
         }
-        for lane in [&self.local_contracts, &self.local_events] {
-            digest.update((lane.len() as u64).to_le_bytes());
-            for (key, nominal) in lane {
-                hash_field(&mut digest, key.as_bytes());
-                // TypeId has process-local equality, not a durable serialization.
-                // The cache additionally compares the complete typed signature.
-                let mut hasher = DefaultHasher::new();
-                nominal.hash(&mut hasher);
-                digest.update(hasher.finish().to_le_bytes());
-            }
-        }
-        for keys in [&self.local_isolations, &self.portable_isolations] {
-            digest.update((keys.len() as u64).to_le_bytes());
-            for key in keys {
-                hash_field(&mut digest, key.as_bytes());
-            }
-        }
-        format!("{:x}", digest.finalize())
     }
 
     pub(crate) fn durable_digest(&self) -> String {
@@ -212,21 +211,25 @@ impl AgentContributionCatalog {
             .collect();
         let local: Vec<_> = self.local_contracts.keys().collect();
         let events: Vec<_> = self.local_events.keys().collect();
-        let bytes = serde_json::to_vec(&(
-            factories,
-            local,
-            events,
-            &self.local_isolations,
-            &self.portable_isolations,
-        ))
+        let mut digest = Sha256::new();
+        serde_json::to_writer(
+            &mut digest,
+            &(
+                factories,
+                local,
+                events,
+                &self.local_isolations,
+                &self.portable_isolations,
+            ),
+        )
         .expect("declared catalog identities serialize");
-        format!("{:x}", Sha256::digest(bytes))
+        format!("{:x}", digest.finalize())
     }
 }
 
 fn register_marker(
-    markers: &mut BTreeMap<String, TypeId>,
-    key: &str,
+    markers: &mut BTreeMap<&'static str, TypeId>,
+    key: &'static str,
     nominal: TypeId,
 ) -> rsi_meta_profile::Result<()> {
     if let Some(existing) = markers.get(key) {
@@ -244,7 +247,7 @@ fn register_marker(
             maximum: MAXIMUM_CATALOG_MARKERS,
         });
     }
-    markers.insert(key.to_owned(), nominal);
+    markers.insert(key, nominal);
     Ok(())
 }
 

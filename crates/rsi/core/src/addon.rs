@@ -119,6 +119,22 @@ struct Declaration {
     portable_isolations: BTreeSet<String>,
 }
 
+impl Declaration {
+    fn register_bindings(
+        &self,
+        builder: &mut HostBuilder,
+        scope: AddonScope,
+    ) -> rsi_host::Result<()> {
+        for marker in self.markers.iter().filter(|marker| marker.scope == scope) {
+            (marker.register)(builder)?;
+        }
+        for (_, fragment) in self.fragments.iter().filter(|(role, _)| *role == scope) {
+            builder.register_fragment(fragment.clone())?;
+        }
+        Ok(())
+    }
+}
+
 impl StandardAddonBuilder {
     /// Starts a portable declaration with an explicit product identity.
     pub fn new(id: impl Into<String>) -> Self {
@@ -228,14 +244,10 @@ impl StandardAddonBuilder {
         key: impl Into<String>,
     ) -> rsi_host::Result<&mut Self> {
         let key = key.into();
-        let mut validation =
-            AgentContributionCatalog::new([]).map_err(|error| profile_error(&error))?;
-        validation
-            .isolate_portable(key.clone())
+        AgentContributionCatalog::validate_portable_key(&key)
             .map_err(|error| profile_error(&error))?;
-        if !self.addon.portable_isolations.contains(&key)
-            && self.addon.portable_isolations.len()
-                >= rsi_agent_composition::MAXIMUM_CATALOG_MARKERS
+        if self.addon.portable_isolations.len() >= rsi_agent_composition::MAXIMUM_CATALOG_MARKERS
+            && !self.addon.portable_isolations.contains(&key)
         {
             return Err(capacity(
                 "Agent Portable isolation keys",
@@ -427,7 +439,7 @@ impl StandardAddonBuilder {
     pub fn build(self) -> rsi_host::Result<StandardAddon> {
         identifier("addon", &self.addon.id)?;
         let addon = StandardAddon(Arc::new(self.addon));
-        StandardAddonSet::from_members(vec![addon.clone()]).validate()?;
+        StandardAddonSet::validate(std::slice::from_ref(&addon))?;
         Ok(addon)
     }
 }
@@ -476,21 +488,21 @@ impl StandardAddonSet {
         if members.len() > MAXIMUM_STANDARD_ADDONS {
             return Err(capacity("standard addons", MAXIMUM_STANDARD_ADDONS));
         }
-        let set = Self::from_members(members);
         // A single declaration was already checked by its builder.
-        if set.0.members.len() > 1 {
-            set.validate()?;
+        if members.len() > 1 {
+            Self::validate(&members)?;
         }
-        Ok(set)
+        Ok(Self::from_members(members))
     }
 
-    fn validate(&self) -> rsi_host::Result<()> {
+    fn validate(members: &[StandardAddon]) -> rsi_host::Result<()> {
         let mut ids = BTreeSet::new();
         let mut plugins = BTreeSet::new();
         let mut exports = BTreeSet::new();
         let mut description_bytes = 0_usize;
+        let mut portable_keys = BTreeSet::new();
         let max_factories = HostLimits::default().maximum_factories;
-        for addon in self.declarations() {
+        for StandardAddon(addon) in members {
             if !ids.insert(&addon.id) {
                 return Err(HostError::Bootstrap(format!(
                     "duplicate addon `{}`",
@@ -522,7 +534,20 @@ impl StandardAddonSet {
                     )));
                 }
             }
+            if members.len() > 1 {
+                for key in &addon.portable_isolations {
+                    portable_keys.insert(key);
+                    if portable_keys.len() > rsi_agent_composition::MAXIMUM_CATALOG_MARKERS {
+                        return Err(capacity(
+                            "Agent Portable isolation keys",
+                            rsi_agent_composition::MAXIMUM_CATALOG_MARKERS,
+                        ));
+                    }
+                }
+            }
         }
+        // The factory bound and uniqueness check span all roles. Only marker
+        // identity and fragment namespaces are role-specific.
         for scope in [
             AddonScope::Service,
             AddonScope::Agent,
@@ -530,10 +555,10 @@ impl StandardAddonSet {
             AddonScope::Client,
         ] {
             let mut builder = HostBuilder::without_paths("addon-validation");
-            self.register_into(&mut builder, scope)?;
-            builder.build()?;
+            for StandardAddon(addon) in members {
+                addon.register_bindings(&mut builder, scope)?;
+            }
         }
-        self.agent_catalog()?;
         Ok(())
     }
 
@@ -550,18 +575,13 @@ impl StandardAddonSet {
         scope: AddonScope,
     ) -> rsi_host::Result<()> {
         for addon in self.declarations() {
-            for marker in addon.markers.iter().filter(|marker| marker.scope == scope) {
-                (marker.register)(builder)?;
-            }
+            addon.register_bindings(builder, scope)?;
             for factory in addon
                 .factories
                 .values()
                 .filter(|factory| factory.description.scope == scope)
             {
                 builder.register_factory(factory.resolved.clone())?;
-            }
-            for (_, fragment) in addon.fragments.iter().filter(|(role, _)| *role == scope) {
-                builder.register_fragment(fragment.clone())?;
             }
         }
         Ok(())
@@ -849,6 +869,45 @@ mod tests {
         ] {
             assert_eq!(scope.digest_tag(), serde_json::to_vec(&scope).unwrap());
         }
+    }
+
+    #[test]
+    fn merged_declarations_apply_distinct_portable_and_role_limits_without_activation() {
+        use rsi_agent_composition::{MAXIMUM_CATALOG_FACTORIES, MAXIMUM_CATALOG_MARKERS};
+        let host = HostLimits::default();
+        // A registry admitted by the standard Host must fit the Agent lanes.
+        assert!(host.maximum_factories <= MAXIMUM_CATALOG_FACTORIES);
+        assert!(host.maximum_local_contracts <= MAXIMUM_CATALOG_MARKERS);
+        assert!(host.maximum_local_events <= MAXIMUM_CATALOG_MARKERS);
+        assert!(host.maximum_identifier_bytes <= host.profile.maximum_identifier_bytes);
+        let mut first = StandardAddonBuilder::new("first");
+        for i in 0..MAXIMUM_CATALOG_MARKERS {
+            first.isolate_agent_portable(format!("key.{i}")).unwrap();
+        }
+        first
+            .register_fragment(ProfileFragment::new("fragment", []))
+            .unwrap();
+        let first = first.build().unwrap();
+        let mut repeated = StandardAddonBuilder::new("repeated");
+        repeated.isolate_agent_portable("key.0").unwrap();
+        repeated
+            .register_fragment_at(AddonScope::Client, ProfileFragment::new("fragment", []))
+            .unwrap();
+        let valid = StandardAddonSet::new([first.clone(), repeated.build().unwrap()]).unwrap();
+        valid.agent_catalog().unwrap();
+
+        let mut over = StandardAddonBuilder::new("over");
+        over.isolate_agent_portable("key.extra").unwrap();
+        assert!(valid.merged(over.build().unwrap()).is_err());
+
+        let mut collision = StandardAddonBuilder::new("collision");
+        collision
+            .register_fragment(ProfileFragment::new("fragment", []))
+            .unwrap();
+        assert!(matches!(
+            StandardAddonSet::new([first, collision.build().unwrap()]),
+            Err(HostError::DuplicateFragment { .. })
+        ));
     }
 
     #[test]

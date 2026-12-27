@@ -778,6 +778,11 @@ fn catalog_admission_is_bounded_and_duplicate_portable_keys_are_idempotent() {
         .is_err()
     );
     let mut catalog = AgentContributionCatalog::new([]).unwrap();
+    let at_limit = "界".repeat(MAXIMUM_CATALOG_KEY_BYTES / 3) + "a";
+    assert_eq!(at_limit.len(), MAXIMUM_CATALOG_KEY_BYTES);
+    AgentContributionCatalog::validate_portable_key(&at_limit).unwrap();
+    assert!(AgentContributionCatalog::validate_portable_key("").is_err());
+    assert!(AgentContributionCatalog::validate_portable_key(&(at_limit + "a")).is_err());
     assert!(catalog.isolate_portable("").is_err());
     assert!(
         catalog
@@ -870,6 +875,11 @@ async fn cache_identity_includes_nominal_bindings_portable_keys_and_update_mode(
             );
         }
         let pin = service.pin(&id, None).await.unwrap();
+        if let Some(previous) = &previous {
+            // A nominal change alone is process-local. All other replacements
+            // change the ordered catalog seen by a cold selection.
+            assert_eq!(previous.selection() == pin.selection(), step == 2);
+        }
         for old in &pins {
             assert_ne!(pin.source_digest(), old);
         }

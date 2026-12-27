@@ -657,6 +657,9 @@ Service with an already staged catalog uses its accepted Host after Base
 storage admission. A newly staged generation still gets a new Host.
 Application staging combines its own plugin names with the linked Service
 declarations without constructing a Service Host or computing a launch key.
+Add-on validation compares the borrowed factory names, exports, marker bindings,
+fragment names and distinct Portable keys. It never wraps executable factories
+or builds a temporary Host. The selected role alone installs its implementations.
 Every resulting Host catalog freezes before activation and rejects duplicate
 factory/fragment identities, including collisions with built-ins. Exact repeated
 marker declarations are shared; two Rust marker types claiming the same key are

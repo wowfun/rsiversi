@@ -7,7 +7,7 @@ use serde::{
     de::{Error as _, MapAccess, Visitor},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     fs::File,
     io::Read as _,
@@ -240,24 +240,23 @@ pub(super) fn relative(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn services(keys: Vec<String>) -> Result<Vec<String>> {
+fn services(mut keys: Vec<String>) -> Result<Vec<String>> {
     if keys.len() > MAXIMUM_NATIVE_ADDON_SERVICES {
         return Err(NativeAddonError::Capacity("Portable keys"));
     }
-    let mut unique = BTreeSet::new();
-    let mut validation = rsi_agent_composition::AgentContributionCatalog::new([])
-        .map_err(|_| NativeAddonError::Invalid("Portable keys"))?;
-    for key in keys {
-        validation
-            .isolate_portable(key.clone())
+    keys.sort_unstable();
+    let mut previous = None;
+    for key in &keys {
+        rsi_agent_composition::AgentContributionCatalog::validate_portable_key(key)
             .map_err(|_| NativeAddonError::Invalid("Portable key"))?;
-        if key.chars().any(char::is_control) || !unique.insert(key) {
+        if key.chars().any(char::is_control) || previous == Some(key) {
             return Err(NativeAddonError::Invalid(
                 "duplicate or control Portable key",
             ));
         }
+        previous = Some(key);
     }
-    Ok(unique.into_iter().collect())
+    Ok(keys)
 }
 
 pub(super) fn records<'de, D: Deserializer<'de>>(
