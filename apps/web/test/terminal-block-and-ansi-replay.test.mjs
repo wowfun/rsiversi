@@ -305,6 +305,16 @@ test("coordinator details load source on demand and discard it when closed", asy
   assert.equal(row.element.textContent,"Source and result");
 });
 
+test("a nested program reports its failure on the group while a standalone row owns its label", () => {
+  const entry = {
+    id:"request", role:"tool", toolName:"run_code", intentSeq:8, text:"",
+    isError:true, toolResult:{value:{error:"invalid syntax"},is_error:true},
+  };
+  const options = {readIntent:async () => ({code:"{"})};
+  assert.match(createToolDisclosure(mockDoc(),entry,options).element.textContent,/Failed/);
+  assert.equal(createToolDisclosure(mockDoc(),entry,{...options,sourceTitle:"Source and result"}).element.textContent,"Source and result");
+});
+
 test("document links point to recorded inputs and skill rows use their captured name", () => {
   const doc = mockDoc();
   const opened = [];

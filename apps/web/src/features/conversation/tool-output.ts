@@ -631,7 +631,7 @@ export function createToolDisclosure(
     badge.textContent = status;
     exitBadgeEl = badge;
     summary.append(badge);
-  } else if (entry.isError) {
+  } else if (entry.isError && !sourceTitle) {
     const fail = doc.createElement("span");
     fail.className = "rsi-process-summary is-error";
     fail.textContent = t("tool.failed");

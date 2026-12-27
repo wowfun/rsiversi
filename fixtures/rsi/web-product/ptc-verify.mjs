@@ -1,5 +1,6 @@
 import { paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
@@ -58,14 +59,16 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const { sessionId, workspace, header } = await createWorkspaceSession(page, service.workspace);
     assert.equal(header.agent_preset_id, 'ptc');
     const facts = async () => (await readSessionHistory(page, sessionId)).facts.map(fact => fact.body ?? fact);
-    const approval = page.locator('.rsi-interaction-card[data-approval-id] [data-action="approve-tool"]').first();
+    const card = page.locator('.rsi-interaction-card[data-approval-id]');
+    const approval = card.locator('[data-action="approve-tool"]');
+    const nested = card.filter({hasText: /"path":\s*"ptc\.txt"/});
+    const allowRead = nested.locator('[data-action="approve-tool"]');
     async function start(prompt) {
       assert.deepEqual(await nativePrograms(service), [], 'no idle Node processes');
       await submitSessionPrompt(page, sessionId, prompt, 'next_turn');
     }
     async function settled(turn, status) {
       await waitUntil(async () => {
-        if (await approval.isVisible()) await approval.click();
         const events = await facts();
         const terminal = events.filter(event => event.type === 'turn_terminal')[turn];
         if (!terminal) return false;
@@ -117,18 +120,18 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       assert.equal(last.sha256,first.sha256);
       const source = first.text + last.text;
       assert.equal(Buffer.byteLength(source),first.total_bytes);
+      const toolSha256 = createHash('sha256').update(source).digest('hex');
+      assert.equal(toolSha256,first.sha256);
       assert.match(source, /"run_code"/);
       return {outline,attempts:requests.map(({first_output_ms,elapsed_ms}) => ({first_output_ms,elapsed_ms})),
-        toolBytes:first.total_bytes};
+        toolBytes:first.total_bytes,toolSha256};
     }
 
     await start('PTC_FIXTURE_COMPLETE');
     await page.reload();
     await waitForWorkbench(page);
     await openWorkspaceSession(page, workspace, sessionId);
-    const card = page.locator('.rsi-interaction-card[data-approval-id]');
     await approval.click();
-    const nested = card.filter({hasText: /"path":\s*"ptc.txt"/});
     await nested.waitFor();
     const id = await nested.getAttribute('data-approval-id');
     const answer = (owner, id) => rsiApi(page, protocols.session, 'session', 'answer-approval', 1, 'mutation',
@@ -140,7 +143,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(wrongId.body.body,false);
     assert.equal((await facts()).filter(event => event.type === 'tool_result').length,0);
     await page.screenshot({path:join(folder,'read-approval.png')});
-    await nested.locator('[data-action="approve-tool"]').click();
+    await allowRead.click();
     await settled(0, 'completed');
     const restored = await verifyResult();
     await service.restart();
@@ -172,11 +175,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.setViewportSize({width:1440, height:900});
     await tool.locator(':scope > summary').click();
     await start('PTC_FIXTURE_CANCEL');
+    await approval.click();
+    await allowRead.click();
     const completedReads = async () => (await facts()).filter(event =>
       event.type === 'tool_result' && event.result.value?.total_lines === 2).length;
     let pid;
     await waitUntil(async () => {
-      if (await approval.isVisible()) await approval.click();
       const nodes = await nativePrograms(service);
       if (!nodes.length) return false;
       assert.equal(nodes.length, 1);
@@ -186,6 +190,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('[data-action="stop-turn"]').click();
     await settled(1, 'cancelled');
     assert.equal(await completedReads(), 2);
+    const stopped = page.getByRole('button', {name:/Wait for cancellation.*Failed/});
+    await stopped.waitFor();
+    assert.equal(await stopped.getAttribute('aria-expanded'), 'false');
     await page.screenshot({path:join(folder,'cancelled.png')});
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);

@@ -76,6 +76,12 @@ export function workDisclosures(
         labelEl.after(sep,detail);
       }
       if (description && detail && detail.textContent !== description) detail.textContent = description;
+      if (entry.isError && !btn.querySelector("[data-tool-failure]")) {
+        const failure = doc.createElement("span");
+        failure.dataset.toolFailure = "";
+        failure.textContent = t("tool.failed");
+        (detail ?? labelEl).after(failure);
+      }
       if (inspect && !entry.toolPhase && entry.factSeq && !el.querySelector(".rsi-tool-inspect")) {
         el.append(inspectButton(doc, () => inspect(entry)));
       }

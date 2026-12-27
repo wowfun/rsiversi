@@ -929,7 +929,10 @@ in pages. Never stringify a record just to show its collapsed preview. Inspectin
 the arguments of a local program reads the original intent on demand. For
 `run_code`, show the highlighted TypeScript body and the original arguments
 as alternative views. The local Chat disclosure shows highlighted source and the
-program's returned JSON or a concise failure. Opening a local shell,
+program's returned JSON or a concise failure. For a program with nested
+calls, show a returned error as a localized text label on the program row
+even when collapsed. Keep the error detail in Source and result. The Turn
+outcome independently records a stop or interruption. Opening a local shell,
 program or subagent disclosure can request the original intent once
 when its command, source or task text is missing from the live view. Inspect opens the matching Trajectory record. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
