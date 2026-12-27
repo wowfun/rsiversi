@@ -1015,6 +1015,11 @@ and enforce the complete client composition contract:
     reads the active ring only on demand, so ongoing output does not
     regenerate a history document. Closing Find discards its snapshot.
     Native selection, IME input and bracketed paste share one input owner.
+    The editable terminal uses its native text field as the keyboard entry
+    point. A read-only viewer focuses the output instead. Tab traverses until
+    the user clicks or types in the terminal, then completes shell input.
+    Shift+Tab leaves input mode. Closing Find restores this focus target.
+    The IME handles confirmation and cancellation in both fields.
     The native IME preedit stays visible at the terminal cursor, inset as
     needed near the right edge. Canceling composition sends no input. A
     commit goes once to the active writer.

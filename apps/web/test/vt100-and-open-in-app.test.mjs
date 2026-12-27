@@ -404,7 +404,9 @@ test("Terminal focus traversal sends no bytes and active input keeps completion 
   viewport.setScreen(screen, false);
   assert.equal(key("Tab"), false);
   assert.equal(key("Tab", {shiftKey:true}), false);
-  assert.equal(root.getAttribute("aria-description"), terminalLabels.inputHint);
+  const input = root.find(el => el.className === "rsi-term-ime");
+  assert.equal(input.getAttribute("aria-description"), terminalLabels.inputHint);
+  assert.deepEqual([root.tabIndex, input.tabIndex], [-1, 0]);
   assert.equal(key("x", {defaultPrevented:true}), false);
   assert.equal(key("C", {ctrlKey:true, shiftKey:true}), false);
   assert.equal(key("V", {ctrlKey:true, shiftKey:true}), false);
@@ -423,7 +425,8 @@ test("Terminal focus traversal sends no bytes and active input keeps completion 
   root.click();
   assert.equal(key("Tab"), true);
   viewport.setScreen(screen, true);
-  assert.equal(root.getAttribute("aria-description"), null);
+  assert.equal(input.getAttribute("aria-description"), null);
+  assert.deepEqual([root.tabIndex, input.tabIndex], [0, -1]);
   assert.equal(key("Tab"), false);
   assert.equal(key("x"), false);
   viewport.setScreen(screen, false);

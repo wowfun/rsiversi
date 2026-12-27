@@ -403,6 +403,52 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkTerminalKeyboard(context, origin) {
+  const page = await context.newPage();
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      window.terminalWrites = [];
+      window.__E2E__.controller.sendTerminalBytes = bytes => window.terminalWrites.push(new TextDecoder().decode(bytes));
+    });
+    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
+    const screen = page.locator(".rsi-terminal-view[data-read-only=false]:visible");
+    await screen.evaluate(el => {
+      const before = document.createElement("button"), after = document.createElement("button");
+      before.id = "before-screen";
+      after.id = "after-screen";
+      el.parentElement.before(before);
+      el.parentElement.after(after);
+      before.focus();
+    });
+    const active = () => page.evaluate(() => document.activeElement.id || document.activeElement.className);
+    await page.keyboard.press("Tab");
+    assert.equal(await active(), "rsi-term-ime");
+    await page.keyboard.insertText("你好");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await active(), "before-screen");
+    await screen.click();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await active(), "before-screen");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await active(), "after-screen");
+
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Control+f");
+    const find = page.locator(".rsi-terminal-search input");
+    await find.waitFor();
+    assert(await find.evaluate(field => ["Enter","Escape"].every(key =>
+      field.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,isComposing:true,key})))));
+    await page.keyboard.press("Escape");
+    assert.equal(await active(), "rsi-term-ime");
+    await page.keyboard.insertText("后");
+    assert.deepEqual(await page.evaluate(() => window.terminalWrites), ["你好","后"]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkGuestChords(context,origin) {
   const page = await context.newPage();
   try {
@@ -2193,6 +2239,7 @@ Object.assign(window.__E2E__, {
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);
+    await checkTerminalKeyboard(context,serverOrigin);
     await checkGuestChords(context,serverOrigin);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkCompactMacLayout(context,serverOrigin,locale);

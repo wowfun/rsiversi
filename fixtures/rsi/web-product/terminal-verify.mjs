@@ -222,7 +222,10 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator(".rsi-terminal-search mark").waitFor();
     await page.screenshot({path:join(directory,"terminal-find.png")});
     await field.press("Escape");
-    assert(await output.evaluate(node => node === document.activeElement));
+    assert(await output.locator(".rsi-term-ime").evaluate(field => field === document.activeElement));
+    await page.keyboard.insertText(windows ? "Write-Output ($rsiFixture+'录入')" : "echo ${rsiFixture}录入");
+    await page.keyboard.press("Enter");
+    await rendered("isolated-录入");
     assert(terminal.writes > 2 && terminal.inputBytes > terminal.writes);
     terminal.search = terminal.url = true;
     terminal.restoredReadOnly = true;

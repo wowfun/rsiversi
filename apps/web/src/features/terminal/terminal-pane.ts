@@ -238,6 +238,7 @@ export function mountTerminalPane(
     };
     field.oninput = () => { start = -1; seek(); };
     search.onkeydown = event => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape" || (event.key === "Enter" && event.target === field)) {
         event.preventDefault();
         event.stopPropagation();

@@ -1543,6 +1543,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     captureTab = true;
   };
   const onBlur = () => { captureTab = false; };
+  const focus = () => (readOnly ? root : input).focus({preventScroll:true});
   const emitInput = (bytes: Uint8Array) => {
     if (screen?.historyOffset && screen.scrollHistory(-screen.historyOffset)) schedulePaint();
     captureTab = true;
@@ -1660,7 +1661,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   root.addEventListener("wheel",onWheel,{passive:false});
   root.addEventListener("contextmenu",onContext);
   root.addEventListener("click", onClick);
-  root.addEventListener("blur", onBlur);
+  root.addEventListener("blur", onBlur, true);
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("paste", onPaste);
   root.addEventListener("compositionstart", onCompositionStart);
@@ -1704,7 +1705,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     selectAll() {
       doc.getSelection()?.selectAllChildren(rowsHost);
     },
-    focus: () => root.focus({preventScroll:true}),
+    focus,
     setScreen(next, nextReadOnly) {
       if (screen === next && readOnly === nextReadOnly) return;
       if (screen !== next) {
@@ -1716,8 +1717,11 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       delete root.dataset.preedit;
       input.value = "";
       readOnly = input.readOnly = nextReadOnly;
-      if (readOnly) root.removeAttribute("aria-description");
-      else root.setAttribute("aria-description", options.inputHint);
+      root.tabIndex = readOnly ? 0 : -1;
+      input.tabIndex = readOnly ? -1 : 0;
+      if (readOnly) input.removeAttribute("aria-description");
+      else input.setAttribute("aria-description", options.inputHint);
+      if (doc.activeElement === root || doc.activeElement === input) focus();
       root.dataset.readOnly = String(readOnly);
       fit();
     },
@@ -1733,7 +1737,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       root.removeEventListener("wheel",onWheel);
       root.removeEventListener("contextmenu",onContext);
       root.removeEventListener("click", onClick);
-      root.removeEventListener("blur", onBlur);
+      root.removeEventListener("blur", onBlur, true);
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("paste", onPaste);
       root.removeEventListener("compositionstart", onCompositionStart);
