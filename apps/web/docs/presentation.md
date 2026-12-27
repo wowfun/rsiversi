@@ -3208,7 +3208,8 @@ terminal from its recorded identifier.
 Close the turn with its recorded file changes, linked deliverables and
 plan when present. Keep a current checklist near the draft, with the
 active task visible while folded and progress by status when expanded.
-The summary has a 44-pixel touch target. The list scrolls separately.
+Keep counts readable in compact panes, wrapping when necessary. The
+summary has a 44-pixel touch target. The list scrolls separately.
 Keep the native plan control in the composer action row. Use the reading
 column for the checklist and turn receipts. Show task changes in the corresponding
 tool result. Plan mode explains the next step, previews the proposed

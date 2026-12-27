@@ -74,7 +74,7 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
     for (const key of ["completed","in_progress","pending"] as const) {
       if (counts[key]) parts.push(t("todo." + key, {count:counts[key]}));
     }
-    progress.textContent = parts.join(" · ");
+    progress.textContent = parts.join(" · ");
     expand();
   }
   return {element, update};

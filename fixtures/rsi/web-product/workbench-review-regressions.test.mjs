@@ -19249,10 +19249,11 @@ async function checkRecordedEdits(context, origin, locale) {
         entry(4,"assistant",{text:"Summary in `notes.md`. See `README.md` and `other.md`."}),
       ]}));
       const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7);
-      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
-        cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',
-          content:{kind:'value',value:[{content:"Publish the notes",status:"completed"},
-          {content:"Check the changes",status:"in_progress"}]}}]}});
+      const items = [{content:"Publish the notes",status:"completed"},{content:"Check the changes",status:"in_progress"}];
+      const publish = value => stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',content:{kind:'value',value}}]}});
+      publish(items);
+      window.__E2E__.addPendingTodo = () => publish([...items,{content:"Send the release",status:"pending"}]);
       return rpcLog.length;
     });
     const dock = page.locator('.rsi-todo-dock');
@@ -19262,7 +19263,8 @@ async function checkRecordedEdits(context, origin, locale) {
     await dock.locator("li[data-status=completed]").filter({hasText:"Publish the notes"}).waitFor();
     assert.deepEqual(await dock.getByRole("img").evaluateAll(dots=>dots.map(dot=>dot.dataset.state)),["done","ongoing"]);
     assert(await dock.getByRole("img").evaluateAll(dots=>dots.every(dot=>dot.getAttribute("aria-label"))));
-    assert.equal(await dock.locator(".rsi-todo-progress").textContent().then(text=>text.includes("0")),false);
+    const progress = dock.locator(".rsi-todo-progress");
+    assert(!(await progress.textContent()).includes("0"));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'todo-expanded-'+locale+'.png')});
     const edits = page.locator('.rsi-changed-files[data-turn-id=t]');
     await edits.waitFor();
@@ -19284,6 +19286,17 @@ async function checkRecordedEdits(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'changed-files-'+locale+'.png')});
     await page.keyboard.press("Escape");
     await preview.waitFor({state:"detached"});
+    await page.mouse.move(1,1);
+    await page.evaluate(() => window.__E2E__.addPendingTodo());
+    await dock.locator("li[data-status=pending]").waitFor();
+    assert.equal((await progress.textContent()).split("·").length,3);
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:844});
+      assert(await progress.evaluate(el=>el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
+        "All three counts fit at " + width);
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`todo-${locale}-${width}.png`)});
+    }
+    await page.setViewportSize({width:1440,height:900});
     await page.keyboard.press("Tab");
     await readme.focus();
     await preview.getByText("+confirmed").waitFor();
