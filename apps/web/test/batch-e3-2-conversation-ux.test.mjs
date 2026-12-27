@@ -35,9 +35,8 @@ import {
 import {
   createRichComposer,
   detectComposerTrigger,
-  formatMention,
-  mentionPath,
 } from "../src/features/composer/rich-composer.ts";
+import {formatMention, mentionPath} from "../src/features/composer/mentions.ts";
 import {
   createQuotePreviewController,
   splitLeadingBlockquotes,

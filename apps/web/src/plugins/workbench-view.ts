@@ -45,7 +45,8 @@ import {
 import { workDisclosures } from "../features/conversation/work-disclosure.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
-import { createRichComposer, formatMention, mentionPath, type CommandClaim } from "../features/composer/rich-composer.ts";
+import { createRichComposer, type CommandClaim } from "../features/composer/rich-composer.ts";
+import { formatMention, mentionPath } from "../features/composer/mentions.ts";
 import {
   createQuotePreviewController,
   renderUserContent,
