@@ -13,7 +13,7 @@ interface TreePage {
   truncated: boolean;
 }
 
-interface DirectoryState {
+export interface DirectoryState {
   entries: TreeEntry[];
   truncated: boolean;
   more: boolean;

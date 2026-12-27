@@ -824,11 +824,14 @@ and enforce the complete client composition contract:
     and `placeContent(element)` to position the native controls, rows
     or toggle glyph. Keep the controls within that factory's host. The
     Files pane owns search, prompts, selection, the toggle button,
-    directory observations and mutations. Mounted navigators for the same
-    Session and byte path share the current directory pages, invalidation
-    stream and any pending read. The final consumer cancels the stream,
-    aborts the read and releases those pages. A replacement can wrap the
-    same nodes without fetching or rebuilding a directory. Mount
+    directory observations and mutations. A document mounts its navigator
+    body on first reveal. Open navigators for the same Session and byte path
+    share the current directory pages, invalidation stream and any pending
+    read. Closing the navigator keeps its scroll position, rows and expanded
+    folders, but releases its subscriptions. The last consumer cancels the
+    stream and aborts any pending read. Reopening joins an active listing
+    or revalidates the rows in place. A replacement can wrap the same nodes
+    without fetching or rebuilding a directory. Mount
     `sidebar.right.tab.files.actions` only while the navigator is visible.
     Its `absolutePath` is the current local workspace root or null.
     `focusSearch()` moves focus into file search. Both lapse on removal.

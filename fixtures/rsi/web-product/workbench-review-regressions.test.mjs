@@ -10502,10 +10502,30 @@ async function checkNavigatorParts(context, origin, locale) {
     await toggle.locator('[data-part="navigator.toggle"] svg').waitFor();
     assert(await nav.isHidden());
     assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+    const documentNav=page.locator("#"+await toggle.getAttribute("aria-controls"));
+    assert.equal(await documentNav.locator("*").count(),0);
+    const watchPaths=()=>page.evaluate(()=>Array.from(window.__E2E__.fileWatches,item=>item.input.path).sort());
+    for (let showing=0;showing<2;showing++) {
+      await toggle.press("Enter");
+      assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+      await note.waitFor();
+      assert(await note.evaluate(el=>el===document.activeElement));
+      assert.equal(await documentNav.locator(".rsi-file-dir-summary").getAttribute("aria-expanded"),"true");
+      assert.equal(await reads(),treeReads);
+      await toggle.press("Enter");
+      assert(await documentNav.isHidden());
+      assert.deepEqual(await watchPaths(),["","docs","docs/notes.txt"]);
+    }
+    // With the Files tab closed, a document's hidden navigator needs no directory watches.
+    await page.evaluate(()=>window.__E2E__.app.dock.closeTab({kind:"builtin",tab:"files"}));
+    assert.deepEqual(await watchPaths(),["docs/notes.txt"]);
     await toggle.press("Enter");
-    assert.equal(await toggle.getAttribute("aria-expanded"),"true");
-    await note.waitFor();
-    assert.equal(await reads(),treeReads);
+    await page.waitForFunction(()=>window.__E2E__.fileWatches.size===3);
+    assert.equal(await reads(),treeReads+2);
+    assert(await note.evaluate(el=>el===document.activeElement && el.getAttribute("aria-current")==="true"));
+    assert.equal(await documentNav.locator(".rsi-file-dir-summary").getAttribute("aria-expanded"),"true");
+    await toggle.press("Enter");
+    assert.deepEqual(await watchPaths(),["docs/notes.txt"]);
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     const retired=await page.evaluate(()=>{
       const env=window.__E2E__,host=document.createElement("div");
