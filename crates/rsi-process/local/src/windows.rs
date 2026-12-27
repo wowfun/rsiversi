@@ -453,6 +453,7 @@ mod tests {
                     arguments: arguments.iter().map(std::ffi::OsString::from).collect(),
                     cwd: workspace.to_owned(),
                     stamp: EnforcementStamp {
+                        extra_workspaces: vec![],
                         requested: SandboxMode::DangerFullAccess,
                         backend: SandboxBackend::Unconfined,
                         workspace: workspace.to_owned(),

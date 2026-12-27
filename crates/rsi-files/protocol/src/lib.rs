@@ -315,6 +315,9 @@ pub struct OpenedFile {
     /// Whether the captured regular file has any executable permission bit.
     /// Directories report false; changes belong to the same version as its bytes.
     pub executable: bool,
+    /// Opaque native stamp for a regular file. Directories have no byte version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// File bytes or directory entries at capture.
     pub length: u64,
 }

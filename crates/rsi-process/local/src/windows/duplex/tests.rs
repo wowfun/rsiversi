@@ -13,6 +13,7 @@ fn fixture_spec(workspace: &std::path::Path, program: &str, args: &[&str]) -> Du
                 arguments: args.iter().map(std::ffi::OsString::from).collect(),
                 cwd: workspace.to_owned(),
                 stamp: EnforcementStamp {
+                    extra_workspaces: vec![],
                     requested: SandboxMode::DangerFullAccess,
                     backend: SandboxBackend::Unconfined,
                     workspace: workspace.to_owned(),

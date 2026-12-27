@@ -8,6 +8,14 @@ impl OpenedFile {
     pub fn validate_for(&self, path: &RelativePath, kind: FileKind) -> Result<()> {
         if &self.path != path
             || self.kind != kind
+            || self.version.as_ref().is_some_and(|version| {
+                kind != FileKind::File
+                    || version.is_empty()
+                    || version.len() > 160
+                    || !version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() || byte == b':')
+            })
             || (kind == FileKind::Directory && self.executable)
             || (kind == FileKind::Directory && self.length > MAXIMUM_DIRECTORY_ENTRIES as u64)
         {

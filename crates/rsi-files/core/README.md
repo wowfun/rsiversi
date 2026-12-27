@@ -53,3 +53,6 @@ root. Other platforms return `Unsupported`.
 Run `cargo test -p rsi-files-protocol -p rsi-files` for path/wire, filesystem
 replacement, exact paging, cancellation, expiry and capacity invariants. Tests
 use canonical temporary roots and no user workspace or credentials.
+
+An opened regular file exports the same native stamp version as a workspace
+watch. Publication does not read or hash the body.

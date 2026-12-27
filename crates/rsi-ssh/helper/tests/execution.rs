@@ -162,6 +162,7 @@ impl Fixture {
             .unwrap();
         Preparation {
             source_reader: false,
+            extra_workspaces: vec![],
             mode: if pty {
                 SandboxMode::WorkspaceWrite
             } else {
@@ -920,6 +921,7 @@ async fn explicit_target_programs_are_frozen_bounded_and_cannot_override_account
         .clone();
     let preparation = Preparation {
         source_reader: false,
+        extra_workspaces: vec![],
         mode: SandboxMode::DangerFullAccess,
         pty: false,
         program: program.program.clone(),

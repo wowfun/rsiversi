@@ -145,6 +145,7 @@ async fn closed_files_transport_reports_retirement_instead_of_token_loss() {
     )
     .unwrap();
     let opened = OpenedFile {
+        version: None,
         token: FileToken::from(1),
         path: RelativePath::new(b"object").unwrap(),
         kind: FileKind::File,

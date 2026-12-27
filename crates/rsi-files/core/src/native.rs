@@ -323,6 +323,8 @@ impl Resource {
                 Object::Directory(..) => FileKind::Directory,
             },
             length: self.length(),
+            version: matches!(self.object, Object::File(_))
+                .then(|| rsi_files_native_fs::stamp_version(&stamp(&self.version))),
             executable: matches!(self.object, Object::File(_)) && executable(&self.version),
         }
     }

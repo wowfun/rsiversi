@@ -138,11 +138,12 @@ impl ExecutionBackend for NativeBackend {
         &self,
         request: ProcessRequest,
         mut environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        extra_workspaces: Vec<std::path::PathBuf>,
     ) -> Result<BackendPlan> {
         let process = self
             .capabilities
             .sandbox
-            .confine(request)
+            .confine_workspace(request, extra_workspaces)
             .await
             .map_err(sandbox_error)?;
         if process.prepare_environment(&mut environment) {

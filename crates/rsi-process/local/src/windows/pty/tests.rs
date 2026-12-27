@@ -26,6 +26,7 @@ fn spec(path: &std::path::Path) -> PtyProcessSpec {
         .into(),
         cwd: path.canonicalize().unwrap(),
         stamp: EnforcementStamp {
+            extra_workspaces: vec![],
             requested: SandboxMode::DangerFullAccess,
             backend: SandboxBackend::Unconfined,
             workspace: path.to_owned(),

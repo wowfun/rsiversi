@@ -57,3 +57,10 @@ backends.
 owner to carry its own opaque resolved-program value. Mapping the program moves
 all policy, argv and workspace fields unchanged; native Sandbox still receives
 an exact native path and owns native validation.
+
+`EnforcementStamp.extra_workspaces` lists every additional directory mounted
+into a restricted plan. An absent list means only the primary workspace.
+
+On Linux, a process launcher calls `ProcessPlanOwner::prepare_command` before
+spawning a piped plan. Bubblewrap consumes directory descriptors directly,
+including when child access to the parent's procfs entries is denied.

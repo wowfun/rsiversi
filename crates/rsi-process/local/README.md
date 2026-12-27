@@ -150,3 +150,7 @@ PowerShell module discovery in the deliberately minimal child environment.
 PowerShell fixture cases share asynchronous admission so cold shell startups do
 not compete with unrelated cases for their readiness budget. Case-owned input,
 backpressure, cancellation and descendant checks retain their concurrency.
+
+On Linux a piped launch applies any directory descriptors retained by the
+Sandbox owner before spawn. Only the forked child makes those descriptors
+inheritable. Ordinary single-root plans retain no additional descriptors.

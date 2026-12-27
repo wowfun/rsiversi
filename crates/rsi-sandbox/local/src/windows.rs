@@ -53,6 +53,7 @@ pub(super) fn confine(
         .map_err(|error| SandboxError::Native(format!("{}: {error}", workspace.display())))?;
     let (owner, scratch, filesystem) = result;
     let stamp = EnforcementStamp {
+        extra_workspaces: vec![],
         requested: request.mode,
         backend: SandboxBackend::WindowsAcl,
         workspace,

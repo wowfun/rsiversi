@@ -552,6 +552,10 @@ impl Service {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(false)
             .process_group(0);
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = &spec.process.plan.owner {
+            owner.prepare_command(command.as_std_mut());
+        }
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -1106,6 +1110,7 @@ mod tests {
                     arguments: vec![OsString::from("-c"), OsString::from("exit 0")],
                     cwd: workspace.clone(),
                     stamp: EnforcementStamp {
+                        extra_workspaces: vec![],
                         requested: SandboxMode::DangerFullAccess,
                         backend: SandboxBackend::Unconfined,
                         workspace,

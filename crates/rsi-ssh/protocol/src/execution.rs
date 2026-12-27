@@ -23,6 +23,8 @@ pub struct Preparation {
     pub cwd: String,
     /// Target-canonical workspace candidate.
     pub workspace: String,
+    /// Additional canonical paths on this target, in registration order.
+    pub extra_workspaces: Vec<String>,
     /// Complete target-selected environment. Values are opaque and never logged.
     pub environment: Vec<(String, String)>,
 }
@@ -44,13 +46,25 @@ impl Preparation {
         if self.source_reader && (self.mode != SandboxMode::ReadOnly || self.pty) {
             return Err(FrameError::Invalid);
         }
-        for path in [&self.program, &self.cwd, &self.workspace] {
+        if self.extra_workspaces.len() > 16
+            || !self.extra_workspaces.is_empty()
+                && (self.source_reader || self.mode == SandboxMode::DangerFullAccess)
+        {
+            return Err(FrameError::Invalid);
+        }
+        for path in [&self.program, &self.cwd, &self.workspace]
+            .into_iter()
+            .chain(self.extra_workspaces.iter())
+        {
             validate_path(path)?;
         }
         if self.arguments.len() > rsi_sandbox::MAXIMUM_SANDBOX_ARGUMENTS {
             return Err(FrameError::Capacity);
         }
-        let mut bytes = self.program.len() + self.cwd.len() + self.workspace.len();
+        let mut bytes = self.program.len()
+            + self.cwd.len()
+            + self.workspace.len()
+            + self.extra_workspaces.iter().map(String::len).sum::<usize>();
         for argument in &self.arguments {
             if argument.contains('\0') {
                 return Err(FrameError::Invalid);
@@ -65,7 +79,13 @@ impl Preparation {
         validate_environment(&self.environment)
     }
     /// Consumes checked wire values into native target inputs, never Service paths.
-    pub fn into_native(self) -> Result<(ProcessRequest, Vec<(OsString, OsString)>)> {
+    pub fn into_native(
+        self,
+    ) -> Result<(
+        ProcessRequest,
+        Vec<(OsString, OsString)>,
+        Vec<std::path::PathBuf>,
+    )> {
         self.validate()?;
         Ok((
             ProcessRequest {
@@ -84,6 +104,7 @@ impl Preparation {
                 .into_iter()
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
+            self.extra_workspaces.into_iter().map(Into::into).collect(),
         ))
     }
 }
@@ -281,6 +302,7 @@ mod tests {
     fn preparation() -> Preparation {
         Preparation {
             source_reader: false,
+            extra_workspaces: vec![],
             mode: SandboxMode::ReadOnly,
             pty: false,
             program: "/usr/bin/node".into(),
@@ -343,7 +365,7 @@ mod tests {
         let mut duplicate = request.clone();
         duplicate.environment.push(("HOME".into(), "/other".into()));
         assert!(duplicate.validate().is_err());
-        let (native, env) = request.into_native().unwrap();
+        let (native, env, _) = request.into_native().unwrap();
         assert_eq!(native.program, std::path::Path::new("/usr/bin/node"));
         assert_eq!(
             env[0],

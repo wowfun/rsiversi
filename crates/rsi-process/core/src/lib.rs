@@ -444,6 +444,7 @@ mod tests {
                     arguments: Vec::new(),
                     cwd: "/".into(),
                     stamp: EnforcementStamp {
+                        extra_workspaces: vec![],
                         requested: SandboxMode::DangerFullAccess,
                         backend: SandboxBackend::Unconfined,
                         workspace: "/".into(),

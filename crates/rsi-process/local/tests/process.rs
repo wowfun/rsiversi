@@ -22,6 +22,7 @@ fn unconfined_shell(script: &str) -> ConfinedProcess {
         arguments: vec![OsString::from("-c"), OsString::from(script)],
         cwd: workspace.clone(),
         stamp: EnforcementStamp {
+            extra_workspaces: vec![],
             requested: SandboxMode::DangerFullAccess,
             backend: SandboxBackend::Unconfined,
             workspace,

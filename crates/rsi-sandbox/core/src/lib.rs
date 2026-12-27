@@ -149,6 +149,9 @@ pub struct EnforcementStamp {
     pub backend: SandboxBackend,
     /// Canonical workspace used by the plan.
     pub workspace: PathBuf,
+    /// Additional canonical directories bound under the same write policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_workspaces: Vec<PathBuf>,
     /// Filesystem-write evidence.
     pub filesystem: SandboxFileSystem,
     /// Scratch-directory evidence.
@@ -168,6 +171,8 @@ impl<'de> Deserialize<'de> for EnforcementStamp {
             requested: SandboxMode,
             backend: SandboxBackend,
             workspace: PathBuf,
+            #[serde(default)]
+            extra_workspaces: Vec<PathBuf>,
             filesystem: SandboxFileSystem,
             scratch: SandboxScratch,
             network: SandboxNetwork,
@@ -178,6 +183,7 @@ impl<'de> Deserialize<'de> for EnforcementStamp {
             requested: wire.requested,
             backend: wire.backend,
             workspace: wire.workspace,
+            extra_workspaces: wire.extra_workspaces,
             filesystem: wire.filesystem,
             scratch: wire.scratch,
             network: wire.network,
@@ -192,6 +198,19 @@ impl<'de> Deserialize<'de> for EnforcementStamp {
 impl EnforcementStamp {
     /// Validates durable evidence fields independently of ephemeral process paths.
     pub fn validate(&self) -> Result<()> {
+        if self.extra_workspaces.len() > 16
+            || !self.extra_workspaces.is_empty()
+                && !matches!(self.backend, SandboxBackend::Bubblewrap { .. })
+            || self.extra_workspaces.iter().any(|path| {
+                !is_lexically_normal_absolute(path)
+                    || path.parent().is_none()
+                    || path == Path::new("/tmp")
+            })
+        {
+            return Err(SandboxError::InvalidInput(
+                "sandbox has invalid additional workspace directories".into(),
+            ));
+        }
         if !is_lexically_normal_absolute(&self.workspace) {
             return Err(SandboxError::InvalidInput(
                 "sandbox workspace must be a lexically normalized absolute path".into(),
@@ -282,6 +301,8 @@ fn is_lexically_normal_absolute(path: &Path) -> bool {
 #[derive(Clone, Debug)]
 pub struct ProcessPlanOwner {
     retained: std::sync::Arc<dyn fmt::Debug + Send + Sync>,
+    #[cfg(target_os = "linux")]
+    directories: Option<std::sync::Arc<[std::fs::File]>>,
     #[cfg(windows)]
     launch: Option<std::sync::Arc<WindowsLaunch>>,
 }
@@ -296,6 +317,8 @@ impl ProcessPlanOwner {
     pub fn new(owner: impl fmt::Debug + Send + Sync + 'static) -> Self {
         Self {
             retained: std::sync::Arc::new(owner),
+            #[cfg(target_os = "linux")]
+            directories: None,
             #[cfg(windows)]
             launch: None,
         }
@@ -305,10 +328,42 @@ impl ProcessPlanOwner {
     pub fn retain(self, owner: impl fmt::Debug + Send + Sync + 'static) -> Self {
         Self {
             retained: std::sync::Arc::new((self.retained, owner)),
+            #[cfg(target_os = "linux")]
+            directories: self.directories,
             #[cfg(windows)]
             launch: self.launch,
         }
     }
+    /// Retains no-follow directory handles for a Linux Bubblewrap plan.
+    #[cfg(target_os = "linux")]
+    pub fn linux_directories(directories: Vec<std::fs::File>) -> Self {
+        Self {
+            retained: std::sync::Arc::new(()),
+            directories: Some(directories.into()),
+        }
+    }
+
+    /// Pass pinned directory descriptors to this plan's child only.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub fn prepare_command(&self, command: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        let Some(directories) = self.directories.clone() else {
+            return;
+        };
+        // SAFETY: The child only iterates an immutable, already allocated slice
+        // of retained files and calls async-signal-safe fcntl. No parent file
+        // flags are changed. Errno conversion does not allocate or take locks.
+        unsafe {
+            command.pre_exec(move || {
+                for directory in directories.iter() {
+                    rustix::io::fcntl_setfd(directory, rustix::io::FdFlags::empty())?;
+                }
+                Ok(())
+            });
+        }
+    }
+
     /// Retains an issuer-prepared primary token, grants and private scratch path.
     #[cfg(windows)]
     pub fn windows(
@@ -435,6 +490,18 @@ pub trait Sandbox: fmt::Debug + Send + Sync + 'static {
     }
     /// Issues a workspace-only read scope using the exact requested policy.
     async fn workspace_read(&self, request: WorkspaceReadRequest) -> Result<WorkspaceReadScope>;
+    /// Confines a process with the issuing Turn's additional canonical directories.
+    async fn confine_workspace(
+        &self,
+        request: ProcessRequest,
+        extra_workspaces: Vec<PathBuf>,
+    ) -> Result<ConfinedProcess> {
+        if extra_workspaces.is_empty() {
+            self.confine(request).await
+        } else {
+            Err(SandboxError::Unsupported(request.mode))
+        }
+    }
     /// Validates and wraps one process request.
     async fn confine(&self, request: ProcessRequest) -> Result<ConfinedProcess>;
 }
@@ -540,6 +607,7 @@ mod tests {
         network: SandboxNetwork,
     ) -> EnforcementStamp {
         EnforcementStamp {
+            extra_workspaces: vec![],
             requested,
             backend,
             workspace: PathBuf::from("/workspace"),
@@ -749,6 +817,7 @@ mod tests {
                 ),
             ] {
                 let stamp = EnforcementStamp {
+                    extra_workspaces: vec![],
                     requested: SandboxMode::WorkspaceWrite,
                     backend,
                     workspace: workspace.clone(),

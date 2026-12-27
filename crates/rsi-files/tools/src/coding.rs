@@ -1033,6 +1033,7 @@ fn acquire_confined_target_parent(
     mode: SandboxMode,
     cwd: &Path,
     workspace: &Path,
+    additional: &[PathBuf],
     create_parents: bool,
 ) -> Result<(Directory, String), (String, String)> {
     if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
@@ -1075,10 +1076,23 @@ fn acquire_confined_target_parent(
     let parent_dir = match mode {
         SandboxMode::ReadOnly => unreachable!(),
         SandboxMode::WorkspaceWrite => {
-            let (mut current, resolved_ws) = acquire_workspace_root_handle(workspace)?;
+            let (mut current, resolved_ws) = if let Some(root) = additional
+                .iter()
+                .find(|root| target_parent.starts_with(root))
+            {
+                let dir = open_absolute_directory_no_follow(root).map_err(|e| {
+                    (
+                        "SANDBOX_SYMLINK_REJECTED".into(),
+                        format!("cannot open admitted workspace {}: {e}", root.display()),
+                    )
+                })?;
+                (dir, root.clone())
+            } else {
+                acquire_workspace_root_handle(workspace)?
+            };
             let rel_parent = normalized
-                .strip_prefix(workspace)
-                .or_else(|_| normalized.strip_prefix(&resolved_ws))
+                .strip_prefix(&resolved_ws)
+                .or_else(|_| normalized.strip_prefix(workspace))
                 .map_err(|_| {
                     (
                         "SANDBOX_OUTSIDE_WORKSPACE".into(),
@@ -1347,6 +1361,7 @@ impl ToolExecutor for WriteTool {
             return tool_err(&code, msg);
         }
 
+        let lease = execution.execution_lease();
         let policy = execution.policy().clone();
         let cancel = execution.cancellation.clone();
         let file_path = args.file_path.clone();
@@ -1360,6 +1375,9 @@ impl ToolExecutor for WriteTool {
                 policy.mode,
                 &policy.cwd,
                 &policy.workspace,
+                lease
+                    .as_deref()
+                    .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
                 true,
             )?;
             let existing_perms =
@@ -1569,6 +1587,7 @@ impl ToolExecutor for EditTool {
             return tool_err(&code, msg);
         }
 
+        let lease = execution.execution_lease();
         let policy = execution.policy().clone();
         let cancel = execution.cancellation.clone();
         let file_path = args.file_path.clone();
@@ -1583,6 +1602,9 @@ impl ToolExecutor for EditTool {
                     policy.mode,
                     &policy.cwd,
                     &policy.workspace,
+                    lease
+                        .as_deref()
+                        .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
                     false,
                 )?;
                 let file = open_relative_file_no_follow(&parent_dir, Path::new(&file_name))

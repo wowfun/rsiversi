@@ -142,3 +142,6 @@ It does not claim network isolation, Landlock, Windows, or macOS.
 PTY protected-root identity checks skip absent optional roots; permission and
 other metadata failures remain errors. The pinned workspace is still checked
 against every existing protected root.
+
+For additional roots the Bubblewrap plan retains native directory descriptors
+until process settlement. A symlink swap cannot retarget a prepared mount.

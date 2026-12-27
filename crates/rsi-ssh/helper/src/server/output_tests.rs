@@ -72,6 +72,7 @@ async fn fragmented_capture_copies_each_retained_byte_once_and_preserves_offsets
             stdout: 64,
             stderr: None,
             enforcement: rsi_sandbox::EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: rsi_sandbox::SandboxMode::DangerFullAccess,
                 backend: rsi_sandbox::SandboxBackend::Unconfined,
                 workspace: "/workspace".into(),

@@ -63,3 +63,8 @@ path traversal and private temporary-file staging through retained no-follow
 existing file permissions and untouched CRLF/LF line endings on `edit`, sync
 staged file data and the parent directory around atomic rename, and unlink failed
 staging files on error.
+
+Native write and edit use the additional directories of the invoking Turn's
+execution lease in workspace-write mode. The normalized target must remain
+under an admitted root, opened without symlink traversal. Read-only and
+remote execution retain their existing restrictions.

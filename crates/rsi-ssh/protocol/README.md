@@ -77,3 +77,8 @@ diagnostic does not enter the helper wire.
 `CACHE_CONTENTION_EXIT_CODE` is the shared process-exit contract for refused
 cache-writer admission. Clients classify it only after the child is reaped;
 other startup failures do not imply contention or authorize replay.
+
+Helper version 5 includes ordered `extra_workspaces` in ordinary process
+preparations and enforcement evidence. Each path obeys the target absolute
+path grammar and counts toward the preparation limit. At most 16 additional
+paths can arise when an existing Session's creation folder was removed.

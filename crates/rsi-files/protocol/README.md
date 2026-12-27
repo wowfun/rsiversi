@@ -119,3 +119,7 @@ the selected execution host under caller-authorized host scope and returns
 bytes for a positive ceiling. Exceeding either ceiling yields `Capacity`.
 Providers using the paged protocol assemble validated pages under one open
 token and release it even on failure. A single host page needs no token.
+
+Opened regular files carry an opaque version from their native identity,
+length, modification and change timestamps. A directory carries no version.
+The opened token remains the authority for continuation reads.

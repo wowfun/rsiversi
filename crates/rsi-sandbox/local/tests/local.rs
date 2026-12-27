@@ -1567,3 +1567,86 @@ async fn activation_leaves_zero_staged_wrapper_files_until_first_confined_plan()
     drop(sandbox);
     assert!(fiber.dispose().await.is_clean());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires native bubblewrap and user namespace support"]
+async fn native_bubblewrap_pins_extra_roots_without_escalating_read_only_access() {
+    let base = tempfile::tempdir().unwrap();
+    let workspace = base.path().join("main");
+    let extra = base.path().join("extra");
+    let original = base.path().join("original");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&extra).unwrap();
+    let runtime = Runtime::default();
+    let fiber = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "sandbox",
+                "turn-root",
+                UpdateMode::Replayable,
+                Arc::new(SandboxLocalFactory::default()),
+            ),
+            json!({"bubblewrap":["/usr/bin/bwrap"], "landlock":[]}),
+        )
+        .await
+        .unwrap();
+    let sandbox = runtime.root().lookup_local::<SandboxContract>().unwrap();
+    let request = |mode| ProcessRequest {
+        stdio: rsi_sandbox::ProcessStdio::Pipes,
+        mode,
+        program: PathBuf::from("/bin/sh"),
+        arguments: vec![
+            "-c".into(),
+            format!("printf pinned > '{}/value'", extra.display()),
+        ],
+        cwd: workspace.clone(),
+        workspace: workspace.clone(),
+    };
+    for mode in [SandboxMode::ReadOnly, SandboxMode::WorkspaceWrite] {
+        let plan = sandbox
+            .confine_workspace(request(mode), vec![extra.clone()])
+            .await
+            .unwrap();
+        assert_eq!(plan.stamp.extra_workspaces, [extra.clone()]);
+        std::fs::rename(&extra, &original).unwrap();
+        std::fs::create_dir(&extra).unwrap();
+        let mut command = tokio::process::Command::new(&plan.program);
+        plan.owner
+            .as_ref()
+            .unwrap()
+            .prepare_command(command.as_std_mut());
+        let output = command
+            .args(&plan.arguments)
+            .current_dir(&plan.cwd)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            mode == SandboxMode::WorkspaceWrite,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!extra.join("value").exists());
+        if mode == SandboxMode::ReadOnly {
+            assert!(!original.join("value").exists());
+        } else {
+            assert_eq!(std::fs::read(original.join("value")).unwrap(), b"pinned");
+        }
+        std::fs::remove_dir(&extra).unwrap();
+        std::fs::rename(&original, &extra).unwrap();
+    }
+    std::os::unix::fs::symlink(&extra, &original).unwrap();
+    for invalid in [original, PathBuf::from("/tmp"), PathBuf::from("/")] {
+        assert!(
+            sandbox
+                .confine_workspace(request(SandboxMode::WorkspaceWrite), vec![invalid])
+                .await
+                .is_err()
+        );
+    }
+    drop(sandbox);
+    assert!(fiber.dispose().await.is_clean());
+}

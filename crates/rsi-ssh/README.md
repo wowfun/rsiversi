@@ -14,3 +14,7 @@ Target registry, Local trust confirmation, scoped grants and Session admission
 belong to the standard product. This family cannot infer permission from an
 address, a key fingerprint or a durable workspace. The execution provider tuple
 and prepared-plan seal belong to the [Execution family](../rsi-execution/README.md).
+
+Restricted process preparations carry the Turn's additional Workspace paths
+on the selected helper connection. The helper bounds and confines those paths
+in its own namespace. Failure cannot dispatch the request locally.

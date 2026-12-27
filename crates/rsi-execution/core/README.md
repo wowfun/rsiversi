@@ -158,3 +158,7 @@ The returned program remains sealed to the exact original lease. The [SSH helper
 selection and aggregate byte bounds; equal selections reuse their frozen resolution.
 
 A resolver may expose a process-local visibility revision shared by all callers. It changes when the effective grants change, including revocation before durable publication. Consumers sample this hint without acquiring enumeration permits and still check permissions on each read.
+
+A prepared process belongs to one immutable view of the workspace grant.
+Clones retain that grant. Applying a different set of directories creates a
+distinct view for process admission on the same provider lease.

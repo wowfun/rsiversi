@@ -51,6 +51,7 @@ impl RemoteBackend {
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
         source_reader: bool,
+        extra_workspaces: Vec<std::path::PathBuf>,
     ) -> Result<BackendPlan> {
         let wire_environment = environment
             .into_iter()
@@ -65,6 +66,10 @@ impl RemoteBackend {
             .client
             .prepare(Preparation {
                 source_reader,
+                extra_workspaces: extra_workspaces
+                    .into_iter()
+                    .map(|p| p.into_os_string().into_string().map_err(|_| invalid()))
+                    .collect::<Result<_>>()?,
                 mode: request.mode,
                 pty: request.stdio == ProcessStdio::Pty,
                 program: path(&request.program)?,
@@ -112,15 +117,17 @@ impl ExecutionBackend for RemoteBackend {
         &self,
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
+        extra_workspaces: Vec<std::path::PathBuf>,
     ) -> Result<BackendPlan> {
-        self.prepare_view(request, environment, false).await
+        self.prepare_view(request, environment, false, extra_workspaces)
+            .await
     }
     async fn prepare_source_reader(
         &self,
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
     ) -> Result<BackendPlan> {
-        self.prepare_view(request, environment, true).await
+        self.prepare_view(request, environment, true, vec![]).await
     }
     async fn spawn(
         &self,

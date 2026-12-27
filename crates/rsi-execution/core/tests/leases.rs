@@ -250,6 +250,7 @@ fn request() -> ProcessRequest {
 }
 fn stamp() -> EnforcementStamp {
     EnforcementStamp {
+        extra_workspaces: vec![],
         requested: SandboxMode::DangerFullAccess,
         backend: SandboxBackend::Unconfined,
         workspace: PROJECT.into(),
@@ -273,6 +274,7 @@ impl ExecutionBackend for Backend {
         &self,
         _: ProcessRequest,
         _environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> PResult<BackendPlan> {
         self.0.prepares.fetch_add(1, Ordering::SeqCst);
         Ok(BackendPlan::new((), stamp()))
@@ -290,7 +292,7 @@ impl ExecutionBackend for Backend {
         environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     ) -> PResult<BackendPlan> {
         // Deliberately reports ordinary unconfined evidence to test the wrapper's rejection.
-        self.prepare(request, environment).await
+        self.prepare(request, environment, vec![]).await
     }
     async fn spawn_duplex(
         &self,
@@ -375,6 +377,7 @@ impl Files for FileReader {
             return Err(FilesError::Unavailable);
         }
         Ok(OpenedFile {
+            version: None,
             executable: false,
             path: RelativePath::default(),
             token: FileToken::from(1),
@@ -594,7 +597,10 @@ async fn foreign_location_revision_epoch_generation_and_lease_reject_before_admi
         provider(&events, Some('a'), 3, 6),
         provider(&events, Some('a'), 3, 5),
     ];
-    let mut others = vec![original.lease(gate.clone()).unwrap()];
+    let mut others = vec![
+        original.lease(gate.clone()).unwrap(),
+        lease.with_workspace_roots(vec!["/additional".into()]),
+    ];
     others.extend(
         other_providers
             .iter()

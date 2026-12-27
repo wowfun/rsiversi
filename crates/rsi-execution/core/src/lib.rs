@@ -221,6 +221,7 @@ pub trait ExecutionBackend: fmt::Debug + Send + Sync + 'static {
         &self,
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
+        extra_workspaces: Vec<PathBuf>,
     ) -> Result<BackendPlan>;
     /// Prepares `ReadOnly` pipes with read-only host scratch and isolated networking.
     async fn prepare_source_reader(
@@ -296,21 +297,24 @@ impl ExecutionProvider {
     /// Issues an exact lease only after successful admission from the supplied grant owner.
     pub fn lease(&self, admission: Arc<dyn ExecutionAdmission>) -> Result<ExecutionLease> {
         let _operation = admission.admit(ExecutionAdmissionKind::Publication)?;
-        Ok(ExecutionLease(Arc::new(Lease {
-            provider: self.0.clone(),
-            admission,
-            binding: ExecutionBinding::new(
-                self.0.host_epoch.clone(),
-                self.0.location.clone(),
-                self.0.target_revision,
-                self.0.connection_epoch,
-                self.0.generation,
-                next_generation()?,
-            )
-            .map_err(|_| ProcessError::InvalidInput("invalid execution binding".into()))?,
-            next_plan: AtomicU64::new(1),
-            files: OnceLock::new(),
-        })))
+        Ok(ExecutionLease(
+            Arc::new(Lease {
+                provider: self.0.clone(),
+                admission,
+                binding: ExecutionBinding::new(
+                    self.0.host_epoch.clone(),
+                    self.0.location.clone(),
+                    self.0.target_revision,
+                    self.0.connection_epoch,
+                    self.0.generation,
+                    next_generation()?,
+                )
+                .map_err(|_| ProcessError::InvalidInput("invalid execution binding".into()))?,
+                next_plan: AtomicU64::new(1),
+                files: OnceLock::new(),
+            }),
+            None,
+        ))
     }
 }
 
@@ -324,7 +328,7 @@ struct Lease {
 }
 /// Cloneable exact provider tuple and admission owner; never serialized or resolved again.
 #[derive(Clone, Debug)]
-pub struct ExecutionLease(Arc<Lease>);
+pub struct ExecutionLease(Arc<Lease>, Option<Arc<[PathBuf]>>);
 
 /// An admitted backend's lifetime pin, including the exact admission owner.
 #[derive(Clone, Debug)]
@@ -380,7 +384,7 @@ impl ExecutionProgram {
 /// ```
 #[derive(Debug)]
 pub struct PreparedProcess {
-    lease: Arc<Lease>,
+    lease: ExecutionLease,
     plan: BackendPlan,
     identity: ExecutionPlanIdentity,
 }
@@ -402,7 +406,7 @@ impl PreparedProcess {
     }
     /// Clones the exact tuple for deferred work; it never resolves a newer generation.
     pub fn lease(&self) -> ExecutionLease {
-        ExecutionLease(self.lease.clone())
+        self.lease.clone()
     }
 }
 
@@ -413,6 +417,17 @@ impl PartialEq for ExecutionLease {
 }
 impl Eq for ExecutionLease {}
 impl ExecutionLease {
+    /// Captures the already admitted paths for one Turn on this execution location.
+    #[must_use]
+    pub fn with_workspace_roots(&self, roots: Vec<PathBuf>) -> Self {
+        Self(self.0.clone(), (!roots.is_empty()).then(|| roots.into()))
+    }
+
+    /// Additional directories admitted for this Turn. The cwd remains the primary root.
+    pub fn workspace_roots(&self) -> &[PathBuf] {
+        self.1.as_deref().unwrap_or_default()
+    }
+
     /// Admits one bounded operation through this exact lease's live delegation.
     pub fn admit(&self) -> Result<ExecutionOperation> {
         self.admit_for(ExecutionAdmissionKind::Scope)
@@ -545,14 +560,26 @@ impl ExecutionLease {
             })
             .map_err(|_| ProcessError::Capacity)?;
         let backend = self.0.provider.backend.clone();
+        let admitted =
+            if source_reader || request.mode == rsi_sandbox::SandboxMode::DangerFullAccess {
+                &[][..]
+            } else {
+                self.workspace_roots()
+            };
+        let extra_workspaces = admitted.to_vec();
         let plan = retained::operation(ExecutionPin(self.clone()), permit, async move {
             if source_reader {
                 backend.prepare_source_reader(request, environment).await
             } else {
-                backend.prepare(request, environment).await
+                backend
+                    .prepare(request, environment, extra_workspaces)
+                    .await
             }
         })
         .await?;
+        if plan.stamp.extra_workspaces != admitted {
+            return Err(ProcessError::Unsupported);
+        }
         if source_reader
             && (plan.stamp.scratch != rsi_sandbox::SandboxScratch::Host
                 || plan.stamp.network != rsi_sandbox::SandboxNetwork::Isolated
@@ -562,14 +589,19 @@ impl ExecutionLease {
             return Err(ProcessError::Unsupported);
         }
         Ok(PreparedProcess {
-            lease: self.0.clone(),
+            lease: self.clone(),
             plan,
             identity: ExecutionPlanIdentity::new(self.0.binding.clone(), sequence)
                 .map_err(|_| ProcessError::Capacity)?,
         })
     }
     fn consume(&self, plan: PreparedProcess) -> Result<BackendPlan> {
-        if !Arc::ptr_eq(&self.0, &plan.lease) {
+        let same_view = match (&self.1, &plan.lease.1) {
+            (None, None) => true,
+            (Some(roots), Some(selected)) => Arc::ptr_eq(roots, selected),
+            _ => false,
+        };
+        if !same_view || !Arc::ptr_eq(&self.0, &plan.lease.0) {
             return Err(ProcessError::InvalidInput(
                 "execution plan belongs to a different lease".into(),
             ));

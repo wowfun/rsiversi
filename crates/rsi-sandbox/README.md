@@ -123,3 +123,9 @@ capabilities. The issuer keeps each resource and its ancestors unchanged from
 plan validation through scope retirement. A concurrent host operator replacing
 those paths is outside this contract; isolated plans do not carry bind-fd mounts
 through the systemd user-service launch. Program containment uses path components.
+
+A restricted Linux Bubblewrap process can receive up to 16 additional
+Workspace directories, all named in its enforcement stamp. Each directory is
+pinned without following symlinks and is bound in the requested read-only or
+workspace-write mode. The launcher and protected-root exclusions cover every
+writable root. Providers lacking multi-directory confinement reject that plan.

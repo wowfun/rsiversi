@@ -261,7 +261,14 @@ impl Sandbox for Service {
         rsi_sandbox::WorkspaceReadScope::new(request, self.generation.clone())
     }
     async fn confine(&self, request: ProcessRequest) -> Result<ConfinedProcess> {
-        self.prepare(move |service| service.confine_view(request, false))
+        self.confine_workspace(request, vec![]).await
+    }
+    async fn confine_workspace(
+        &self,
+        request: ProcessRequest,
+        extra_workspaces: Vec<PathBuf>,
+    ) -> Result<ConfinedProcess> {
+        self.prepare(move |service| service.confine_view(request, false, extra_workspaces))
             .await
     }
     async fn confine_source_reader(&self, request: ProcessRequest) -> Result<ConfinedProcess> {
@@ -270,7 +277,7 @@ impl Sandbox for Service {
         {
             return Err(SandboxError::Unsupported(request.mode));
         }
-        self.prepare(move |service| service.confine_view(request, true))
+        self.prepare(move |service| service.confine_view(request, true, vec![]))
             .await
     }
 }
@@ -392,7 +399,20 @@ impl Service {
         &self,
         request: ProcessRequest,
         source_reader: bool,
+        extra_workspaces: Vec<PathBuf>,
     ) -> Result<ConfinedProcess> {
+        if !extra_workspaces.is_empty()
+            && (self
+                .backend
+                .as_ref()
+                .is_none_or(|backend| backend.kind != BackendKind::Bubblewrap)
+                || request.mode == SandboxMode::DangerFullAccess
+                || request.stdio == rsi_sandbox::ProcessStdio::Pty
+                || !cfg!(target_os = "linux")
+                || extra_workspaces.len() > 16)
+        {
+            return Err(SandboxError::Unsupported(request.mode));
+        }
         let (program, cwd, workspace) = validate_request(&request)?;
         if request.stdio == rsi_sandbox::ProcessStdio::Pty
             && request.mode == SandboxMode::DangerFullAccess
@@ -422,12 +442,15 @@ impl Service {
             return Err(SandboxError::Unsupported(request.mode));
         }
         let backend_path = backend.ensure_staged()?;
-        if request.mode == SandboxMode::WorkspaceWrite
-            && backend_path
+        if request.mode == SandboxMode::WorkspaceWrite && {
+            let launcher = backend_path
                 .canonicalize()
-                .map_err(|_| SandboxError::Preparation)?
-                .starts_with(&workspace)
-        {
+                .map_err(|_| SandboxError::Preparation)?;
+            launcher.starts_with(&workspace)
+                || extra_workspaces
+                    .iter()
+                    .any(|path| launcher.starts_with(path))
+        } {
             return Err(SandboxError::InvalidInput(
                 "sandbox launcher overlaps the writable workspace; select another scratch home"
                     .into(),
@@ -436,7 +459,7 @@ impl Service {
         let target_program = program.into_os_string();
         let target_cwd = cwd.clone().into_os_string();
         let target_workspace = workspace.clone().into_os_string();
-        let (bind_source, owner) = workspace_source(&request, &cwd, &workspace)?;
+        let (bind_source, mut owner) = workspace_source(&request, &cwd, &workspace)?;
         let arguments = match backend.kind {
             BackendKind::Bubblewrap => {
                 let mut arguments = bubblewrap_prefix(source_reader);
@@ -452,6 +475,35 @@ impl Service {
                         target_program.clone(),
                         target_program.clone(),
                     ]);
+                }
+                #[cfg(target_os = "linux")]
+                if !extra_workspaces.is_empty() {
+                    use std::os::fd::AsRawFd;
+                    let mut pins = Vec::with_capacity(extra_workspaces.len());
+                    for root in &extra_workspaces {
+                        if !root.is_absolute()
+                            || root
+                                .components()
+                                .any(|c| matches!(c, std::path::Component::ParentDir))
+                        {
+                            return Err(SandboxError::InvalidInput(
+                                "extra workspace must be absolute and normalized".into(),
+                            ));
+                        }
+                        let directory = pin_workspace(root)?;
+                        arguments.extend([
+                            if request.mode == SandboxMode::WorkspaceWrite {
+                                "--bind-fd"
+                            } else {
+                                "--ro-bind-fd"
+                            }
+                            .into(),
+                            directory.as_raw_fd().to_string().into(),
+                            root.as_os_str().to_owned(),
+                        ]);
+                        pins.push(directory);
+                    }
+                    owner = Some(rsi_sandbox::ProcessPlanOwner::linux_directories(pins));
                 }
                 arguments.extend([
                     match (request.mode, request.stdio) {
@@ -509,6 +561,7 @@ impl Service {
                 SandboxNetwork::Host
             },
         );
+        evidence.extra_workspaces = extra_workspaces;
         if source_reader {
             evidence.scratch = SandboxScratch::Host;
             evidence.validate()?;
@@ -763,6 +816,13 @@ fn pty_launch(
 #[cfg(target_os = "linux")]
 fn pin_pty_workspace(workspace: &Path) -> Result<(OsString, rsi_sandbox::ProcessPlanOwner)> {
     use std::os::fd::AsRawFd;
+    let file = pin_workspace(workspace)?;
+    let source = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()).into();
+    Ok((source, rsi_sandbox::ProcessPlanOwner::new(file)))
+}
+
+#[cfg(target_os = "linux")]
+fn pin_workspace(workspace: &Path) -> Result<std::fs::File> {
     let fd = rustix::fs::openat2(
         rustix::fs::CWD,
         workspace,
@@ -782,8 +842,7 @@ fn pin_pty_workspace(workspace: &Path) -> Result<(OsString, rsi_sandbox::Process
             ));
         }
     }
-    let source = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()).into();
-    Ok((source, rsi_sandbox::ProcessPlanOwner::new(file)))
+    Ok(file)
 }
 #[cfg(target_os = "linux")]
 fn matches_protected_root(metadata: &std::fs::Metadata, protected: &Path) -> Result<bool> {
@@ -1084,6 +1143,7 @@ fn stamp(
         SandboxScratch::Host
     };
     let stamp = EnforcementStamp {
+        extra_workspaces: vec![],
         requested: mode,
         backend: durable_backend,
         workspace,
@@ -1182,7 +1242,7 @@ mod tests {
             workspace,
         };
         assert!(
-            matches!(service.confine_view(request, false), Err(SandboxError::InvalidInput(message)) if message.contains("launcher overlaps"))
+            matches!(service.confine_view(request, false, vec![]), Err(SandboxError::InvalidInput(message)) if message.contains("launcher overlaps"))
         );
     }
 

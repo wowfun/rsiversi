@@ -433,12 +433,13 @@ impl Server {
         }
         let source_reader = preparation.source_reader;
         let pty = preparation.pty;
-        let (request, environment) = preparation.into_native().map_err(|_| Failure::Invalid)?;
+        let (request, environment, extra_workspaces) =
+            preparation.into_native().map_err(|_| Failure::Invalid)?;
         let sandbox = &self.owner.capabilities.sandbox;
         let process = if source_reader {
             sandbox.confine_source_reader(request).await
         } else {
-            sandbox.confine(request).await
+            sandbox.confine_workspace(request, extra_workspaces).await
         }
         .map_err(|error| sandbox_failure(&error))?;
         let process = rsi_process::NativeLaunch {

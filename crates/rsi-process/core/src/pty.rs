@@ -184,6 +184,7 @@ mod tests {
                     arguments: vec![],
                     cwd: "/workspace".into(),
                     stamp: EnforcementStamp {
+                        extra_workspaces: vec![],
                         requested: SandboxMode::ReadOnly,
                         backend: SandboxBackend::Bubblewrap {
                             sha256: "a".repeat(64),
