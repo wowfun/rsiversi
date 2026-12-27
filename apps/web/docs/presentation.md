@@ -411,8 +411,9 @@ the current header or window menu.
 
 In expanded navigation the panel shortcuts share a vertical scroll area with
 the session directory or inline session search. Closing inline search restores
-the shortcut scroll position and the directory’s visible row. On coarse pointers panel shortcuts
-and their pin controls have a minimum target of 44 by 44 CSS pixels.
+the shortcut scroll position and the directory’s visible row. On coarse
+pointers the sidebar toggle, shortcuts and pins have independent 44 × 44
+CSS pixel targets, clear of the resize handle and open shortcuts menu.
 The shortcuts can scroll out of view to make room for rows. Keep the brand, New Session and footer outside this
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the
@@ -469,8 +470,10 @@ default. Error banners wrap long messages while keeping the dismiss action
 on one line with a 44 pixel touch target. Each registered workspace has one
 disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
-visible beside the name and row controls in both groupings have separate hit areas of
-at least 44 × 44 CSS pixels. A compact connection indicator offers Reconnect while
+visible beside the name. In both groupings the directory header, workspace
+and session rows reserve at least 44 CSS pixels of height per row. Each
+action owns at least 44 × 44 CSS pixels, including the edges beside another
+action. Additional header actions can wrap onto another row. A compact connection indicator offers Reconnect while
 disconnected and reports a successful reconnection briefly. Settings opens
 directly from the sidebar footer at either width. More beside it opens
 keyboard shortcuts and Sign Out. The popover supports Tab, Escape and outside dismissal.

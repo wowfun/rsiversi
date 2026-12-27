@@ -3580,12 +3580,10 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   justify-content: center;
 }
 @media (pointer: coarse) {
-  .rsi-pane-left .rsi-panel-choices [data-panel-pin],
-  .rsi-panel-choices [data-panel-pin] {
-    min-width: 45px;
-    padding-inline: 15px 11px;
-    justify-content: flex-end;
-    margin-inline-end: 0;
+  .rsi-pane-left .rsi-panel-choices button,
+  .rsi-panel-choices button {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 .rsi-panel-choices .rsi-icon { width: 14px; height: 14px; color: light-dark(rgb(53, 54, 56), rgb(241, 243, 245)); }
@@ -3624,13 +3622,6 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
     justify-self: start;
     position-try-fallbacks: flip-block;
     margin: 0;
-  }
-  @supports (position-area: bottom) {
-    @media (pointer: coarse) {
-      .rsi-panel-choices:not([hidden]) {
-        top: max(12px, calc(anchor(bottom) - 7px));
-      }
-    }
   }
   .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;
@@ -4356,145 +4347,62 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     position: absolute;
     inset: -4px 0;
   }
-  .rsi-pane-left:not(.is-rail) .rsi-panel-list > button,
-  .rsi-pane-left:not(.is-rail) .rsi-panel-list > .rsi-panel-row > button {
-    position: relative;
-    z-index: 2;
-    box-sizing: border-box;
-    min-width: 44px;
-    min-height: 44px;
-    height: 44px;
-    border-style: solid;
-    border-color: transparent;
-    border-inline-width: 3px;
-    border-block-width: 6px;
-    border-radius: 15px / 18px;
-    margin-block: -6px;
-    background-clip: padding-box;
-  }
-  .rsi-pane-left:not(.is-rail) .rsi-panel-list > button:first-child {
-    z-index: 1;
-    border-block-width: 12px 0;
-    border-radius: 15px / 24px 24px 12px 12px;
-    margin-block: -12px 0;
-  }
-  .rsi-pane-left:not(.is-rail) .rsi-panel-list > button:last-child {
-    z-index: 3;
-    border-block-width: 1px 11px;
-    border-radius: 15px / 13px 13px 23px 23px;
-    margin-block: -1px -11px;
-  }
-  .rsi-sidebar-scroll > .rsi-panel-list { gap: 2px; }
-  .rsi-pane-left:not(.is-rail) .rsi-panel-list > .rsi-panel-row > [data-panel-pin] {
-    position: relative;
-    z-index: 2;
-    border-inline-width: 0;
-    margin-inline-end: -8px;
-  }
-  .rsi-pane-left .rsi-brand-bar button,
-  .rsi-pane-left > button,
-  .rsi-pane-left .rsi-sidebar-footer :is(.rsi-btn-ghost[data-action], [data-slot="sidebar.settings"] button, .rsi-footer-menu button),
-  .rsi-workspace-actions > button, .rsi-workspace-actions fieldset button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .rsi-pane-left:not(.is-rail) .rsi-brand-bar [data-action="toggle-navigation"] {
-    margin-inline-end: -8px;
-  }
-  .rsi-pane-left:not(.is-rail) .rsi-sidebar-footer [data-action="footer-menu"] {
-    position: relative;
-    z-index: 3;
-    border-block: 6px solid transparent;
-    margin-block: -6px;
-    background-clip: padding-box;
-  }
-  .rsi-workspace-actions {
-    position: relative;
-    z-index: 3;
+  .rsi-sidebar-scroll > .rsi-panel-list {
+    margin-block: 0;
     gap: 0;
   }
-  .rsi-workspace-actions > .rsi-section-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .rsi-pane-left:not(.is-rail) .rsi-panel-list > button,
+  .rsi-pane-left:not(.is-rail) .rsi-panel-row > button,
+  .rsi-pane-left .rsi-brand-bar button,
+  .rsi-pane-left .rsi-sidebar-footer :is(.rsi-btn-ghost[data-action], [data-slot="sidebar.settings"] button, .rsi-footer-menu button),
+  .rsi-workspace-actions button,
+  .rsi-session-scroll [data-action="page-sessions"] {
+    min-width: 44px;
+    min-height: 44px;
   }
-  .rsi-workspace-actions > button, .rsi-workspace-actions fieldset button {
-    box-sizing: border-box;
-    position: relative;
-    z-index: 2;
-    flex-shrink: 0;
-    width: 44px;
-    height: 44px;
-    border: 8px solid transparent;
-    margin-block: -8px;
-    margin-inline: 0;
-    background-clip: padding-box;
+  .rsi-pane-left:not(.is-rail) .rsi-panel-list > .rsi-panel-row > [data-panel-pin] {
+    justify-content: center;
+    padding: 0;
   }
-  .rsi-workspace-actions [data-action="add-workspace"] {
-    margin-inline-end: -4px;
-  }
-  .rsi-workspace-actions button:focus {
-    z-index: 5;
+  .rsi-workspace-actions {
+    gap: 0;
+    min-height: 44px;
+    margin: 0;
+    padding-inline-end: 0;
   }
   .rsi-workspace-actions [data-slot="sidebar.workspaces.header.action"] button {
-    position: relative;
-    z-index: 4;
-    width: auto;
-    height: auto;
-    min-width: 44px;
-    min-height: 44px;
     padding: 6px 10px;
-    border-block: 6px solid transparent;
-    margin-block: -6px;
-    background-clip: padding-box;
   }
-  .rsi-session-scroll { padding-bottom: 6px; }
-  .rsi-session-list li { height: 32px; }
-  .rsi-workspace-row { height: 32px; padding: 0 8px 0 9px; gap: 6px; }
-  .rsi-ws-row-actions { display: inline-flex; gap: 12px; height: 20px; margin-inline-end: 0; }
-  .rsi-ws-row-actions button {
-    box-sizing: border-box;
-    margin: -10px;
-    width: 44px;
-    min-width: 44px;
+  .rsi-workspace-row {
     height: 44px;
-    min-height: 44px;
-    border: 10px solid transparent;
-    background-clip: padding-box;
+    border: 0;
+    padding: 0;
+    gap: 0;
   }
-  .rsi-disclosure {
-    box-sizing: border-box;
-    position: relative;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    border: solid transparent;
-    border-width: 6px 14px;
-    margin: -6px -14px;
-    background-clip: padding-box;
+  .rsi-ws-row-actions {
+    display: inline-flex;
+    height: 100%;
+    gap: 0;
   }
+  .rsi-disclosure,
+  .rsi-ws-row-actions button,
   .rsi-session-scroll :is(.rsi-row-action, [data-slot="sidebar.workspaces.session.row.action"] button) {
-    box-sizing: border-box;
-    position: relative;
     width: 44px;
-    min-width: 44px;
     height: 44px;
-    min-height: 44px;
-    border: solid transparent;
-    border-width: 6px 8px;
-    margin: -6px -8px;
-    background-clip: padding-box;
+    margin: 0;
   }
-  .rsi-workspace-name { min-width: 44px; min-height: 44px; height: 44px; border-block: 6px solid transparent; margin-block: -6px; background-clip: padding-box; }
-  .rsi-workspace-group .rsi-workspace-draft, .rsi-workspace-draft, .rsi-workspace-more, .rsi-workspace-group .rsi-session-item {
-    display: flex;
-    align-items: center;
+  .rsi-workspace-name { min-width: 44px; }
+  .rsi-session-list li { padding-inline-end: 0; }
+  .rsi-workspace-group .rsi-workspace-draft,
+  .rsi-session-list .rsi-workspace-draft,
+  .rsi-workspace-group .rsi-session-item {
+    padding-inline-start: 41px;
+  }
+  .rsi-workspace-group .rsi-session-item:has(> .rsi-badge-attention, > [data-slot="sidebar.session.row.leading"]) {
+    padding-inline-start: 19px;
+  }
+  .rsi-session-scroll :is(.rsi-workspace-draft, .rsi-workspace-more, .rsi-session-item) {
     min-height: 44px;
-    height: 44px;
-    border-block: 6px solid transparent;
-    margin-block: -6px;
-    background-clip: padding-box;
   }
 }
 @media (hover: hover) {
@@ -14897,7 +14805,7 @@ button.rsi-history-notice { cursor: pointer; }
   height: 32px;
 }
 @media (pointer: coarse) {
-  .rsi-session-flat-row, .rsi-session-flat-row .rsi-session-item { height: 44px; }
+  .rsi-session-flat-row { height: 44px; }
 }
 
 [data-composer-prefix] { user-select: none; }

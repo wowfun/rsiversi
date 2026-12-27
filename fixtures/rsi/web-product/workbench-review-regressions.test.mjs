@@ -2419,16 +2419,6 @@ Object.assign(window.__E2E__, {
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       const nav = touchPage.locator('#rsi-navigation');
       await nav.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
-      const touchTargets = async (locator, expected, height = 44) => {
-        const hits = await locator.evaluateAll((elements, dy) => elements.map(el => {
-          const box = el.getBoundingClientRect();
-          const x = box.x + box.width / 2;
-          const y = box.y + box.height / 2;
-          return [[0, 0], [0, -dy], [0, dy], [-21, 0], [21, 0]].every(
-            ([dx, offset]) => el.contains(document.elementFromPoint(x + dx, y + offset)));
-        }), height / 2 - 1);
-        assert.deepEqual(hits, Array(expected).fill(true));
-      };
       await touchTargets(nav.locator([
         '[data-action=toggle-navigation]', '[data-action=new-session]',
         '[data-action=search-history]', '[data-action=session-view-options]',
@@ -2443,20 +2433,18 @@ Object.assign(window.__E2E__, {
       await warning.locator('button[value=cancel]').tap();
       await warning.waitFor({state:'detached'});
       assert.equal(await touchPage.locator('[data-composer-input]').evaluate(field => field.value), 'Keep this draft.');
-      await touchTargets(nav.locator('.rsi-panel-list button:visible'), 4, 32);
+      await touchTargets(nav.locator('.rsi-panel-list button:visible'), 4);
       const pin = nav.locator('[data-action=pin-schedules]');
       await pin.tap();
       await nav.locator('[data-action=more-panels]').tap();
-      await touchTargets(touchPage.locator('.rsi-panel-choices').getByRole('menuitem'), 4, 34);
+      await touchTargets(touchPage.locator('.rsi-panel-choices').getByRole('menuitem'), 4);
+      await touchTargets(nav.locator('[data-action=more-panels]'), 1);
       await pin.tap();
       const workspaceRow = touchPage.locator('#rsi-navigation .rsi-workspace-row').first();
-      const buttons = workspaceRow.locator('button');
-      const touchAreas = await buttons.evaluateAll(rows => rows.map(el => {
-        const {width,height,x,y} = el.getBoundingClientRect();
-        return width >= 44 && height >= 44 && getComputedStyle(el).opacity === '1'
-          && el.contains(document.elementFromPoint(x + width/2, y + height/2));
-      }));
-      assert(touchAreas.length >= 3 && touchAreas.every(Boolean), JSON.stringify(touchAreas));
+      await touchTargets(workspaceRow.getByRole('button'), 4);
+      const sessionRow = nav.locator('.rsi-session-list li:has(.rsi-session-item)').first();
+      await touchTargets(sessionRow.locator('button:visible'), 2);
+      await touchTargets(nav.locator('[data-action=page-sessions]'), 1);
       const fold = workspaceRow.locator('[data-action=toggle-workspace]');
       const expanded = await fold.getAttribute('aria-expanded');
       await fold.tap();
@@ -2597,10 +2585,10 @@ Object.assign(window.__E2E__, {
       await touchPage.locator('[data-action=close-reminder]').tap();
       await touchPage.setViewportSize({width:390, height:844});
       await schedules.locator('[data-action=close-schedules]').tap();
-      await checkTouchTrajectory(touch, serverOrigin, locale, touchTargets);
+      await checkTouchTrajectory(touch, serverOrigin, locale);
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
-      await checkCompactGoal(touchPage, locale, touchTargets);
+      await checkCompactGoal(touchPage, locale);
       const longToken = 'ghp_' + 'x'.repeat(36);
       await touchPage.evaluate(text => {
         window.__E2E__.controller.store.setState(state => ({
@@ -2892,7 +2880,7 @@ Object.assign(window.__E2E__, {
       await touchPage.keyboard.press('Escape');
       await touchPage.locator('#rsi-inspector').waitFor({state:'hidden'});
       await checkModelCatalogRefresh(touchPage);
-      await checkCompactQueue(touchPage, locale, touchTargets);
+      await checkCompactQueue(touchPage, locale);
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -6509,6 +6497,17 @@ async function checkInlineRename(context, origin) {
   } finally { await page.close(); }
 }
 
+async function touchTargets(locator, expected) {
+  const hits = await locator.evaluateAll(elements => elements.map(el => {
+    const box = el.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    return [[0, 0], [0, -21], [0, 21], [-21, 0], [21, 0]].every(
+      ([dx, dy]) => el.contains(document.elementFromPoint(x + dx, y + dy)));
+  }));
+  assert.deepEqual(hits, Array(expected).fill(true), locator.toString());
+}
+
 async function checkSidebarPanels(context, origin, locale, touch = false) {
   const page = await context.newPage();
   try {
@@ -6524,12 +6523,6 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await published.waitFor();
     const startButton = action("new-session");
     const originalIcon = await schedule.locator("svg").elementHandle();
-    const checkTargets = async (...buttons) => {
-      for (const button of buttons) {
-        const {width, height} = await button.boundingBox();
-        assert(width >= 44 && height >= 44, `panel target ${width} by ${height}`);
-      }
-    };
     await startButton.focus();
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
@@ -6624,11 +6617,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     if (touch) {
       assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
       assert(await end.isVisible());
-      await checkTargets(schedule, pin, more);
-      assert(await quick.evaluate(el => {
-        const {x, y, width, height} = el.getBoundingClientRect();
-        return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + 22, y + 22));
-      }));
+      await touchTargets(nav.or(schedule).or(pin).or(more).or(quick), 5);
     } else assert(await end.isHidden());
     await quick.focus();
     await quick.press("Enter");
@@ -6653,7 +6642,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     const badge = nav.locator('[data-slot="sidebar.toggle.badge"]');
     assert.equal(await badge.textContent(),"4");
     assert.equal(await nav.getAttribute("aria-describedby"), await badge.getAttribute("id"));
-    if (touch) await checkTargets(schedule, more, startButton);
+    if (touch) await touchTargets(schedule.or(more).or(startButton), 3);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-rail-${touch ? 'touch-' : ''}${locale}.png`)});
     await nav.click();
     assert.equal(await page.evaluate(() => window.__railBadge.isActionValid()), false);
@@ -15670,7 +15659,7 @@ async function checkToolResults(page, locale) {
   }
 }
 
-async function checkCompactQueue(page, locale, touchTargets) {
+async function checkCompactQueue(page, locale) {
   await page.setViewportSize({width:390, height:240});
   await page.evaluate(async () => {
     const {controller} = window.__E2E__;
@@ -15712,7 +15701,7 @@ async function checkCompactQueue(page, locale, touchTargets) {
   await check(page.locator('[data-action=send-prompt]'));
 }
 
-async function checkCompactGoal(page, locale, touchTargets) {
+async function checkCompactGoal(page, locale) {
   const prompt = page.locator('[data-composer-input]');
   await prompt.fill('/goal');
   await page.getByRole('option',{name:/\/goal\b/}).tap();
@@ -19759,7 +19748,7 @@ async function checkTrajectoryRequests(context, origin, locale) {
   } finally { await page.close(); }
 }
 
-async function checkTouchTrajectory(context, origin, locale, touchTargets) {
+async function checkTouchTrajectory(context, origin, locale) {
   const page = await context.newPage();
   try {
     await openWorkbench(page, origin);
