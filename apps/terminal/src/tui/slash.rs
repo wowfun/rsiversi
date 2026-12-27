@@ -49,7 +49,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         "login",
-        "Log in: /login [deepseek|openai|openai-compatible]",
+        "Log in: /login [deepseek|openai|openai-compatible|anthropic|gemini]",
     ),
     ("model", "Select model; Ctrl+S also saves startup default"),
     ("effort", "Select reasoning effort for the current model"),
@@ -416,9 +416,9 @@ impl Ui {
         }
         let filter = self.observed[range.clone()].trim_start_matches(['/', '$', '@']);
         let entries = if providers {
-            ["deepseek", "openai", "openai-compatible"]
+            super::setup::LOGIN_PROVIDERS
                 .iter()
-                .map(|name| Entry {
+                .map(|(name, ..)| Entry {
                     name: (*name).into(),
                     description: "Provider".into(),
                     application: true,

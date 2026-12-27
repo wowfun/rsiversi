@@ -8,7 +8,7 @@ use serde_json::Value;
 /// A settings snapshot and its credential status request cover this many deployments.
 pub const MAXIMUM_PROVIDER_DEPLOYMENTS: usize = 64;
 
-/// The three existing provider families permitted in managed configuration.
+/// Provider families permitted in managed configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -19,6 +19,10 @@ pub enum ProviderKind {
     OpenaiCompatible,
     /// `DeepSeek` with explicit Responses or Chat Completions configuration.
     Deepseek,
+    /// Anthropic Messages.
+    Anthropic,
+    /// Gemini content generation.
+    Gemini,
 }
 impl ProviderKind {
     /// Existing provider plugin and credential-owner identity.
@@ -27,6 +31,8 @@ impl ProviderKind {
             Self::Openai => "rsi.ai.provider.openai",
             Self::OpenaiCompatible => "rsi.ai.provider.openai-compatible",
             Self::Deepseek => "rsi.ai.provider.deepseek",
+            Self::Anthropic => "rsi.ai.provider.anthropic",
+            Self::Gemini => "rsi.ai.provider.gemini",
         }
     }
 }

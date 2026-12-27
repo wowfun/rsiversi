@@ -1,6 +1,7 @@
 # rsi-configuration-api
 
-Interface version 16 adds the read-only enhancements catalog alongside owner-reviewed installations across signed repositories and dynamic retrieval provider discovery.
+Interface version 17 includes managed Anthropic and Gemini deployments alongside
+the enhancements catalog, reviewed installations and retrieval discovery.
 
 ## Enhancements catalog
 
@@ -261,7 +262,9 @@ adapter's policy. Zero retries disables automatic retry. Opting in to
 language regeneration can incur duplicate charges for a dispatched
 generation. It grants no additional tool or image execution authority.
 Adapters [own the model settings](../../rsi-ai/openai/README.md#model-settings).
-The [DeepSeek adapter](../../rsi-ai/deepseek/README.md) has a fixed
+The [Anthropic](../../rsi-ai/anthropic/README.md) and
+[Gemini](../../rsi-ai/gemini/README.md) families use provider-local credential
+slots and the same revision check. The [DeepSeek adapter](../../rsi-ai/deepseek/README.md) has a fixed
 translation for each supported reasoning level.
 
 `providers/discover/2` takes a closed request identity (provider kind, endpoint and

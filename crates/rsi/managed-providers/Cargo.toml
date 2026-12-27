@@ -20,6 +20,8 @@ rsi-meta = { path = "../../rsi-meta/core" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-ai-openai = { path = "../../rsi-ai/openai" }
 rsi-ai-openai-compatible = { path = "../../rsi-ai/openai-compatible" }
+rsi-ai-anthropic = { path = "../../rsi-ai/anthropic" }
+rsi-ai-gemini = { path = "../../rsi-ai/gemini" }
 rsi-ai-deepseek = { path = "../../rsi-ai/deepseek" }
 rsi-ai-provider = { path = "../../rsi-ai/provider" }
 rsi-storage-domain = { path = "../../rsi-storage/domain" }
@@ -29,6 +31,7 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-storage = { path = "../../rsi-storage/core" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol", features = ["schema"] }
 rsi-api-protocol = { path = "../../rsi-api/protocol", features = ["schema"] }
 rsi-configuration-api = { path = "../configuration-api", features = ["schema"] }

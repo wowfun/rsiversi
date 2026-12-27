@@ -57,6 +57,18 @@ pub(super) enum Command {
     Quit,
     Invalid,
 }
+pub(super) const LOGIN_PROVIDERS: &[(&str, ProviderKind, &str)] = &[
+    ("deepseek", ProviderKind::Deepseek, "DeepSeek"),
+    ("openai", ProviderKind::Openai, "OpenAI"),
+    (
+        "openai-compatible",
+        ProviderKind::OpenaiCompatible,
+        "OpenAI-compatible",
+    ),
+    ("anthropic", ProviderKind::Anthropic, "Anthropic"),
+    ("gemini", ProviderKind::Gemini, "Gemini"),
+];
+
 pub(super) fn command(text: &str) -> Option<Command> {
     if let Some(args) = text.trim_start().strip_prefix("/export")
         && (args.is_empty() || args.starts_with(char::is_whitespace))
@@ -116,16 +128,16 @@ pub(super) fn command(text: &str) -> Option<Command> {
         ["/model"] => Some(Command::Models),
         ["/effort"] => Some(Command::Effort),
         ["/login"] => Some(Command::Login(None)),
-        ["/login", provider] => Some(match *provider {
-            "deepseek" => Command::Login(Some(ProviderKind::Deepseek)),
-            "openai" => Command::Login(Some(ProviderKind::Openai)),
-            "openai-compatible" => Command::Login(Some(ProviderKind::OpenaiCompatible)),
-            _ => Command::Invalid,
-        }),
+        ["/login", provider] => Some(
+            LOGIN_PROVIDERS
+                .iter()
+                .find(|(name, ..)| name == provider)
+                .map_or(Command::Invalid, |(_, kind, _)| Command::Login(Some(*kind))),
+        ),
         [
             "/compact" | "/effort" | "/model" | "/login" | "/help" | "/new" | "/quit" | "/exit"
             | "/resume" | "/reference" | "/history" | "/plugins" | "/profiles" | "/markdown"
-            | "/external" | "/attention" | "/workflows" | "/deploy-check",
+            | "/external" | "/attention" | "/deploy-check",
             ..,
         ] => Some(Command::Invalid),
         _ => None,
@@ -520,11 +532,7 @@ impl Ui {
                 .into();
                 match command {
                     Command::Login(Some(provider)) => self.deployments(provider),
-                    Command::Login(None) => self.menu("Log in · choose provider", vec![
-                        ("DeepSeek".into(), Choice::Provider(ProviderKind::Deepseek)),
-                        ("OpenAI".into(), Choice::Provider(ProviderKind::Openai)),
-                        ("OpenAI-compatible".into(), Choice::Provider(ProviderKind::OpenaiCompatible)),
-                    ]),
+                    Command::Login(None) => self.menu("Log in · choose provider", LOGIN_PROVIDERS.iter().map(|(_, kind, label)| ((*label).into(), Choice::Provider(*kind))).collect()),
                     Command::Effort => {
                         if let Some(selection) = &self.effort_selection {
                             self.describe_efforts(selection.model.clone());
@@ -541,7 +549,7 @@ impl Ui {
                         self.menu(if self.attached { "Model for next request" } else { "Set default and start" }, items);
                         self.composer_prefix = Some("/model ".into());
                     }
-                    _ => self.status = "Usage: /login [deepseek|openai|openai-compatible] or /model. Enter keys only in the masked field.".into(),
+                    _ => self.status = "Usage: /login [deepseek|openai|openai-compatible|anthropic|gemini] or /model. Enter keys only in the masked field.".into(),
                 }
             }
             Ok(Update::CredentialStatus) => {
@@ -720,15 +728,12 @@ impl Ui {
         match choice {
             Choice::Provider(provider) => self.deployments(provider),
             Choice::New(provider) => {
-                let name = match provider {
-                    ProviderKind::Deepseek => "deepseek",
-                    ProviderKind::Openai => "openai",
-                    ProviderKind::OpenaiCompatible => "compatible",
-                };
-                let endpoint = match provider {
-                    ProviderKind::Deepseek => "https://api.deepseek.com",
-                    ProviderKind::Openai => "https://api.openai.com",
-                    ProviderKind::OpenaiCompatible => "",
+                let (name, endpoint) = match provider {
+                    ProviderKind::Deepseek => ("deepseek", "https://api.deepseek.com"),
+                    ProviderKind::Openai => ("openai", "https://api.openai.com"),
+                    ProviderKind::OpenaiCompatible => ("compatible", ""),
+                    ProviderKind::Anthropic => ("anthropic", "https://api.anthropic.com"),
+                    ProviderKind::Gemini => ("gemini", "https://generativelanguage.googleapis.com"),
                 };
                 let mut config = json!({"deployment":name,"endpoint":endpoint,"credential":{"owner":provider.owner(),"slot":name},"language_models":{}});
                 match provider {
@@ -740,6 +745,7 @@ impl Ui {
                         config["path"] = json!("/chat/completions");
                         config["allow_image_input"] = json!(false);
                     }
+                    ProviderKind::Anthropic | ProviderKind::Gemini => {}
                     ProviderKind::Deepseek => {
                         config["protocol"] = json!("responses");
                     }
@@ -2304,10 +2310,11 @@ mod tests {
     }
     #[test]
     fn application_commands_are_exact_and_never_accept_a_key_argument() {
-        assert!(matches!(
-            command(" /login openai "),
-            Some(Command::Login(Some(ProviderKind::Openai)))
-        ));
+        for (name, kind, _) in super::LOGIN_PROVIDERS {
+            assert!(
+                matches!(command(&format!(" /login {name} ")), Some(Command::Login(Some(selected))) if selected == *kind)
+            );
+        }
         assert!(matches!(
             command("/login openai secret"),
             Some(Command::Invalid)

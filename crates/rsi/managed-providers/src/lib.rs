@@ -39,7 +39,7 @@ struct Document {
     #[serde(deserialize_with = "deserialize_deployments")]
     deployments: Arc<Vec<ManagedProvider>>,
 }
-const STORAGE_VERSION: u32 = 2;
+const STORAGE_VERSION: u32 = 3;
 fn deserialize_deployments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Arc<Vec<ManagedProvider>>, D::Error> {
@@ -269,12 +269,13 @@ fn program(document: &Document) -> ProfileProgram {
         },
     )))
 }
-fn catalog(execution: Execution) -> rsi_host::Result<Host> {
-    let mut builder = HostBuilder::without_paths(std::env::consts::OS).execution(execution);
-    for (kind, factory) in [
+/// The linked provider definitions available to standard and form-managed profiles.
+#[must_use]
+pub fn provider_factories() -> [(ProviderKind, Arc<dyn PluginFactory>); 5] {
+    [
         (
             ProviderKind::Openai,
-            Arc::new(rsi_ai_openai::OpenAiFactory::default()) as Arc<dyn PluginFactory>,
+            Arc::new(rsi_ai_openai::OpenAiFactory::default()),
         ),
         (
             ProviderKind::OpenaiCompatible,
@@ -284,7 +285,20 @@ fn catalog(execution: Execution) -> rsi_host::Result<Host> {
             ProviderKind::Deepseek,
             Arc::new(rsi_ai_deepseek::DeepSeekFactory::default()),
         ),
-    ] {
+        (
+            ProviderKind::Anthropic,
+            Arc::new(rsi_ai_anthropic::AnthropicFactory::default()),
+        ),
+        (
+            ProviderKind::Gemini,
+            Arc::new(rsi_ai_gemini::GeminiFactory::default()),
+        ),
+    ]
+}
+
+fn catalog(execution: Execution) -> rsi_host::Result<Host> {
+    let mut builder = HostBuilder::without_paths(std::env::consts::OS).execution(execution);
+    for (kind, factory) in provider_factories() {
         builder.register_linked(
             kind.owner(),
             env!("CARGO_PKG_VERSION"),
@@ -356,14 +370,7 @@ impl PluginFactory for ManagedProvidersFactory {
         let domain = plan
             .local::<DomainFacilityContract>()?
             .open(
-                DomainSpec {
-                    id: "rsi.managed-providers".into(),
-                    backend: input.backend,
-                    version: STORAGE_VERSION,
-                    maximum_records: 1,
-                    maximum_bytes: 1024 * 1024,
-                    ..DomainSpec::default()
-                },
+                domain_spec(input.backend),
                 Schema::default().global::<Document>().map_err(activation)?,
             )
             .await
@@ -454,9 +461,30 @@ fn activation(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }
 
+fn domain_spec(backend: String) -> DomainSpec {
+    DomainSpec {
+        id: "rsi.managed-providers".into(),
+        backend,
+        version: STORAGE_VERSION,
+        maximum_records: 1,
+        maximum_bytes: 1024 * 1024,
+        ..DomainSpec::default()
+    }
+}
+
 #[cfg(test)]
 rsi_persistence_testkit::payload_contract!(
     persistence, Document, STORAGE_VERSION,
     format!("tests/fixtures/persistence/global-v{STORAGE_VERSION}.json"),
-    vec![Document::default(), Document { revision: 7, deployments: [ProviderKind::Deepseek, ProviderKind::Openai, ProviderKind::OpenaiCompatible].into_iter().enumerate().map(|(i, provider)| ManagedProvider { provider, config: serde_json::json!({"deployment":format!("fixture-{i}"),"credential":{"owner":provider.owner(),"key":"synthetic-reference"},"models":["中","model"],"ordered":{"z":1,"a":2}}) }).collect::<Vec<_>>().into() }]
+    vec![Document::default(), Document { revision: 7, deployments: provider_factories().into_iter().enumerate().map(|(i, (provider, _))| ManagedProvider { provider, config: serde_json::json!({"deployment":format!("fixture-{i}"),"credential":{"owner":provider.owner(),"key":"synthetic-reference"},"models":["中","model"],"ordered":{"z":1,"a":2}}) }).collect::<Vec<_>>().into() }],
+    |_: &std::path::Path, stored: u32| {
+        let spec = domain_spec("memory".into());
+        let descriptor = rsi_storage::UnitDescriptor::new(
+            spec.id, spec.version, spec.compatible_versions, Default::default(), true, spec.layout
+        ).unwrap();
+        assert!(matches!(
+            descriptor.admit_version(stored),
+            Err(rsi_storage::StorageError::DomainVersionMismatch { requested: STORAGE_VERSION, .. })
+        ));
+    }
 );

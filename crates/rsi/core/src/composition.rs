@@ -61,10 +61,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) const OPENAI_FACTORY: &str = "rsi.ai.provider.openai";
-pub(crate) const OPENAI_COMPATIBLE_FACTORY: &str = "rsi.ai.provider.openai-compatible";
-pub(crate) const DEEPSEEK_FACTORY: &str = "rsi.ai.provider.deepseek";
-
 const STORAGE_FACTORY: &str = "rsi.storage";
 const STORAGE_SQLITE_FACTORY: &str = "rsi.storage.sqlite";
 const STORAGE_JSON_FACTORY: &str = "rsi.storage.json";
@@ -2130,24 +2126,14 @@ fn register_agent_ai_factories(
         UpdateMode::Replayable,
         rsi_agent_executor::ExecutorFactory,
     )?;
-    register(
-        builder,
-        OPENAI_FACTORY,
-        UpdateMode::Replayable,
-        rsi_ai_openai::OpenAiFactory::default(),
-    )?;
-    register(
-        builder,
-        OPENAI_COMPATIBLE_FACTORY,
-        UpdateMode::Replayable,
-        rsi_ai_openai_compatible::OpenAiCompatibleFactory::default(),
-    )?;
-    register(
-        builder,
-        DEEPSEEK_FACTORY,
-        UpdateMode::Replayable,
-        rsi_ai_deepseek::DeepSeekFactory::default(),
-    )?;
+    for (kind, factory) in rsi_managed_providers::provider_factories() {
+        builder.register_linked(
+            kind.owner(),
+            env!("CARGO_PKG_VERSION"),
+            UpdateMode::Replayable,
+            factory,
+        )?;
+    }
     register(
         builder,
         "rsi.session.surfaces",
@@ -2323,9 +2309,11 @@ fn base_fragment(
             json!({
 
                 "environment": [
-                    { "reference": { "owner": OPENAI_FACTORY, "slot": "default" }, "variable": "OPENAI_API_KEY" },
-                    { "reference": { "owner": OPENAI_COMPATIBLE_FACTORY, "slot": "default" }, "variable": "RSI_OPENAI_COMPATIBLE_API_KEY" },
-                    { "reference": { "owner": DEEPSEEK_FACTORY, "slot": "default" }, "variable": "DEEPSEEK_API_KEY" }
+                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Openai.owner(), "slot": "default" }, "variable": "OPENAI_API_KEY" },
+                    { "reference": { "owner": rsi_configuration_api::ProviderKind::OpenaiCompatible.owner(), "slot": "default" }, "variable": "RSI_OPENAI_COMPATIBLE_API_KEY" },
+                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Deepseek.owner(), "slot": "default" }, "variable": "DEEPSEEK_API_KEY" },
+                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Anthropic.owner(), "slot": "default" }, "variable": "ANTHROPIC_API_KEY" },
+                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Gemini.owner(), "slot": "default" }, "variable": "GEMINI_API_KEY" }
                 ]
             }),
         ),

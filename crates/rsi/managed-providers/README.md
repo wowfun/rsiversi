@@ -13,8 +13,9 @@ the Models catalog remains the separately readable inference-route projection.
 Model discovery holds the configuration grant and a separate two-request
 admission limit. It checks the caller's configuration authority before validating
 endpoint semantics. Each request freezes endpoint and credential reference,
-resolves the secret at the Host and performs one cancellable HTTP GET with redirects
-disabled and a 30-second whole-operation deadline. Concrete providers own URL
+resolves the secret at the Host and performs a cancellable list operation. Paginated
+providers follow their own cursor within the same aggregate byte and item
+bounds. Redirects are disabled and the whole operation has a 30-second deadline. Concrete providers own URL
 and response translation; candidates are bounded to 4,096 within 4 MiB.
 Discovery returns no raw response body or secret and changes no durable state.
 An explicit discovery input may carry a transient API key instead of resolving
@@ -44,14 +45,14 @@ Shutdown remains `ShuttingDown`; no discovery failure is retried automatically.
 Official-endpoint capacity metadata supplements only exact discovered model IDs;
 custom endpoints never inherit those facts by model name alone.
 
-Schema 2 stores one typed global document. The 1 MiB bound includes its Domain
+Schema 3 stores one typed global document with the five provider kinds. The Domain rejects a prior version before decoding or rewriting its payload. The 1 MiB bound includes its Domain
 accounting envelope; decoding validates deployment identities and credential
 ownership once, before publication. A snapshot captures the committed
 deployment list by shared ownership alongside its revision and convergence
 state. New publications leave outstanding snapshots intact. The API encodes
 the captured list after releasing the state lock.
 The owning `persistence-contract.json` and `persistence` library tests retain
-empty and configured schema-2 payloads, including ordered dynamic configuration
+empty and configured schema-2 and schema-3 payloads, including ordered dynamic configuration
 values. They check shape and exact serializer bytes without resolving credentials
 or contacting providers. Concrete factories still own configuration semantics.
 Known pre-commit storage
@@ -62,8 +63,8 @@ restart reloads durable truth. Storage failures use the shared
 
 This ordinary Host plugin owns form-managed AI deployment configuration. One
 `rsi.managed-providers` Storage document holds a desired revision and at most 64
-closed provider definitions within 1 MiB. Each definition selects exactly the
-existing OpenAI, OpenAI-compatible or DeepSeek factory. Those factories own
+closed provider definitions within 1 MiB. Each definition selects one OpenAI, OpenAI-compatible, DeepSeek, Anthropic
+or Gemini factory. Those factories own
 configuration validation; arbitrary Profile text, factories, native artifacts and
 secret values are not accepted. Credential references must belong to the selected
 provider's existing owner identity; arbitrary credential owners are rejected.
@@ -71,7 +72,8 @@ A deployment name uses the AI identifier alphabet (printable ASCII without
 whitespace). The Host puts it after `managed.` in a Profile entry with a
 256-byte ID limit. This leaves 248 characters for the deployment name.
 
-A fixed child Host catalog contains only those three linked Replayable factories
+The standard Host and the child Host share one provider factory catalog.
+The child catalog contains only those linked Replayable factories
 and inherits the parent's Language/Image registrars. Its ordinary ScopedProfile
 owns deployment generations. Configurations are preflighted before the desired
 document is durably published, then applied using that Profile's input updater.

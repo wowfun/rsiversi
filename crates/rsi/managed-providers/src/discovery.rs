@@ -53,6 +53,12 @@ impl Discovery {
             };
             let transport = self.transport.as_ref();
             let models = match request.provider {
+                ProviderKind::Anthropic => {
+                    rsi_ai_anthropic::discover_models(transport, &request.endpoint, &secret).await
+                }
+                ProviderKind::Gemini => {
+                    rsi_ai_gemini::discover_models(transport, &request.endpoint, &secret).await
+                }
                 ProviderKind::Openai => {
                     rsi_ai_openai::discovery::discover_models(transport, &request.endpoint, &secret)
                         .await

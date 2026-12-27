@@ -195,7 +195,7 @@ Session's frozen settings. Home Ctrl+C exits, including when a draft is present.
 If configuration disappears after the startup check, a typed `SetupRequired`
 from Session creation also returns to home. Other creation and resume errors keep
 their error classifications.
-Application commands are `/help`, `/login [deepseek|openai|openai-compatible]`,
+Application commands are `/help`, `/login [deepseek|openai|openai-compatible|anthropic|gemini]`,
 `/model`, `/effort`, `/markdown [on|off]`, `/new [preset-id]`, `/resume [session_id]`, `/quit` and its `/exit` alias. They
 bypass message submission, prompt recall and Session command receipts, and shadow
 same-name Session commands. Recognition requires raw single-line input regardless

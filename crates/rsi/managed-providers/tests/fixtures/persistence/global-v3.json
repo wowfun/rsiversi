@@ -1,0 +1,77 @@
+{
+  "payload": {
+    "version": 3,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "deployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/0"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "deployments"
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            },
+            "config": {}
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "config"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "openai"
+            },
+            {
+              "type": "string",
+              "const": "openai-compatible"
+            },
+            {
+              "type": "string",
+              "const": "deepseek"
+            },
+            {
+              "type": "string",
+              "const": "anthropic"
+            },
+            {
+              "type": "string",
+              "const": "gemini"
+            }
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "{\"revision\":0,\"deployments\":[]}",
+      "{\"revision\":7,\"deployments\":[{\"provider\":\"openai\",\"config\":{\"deployment\":\"fixture-0\",\"credential\":{\"owner\":\"rsi.ai.provider.openai\",\"key\":\"synthetic-reference\"},\"models\":[\"中\",\"model\"],\"ordered\":{\"z\":1,\"a\":2}}},{\"provider\":\"openai-compatible\",\"config\":{\"deployment\":\"fixture-1\",\"credential\":{\"owner\":\"rsi.ai.provider.openai-compatible\",\"key\":\"synthetic-reference\"},\"models\":[\"中\",\"model\"],\"ordered\":{\"z\":1,\"a\":2}}},{\"provider\":\"deepseek\",\"config\":{\"deployment\":\"fixture-2\",\"credential\":{\"owner\":\"rsi.ai.provider.deepseek\",\"key\":\"synthetic-reference\"},\"models\":[\"中\",\"model\"],\"ordered\":{\"z\":1,\"a\":2}}},{\"provider\":\"anthropic\",\"config\":{\"deployment\":\"fixture-3\",\"credential\":{\"owner\":\"rsi.ai.provider.anthropic\",\"key\":\"synthetic-reference\"},\"models\":[\"中\",\"model\"],\"ordered\":{\"z\":1,\"a\":2}}},{\"provider\":\"gemini\",\"config\":{\"deployment\":\"fixture-4\",\"credential\":{\"owner\":\"rsi.ai.provider.gemini\",\"key\":\"synthetic-reference\"},\"models\":[\"中\",\"model\"],\"ordered\":{\"z\":1,\"a\":2}}}]}"
+    ]
+  },
+  "sha256": "93c3e6485712ddbc3b34da7ea2b2db33ca166bf382a524c7e88216d4c6e4e86a"
+}

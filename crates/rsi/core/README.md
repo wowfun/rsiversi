@@ -336,7 +336,9 @@ argument grammars, renderer sinks, terminal input and task lifetime. Shared
 submission reconciliation and observation cursor/retry policy live in
 [rsi-client](../client/README.md).
 
-The standard catalog links providers but does not select or enable a deployment.
+The standard catalog links the [managed providers](../managed-providers/README.md)
+without selecting or enabling a deployment. The default credential slots for
+Anthropic and Gemini bind `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` respectively.
 Windows and Linux Web, TUI, ACP and operator applications share the resident
 Service and its private Session composition and durable backend. ACP backend
 retirement releases only its attachment. `devices` uses the same operator

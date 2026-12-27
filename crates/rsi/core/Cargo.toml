@@ -153,10 +153,7 @@ rsi-agent-plan-policy = { path = "../../rsi-agent/plan-policy" }
 rsi-agent-repeat-tool-reminder = { path = "../../rsi-agent/repeat-tool-reminder" }
 rsi-ai = { path = "../../rsi-ai/core" }
 rsi-ai-portable = { path = "../../rsi-ai/portable" }
-rsi-ai-deepseek = { path = "../../rsi-ai/deepseek" }
 rsi-ai-image = { path = "../../rsi-ai/image" }
-rsi-ai-openai = { path = "../../rsi-ai/openai" }
-rsi-ai-openai-compatible = { path = "../../rsi-ai/openai-compatible" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-ai-provider = { path = "../../rsi-ai/provider" }
 rsi-approval = { path = "../../rsi-approval/core" }

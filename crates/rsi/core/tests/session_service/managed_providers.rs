@@ -897,6 +897,20 @@ async fn malformed_durable_providers_fail_boot_and_release_the_host_owner() {
     let path = fixture.base_document("rsi.managed-providers");
     let original = std::fs::read(&path).unwrap();
     let mut envelope: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let version = &mut envelope["units"]["rsi.managed-providers"]["version"];
+    assert_eq!(*version, json!(3));
+    *version = json!(2);
+    let previous = serde_json::to_vec(&envelope).unwrap();
+    std::fs::write(&path, &previous).unwrap();
+    let Err(error) =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+    else {
+        panic!("old provider storage must not activate")
+    };
+    assert!(!error.to_string().contains("timed out"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), previous);
+    envelope["units"]["rsi.managed-providers"]["version"] = json!(3);
     for document in [
         json!({"revision":1,"deployments":[],"unexpected":true}),
         json!({"revision":1,"deployments":[{"provider":"deepseek","config":{"deployment":"invalid"}}]}),
