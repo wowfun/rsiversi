@@ -103,7 +103,7 @@ toml.workspace = true
 [target.'cfg(unix)'.dependencies]
 rsi-api-uds-client = { path = "../../crates/rsi-api/uds-client" }
 libc.workspace = true
-rustix = { workspace = true, features = ["process", "fs"] }
+rustix = { workspace = true, features = ["process", "fs", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 rsi-process-native = { path = "../../crates/rsi-process/native" }

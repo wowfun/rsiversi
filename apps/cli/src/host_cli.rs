@@ -164,7 +164,13 @@ pub(super) async fn serve_host_daemon(
         }
     };
     #[cfg(target_os = "linux")]
-    super::host_runtime::schedule_post_startup_memory_trim();
+    if detached_child {
+        // Publication wakes the launcher. A replacement Host inherits a
+        // regular activation lease instead of the socket and has no peer.
+        let _ = rustix::net::shutdown(std::io::stdin(), rustix::net::Shutdown::Write);
+    }
+    #[cfg(target_os = "linux")]
+    super::host_runtime::release_startup_memory();
     #[cfg(target_os = "linux")]
     let running = daemon.running();
     let diagnostics = daemon.diagnostics();
@@ -480,6 +486,14 @@ pub(super) async fn start_replacement_host(
     .await
 }
 
+#[cfg(target_os = "linux")]
+fn readiness_pair() -> std::io::Result<(tokio::net::UnixStream, std::os::fd::OwnedFd)> {
+    let (launcher, input) = std::os::unix::net::UnixStream::pair()?;
+    launcher.shutdown(std::net::Shutdown::Write)?;
+    launcher.set_nonblocking(true)?;
+    Ok((tokio::net::UnixStream::from_std(launcher)?, input.into()))
+}
+
 async fn spawn_and_wait<T, F>(
     profile_id: &HostProfileId,
     paths: &rsi_host::HostPaths,
@@ -505,6 +519,8 @@ where
     if tokio::time::Instant::now() >= deadline {
         return Err(daemon_readiness_timeout_error());
     }
+    #[cfg(target_os = "linux")]
+    let mut readiness = None;
     let input = match source {
         Some(_) => Stdio::from(
             rsi_installation::upgrade::activation_input(
@@ -514,6 +530,13 @@ where
             )
             .map_err(|error| RsiError::Boot(format!("open core activation lease: {error}")))?,
         ),
+        #[cfg(target_os = "linux")]
+        None => {
+            let (launcher, input) = readiness_pair().map_err(boot)?;
+            readiness = Some(launcher);
+            Stdio::from(input)
+        }
+        #[cfg(windows)]
         None => Stdio::null(),
     };
     let mut command = std::process::Command::new(executable);
@@ -534,7 +557,14 @@ where
         .spawn()
         .map_err(host_spawn_error)?;
     let mut child = DaemonChildGuard::new(child);
-    let mut poll_step: u32 = 0;
+    drop(command); // Release the child endpoint so an early exit also wakes us.
+    #[cfg(target_os = "linux")]
+    if let Some(launcher) = readiness {
+        tokio::time::timeout_at(deadline, launcher.readable())
+            .await
+            .map_err(|_| daemon_readiness_timeout_error())?
+            .map_err(boot)?;
+    }
     loop {
         if let Some(status) = child
             .child_mut()
@@ -557,15 +587,7 @@ where
                 host_paths.owner_log().display()
             )));
         }
-        let delay_ms = if poll_step < 140 {
-            1
-        } else if poll_step < 200 {
-            5
-        } else {
-            25
-        };
-        poll_step = poll_step.saturating_add(1);
-        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -742,6 +764,29 @@ async fn print_counters(reset: bool) -> rsi::Result<()> {
 #[cfg(test)]
 mod launcher_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn detached_input_is_eof_and_publication_or_exit_wakes_the_launcher() {
+        for publish in [true, false] {
+            let (launcher, input) = readiness_pair().unwrap();
+            assert_eq!(rustix::io::read(&input, &mut [0; 1]).unwrap(), 0);
+            assert_eq!(
+                launcher.try_read(&mut [0; 1]).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            if publish {
+                rustix::net::shutdown(&input, rustix::net::Shutdown::Write).unwrap();
+            } else {
+                drop(input);
+            }
+            tokio::time::timeout(Duration::from_secs(1), launcher.readable())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(launcher.try_read(&mut [0; 1]).unwrap(), 0);
+        }
+    }
 
     #[test]
     fn host_launch_preserves_the_spawn_error_and_limits_job_advice() {

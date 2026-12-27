@@ -69,12 +69,12 @@ one CPU is available or CPU availability cannot be determined. Set
 Tokio owns parsing and validation of that value. Optimized builds reserve
 512 KiB per thread. Debug builds use Tokio’s default stack to accommodate
 unoptimized futures on the HTTP and WebSocket paths. The blocking pool remains
-independent. On Linux, once the resident Service Host or long-lived application
-listener finishes startup initialization (and after initial connection warmup),
-the process trims unused allocator arenas (`malloc_trim`) and releases clean,
-non-writable file-backed startup pages (`MADV_DONTNEED` on verified zero-anon,
-non-RELRO read-only segments of `/proc/self/exe`) from its page tables while
-retaining OS page-cache backing. Restart an existing resident Host to apply a different worker count.
+independent. Linux limits glibc arena fan-out before creating worker
+threads. Each resident Host or application listener releases cold startup
+memory once when it publishes its service. Only clean, private
+read-only executable pages preceding writable and RELRO segments are
+eligible for `MADV_DONTNEED`. Idle listeners run no background sampler.
+Restart an existing resident Host to apply a different worker count.
 Resident launch follows the [executable and generation lease contract](../../crates/rsi/core/docs/launch.md).
 Windows batch commands dispatch through the invoking CLI executable. Each
 managed CLI process holds its generation lease while dispatching the command.
@@ -149,9 +149,13 @@ Host Profile preview includes the product's resident listener factories. Its
 launch key includes the exact coding-helper executable path; previewing the
 running executable reproduces the daemon's key.
 The product launcher returns the owner it negotiated under startup coordination
-to the [attaching client](../../crates/rsi/core/README.md). Core replacement
-uses the frozen Lifecycle interface for readiness, so the old executable need
-not interpret a new product's metadata.
+to the [attaching client](../../crates/rsi/core/README.md). For ordinary Linux
+launches a private socket on the detached child's standard input supplies EOF
+from launch. The child closes its write direction after publishing the owner.
+That event or child exit wakes the parent to check the process identity and
+negotiate the endpoint. Windows and core replacement use bounded discovery.
+Replacement retains the activation lease on stdin and checks the frozen
+Lifecycle interface without interpreting the new product's metadata.
 
 `rsi agent-store verify` audits an existing, cleanly closed Store without creating it.
 `rsi agent-store compact` obtains the exclusive Store writer lease, refuses pending
