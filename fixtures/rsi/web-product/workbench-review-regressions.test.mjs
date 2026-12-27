@@ -4930,6 +4930,9 @@ Object.assign(window.__E2E__, {
     assert.equal(await grouped.count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
     assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt','second page']);
+    assert(await grouped.locator('p').last().isHidden());
+    await grouped.locator('summary').click();
+    assert(await grouped.locator('p').last().isVisible());
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'history-group-'+locale+'.png')});
     await search.locator('[data-action="index-history"]').click();
     await search.locator('[data-action="index-history"]').waitFor({state:'detached'});

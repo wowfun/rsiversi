@@ -360,6 +360,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "history.query": "会话标题、路径或消息",
     "history.close": "关闭搜索",
     "history.none": "没有匹配的消息",
+    "history.excerpts": "显示此会话中的其他匹配项",
     "history.more": "更多结果",
     "history.moreTitles": "更多会话",
     "history.latest": "回到最新消息",

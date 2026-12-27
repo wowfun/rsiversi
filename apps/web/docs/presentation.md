@@ -1210,8 +1210,8 @@ ink, or `only` archived with an action to view active sessions, persisted lazily
 in `rsi.workspace.view`), and `Add workspace`. Clicking search expands in place
 over 180ms into a 32px `R12` search field (`0.5px` border) while collapsing the
 heading and trailing actions, rendering 48px two-line result rows combining
-instant local fuzzy matches with 250ms debounced Host search and breathing
-skeleton rows while loading. Scrolling near the end can request
+instant local matches with debounced Host search and a pulsing
+placeholder while loading. Scrolling near the end can request
 another page. Automatic paging continues as new pages arrive. A skipped
 read never retries itself while another request is pending.
 All groupings offer the same Session actions for non-blank conversations: 32px
@@ -1226,7 +1226,9 @@ submits against the title that was displayed. IME preedit never submits and
 Escape or leaving the field cancels the edit. Rename in the menu opens the
 dialog, including Reload for conflicting changes. Session rows swap the
 resting compact relative timestamp and pin mark to
-`...` menu and quick pin/archive buttons on hover or keyboard focus, and publish
+`...` menu and quick pin/archive buttons on hover or keyboard focus. On
+touch screens the menu stays visible beside the title and offers those actions.
+The rows publish
 `application/x-rsi-session` drag payloads for composer `@session` drops, manual
 reordering, and right-sidebar subagent/session drops. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
@@ -1296,7 +1298,7 @@ conversation titles and paths locally. Saved title matches merge into that
 order by session identity when Navigation returns them. An empty first
 response with no continuation leaves the local results and their focus
 intact. After a
-250 ms pause in typing, Navigation searches saved titles, identities and workspace
+150 ms pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. When a title search observes a changed
 Navigation metadata revision, the sidebar rereads the saved directory and pin
@@ -1306,11 +1308,15 @@ previous search. Composing text with an IME waits for commitment. The same
 debounce starts a [History stream](../../../crates/rsi/history-api/README.md)
 in parallel with saved title matches. Pressing Enter submits immediately.
 The archive filter limits the view to archived title matches. Streamed
-message results appear below local and saved conversation titles. Plain
+message results appear below local and saved conversation titles. Once a
+message matches, its excerpt takes the place of the duplicate title entry
+unless that entry still has focus. The last term supports prefix matches.
+Use inline highlights for each matched term in titles and excerpts. Plain
 text highlights use the server's UTF-16 spans. Credentials stay masked.
 Native hits share one conversation
-button across pages in order of first match. Each matching message keeps its
-own masked excerpt in result order. External hits open different original
+button across pages in order of first match. Show the first matching excerpt
+under its title. Keep subsequent excerpts in a single disclosure in result order
+so long conversations cannot crowd out other hits. External hits open different original
 records and keep separate buttons. Within a page, missing native labels share one
 [Navigation summaries read](../../../crates/rsi/navigation-api/README.md).
 An unavailable label falls back to the authorized identity. External matches

@@ -30,11 +30,14 @@ function mark(host: HTMLElement, text: string, ranges: readonly Highlight[], off
     const start = Math.max(cursor, range.start - offset);
     const end = Math.min(text.length, range.end - offset);
     if (end <= start) continue;
-    if (cursor < start) host.append(text.slice(cursor, start));
-    const match = host.ownerDocument.createElement("mark");
-    match.textContent = text.slice(start, end);
-    host.append(match);
-    cursor = end;
+    for (const word of text.slice(start, end).matchAll(/\S+/gu)) {
+      const at = start + word.index;
+      if (cursor < at) host.append(text.slice(cursor, at));
+      const match = host.ownerDocument.createElement("mark");
+      match.textContent = word[0];
+      host.append(match);
+      cursor = at + word[0].length;
+    }
   }
   if (cursor < text.length) host.append(text.slice(cursor));
 }
@@ -298,6 +301,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     page();
     if (!composing) {
       if (query) {
+        titleSkeleton.hidden = false;
         trigger = () => {
           window.clearTimeout(titleTimer);
           titleTimer = undefined;
@@ -381,6 +385,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         if (kind === "native") {
           open.dataset.sessionId = id;
           rows.set(id, row);
+          if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
           const label = titles.get(id);
           if (label) markTitle(open, conversationTitle(label.title, label.draftKind), query.toLowerCase());
           else missing.set(id, open);
@@ -395,7 +400,26 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         if (kind === "text") mark(host, part, match.highlights, offset);
         return undefined;
       });
-      row.append(excerpt);
+      excerpt.addEventListener("click", event => {
+        if ((event.target as Element).closest("button") || doc.getSelection()?.isCollapsed === false) return;
+        if (kind === "native") select(titles.get(id) ?? id);
+        else void readOriginal(match);
+      });
+      if (row.children.length < 2) {
+        row.append(excerpt);
+      } else {
+        let more = row.querySelector("details");
+        if (!more) {
+          more = doc.createElement("details");
+          const summary = doc.createElement("summary");
+          summary.title = t("history.excerpts");
+          summary.setAttribute("aria-label", summary.title);
+          more.append(summary);
+          row.append(more);
+        }
+        more.append(excerpt);
+        more.children[0]!.textContent = "+" + (more.children.length - 1);
+      }
     }
     async function labelMissing() {
       const entries = await readNavigationEntries(controller.mux, [...missing.keys()], signal).catch(() => []);

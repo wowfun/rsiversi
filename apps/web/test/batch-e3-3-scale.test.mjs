@@ -981,8 +981,9 @@ test("history groups native replies under one label, looks up missing sessions o
     assert.deepEqual(lookups, [["older", "missing"]]);
     assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
       ["Loaded title", "Saved title", "remote", "missing", "remote"]);
-    assert.deepEqual(Array.from(rows[1].children, child => child.textContent),
-      ["Saved title", "match 1", "match 4"]);
+    assert.equal(rows[1].querySelector("summary").textContent, "+1");
+    assert.deepEqual(Array.from(rows[1].querySelectorAll("p"), child => child.textContent),
+      ["match 1", "match 4"]);
     rows[1].children[0].click();
     assert.equal(selected.sessionId, "older");
     assert.equal(selected.title, "Saved title");
@@ -1077,7 +1078,9 @@ test("live history starts alongside title search and resumes result or discovery
     dialog.querySelector("footer").children[0].click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(rows.children.length, 1);
-    assert.equal(rows.children[0].children.length, 3, "one session action with two excerpts across pages");
+    const more = rows.children[0].querySelector("details");
+    assert.equal(more.querySelector("summary").textContent, "+1");
+    assert.equal(rows.children[0].children.length, 3, "one session action, first excerpt and other matches");
     dialog.querySelector("[data-action='index-history']").click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(rows.children.length, 1);

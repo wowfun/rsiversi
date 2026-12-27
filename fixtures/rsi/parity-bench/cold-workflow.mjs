@@ -152,13 +152,11 @@ try {
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
   await mark('opened');
   phase = 'search';
-  if (native && process.platform === 'linux') {
-    await page.locator('[data-action="search-history"]').click();
-  } else {
-    await editor().focus();
-    await page.keyboard.press('Control+Alt+k');
-  }
-  const search = native ? page.locator('search.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder('Search session names');
+  const searchButton = native ? page.locator('[data-action="search-history"]')
+    : page.getByRole('button', {name: 'Search sessions', exact: true});
+  await searchButton.click();
+  const search = native ? page.locator('search.rsi-history-search').getByRole('searchbox')
+    : page.getByPlaceholder('Search sessions', {exact: true});
   await search.fill(seed);
   const result = native ? page.locator('search.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
     : page.getByRole('treeitem').filter({hasText:seed});

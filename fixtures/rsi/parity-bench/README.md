@@ -7,7 +7,9 @@ tracked client package by responsibility. The fixture checks this partition
 against the commit tree before launching the pair. Only the official artwork
 is excluded from the brand package. [Visual contract](visual-contract.json)
 defines the required surfaces, ordered pairs of visible components and mask
-selectors. Each screenshot must pass both full-view and component-interior
+selectors. The Session component includes the title, leading status and trailing
+actions. The search result includes its heading and matching excerpt after
+the first stream settles. Each screenshot must pass both full-view and component-interior
 RGB comparison. Compare corresponding edges relative to viewport dimensions.
 Missing components, reordered identities, mask unions above 5% of the viewport,
 or any difference above 3% fail. Static captures use sRGB, a shared font

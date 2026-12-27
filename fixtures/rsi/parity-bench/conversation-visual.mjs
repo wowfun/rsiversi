@@ -268,7 +268,7 @@ export async function openHistorySearch(page, native, compact, query = seed.slic
     await page.locator('[data-action="search-history"]').click();
     const box = page.locator('search.rsi-history-search').getByRole('searchbox');
     await box.fill(query);
-    await page.locator('search.rsi-history-search [data-history="recent"] button[data-session-id]').first().waitFor();
+    await page.locator('search.rsi-history-search [data-history="messages"] > div').filter({hasText:query}).first().waitFor();
     await page.locator('search.rsi-history-search .rsi-history-title-skeleton').waitFor({ state: 'hidden' });
   } else {
     await page.getByRole('button', { name: /^(Search sessions|搜索会话)$/ }).click();

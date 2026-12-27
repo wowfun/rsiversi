@@ -286,12 +286,12 @@
       "components": [
         {
           "name": "search",
-          "native": "search.rsi-history-search input",
+          "native": "search.rsi-history-search input[role=searchbox]",
           "reference": "input[placeholder*=\"Search session\"], input[placeholder*=\"搜索会话\"]"
         },
         {
           "name": "result",
-          "native": "search.rsi-history-search button[data-session-id]",
+          "native": "search.rsi-history-search [data-history=messages] > div:has(> button[data-session-id])",
           "reference": "[role=treeitem]:has-text(\"Storage\"), [role=treeitem][data-row-key^=\"session:\"]"
         }
       ],
@@ -392,7 +392,7 @@
       "components": [
         {
           "name": "session",
-          "native": "[data-session-id][aria-current=page]",
+          "native": ".rsi-session-list > li:has(> [data-session-id][aria-current=page]), .rsi-session-flat-row:has(> [data-session-id][aria-current=page])",
           "reference": "[data-row-key^=\"session:\"][aria-selected=true]"
         }
       ],
