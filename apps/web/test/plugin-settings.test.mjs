@@ -143,6 +143,38 @@ function makeDoc() {
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 10));
 
+test("closing a Shell form retires its pending save and keeps the controls locked", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  const value = {timeout_ms: 8000, output_bytes: 65536};
+  const version = {scope_id: "s", revision: "2"};
+  const reply = Promise.withResolvers();
+  const calls = [];
+  const mux = {
+    async call(path) {
+      calls.push(path);
+      return path.endsWith("/settings/describe/3/read")
+        ? {namespace: "rsi.shell", value, version, overridden: [], writable: true}
+        : reply.promise;
+    },
+  };
+  const view = mountPluginSettings(host, "shell", {mux}, new SlotRegistry());
+  await flush();
+  const input = host.find(el => el.name === "timeout_ms");
+  const form = host.find(el => el.tagName === "FORM");
+  input.value = "9500";
+  input.dispatchEvent({ type: "input" });
+  form.dispatchEvent({ type: "submit" });
+  assert.equal(input.disabled, true);
+  view.dispose();
+  reply.resolve({scope_id: "s", revision: "3", value: {...value, timeout_ms: 9500}});
+  await flush();
+  assert.equal(input.disabled, true);
+  assert.equal(calls.length, 2);
+});
+
 test("shell settings shows Overridden badge and resets one field without disturbing other overrides", async () => {
   setLocale("en");
   const doc = makeDoc();

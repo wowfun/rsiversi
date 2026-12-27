@@ -2596,7 +2596,9 @@ These fields are marked with an Overridden badge and an explicit per-field Reset
 restores the inherited value without rewriting unrelated overrides. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. Discard restores
-the last accepted values locally. A stale draft stays available until reloaded.
+the last accepted values locally. One accepted reply updates the displayed
+values and controls together. A stale draft stays available until reloaded.
+Leaving the plugin retires pending edits and their UI callbacks.
 Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
 Numeric hints and disclosures are associated with their inputs.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and

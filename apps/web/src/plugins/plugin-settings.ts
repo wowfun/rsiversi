@@ -307,7 +307,7 @@ function options(
           ? { deployment: value.slice(0, sep), model: value.slice(sep + 1) }
           : undefined;
       }
-      syncSaveState();
+      changed();
     });
     defWrap.append(defCopy, defaultModelSelect);
 
@@ -333,7 +333,7 @@ function options(
     allowPolicySelect.addEventListener("change", () => {
       draftAllowPolicy = allowPolicySelect!.value as AllowPolicy;
       renderSubagentModelControls();
-      syncSaveState();
+      changed();
     });
     policyTop.append(policyHead, allowPolicySelect);
     const policyHint=element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint");
@@ -359,6 +359,7 @@ function options(
     if (!accepted || busy) return;
     notice.textContent = "";
     show(accepted);
+    syncSaveState();
     inputs[0]?.focus();
   }, "rsi-btn-ghost");
   discard.dataset.action = "discard-plugin-settings";
@@ -505,7 +506,7 @@ function options(
               if (cb.checked) draftAllowedSet.set(key, route);
               else draftAllowedSet.delete(key);
               allowlistError!.hidden = draftAllowedSet.size > 0;
-              syncSaveState();
+              changed();
             });
             lbl.append(cb, element("span", `${route.deployment} / ${route.model}`));
             if (isUnavailable) {
@@ -538,15 +539,6 @@ function options(
       catalogStatus = "error";
     }
     renderSubagentModelControls();
-  }
-
-  function syncOverrideMeta() {
-    for (const [fieldName, { badge, resetBtn }] of fieldMeta) {
-      const isOverridden = overridden.has(fieldName);
-      badge.hidden = !isOverridden;
-      resetBtn.hidden = !isOverridden;
-      resetBtn.disabled = !writable || busy;
-    }
   }
 
   function pendingMutations(): { setFields: Fields; resetFields: string[]; invalid: boolean } {
@@ -589,15 +581,24 @@ function options(
     const hasChanges = Object.keys(setFields).length > 0 || resetFields.length > 0;
     save.disabled = busy || !writable || !reload.hidden || invalid || !hasChanges;
     discard.hidden = !writable || !reload.hidden || !(hasChanges || invalid);
-    discard.disabled = busy;
   }
 
-  function setFieldsDisabled(disabled: boolean) {
+  function setBusy(pending: boolean) {
+    if (signal.aborted) return;
+    busy = pending;
+    const disabled = busy || !accepted || !writable;
+    reload.disabled = busy;
     discard.disabled = busy;
     controls.disabled = !isRetrieval && disabled;
     for (const input of inputs) input.disabled = disabled;
     if (defaultModelSelect) defaultModelSelect.disabled = disabled;
     if (allowPolicySelect) allowPolicySelect.disabled = disabled;
+    for (const [name, { badge, resetBtn }] of fieldMeta) {
+      resetBtn.disabled = disabled;
+      if (!busy) badge.hidden = resetBtn.hidden = !overridden.has(name);
+    }
+    if (busy) save.disabled = true;
+    else syncSaveState();
   }
 
   function syncSubagentDraftFromSnapshot(snapshot: Configuration<Fields>) {
@@ -624,11 +625,8 @@ function options(
     }
     syncSubagentDraftFromSnapshot(snapshot);
     controls.hidden = false;
-    setFieldsDisabled(!writable || busy);
     save.hidden = false;
     reload.hidden = true;
-    syncOverrideMeta();
-    syncSaveState();
     if (!writable && !notice.textContent) {
       notice.textContent = t("pluginSettings.readOnly");
     }
@@ -636,10 +634,7 @@ function options(
 
   async function resetOneField(fieldName: string) {
     if (!accepted || busy || !writable) return;
-    busy = true;
-    save.disabled = true;
-    setFieldsDisabled(true);
-    syncOverrideMeta();
+    setBusy(true);
     notice.textContent = t("pluginSettings.saving");
     try {
       const snapshot = await resetSettingField<Fields>(mux, namespace, accepted, fieldName, signal);
@@ -665,59 +660,41 @@ function options(
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      busy = false;
-      setFieldsDisabled(!accepted || !writable);
-      syncOverrideMeta();
-      syncSaveState();
+      setBusy(false);
     }
   }
 
   async function load(moveFocus = false) {
-    busy = true;
-    reload.disabled = save.disabled = true;
-    setFieldsDisabled(true);
-    syncOverrideMeta();
+    setBusy(true);
     notice.textContent = t("plugin.state.loading");
     try {
       const response = await describeSettings<Fields>(mux, namespace, signal);
       if (signal.aborted) return;
       overridden = new Set(response.overridden);
       writable = response.writable;
-      busy = false;
       notice.textContent = "";
       show({...response.version, value:response.value});
     } catch (error) {
       if (signal.aborted) return;
-      busy = false;
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      busy = false;
-      setFieldsDisabled(!accepted || !writable);
-      reload.disabled = false;
-      syncOverrideMeta();
-      syncSaveState();
+      setBusy(false);
     }
     if (moveFocus && accepted) inputs[0]?.focus();
   }
 
-  form.addEventListener("input", () => {
+  function changed() {
     syncSaveState();
-    if (reload.hidden && writable) notice.textContent = "";
-  });
-  form.addEventListener("change", () => {
-    syncSaveState();
-    if (reload.hidden && writable) notice.textContent = "";
-  });
+    if (reload.hidden && writable && notice.textContent) notice.textContent = "";
+  }
+  for (const input of inputs) input.addEventListener(input.tagName === "SELECT" ? "change" : "input", changed);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!accepted || save.disabled || busy || !writable) return;
     const { setFields, resetFields, invalid } = pendingMutations();
     if (invalid) return;
-    busy = true;
-    save.disabled = true;
-    setFieldsDisabled(true);
-    syncOverrideMeta();
+    setBusy(true);
     notice.textContent = t("pluginSettings.saving");
     try {
       let current = accepted;
@@ -734,24 +711,18 @@ function options(
         accepted = current;
         overridden.delete(fieldName);
       }
-      busy = false;
       show(current);
       notice.textContent = t("pluginSettings.saved");
     } catch (error) {
       if (signal.aborted) return;
-      busy = false;
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      busy = false;
-      setFieldsDisabled(!accepted || !writable);
-      syncOverrideMeta();
-      syncSaveState();
+      setBusy(false);
     }
   });
   controls.hidden = !isRetrieval;
   reload.hidden = save.hidden = true;
-  setFieldsDisabled(true);
   void load();
   if (isSubagent) void loadSubagentCatalog();
   if (isRetrieval) void loadRetrievalProviders();
