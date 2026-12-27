@@ -22,6 +22,7 @@ use rsi_tools_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     fs::Permissions,
     io::{Read as _, Write as _},
@@ -1430,36 +1431,38 @@ impl ToolExecutor for WriteTool {
     }
 }
 
-/// R27: Maps LF-normalized needle matches back to exact byte spans in `original`,
-/// leaving every untouched byte (including mixed CRLF/LF line endings) untouched.
-fn find_lf_normalized_spans(original: &str, needle: &str) -> Vec<Range<usize>> {
-    let lf_needle = needle.replace("\r\n", "\n");
-    if lf_needle.is_empty() {
-        return Vec::new();
-    }
-    let orig_bytes = original.as_bytes();
-    let mut lf_original = Vec::with_capacity(orig_bytes.len());
-    let mut lf_to_orig = Vec::with_capacity(orig_bytes.len() + 1);
-    let mut i = 0_usize;
-    while i < orig_bytes.len() {
-        lf_to_orig.push(i);
-        if orig_bytes[i] == b'\r' && orig_bytes.get(i + 1) == Some(&b'\n') {
-            lf_original.push(b'\n');
-            i += 2;
-        } else {
-            lf_original.push(orig_bytes[i]);
-            i += 1;
+fn edit_spans<'a>(
+    original: &'a str,
+    source: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = Range<usize>> + Clone + 'a {
+    // Match boundaries are monotonic. Each CR stripped for the fallback shifts
+    // every subsequent byte offset by one, including the end of its own match.
+    let mut cursor = 0;
+    let mut removed = 0;
+    let mut original_offset = move |pos: usize| {
+        if original.len() != source.len() {
+            while cursor < pos + removed {
+                if original.as_bytes()[cursor..].starts_with(b"\r\n") {
+                    removed += 1;
+                    cursor += 1;
+                }
+                cursor += 1;
+            }
         }
+        pos + removed
+    };
+    source
+        .match_indices(needle)
+        .map(move |(pos, text)| original_offset(pos)..original_offset(pos + text.len()))
+}
+
+fn normalize_lines(text: &str) -> Cow<'_, str> {
+    if text.contains("\r\n") {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
     }
-    lf_to_orig.push(orig_bytes.len());
-    let lf_str = std::str::from_utf8(&lf_original).expect("CRLF->LF preserves UTF-8");
-    lf_str
-        .match_indices(&lf_needle)
-        .map(|(lf_start, matched)| {
-            let lf_end = lf_start + matched.len();
-            lf_to_orig[lf_start]..lf_to_orig[lf_end]
-        })
-        .collect()
 }
 
 fn apply_bounded_edit(
@@ -1469,82 +1472,75 @@ fn apply_bounded_edit(
     new_string: &str,
     replace_all: bool,
 ) -> Result<(String, usize), (String, String)> {
-    let verbatim_spans: Vec<Range<usize>> = original
-        .match_indices(old_string)
-        .map(|(idx, s)| idx..idx + s.len())
-        .collect();
-
-    let (spans, normalize_new_to_span_crlf) = if !verbatim_spans.is_empty() {
-        (verbatim_spans, false)
-    } else if original.contains("\r\n") || old_string.contains("\r\n") {
-        let mapped = find_lf_normalized_spans(original, old_string);
-        if mapped.is_empty() {
-            return Err((
-                "MATCH_NOT_FOUND".into(),
-                format!("old_string was not found in {file_label}"),
-            ));
-        }
-        (mapped, true)
+    let literal = original.contains(old_string);
+    let (source, needle) = if literal {
+        (Cow::Borrowed(original), Cow::Borrowed(old_string))
     } else {
+        (normalize_lines(original), normalize_lines(old_string))
+    };
+    let spans = edit_spans(original, &source, &needle);
+    let mut count = 0;
+    let mut matched = 0;
+    let mut crlf_count = 0;
+    for span in spans.clone() {
+        count += 1;
+        matched += span.len();
+        crlf_count += usize::from(span.len() > needle.len());
+    }
+    if count == 0 {
         return Err((
             "MATCH_NOT_FOUND".into(),
             format!("old_string was not found in {file_label}"),
         ));
-    };
-
-    if spans.len() > 1 && !replace_all {
+    }
+    if count > 1 && !replace_all {
         return Err((
             "AMBIGUOUS_MATCH".into(),
             format!(
-                "old_string matched {} locations in {file_label}; provide more surrounding context or set replace_all=true",
-                spans.len()
+                "old_string matched {count} locations in {file_label}; provide more surrounding context or set replace_all=true"
             ),
         ));
     }
 
-    let active_spans = if replace_all { &spans[..] } else { &spans[..1] };
-    let lf_new = normalize_new_to_span_crlf.then(|| new_string.replace("\r\n", "\n"));
-    let crlf_new = lf_new.as_ref().map(|s| s.replace('\n', "\r\n"));
-
-    // R26: Preflight exact final byte length with checked arithmetic BEFORE allocating output!
-    let mut final_len = original.len();
-    for span in active_spans {
-        let orig_piece = &original[span.clone()];
-        let repl_len = if normalize_new_to_span_crlf && orig_piece.contains("\r\n") {
-            crlf_new.as_ref().expect("crlf_new").len()
-        } else if let Some(lf) = &lf_new {
-            lf.len()
-        } else {
-            new_string.len()
-        };
-        final_len = final_len
-            .checked_sub(span.len())
-            .and_then(|v| v.checked_add(repl_len))
-            .filter(|&v| v <= MAX_WRITE_BYTES)
-            .ok_or_else(|| {
-                (
-                    "FILE_TOO_LARGE".into(),
-                    "edited file exceeds 16 MiB write limit".into(),
-                )
-            })?;
+    let replacement = if literal {
+        Cow::Borrowed(new_string)
+    } else {
+        normalize_lines(new_string)
+    };
+    let added = if crlf_count == 0 {
+        0
+    } else {
+        replacement.matches('\n').count()
+    };
+    // Both inputs are at most 16 MiB. Even one replacement per byte fits u64.
+    let size = (original.len() - matched) as u64
+        + count as u64 * replacement.len() as u64
+        + crlf_count as u64 * added as u64;
+    if size > MAX_WRITE_BYTES as u64 {
+        return Err((
+            "FILE_TOO_LARGE".into(),
+            "edited file exceeds 16 MiB write limit".into(),
+        ));
     }
-
-    let mut out = String::with_capacity(final_len);
-    let mut cursor = 0_usize;
-    for span in active_spans {
+    let crlf = (added != 0).then(|| replacement.replace('\n', "\r\n"));
+    if size == 0 {
+        return Ok((String::new(), count));
+    }
+    let mut out = String::with_capacity(usize::try_from(size).expect("bounded by MAX_WRITE_BYTES"));
+    let mut cursor = 0;
+    for span in spans {
         out.push_str(&original[cursor..span.start]);
-        let orig_piece = &original[span.clone()];
-        if normalize_new_to_span_crlf && orig_piece.contains("\r\n") {
-            out.push_str(crlf_new.as_ref().expect("crlf_new"));
-        } else if let Some(lf) = &lf_new {
-            out.push_str(lf);
+        if span.len() > needle.len()
+            && let Some(text) = &crlf
+        {
+            out.push_str(text);
         } else {
-            out.push_str(new_string);
+            out.push_str(&replacement);
         }
         cursor = span.end;
     }
     out.push_str(&original[cursor..]);
-    Ok((out, active_spans.len()))
+    Ok((out, count))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1694,5 +1690,40 @@ impl ToolExecutor for EditTool {
             Err((code, _)) if code == "CANCELLED" => Err(ToolError::Cancelled),
             Err((code, msg)) => tool_err(&code, msg),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_bounded_edit;
+
+    #[test]
+    fn literal_hits_take_priority_over_normalized_ones() {
+        let source = "a\r\nb\n尾\na\nb";
+        assert_eq!(
+            apply_bounded_edit(source, "source", "a\nb", "x\ny", true).unwrap(),
+            ("a\r\nb\n尾\nx\ny".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn fallback_tracks_original_offsets_and_per_match_endings() {
+        let source = "前\r\nA\r\nB\nC\nA\nB\nC\r\n尾";
+        let needle = "A\r\nB\r\nC";
+        let error = apply_bounded_edit(source, "file", needle, "x\ny", false).unwrap_err();
+        assert_eq!(error.0, "AMBIGUOUS_MATCH");
+        assert!(error.1.contains("matched 2 locations"));
+        assert_eq!(
+            apply_bounded_edit(source, "file", needle, "x\r\ny", true).unwrap(),
+            ("前\r\nx\r\ny\nx\ny\r\n尾".to_owned(), 2)
+        );
+    }
+
+    #[test]
+    fn dense_matches_are_non_overlapping_and_counted_even_when_deleted() {
+        let source = "a".repeat(100_000);
+        let (out, count) = apply_bounded_edit(&source, "s", "aa", "", true).unwrap();
+        assert!(out.is_empty());
+        assert_eq!(count, 50_000);
     }
 }

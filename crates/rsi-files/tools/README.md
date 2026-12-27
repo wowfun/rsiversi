@@ -64,6 +64,13 @@ existing file permissions and untouched CRLF/LF line endings on `edit`, sync
 staged file data and the parent directory around atomic rename, and unlink failed
 staging files on error.
 
+`edit` counts non-overlapping literal matches and reports the exact count on
+ambiguity. Only a literal miss permits an LF-normalized search. For that
+fallback each replacement uses CRLF if its matched text contains CRLF, and
+LF otherwise. Counting and copying walk the matches in source order, without
+keeping a collection per occurrence or a source offset for every byte.
+The output size check precedes allocation of the edited file.
+
 Native write and edit use the additional directories of the invoking Turn's
 execution lease in workspace-write mode. The normalized target must remain
 under an admitted root, opened without symlink traversal. Read-only and
