@@ -2,11 +2,7 @@
 
 export type TokenKind = "kw" | "str" | "cmt" | "num" | "typ" | "tag" | "fn" | "add" | "del";
 
-export interface SyntaxToken {
-  readonly kind: TokenKind;
-  readonly start: number;
-  readonly end: number;
-}
+type TokenVisitor = (kind:TokenKind, start:number, end:number) => void;
 
 const KEYWORDS_C_LIKE = new Set([
   "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "crate",
@@ -92,27 +88,29 @@ const semicolonLanguages = new Set(["ini","lisp","clojure","wat"]);
 /** Closing delimiter of a multiline comment or string crossing a line or chunk boundary. */
 export interface ChunkCarryState { end?: string; }
 
-export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState): SyntaxToken[] {
-  if (!line || lang === "text") return [];
-  const tokens: SyntaxToken[] = [];
+export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState, emit?: TokenVisitor): void {
+  if (!line || lang === "text") return;
   const len = line.length;
   if (lang === "diff") {
     const kind = line.startsWith("@@") || line.startsWith("diff ") ? "kw"
       : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined;
-    return kind ? [{kind, start:0, end:len}] : [];
+    if (kind) emit?.(kind,0,len);
+    return;
   }
   const hashComment = hashLanguages.has(lang);
-  const slashComment = !hashComment && !dashLanguages.has(lang) && !semicolonLanguages.has(lang) &&
+  const dashComment = dashLanguages.has(lang);
+  const semicolonComment = semicolonLanguages.has(lang);
+  const slashComment = !hashComment && !dashComment && !semicolonComment &&
     lang !== "html" && lang !== "md" && lang !== "latex";
 
   if (lang === "md") {
     if (/^\s*#{1,6}\s/.test(line)) {
-      tokens.push({ kind: "kw", start: 0, end: len });
-      return tokens;
+      emit?.("kw",0,len);
+      return;
     }
     if (/^\s*```/.test(line)) {
-      tokens.push({ kind: "cmt", start: 0, end: len });
-      return tokens;
+      emit?.("cmt",0,len);
+      return;
     }
   }
 
@@ -120,26 +118,26 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
     const close = line.indexOf(delimiter, from);
     const end = close < 0 ? len : close + delimiter.length;
     const string = delimiter[0] === '"' || delimiter[0] === "'" || delimiter[0] === "`";
-    tokens.push({kind:string ? "str" : "cmt", start, end});
-    if (carry) carry.end = close < 0 ? delimiter : undefined;
+    emit?.(string ? "str" : "cmt", start, end);
+    carry.end = close < 0 ? delimiter : undefined;
     return end;
   }
 
-  let i = carry?.end ? block(0, 0, carry.end) : 0;
+  let i = carry.end ? block(0, 0, carry.end) : 0;
   while (i < len) {
     const ch = line.charCodeAt(i);
     // Line comments
     if (slashComment && ch === 47 && line.charCodeAt(i + 1) === 47) {
-      tokens.push({ kind: "cmt", start: i, end: len });
+      emit?.("cmt",i,len);
       break;
     }
     if ((slashComment || lang === "sql" || lang === "hcl") && ch === 47 && line.charCodeAt(i + 1) === 42) {
       i = block(i, i + 2, "*/");
       continue;
     }
-    if ((hashComment && ch === 35) || (dashLanguages.has(lang) && line.startsWith("--", i)) ||
-        (semicolonLanguages.has(lang) && ch === 59) || (lang === "latex" && ch === 37)) {
-      tokens.push({ kind: "cmt", start: i, end: len });
+    if ((hashComment && ch === 35) || (dashComment && ch === 45 && line.charCodeAt(i+1) === 45) ||
+        (semicolonComment && ch === 59) || (lang === "latex" && ch === 37)) {
+      emit?.("cmt",i,len);
       break;
     }
     if (ch === 60 && lang === "html" && line.startsWith("<!--", i)) {
@@ -147,7 +145,7 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
       continue;
     }
     // HTML / XML tags
-    if (lang === "html" && ch === 60) {
+    if (emit && lang === "html" && ch === 60) {
       let j = i + 1;
       if (line.charCodeAt(j) === 47) j++;
       if (isIdentStart(line.charCodeAt(j))) {
@@ -156,7 +154,7 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
           if (cj >= 128 || ((CHAR_FLAGS[cj] ?? 0) & 1) === 0) break;
           j++;
         }
-        tokens.push({ kind: "tag", start: i, end: j });
+        emit("tag",i,j);
         i = j;
         continue;
       }
@@ -182,9 +180,13 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
         }
         j++;
       }
-      if (carry && quote === 96 && j >= len && (j === i+1 || line.charCodeAt(j-1) !== quote)) carry.end = "`";
-      tokens.push({ kind: "str", start: i, end: Math.min(j, len) });
+      if (quote === 96 && j >= len && (j === i+1 || line.charCodeAt(j-1) !== quote)) carry.end = "`";
+      emit?.("str",i,Math.min(j,len));
       i = j;
+      continue;
+    }
+    if (!emit) {
+      i++;
       continue;
     }
     // Numbers
@@ -195,7 +197,7 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
         if (cj >= 128 || ((CHAR_FLAGS[cj] ?? 0) & 2) === 0) break;
         j++;
       }
-      tokens.push({ kind: "num", start: i, end: j });
+      emit("num",i,j);
       i = j;
       continue;
     }
@@ -213,21 +215,20 @@ export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState
       const word = line.slice(i, j);
       if (lang === "json") {
         if (word === "true" || word === "false" || word === "null") {
-          tokens.push({ kind: "kw", start: i, end: j });
+          emit("kw",i,j);
         }
       } else if (lang === "sql" ? sqlKeywords.has(word.toLowerCase()) : KEYWORDS_C_LIKE.has(word)) {
-        tokens.push({ kind: "kw", start: i, end: j });
+        emit("kw",i,j);
       } else if (line.charCodeAt(j) === 40) {
-        tokens.push({ kind: "fn", start: i, end: j });
+        emit("fn",i,j);
       } else if (ch >= 65 && ch <= 90 && j - i > 1 && hasLower) {
-        tokens.push({ kind: "typ", start: i, end: j });
+        emit("typ",i,j);
       }
       i = j;
       continue;
     }
     i++;
   }
-  return tokens;
 }
 
 export interface HighlightTarget {
@@ -238,10 +239,10 @@ export interface HighlightTarget {
   readonly compare?: string;
 }
 
-function tokenRange(source: Text, offset: number, token: Pick<SyntaxToken, "start" | "end">): StaticRange {
+function tokenRange(source: Text, offset: number, start: number, end: number): StaticRange {
   return new StaticRange({
-    startContainer: source, startOffset: offset + token.start,
-    endContainer: source, endOffset: offset + token.end,
+    startContainer: source, startOffset: offset + start,
+    endContainer: source, endOffset: offset + end,
   });
 }
 
@@ -265,9 +266,8 @@ function mark(marks: Marks, name: string, range: StaticRange) {
 
 function paintLine(marks: Marks, source: Text, grammar: string, offset: number, end: number, carry: ChunkCarryState) {
   const text = source.substringData(offset, end - offset);
-  for (const token of tokenizeLine(text, grammar, carry)) {
-    mark(marks, "rsi-md-" + token.kind, tokenRange(source, offset, token));
-  }
+  tokenizeLine(text, grammar, carry, (kind, from, to) =>
+    mark(marks, "rsi-md-" + kind, tokenRange(source, offset, from, to)));
 }
 
 function registerCodeBlock() {
@@ -374,13 +374,13 @@ export function createCodeHighlights() {
   const enabled = globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
   function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
     if (!enabled || text.length > maxLineLength) return;
-    const tokens = tokenizeLine(text, lang, carry);
-    for (const token of tokens) mark(marks,"rsi-tok-" + token.kind,tokenRange(source,offset,token));
+    tokenizeLine(text, lang, carry, (kind, from, to) =>
+      mark(marks, "rsi-tok-" + kind, tokenRange(source, offset, from, to)));
   }
   function compare(source: Text, text: string, offset: number, other: string, side: "old" | "new") {
     if (!enabled) return;
     const range = innerChange(text,other);
-    if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range));
+    if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range.start,range.end));
   }
   function clear() {
     for (const [name,{color,ranges}] of marks) {
@@ -390,11 +390,13 @@ export function createCodeHighlights() {
     marks.clear();
   }
   function scan(text:string, lang:string, carry:ChunkCarryState) {
+    // A skipped chunk cannot change state without a closing or opening delimiter.
+    if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
     for (let from = 0; from < text.length;) {
       const newline = text.indexOf("\n",from);
-      const end = newline < 0 ? text.length : newline;
+      const end = newline < 0 ? text.length : newline + 1;
       if (end - from <= maxLineLength) tokenizeLine(text.slice(from,end),lang,carry);
-      from = end+1;
+      from = end;
     }
   }
   return {paint,compare,clear,scan};

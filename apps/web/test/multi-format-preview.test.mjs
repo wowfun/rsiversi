@@ -4,9 +4,15 @@ import { strToU8, zipSync, zlibSync } from "fflate";
 import { readDocx, readPptx } from "../viewers/openxml-doc.js";
 import { readPdf } from "../viewers/pdf-parser.js";
 import { readOpenXml } from "../viewers/openxml-sheet.js";
-import { innerChange, languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
+import { createCodeHighlights, innerChange, languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
 import { StreamingDiffParser, MAXIMUM_DIFF_LINE_BYTES } from "../src/models/review-diff.ts";
 import { reviewLayout, pageBlocks } from "../src/plugins/review-lines.ts";
+
+function lineTokens(line, lang, state = {}) {
+  const result = [];
+  tokenizeLine(line, lang, state, (kind, start, end) => result.push({kind,start,end}));
+  return result;
+}
 
 function splitRows(page) {
   const rows = [];
@@ -356,7 +362,7 @@ test("readOpenXml extracts explicit cell styles when styles.xml defines fonts/fi
 test("single-pass syntax tokenizer and unified/split diff pairing handle keywords, comments, and line numbers", () => {
   assert.equal(languageFromPath("src/engine.rs"), "rust");
   assert.equal(languageFromPath("src/app.tsx"), "ts");
-  const toks = tokenizeLine('pub fn compute(val: MyType) -> usize { return 42; } // fast', "rust");
+  const toks = lineTokens('pub fn compute(val: MyType) -> usize { return 42; } // fast', "rust");
   assert.ok(toks.some(t => t.kind === "kw"));
   assert.ok(toks.some(t => t.kind === "typ"));
   assert.ok(toks.some(t => t.kind === "num"));
@@ -473,16 +479,35 @@ test("paged review preserves every source coordinate through uneven and empty re
   }
 });
 
+test("jumping past source chunks preserves the same lexer state as painting each row", () => {
+  const {scan} = createCodeHighlights();
+  for (const [lang, chunks] of [
+    ["ts", ["const x='/*';\n// /*\n", " /* start\n", "only text\n".repeat(64),
+      "end */ const text = `first\n", "/* ignored\n", "`;\n"]],
+    ["python", ['# """ ignored\nplain = 1\n', '"""hello\n', ' # details\n'.repeat(64), 'end"""\n']],
+    ["julia", ["'''doc\n", "ignored\n", "end'''\n"]],
+    ["html", ["<a href='<!--'>\n", "<!-- hidden\n", "still hidden\n".repeat(64), "--><p>ok</p>\n"]],
+    ["sql", ["select count(*) /* open\n", "close */ -- /* ignored\n"]],
+  ]) {
+    const skipped = {}, painted = {};
+    for (const chunk of chunks) {
+      scan(chunk, lang, skipped);
+      for (const line of chunk.match(/[^\n]*\n/g)) lineTokens(line,lang,painted);
+      assert.equal(skipped.end,painted.end);
+    }
+  }
+});
+
 test("syntax carry crosses chunks for block comments, multiline strings and markup", () => {
   const state = {};
-  tokenizeLine("/* comment", "ts", state);
-  assert.deepEqual(tokenizeLine("still open", "ts", state), [{kind:"cmt",start:0,end:10}]);
-  assert.deepEqual(tokenizeLine("*/ run()", "ts", state).map(token=>token.kind),["cmt","fn"]);
-  tokenizeLine('"""doc', "python", state);
-  assert.deepEqual(tokenizeLine('more""" # trailing', "python", state).map(token=>token.kind),["str","cmt"]);
-  tokenizeLine("<!--", "html", state);
-  assert.deepEqual(tokenizeLine("--><h1>", "html", state).map(token=>token.kind),["cmt","tag"]);
-  assert.equal(tokenizeLine("SELECT 1 -- query", "sql")[0].kind,"kw");
+  lineTokens("/* comment", "ts", state);
+  assert.deepEqual(lineTokens("still open", "ts", state), [{kind:"cmt",start:0,end:10}]);
+  assert.deepEqual(lineTokens("*/ run()", "ts", state).map(token=>token.kind),["cmt","fn"]);
+  lineTokens('"""doc', "python", state);
+  assert.deepEqual(lineTokens('more""" # trailing', "python", state).map(token=>token.kind),["str","cmt"]);
+  lineTokens("<!--", "html", state);
+  assert.deepEqual(lineTokens("--><h1>", "html", state).map(token=>token.kind),["cmt","tag"]);
+  assert.equal(lineTokens("SELECT 1 -- query", "sql")[0].kind,"kw");
   assert.equal(languageFromPath("/dev/Dockerfile"),"docker");
   for(const name of ["cfg","tex","exs","hcl","hs","rb","jl","graphql","swift","ps1","php","scala","proto","groovy"]) {
     assert.notEqual(languageFromPath("sample."+name),"text");

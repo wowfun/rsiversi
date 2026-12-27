@@ -86,7 +86,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
   let selection;
-  const carries = [{}];
+  const carries = [undefined];
   function position(at) {
     let page = 0;
     while (page + 1 < starts.length && starts[page+1] <= at) page++;
@@ -115,15 +115,14 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     const end = Math.min(number + PAGE, lines + 1);
     let start = 0;
     const page = (number - 1) / PAGE;
-    const paint = lang !== "text" && highlight;
-    // Direct jumps only scan skipped text for its delimiter state. No hidden line nodes.
+    const paint = lang !== "text" && highlights && highlight;
+    const carry = {end:carries[Math.min(page, carries.length - 1)]};
+    // A page boundary needs only the delimiter, not the skipped rows' tokens.
     while (paint && carries.length <= page) {
       const next = carries.length;
-      const carry = {...carries[next-1]};
       paint.scan(text.slice(starts[next-1],starts[next]),lang,carry);
-      carries.push(carry);
+      carries.push(carry.end);
     }
-    const carry = {...carries[page]};
     while (number < end) {
       const row = doc.createElement("span");
       row.className = "code-line";
@@ -137,7 +136,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       start = stop;
     }
     chunk.replaceChildren(rows);
-    if (paint) carries[page+1] = carry;
+    if (paint) carries[page+1] = carry.end;
   }
   for (let i = 0; i < starts.length; i++) {
     const chunk = doc.createElement("span");
