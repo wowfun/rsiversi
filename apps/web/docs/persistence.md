@@ -148,7 +148,9 @@ adapting to viewport changes writes a preference.
 `rsi.sidebar-right.v1` holds optional inspector layout preferences in
 localStorage. Keep the 32 most recently used Session layouts, each at most
 4 KiB of JSON. Save completed user edits to the panel order, split, pinned
-Start tab, selection and floating rectangles. Showing or hiding an unpinned Start page by itself, opening a fresh session,
+Start tab, selection and floating rectangles. A line jump or label change
+within an open tab updates the view without serializing a layout. Showing
+or hiding an unpinned Start page by itself, opening a fresh session,
 reading a checkpoint and adapting the layout to the viewport cause no
 writes. Returning to the default removes that Session. Ignore unavailable
 storage and malformed or oversized checkpoints.

@@ -79,6 +79,40 @@ test("dockkit_revoked_target_cannot_resurrect",t => {
   assert.deepEqual(reopened.store.getSnapshot().openTabs,[files]);
 });
 
+test("closing tabs to the right leaves the selected prefix and live PTYs",() => {
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectRightTab(files);
+  dock.selectRightTab(review);
+  dock.syncTerminalTabs(["shell"]);
+  dock.openDocument({id:"plan-12",type:"plan",seq:12});
+  dock.openChatTab({id:"child",title:"Work"});
+  dock.closeTabsToRight(review);
+  assert.deepEqual(state().openTabs,[files,review,{kind:"terminal",id:"shell"}]);
+  assert.deepEqual(state().documents,[]);
+  assert.deepEqual(state().chatTabs,[]);
+});
+
+test("line jumps and chat labels keep geometry undo without serializing a layout",t => {
+  storage(t);
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectSession("root");
+  dock.selectRightTab(files);
+  const file = {id:"notes",type:"file",name:"notes.txt",path:"deadbeef"};
+  dock.openDocument(file);
+  dock.openChatTab({id:"child",title:"Work"},{mode:"background-lazy"});
+  dock.openInSplit({kind:"chat",id:"child"});
+  const encode = t.mock.method(JSON,"stringify");
+  dock.openDocument({...file,line:42});
+  dock.openChatTab({id:"child",title:"Updated title"});
+  assert.equal(encode.mock.callCount(),0);
+  assert.equal(dock.undo(),true);
+  assert.equal(state().secondaryTab,null);
+  assert.equal(state().documents[0].line,42);
+  assert.equal(state().chatTabs[0].title,"Updated title");
+});
+
 test("inspector checkpoints contain only bounded, non-authorizing layout keys",t => {
   const saved = storage(t);
   const dock = createDockStore();

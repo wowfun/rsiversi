@@ -245,18 +245,18 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
 }
 
 // Unchanged tab lists retain their subscribers' current views.
-function without<T>(items: readonly T[], remove: (item:T) => boolean): readonly T[] {
+function without<T>(items: readonly T[], remove: (item:T, index:number) => boolean): readonly T[] {
   const first = items.findIndex(remove);
   if (first < 0) return items;
   const kept = items.slice(0,first);
   for (let i = first + 1; i < items.length; i++) {
     const item = items[i]!;
-    if (!remove(item)) kept.push(item);
+    if (!remove(item,i)) kept.push(item);
   }
   return kept;
 }
 
-function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab) => boolean): DockLayoutState {
+function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab, index:number) => boolean): DockLayoutState {
   const remaining = without(s.openTabs,remove);
   if (remaining === s.openTabs) return s;
   const floating = without(s.floating,item => !remaining.includes(item.tab));
@@ -290,13 +290,16 @@ type Saved = [id:string, open:boolean, pinned:boolean, keys:string[], primary:nu
 function checkpoint(id:string, s:SessionLayout):Saved | undefined {
   const keys:string[] = [];
   const tabs:RightDockTab[] = [];
-  const documents = s.documents.length ? new Map(s.documents.map(doc => [doc.id,doc])) : undefined;
+  let plans:Map<string,number> | undefined;
+  for (const doc of s.documents) {
+    if (doc.type === "plan") (plans ??= new Map()).set(doc.id,doc.seq);
+  }
   for (const tab of s.openTabs) {
     if (tab.kind === "builtin") keys.push(tab.tab);
     else if (tab.kind === "document") {
-      const doc = documents?.get(tab.id);
-      if (!doc || !("seq" in doc)) continue;
-      keys.push(doc.type + "-" + doc.seq);
+      const seq = plans?.get(tab.id);
+      if (seq === undefined) continue;
+      keys.push("plan-" + seq);
     } else continue;
     tabs.push(tab);
   }
@@ -414,11 +417,14 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     if (layout) {
       if (!drag) record(state,next);
     } else {
-      if (state.openTabs.some(tab => !next.openTabs.includes(tab))) {
+      const tabsChanged = state.openTabs !== next.openTabs;
+      if (tabsChanged && (drag || past.length || future.length) &&
+          state.openTabs.some(tab => !next.openTabs.includes(tab))) {
         past.length = future.length = 0;
         drag = undefined;
       }
-      save(next);
+      if (tabsChanged || state.rightOpen !== next.rightOpen ||
+          state.rightTab !== next.rightTab || state.secondaryTab !== next.secondaryTab) save(next);
     }
     store.setState(next);
   }
@@ -484,7 +490,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     closeOtherTabs:(tab:RightDockTab) => change(s => removeTabs(s, item => item.kind !== "terminal" && !rightDockTabEquals(item,tab))),
     closeTabsToRight:(tab:RightDockTab) => change(s => {
       const index = indexOf(s.openTabs,tab);
-      return index < 0 ? s : removeTabs(s,item => item.kind !== "terminal" && s.openTabs.indexOf(item) > index);
+      return index < 0 ? s : removeTabs(s,(item,i) => i > index && item.kind !== "terminal");
     }),
     moveTab(tab:RightDockTab, destination:RightDockTab) {
       change(s => {
