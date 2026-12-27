@@ -81,7 +81,8 @@ export function mountSidebarBrowserPane(
   const addressBox = doc.createElement("div");
   addressBox.className = "rsi-browser-address-box";
   const addressInput = doc.createElement("input");
-  addressInput.type = "text";
+  addressInput.inputMode = "url";
+  addressInput.enterKeyHint = "go";
   addressInput.className = "rsi-input rsi-browser-address";
   addressInput.spellcheck = false;
   addressInput.autocomplete = "off";
@@ -118,6 +119,7 @@ export function mountSidebarBrowserPane(
 
   const viewport = doc.createElement("div");
   viewport.className = "rsi-browser-viewport";
+  viewport.tabIndex = -1;
   viewport.setAttribute("aria-label", t("dock.browser"));
 
   const overlay = doc.createElement("div");
@@ -302,14 +304,10 @@ export function mountSidebarBrowserPane(
     executeRequest(restoreTarget ? nav.navigate(restoreTarget) : nav.reload());
   }
 
-  addressInput.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
-    event.preventDefault();
-    loadUrl(addressInput.value);
-  });
   toolbar.addEventListener("submit", event => {
     event.preventDefault();
     loadUrl(addressInput.value);
+    if (!addressFailure && doc.activeElement === addressInput) viewport.focus({preventScroll:true});
   });
   backBtn.addEventListener("click", () => native ? native.history("back") : executeRequest(nav.back()));
   forwardBtn.addEventListener("click", () => native ? native.history("forward") : executeRequest(nav.forward()));
