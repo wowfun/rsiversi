@@ -1962,6 +1962,9 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   min-height: 0;
   padding: 14px 24px;
 }
+@media (pointer: coarse) {
+  .rsi-dock-body.rsi-inspector-start { padding-block-start: 8px; }
+}
 .rsi-inspector-start::after { content: ""; flex: 0 1 10%; }
 .rsi-guide-hero {
   display: inline-flex;
@@ -1978,7 +1981,8 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   width: 56px;
   height: 56px;
 }
-.rsi-guide-card {
+.rsi-guide-card,
+.rsi-guide-shells {
   display: flex;
   align-items: center;
   flex: none;
@@ -1988,7 +1992,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   padding: 14px 20px;
   text-align: start;
   border: 0.5px solid var(--rsi-border-l3);
-  border-radius: var(--rsi-radius-lg);
+  border-radius: var(--rsi-radius-xl);
   background: light-dark(#ffffff, #232324);
   color: var(--rsi-text);
   font: inherit;
@@ -1997,7 +2001,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   cursor: pointer;
   transition: background-color var(--rsi-transition-fast) ease, border-color var(--rsi-transition-fast) ease;
 }
-.rsi-guide-card:is(:hover, [aria-expanded="true"]) {
+:is(.rsi-guide-card, .rsi-guide-shells):is(:hover, [aria-expanded="true"]) {
   background: var(--rsi-hover-bg);
   border-color: var(--rsi-border-l3);
 }
@@ -2043,15 +2047,27 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   padding: 12px;
   overflow-wrap: anywhere;
 }
-.rsi-guide-shell { width: min(380px,100%); position: relative; }
-.rsi-guide-shell > .rsi-guide-card { padding-inline-end: 58px; }
+.rsi-guide-shell {
+  display: flex;
+  flex: none;
+  width: min(380px, 100%);
+}
+.rsi-guide-shell > .rsi-guide-card {
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: 0;
+  overflow-wrap: anywhere;
+  border-inline-end: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
 .rsi-guide-shells {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  right: 12px;
-  width: 32px;
-  height: 32px;
+  justify-content: center;
+  width: 56px;
+  padding: 0;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
   color: var(--rsi-text-muted);
 }
 .rsi-guide-shells .rsi-icon { width: 14px; height: 14px; }
@@ -6512,7 +6528,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 .rsi-terminal-pane:has(.rsi-terminal-search) > .rsi-terminal-hand-back { display: none; }
 @media (pointer: coarse), (max-width: 767px) {
-  .rsi-terminal-pane :is(input, button), .rsi-guide-shell .rsi-guide-shells {
+  .rsi-terminal-pane :is(input, button) {
     min-width: 44px;
     min-height: 44px;
   }

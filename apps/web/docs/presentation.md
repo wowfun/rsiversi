@@ -104,7 +104,11 @@ navigation commands belong to the workbench in both environments.
 Start groups workspace tools as rounded cards (Workspace files, New terminal,
 optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
 and plugins) and hosts the `sidebar.right.tab.guide` extension slots.
-Browser and More tools share the final row when both fit. Choosing
+Each card uses the 20-pixel corner radius. Start reserves the same space above
+the cards for both tab-strip heights. The terminal card has adjacent controls
+for starting the default shell and choosing a different one. Each control
+owns its full hit area and focus ring. Browser and More tools share the
+final row when both fit. Choosing
 a card replaces Start unless the user has pinned it. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
 menu items. Escape returns focus to the originating tab.

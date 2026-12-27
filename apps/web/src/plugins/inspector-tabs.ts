@@ -140,7 +140,6 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       const button = doc.createElement("button");
       button.type = "button";
       button.className = "rsi-guide-card";
-      button.dataset.guide = id;
 
       const iconWrap = doc.createElement("span");
       iconWrap.className = "rsi-guide-icon";
@@ -163,7 +162,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       let fallback: HTMLElement = button;
       if (id === "terminal") {
         const chooser = doc.createElement("button");
-        chooser.className = "rsi-btn-ghost rsi-guide-shells";
+        chooser.className = "rsi-guide-shells";
         chooser.type = "button";
         chooser.append(icon(doc,"chevron-down"));
         chooser.setAttribute("aria-label", t("terminal.chooseShell"));
@@ -184,6 +183,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         fallback.className = "rsi-guide-shell";
         fallback.append(button,chooser);
       }
+      fallback.dataset.guide = id;
       if (rowOwner && entry) {
         const slotRow = doc.createElement("div");
         container.append(slotRow);
