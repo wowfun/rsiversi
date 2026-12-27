@@ -23,12 +23,18 @@ pub(crate) fn deferred(
         .collect())
 }
 
+pub(crate) type Reservations = Arc<std::sync::OnceLock<std::collections::BTreeSet<String>>>;
+
+pub(crate) enum Role {
+    Service(Reservations),
+    Application(std::collections::BTreeSet<String>),
+}
+
 /// Staging is a normal child Profile; both product entry paths use this owner.
 pub(crate) async fn stage(
     composition: &StandardComposition,
     plan: &mut ActivationPlan,
-    service: bool,
-    additional_reserved: std::collections::BTreeSet<String>,
+    role: Role,
 ) -> rsi_meta::Result<Arc<ScopedProfile>> {
     let factory = plan
         .context()
@@ -36,7 +42,7 @@ pub(crate) async fn stage(
         .execution()
         .prepare({
             let composition = composition.clone();
-            move || composition.native_bootstrap_factory(service, additional_reserved)
+            move || composition.native_bootstrap_factory(role)
         })
         .await
         .map_err(activation)?
@@ -52,7 +58,7 @@ pub(crate) async fn stage(
         .register_local_contract::<rsi_agent_composition::AgentCompositionSourceContract>()
         .map_err(activation)?;
     let mut entries = Vec::new();
-    if service {
+    if factory.require_service_owner {
         builder
             .register_local_contract::<rsi_service_host::ServiceOwnerContract>()
             .map_err(activation)?;

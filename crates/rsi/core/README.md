@@ -651,6 +651,12 @@ Reserving client IDs reads the [domain declarations](../client-composition/READM
 A Service launch computes its key from the same linked Host that preflight
 accepted. The Inspector and name reservations borrow that assembly. Only an
 explicit preview collects the full descriptions for its caller.
+When starting a Service, preflight also supplies the exact linked names
+reserved for native selection, including daemon-only plugins. An embedded
+Service with an already staged catalog uses its accepted Host after Base
+storage admission. A newly staged generation still gets a new Host.
+Application staging combines its own plugin names with the linked Service
+declarations without constructing a Service Host or computing a launch key.
 Every resulting Host catalog freezes before activation and rejects duplicate
 factory/fragment identities, including collisions with built-ins. Exact repeated
 marker declarations are shared; two Rust marker types claiming the same key are

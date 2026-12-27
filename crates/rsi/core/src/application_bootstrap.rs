@@ -177,8 +177,9 @@ mod native {
             let native = crate::native_addons::bootstrap::stage(
                 &self.composition.service,
                 &mut plan,
-                false,
-                self.composition.reserved_plugins(),
+                crate::native_addons::bootstrap::Role::Application(
+                    self.composition.reserved_plugins(),
+                ),
             )
             .await?;
             let staging = native

@@ -21,17 +21,19 @@ pub(crate) async fn start(
     launch_key: Option<String>,
     parent: Option<&Context>,
 ) -> Result<ProfileOwner> {
-    composition.preflight_service(program.clone(), launch_key.as_deref())?;
+    let service = composition.preflight_service(program.clone(), launch_key.as_deref())?;
     if let Some((staging, changes)) = composition.native_subscription() {
         let parent =
             parent.ok_or_else(|| boot("a staged composition must remain in its owning Runtime"))?;
-        let host = build(&composition, launch_key.as_deref())?;
+        crate::composition::admit_base_storage(composition.paths()).map_err(boot)?;
         let source = composition.service_catalog_source(staging, launch_key);
-        let profile = ScopedProfile::start_subscribed(&host, parent, program, source, changes)
-            .await
-            .map_err(boot)?;
+        let profile =
+            ScopedProfile::start_subscribed(&service.host, parent, program, source, changes)
+                .await
+                .map_err(boot)?;
         return Ok(ProfileOwner::scoped(composition.paths().clone(), profile));
     }
+    let reserved = composition.bootstrap_reservations(service);
     let paths = composition.paths().clone();
     let mut builder =
         HostBuilder::new(paths.clone()).runtime_limits(crate::runtime_policy::runtime_limits());
@@ -44,6 +46,7 @@ pub(crate) async fn start(
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
             Arc::new(Bootstrap {
+                reserved,
                 composition,
                 program,
                 launch_key,
@@ -76,6 +79,7 @@ pub(crate) async fn start(
 
 #[derive(Debug)]
 struct Bootstrap {
+    reserved: crate::native_addons::bootstrap::Reservations,
     composition: StandardComposition,
     program: ProfileProgram,
     launch_key: Option<String>,
@@ -92,8 +96,7 @@ impl PluginFactory for Bootstrap {
         let native = crate::native_addons::bootstrap::stage(
             &self.composition,
             &mut plan,
-            true,
-            std::collections::BTreeSet::default(),
+            crate::native_addons::bootstrap::Role::Service(self.reserved.clone()),
         )
         .await?;
         let staging = native

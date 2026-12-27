@@ -50,7 +50,7 @@ pub(crate) struct NativeAddonFactory {
     /// Bootstrap stages native catalogs before the Service's integration owners exist.
     pub(crate) capture_service_inputs: bool,
     pub(crate) source_watch: rsi_meta_profile::SourceWatchPolicy,
-    pub(crate) reserved: Arc<std::sync::OnceLock<std::collections::BTreeSet<String>>>,
+    pub(crate) reserved: super::bootstrap::Reservations,
 }
 
 #[derive(Clone, Debug)]

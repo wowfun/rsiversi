@@ -151,9 +151,19 @@ pub struct StandardCodingTools {
 
 #[derive(Debug)]
 pub(crate) struct ServiceBuild {
-    host: Host,
+    pub(crate) host: Host,
     presets: AgentPresetLaunchIdentity,
     addons: StandardAddonSet,
+    #[cfg(unix)]
+    reserved: crate::native_addons::bootstrap::Reservations,
+}
+
+struct ServiceDeclarations {
+    service: StandardAddon,
+    presets: AgentPresetLaunchIdentity,
+    inspector: Arc<crate::inspector::InspectorFactory>,
+    #[cfg(unix)]
+    reserved: crate::native_addons::bootstrap::Reservations,
 }
 
 /// Pure standard Host/Profile preview and the exact owner-generation identity.
@@ -811,12 +821,18 @@ impl StandardComposition {
     #[cfg(unix)]
     pub(crate) fn native_bootstrap_factory(
         &self,
-        require_service_owner: bool,
-        additional_reserved: std::collections::BTreeSet<String>,
+        role: crate::native_addons::bootstrap::Role,
     ) -> rsi_host::Result<crate::native_addons::NativeAddonFactory> {
+        use crate::native_addons::bootstrap::Role;
         let base = self.agent_addons()?;
-        let mut reserved = self.native_linked_plugins()?;
-        reserved.extend(additional_reserved);
+        let (require_service_owner, reserved) = match role {
+            Role::Service(reserved) => (true, reserved),
+            Role::Application(extra) => {
+                let mut reserved = self.native_linked_plugins()?;
+                reserved.extend(extra);
+                (false, Arc::new(OnceLock::from(reserved)))
+            }
+        };
         Ok(crate::native_addons::NativeAddonFactory {
             paths: self.paths.clone(),
             linux_tools: self.coding_tools.is_some(),
@@ -828,7 +844,7 @@ impl StandardComposition {
             require_service_owner,
             capture_service_inputs: false,
             source_watch: self.source_watch.clone(),
-            reserved: Arc::new(std::sync::OnceLock::from(reserved)),
+            reserved,
         })
     }
 
@@ -1219,7 +1235,7 @@ impl StandardComposition {
         profile: &HostProfileDocument,
     ) -> crate::Result<StandardHostPreview> {
         let service = self
-            .build_internal(false, None)
+            .linked_service(None)
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
         let launch_key = self.host_identity(profile, &service)?;
         let profile = match &profile.path {
@@ -1272,7 +1288,7 @@ impl StandardComposition {
 
     /// Builds the generic Host without reading a Host Profile or activating plugins.
     pub fn build(self) -> rsi_host::Result<Host> {
-        self.build_internal(true, None).map(|service| service.host)
+        self.ready_host(true, None)
     }
 
     /// Freezes the standard catalog for pure inspection without materializing preset assets.
@@ -1290,7 +1306,7 @@ impl StandardComposition {
         #[cfg(not(unix))]
         let deferred = std::collections::BTreeSet::new();
         let service = self
-            .build_internal(false, launch_key)
+            .linked_service(launch_key)
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
         service
             .host
@@ -1305,14 +1321,12 @@ impl StandardComposition {
     }
 
     pub(crate) fn preview_service(&self, launch_key: Option<&str>) -> rsi_host::Result<Host> {
-        self.build_internal(false, launch_key)
-            .map(|service| service.host)
+        self.ready_host(false, launch_key)
     }
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn build_daemon(self, launch_key: &str) -> rsi_host::Result<Host> {
-        self.build_internal(true, Some(launch_key))
-            .map(|service| service.host)
+        self.ready_host(true, Some(launch_key))
     }
 
     fn preset_catalog(
@@ -1355,7 +1369,7 @@ impl StandardComposition {
         builder: &mut StandardAddonBuilder,
         presets: AgentPresetCatalog,
         addons: &StandardAddonSet,
-        reserved: Arc<std::sync::OnceLock<std::collections::BTreeSet<String>>>,
+        reserved: crate::native_addons::bootstrap::Reservations,
     ) -> rsi_host::Result<()> {
         builder
             .register_local_contract::<rsi_agent_composition::AgentCompositionSourceContract>()?;
@@ -1396,17 +1410,13 @@ impl StandardComposition {
         clippy::too_many_lines,
         reason = "One exhaustive projection keeps related state transitions and ownership visible together"
     )]
-    fn build_internal(
+    fn service_declarations(
         &self,
-        admit_storage: bool,
+        agent_addons: &StandardAddonSet,
         local_api: Option<&str>,
-    ) -> rsi_host::Result<ServiceBuild> {
+    ) -> rsi_host::Result<ServiceDeclarations> {
         let coding_tools_enabled = self.coding_tools.is_some();
-        let paths = self.paths.clone();
-        if admit_storage {
-            admit_base_storage(&paths)?;
-        }
-        let agent_addons = self.agent_addons()?;
+        let paths = &self.paths;
         let preset_settings = crate::agent_preset::ServicePresetSettingsFactory::new(
             paths.config().join("settings.json"),
         );
@@ -1508,7 +1518,7 @@ impl StandardComposition {
             .as_ref()
             .and_then(|tools| tools.review_git.as_deref());
         builder.register_fragment(base_fragment(
-            &paths,
+            paths,
             coding_tools_enabled,
             self.user_home.as_deref(),
             review_git,
@@ -1672,7 +1682,7 @@ impl StandardComposition {
                     UpdateMode::RestartRequired,
                     crate::local_control::Factory::new(
                         self.source_watch.clone(),
-                        &paths,
+                        paths,
                         crate::ProfileCatalog::new(paths.clone(), self.applications.clone())
                             .protocols(),
                     ),
@@ -1700,31 +1710,74 @@ impl StandardComposition {
                 ],
             ))?;
         }
-        let service_addon = builder.build()?;
-        let frozen_digest = self.linked_agent_addons()?.digest_with(&service_addon);
-        let addons = agent_addons.merged(service_addon)?;
-        #[cfg(unix)]
-        if self.native_staging.is_none() {
-            reserved
-                .set(self.linked_plugins(&addons))
-                .expect("new catalog reservation");
-        }
+        Ok(ServiceDeclarations {
+            service: builder.build()?,
+            presets: preset_identity,
+            inspector,
+            #[cfg(unix)]
+            reserved,
+        })
+    }
+
+    fn linked_service(&self, local_api: Option<&str>) -> rsi_host::Result<ServiceBuild> {
+        let agent_addons = self.agent_addons()?;
+        let ServiceDeclarations {
+            service,
+            presets,
+            inspector,
+            #[cfg(unix)]
+            reserved,
+        } = self.service_declarations(agent_addons, local_api)?;
+        let frozen_digest = self.linked_agent_addons()?.digest_with(&service);
+        let addons = agent_addons.merged(service)?;
         inspector.freeze(&addons)?;
-        let mut host =
-            HostBuilder::new(paths).runtime_limits(crate::runtime_policy::runtime_limits());
+        let mut host = HostBuilder::new(self.paths.clone())
+            .runtime_limits(crate::runtime_policy::runtime_limits());
         addons.register_into(&mut host, AddonScope::Service)?;
         host.define("rsi_standard_addons", json!(frozen_digest))?;
         Ok(ServiceBuild {
             host: host.build()?,
-            presets: preset_identity,
+            presets,
             addons,
+            #[cfg(unix)]
+            reserved,
         })
+    }
+
+    fn ready_host(&self, admit_storage: bool, local_api: Option<&str>) -> rsi_host::Result<Host> {
+        if admit_storage {
+            admit_base_storage(&self.paths)?;
+        }
+        let service = self.linked_service(local_api)?;
+        #[cfg(unix)]
+        if self.native_staging.is_none() {
+            self.reserve_plugins(&service);
+        }
+        Ok(service.host)
+    }
+
+    #[cfg(unix)]
+    fn reserve_plugins(&self, service: &ServiceBuild) {
+        service
+            .reserved
+            .set(self.linked_plugins(&service.addons))
+            .expect("new catalog reservation");
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn bootstrap_reservations(
+        &self,
+        service: ServiceBuild,
+    ) -> crate::native_addons::bootstrap::Reservations {
+        self.reserve_plugins(&service);
+        service.reserved
     }
 
     #[cfg(unix)]
     fn native_linked_plugins(&self) -> rsi_host::Result<std::collections::BTreeSet<String>> {
-        let service = self.build_internal(false, None)?;
-        Ok(self.linked_plugins(&service.addons))
+        let agent = self.agent_addons()?;
+        let declarations = self.service_declarations(agent, None)?;
+        Ok(self.linked_plugins(&agent.merged(declarations.service)?))
     }
 
     #[cfg(unix)]
@@ -1756,8 +1809,8 @@ impl rsi_application::ProfileCatalogSource for ServiceCatalog {
             .with_native_staging(self.staging.clone())
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
         composition
-            .build_internal(false, self.launch_key.as_deref())
-            .map(|service| Arc::new(service.host))
+            .ready_host(false, self.launch_key.as_deref())
+            .map(Arc::new)
     }
     fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.staging.manager.changes()
@@ -2779,6 +2832,47 @@ mod tests {
                 .iter()
                 .any(|entry| entry.plugin == SESSION_FACTORY)
         );
+        assert!(root.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn daemon_preflight_reserves_the_actual_linked_catalog_without_activation() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let paths = HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let composition = StandardComposition::new(
+            paths,
+            BTreeMap::new(),
+            None,
+            crate::ApplicationCatalogMetadata::default(),
+        );
+        let linked = composition.native_linked_plugins().unwrap();
+        assert!(linked.contains(SESSION_FACTORY));
+        assert!(linked.contains("rsi.workspace.client"));
+        assert!(!linked.contains("rsi.service.management"));
+        let program = ProfileProgram::from_profile(rsi_host::Profile::default());
+        let service = composition
+            .preflight_service(program.clone(), None)
+            .unwrap();
+        assert_eq!(
+            composition.bootstrap_reservations(service).get(),
+            Some(&linked)
+        );
+        let daemon = composition
+            .preflight_service(program, Some("example"))
+            .unwrap();
+        let reserved = composition.bootstrap_reservations(daemon);
+        let names = reserved.get().unwrap();
+        assert!(names.contains("rsi.service.management"));
+        assert!(names.is_superset(&linked));
         assert!(root.read_dir().unwrap().next().is_none());
     }
 
