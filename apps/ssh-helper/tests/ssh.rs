@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+#[path = "support/cache.rs"]
+mod cache;
 #[path = "support/context.rs"]
 mod context;
 #[path = "support/files.rs"]
@@ -105,9 +107,7 @@ async fn await_absent(service: &str, epoch: u64, configuration: &Path) {
 async fn actual_ssh_upload_executes_and_keeps_owner_until_last_client_then_reaps() {
     let server = support::Server::new();
     let image = artifact().await;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).unwrap();
-    let service = hex::encode(random);
+    let (service, _namespace) = cache::namespace();
     let prepared = server.prepare();
     let configuration_path = prepared.directory().to_path_buf();
     let connected = bounded(rsi_ssh_client::connect(
@@ -263,25 +263,12 @@ async fn concurrent_ssh_cache_contention_is_typed_and_cancelled_startup_is_not_r
     };
     let server = support::Server::new();
     let image = artifact().await;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).unwrap();
-    let service = hex::encode(random);
-    let uid = std::process::Command::new("/usr/bin/id")
-        .arg("-u")
-        .output()
-        .unwrap();
-    assert!(uid.status.success());
-    let uid = String::from_utf8(uid.stdout)
-        .unwrap()
-        .trim()
-        .parse::<u32>()
-        .unwrap();
-    let runtime = std::path::PathBuf::from(format!("/run/user/{uid}"));
-    let cache = rsi_ssh_helper::ArtifactCache::open(&runtime, &service).unwrap();
+    let (service, namespace) = cache::namespace();
+    let cache = rsi_ssh_helper::ArtifactCache::open(&cache::runtime(), &service).unwrap();
     cache
         .collect(rsi_ssh_helper::WriterLockPolicy::Immediate)
         .unwrap();
-    let writer = runtime.join("rsi-ssh").join(&service).join("writer.lock");
+    let writer = namespace.path().join("writer.lock");
     let mut locked = std::process::Command::new("/usr/bin/flock")
         .arg(&writer)
         .args(["/bin/sh", "-c", "printf 'ready\\n'; read ignored"])
@@ -405,10 +392,7 @@ async fn concurrent_ssh_cache_contention_is_typed_and_cancelled_startup_is_not_r
     await_absent(&service, 4, &first_path).await;
     await_absent(&service, 5, &second_path).await;
     assert_eq!(std::fs::read_to_string(&started_path).unwrap(), "started\n");
-    let installed = runtime
-        .join("rsi-ssh")
-        .join(&service)
-        .join(hex::encode(image.digest()));
+    let installed = namespace.path().join(hex::encode(image.digest()));
     let inode = std::fs::metadata(&installed).unwrap().ino();
     std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&installed, b"corrupt inactive helper").unwrap();

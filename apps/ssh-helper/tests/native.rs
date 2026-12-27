@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+#[path = "support/cache.rs"]
+mod cache;
 #[path = "support/context.rs"]
 mod context;
 #[path = "support/files.rs"]
@@ -58,9 +60,7 @@ async fn installed_application(kill_during_request: bool) {
         "use a release or debug=0 helper image"
     );
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
-    let mut namespace = [0; 16];
-    getrandom::fill(&mut namespace).unwrap();
-    let service = hex::encode(namespace);
+    let (service, _namespace) = cache::namespace();
     let epoch = 1u64;
     let unit = rsi_ssh_helper::TransientUnit::new(&service, epoch).unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -183,24 +183,31 @@ async fn verify_killed_request(client: &ProcessConnection, root: &std::path::Pat
         .await
         .unwrap();
     let input = process.stdin();
-    let bytes = vec![b'x'; 65536];
-    let mut pending = None;
-    for _ in 0..64 {
-        let writer = input.clone();
-        let bytes = bytes.clone();
-        let mut writing = tokio::spawn(async move { writer.write(&bytes).await });
-        if let Ok(result) = tokio::time::timeout(Duration::from_millis(100), &mut writing).await {
-            result.unwrap().unwrap();
-        } else {
-            pending = Some(writing);
-            break;
+    let bytes = vec![b'x'; rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES];
+    let mut waiting = input.write(&bytes);
+    bounded(async {
+        let mut blocked = false;
+        loop {
+            // An overlap can briefly occupy the input slot even with room in
+            // the pipe. Require another rejection with no intervening ACK.
+            let mut probe = input.write(if blocked { b"must not enter" } else { &bytes });
+            let reply = tokio::select! {
+                biased;
+                result = &mut waiting => {
+                    waiting = probe;
+                    result
+                }
+                result = &mut probe => result,
+            };
+            match reply {
+                Ok(_) => blocked = false,
+                Err(ProcessError::Capacity) if blocked => break,
+                Err(ProcessError::Capacity) => blocked = true,
+                Err(error) => panic!("unexpected pipe write failure: {error}"),
+            }
         }
-    }
-    let waiting = pending.expect("native ACK must still be pending at SIGKILL");
-    assert_eq!(
-        bounded(input.write(b"must not enter")).await,
-        Err(ProcessError::Capacity)
-    );
+    })
+    .await;
     assert!(
         tokio::process::Command::new("/usr/bin/systemctl")
             .args([
@@ -216,10 +223,7 @@ async fn verify_killed_request(client: &ProcessConnection, root: &std::path::Pat
             .unwrap()
             .success()
     );
-    assert_eq!(
-        bounded(waiting).await.unwrap(),
-        Err(ProcessError::OutcomeUnknown)
-    );
+    assert_eq!(bounded(waiting).await, Err(ProcessError::OutcomeUnknown));
     assert!(bounded(client.resolve("shell")).await.is_err());
     drop(process);
 }

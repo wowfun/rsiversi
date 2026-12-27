@@ -23,7 +23,12 @@ cgroup v2, enabled service watchdogs, Bubblewrap, openat2 and the same-CPU musl
 helper. The fixture uses the installed sshd's normal subprocess paths by default;
 `RSI_TEST_SSH_SESSION` and `RSI_TEST_SSH_AUTH` select explicit subprocess paths
 only when using an extracted newer OpenSSH package. No developer SSH settings or
-keys are read. The aggregate CI contract requires this job.
+keys are read. Each test reserves a private, temporary Service directory
+in the native helper cache and removes that directory when it exits.
+The aggregate CI contract requires this job.
+The native SIGKILL scenario fills an unread pipe and confirms sustained
+backpressure through competing write replies before killing the helper.
+The in-flight write must report an unknown outcome and the unit must disappear.
 The cache-contention scenario observes the native SSH launch before cancelling
 its waiter, checks cleanup of every later successful epoch, and corrupts an
 inactive image in its own private namespace to verify recovery through a fresh

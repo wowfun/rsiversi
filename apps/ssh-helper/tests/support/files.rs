@@ -56,13 +56,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     let second = owner.lease(current.clone()).unwrap();
     let view = resource.view(&second).unwrap();
     let page = view
-        .read(
-            binding.clone(),
-            file.token.clone(),
-            0,
-            12,
-            CancellationToken::new(),
-        )
+        .read(binding.clone(), file.token, 0, 12, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(page.bytes.as_ref(), b"target\0bytes");
@@ -76,14 +70,8 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     ));
     current.0.cancel();
     assert_eq!(
-        view.read(
-            binding.clone(),
-            file.token.clone(),
-            0,
-            1,
-            CancellationToken::new()
-        )
-        .await,
+        view.read(binding.clone(), file.token, 0, 1, CancellationToken::new())
+            .await,
         Err(FilesError::Cancelled)
     );
     view.release(&binding, &file.token).unwrap();
