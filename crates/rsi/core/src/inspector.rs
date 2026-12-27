@@ -19,7 +19,7 @@ impl InspectorFactory {
         let values = declarations
             .descriptions()
             .map(|value| FactoryDeclaration {
-                addon: value.addon.clone(),
+                addon: value.addon.to_owned(),
                 scope: match value.scope {
                     crate::AddonScope::Service => "service",
                     crate::AddonScope::Agent => "agent",
@@ -28,7 +28,7 @@ impl InspectorFactory {
                 }
                 .into(),
                 identity: value.identity.clone(),
-                update_mode: value.update_mode.clone(),
+                update_mode: value.update_mode.to_owned(),
             })
             .collect();
         self.declarations.set(values).map_err(|_| {

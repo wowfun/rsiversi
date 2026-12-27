@@ -713,7 +713,7 @@ fn resolved_addon_provenance_and_portable_declarations_are_prepare_free() {
     let set = StandardAddonSet::new([addon.build().unwrap()]).unwrap();
     assert_eq!(
         set.descriptions().next().unwrap().identity,
-        *resolved.identity()
+        resolved.identity()
     );
     assert_eq!(factory.prepared.load(Ordering::SeqCst), 0);
 }

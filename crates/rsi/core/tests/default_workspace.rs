@@ -28,7 +28,7 @@ fn reserved_application_factories_match_the_linked_catalog() {
     let actual: std::collections::BTreeSet<_> = catalog
         .addons
         .descriptions()
-        .map(|entry| entry.plugin.clone())
+        .map(|entry| entry.plugin.to_owned())
         .collect();
     let reserved = rsi::BASE_APPLICATION_PLUGINS
         .iter()

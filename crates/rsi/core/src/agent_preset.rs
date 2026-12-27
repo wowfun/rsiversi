@@ -205,7 +205,7 @@ pub(crate) fn standard_agent_profile_compiler(
         addons
             .descriptions()
             .filter(|factory| factory.scope == crate::AddonScope::Agent)
-            .map(|factory| factory.plugin.clone()),
+            .map(|factory| factory.plugin.to_owned()),
     )
     .with_isolation_markers(
         addons.agent_isolation_markers("local"),
@@ -238,7 +238,7 @@ pub(crate) fn native_agent_profile_compiler(
         compiler,
         base.descriptions()
             .filter(|entry| entry.scope == crate::AddonScope::Agent)
-            .map(|entry| entry.plugin.clone())
+            .map(|entry| entry.plugin.to_owned())
             .chain(
                 selected
                     .iter()

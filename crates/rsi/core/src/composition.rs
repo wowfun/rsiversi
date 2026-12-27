@@ -1246,7 +1246,11 @@ impl StandardComposition {
         Ok(StandardHostPreview {
             launch_key,
             profile,
-            factories: service.addons.descriptions().cloned().collect(),
+            factories: service
+                .addons
+                .descriptions()
+                .map(AddonFactoryDescription::into_owned)
+                .collect(),
         })
     }
 
@@ -1785,7 +1789,7 @@ impl StandardComposition {
         addons
             .descriptions()
             .filter(|entry| matches!(entry.identity, rsi_meta::FactoryIdentity::Linked { .. }))
-            .map(|entry| entry.plugin.clone())
+            .map(|entry| entry.plugin.to_owned())
             .chain(self.applications.plugins().iter().cloned())
             .chain(crate::client_composition::linked_plugins().map(str::to_owned))
             .chain(std::iter::once("rsi.meta.profile".into()))

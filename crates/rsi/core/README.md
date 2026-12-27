@@ -615,8 +615,11 @@ Addons use `StandardAddonBuilder`, immutable `StandardAddon`, and
 markers, explicit Profile fragments, target platforms and descriptive factory
 metadata. `register_resolved` preserves an embedder-supplied `ResolvedFactory`,
 including NativeCatalog provenance; linked registration uses the same path.
-Descriptions carry the complete `FactoryIdentity`, and frozen Host/Agent catalogs
-and product digests retain it without substituting a linked revision. Native
+Descriptions borrow the complete `FactoryIdentity` from the resolved factory.
+The add-on owns its name once. Only factories with custom summaries or
+schemas retain authoring data. Preview and discovery take owned copies at
+their output boundaries. Host and Agent catalogs and the product digest
+preserve the complete provenance, including the exact native artifact. Native
 values must come from the embedder's existing NativeCatalog; this declaration API
 does not load artifacts. `isolate_agent_portable` declares generation-private
 Portable service keys for native providers and their linked bridges, using the
@@ -677,8 +680,13 @@ that marker in all three catalogs, and its ordinary connection Fiber owns the
 publication and withdrawal. It does not turn an arbitrary Local capability into
 an API: the addon must still supply and enable an endpoint and a matching client.
 Missing exports fail application activation with connection cleanup retained.
-Factory metadata uses the public addon byte/depth/platform/count limits; schema
-traversal retains only a depth-bounded iterator stack. A preset manager records
+The public byte limit covers each complete factory description and the
+aggregate compact JSON size. Host identifier limits bound a description
+without custom fields. Custom descriptions are checked when supplied.
+A catalog near the aggregate limit uses exact lengths so escaping cannot
+reject a valid assembly or admit an oversized one. The ordered launch
+identity uses the same length-prefixed JSON as preview. Schema traversal
+retains only a depth-bounded iterator stack. A preset manager records
 its declaring composition identity, and attaching or later changing addon inputs
 cannot silently pair an old compiler with a different contribution catalog.
 

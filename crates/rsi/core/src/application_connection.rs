@@ -74,8 +74,7 @@ impl ConnectionFactory {
             }
             message.truncate(end);
         }
-        *(self.diagnostic.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        *(self.diagnostic.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(RsiError::Boot(message.clone()));
         MetaError::Activation(message)
     }
@@ -203,12 +202,10 @@ pub fn standard_application_host(
         extras,
     } = composition;
     let application = catalog.build(&service, arguments)?;
-    let actual: std::collections::BTreeSet<_> = application
+    if !application
         .addons
-        .descriptions()
-        .map(|entry| entry.plugin.clone())
-        .collect();
-    if &actual != catalog.metadata().plugins() {
+        .matches_plugins(catalog.metadata().plugins())
+    {
         return Err(boot(
             "application catalog factories differ from reserved metadata",
         ));

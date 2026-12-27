@@ -248,7 +248,7 @@ fn base_metadata_matches_registered_application_factories() {
     let actual: std::collections::BTreeSet<_> = catalog
         .addons
         .descriptions()
-        .map(|description| description.plugin.as_str())
+        .map(|description| description.plugin)
         .collect();
     let expected: std::collections::BTreeSet<_> =
         rsi::BASE_APPLICATION_PLUGINS.iter().copied().collect();

@@ -570,10 +570,7 @@ pub(crate) fn validate_selection(
     base: &StandardAddonSet,
     selected: &[NativeAddonRecord],
 ) -> Result<()> {
-    let mut plugins: BTreeSet<_> = base
-        .descriptions()
-        .map(|entry| entry.plugin.clone())
-        .collect();
+    let mut plugins: BTreeSet<_> = base.descriptions().map(|entry| entry.plugin).collect();
     if selected.len()
         > rsi_host::HostLimits::default()
             .maximum_factories
@@ -594,7 +591,7 @@ pub(crate) fn validate_selection(
                 "unsupported native target",
             ));
         }
-        if !plugins.insert(record.plugin().to_owned()) {
+        if !plugins.insert(record.plugin()) {
             return Err(NativeAddonUpdateError::Selection(
                 "duplicate plugin identity",
             ));

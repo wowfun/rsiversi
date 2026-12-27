@@ -69,7 +69,7 @@ config = { service = "fixture.native.tools" }
         .isolate_agent_portable("fixture.native.tools")
         .unwrap();
     let set = StandardAddonSet::new([addon.build().unwrap()]).unwrap();
-    assert_eq!(set.descriptions().next().unwrap().identity, identity);
+    assert_eq!(set.descriptions().next().unwrap().identity, &identity);
     let host = composition(root.path())
         .with_addons(set)
         .build()

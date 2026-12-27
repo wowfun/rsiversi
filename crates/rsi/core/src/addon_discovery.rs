@@ -79,7 +79,7 @@ impl StandardAddonSet {
             entries.insert(
                 format!("factory:{}", description.plugin),
                 AddonDiscoveryEntry::Factory {
-                    description: description.clone(),
+                    description: description.into_owned(),
                 },
             );
         }

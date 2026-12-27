@@ -46,7 +46,7 @@ impl ApplicationComposition {
         self.extras
             .descriptions()
             .filter(|entry| entry.scope == AddonScope::Application)
-            .map(|entry| entry.plugin.clone())
+            .map(|entry| entry.plugin.to_owned())
             .collect()
     }
 }

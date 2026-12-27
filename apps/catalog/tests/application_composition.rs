@@ -173,7 +173,7 @@ fn official_factory_reservations_are_exact_without_constructing_them_in_service(
     let actual: std::collections::BTreeSet<_> = catalog
         .addons
         .descriptions()
-        .map(|entry| entry.plugin.clone())
+        .map(|entry| entry.plugin.to_owned())
         .collect();
     assert_eq!(&actual, provider.metadata().plugins());
     assert!(!root.path().join("state").exists());

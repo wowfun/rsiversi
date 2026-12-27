@@ -35,30 +35,70 @@ pub enum AddonScope {
     Client,
 }
 
-/// Public authoring information; never an activation validator.
+/// Public authoring information, borrowed from a catalog or owned by a snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct AddonFactoryDescription {
+pub struct AddonFactoryDescription<Text = String, Identity = FactoryIdentity, Schema = Value> {
     /// Owning addon identity.
-    pub addon: String,
+    pub addon: Text,
     /// Exact catalog plugin identity.
-    pub plugin: String,
+    pub plugin: Text,
     /// Selected composition role.
     pub scope: AddonScope,
     /// Exact linked revision or native artifact provenance.
-    pub identity: FactoryIdentity,
+    pub identity: Identity,
     /// Meta update behavior.
-    pub update_mode: String,
+    pub update_mode: Text,
     /// Bounded human-readable description.
-    pub summary: String,
+    pub summary: Text,
     /// Optional descriptive configuration schema. Prepare remains authoritative.
-    pub configuration_schema: Option<Value>,
+    pub configuration_schema: Option<Schema>,
+}
+
+type Description<'a> = AddonFactoryDescription<&'a str, &'a FactoryIdentity, &'a Value>;
+
+impl Description<'_> {
+    /// Copies the selected row for a snapshot independent of the catalog.
+    pub fn into_owned(self) -> AddonFactoryDescription {
+        AddonFactoryDescription {
+            addon: self.addon.to_owned(),
+            plugin: self.plugin.to_owned(),
+            scope: self.scope,
+            identity: self.identity.clone(),
+            update_mode: self.update_mode.to_owned(),
+            summary: self.summary.to_owned(),
+            configuration_schema: self.configuration_schema.cloned(),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Factory {
-    description: AddonFactoryDescription,
-    description_bytes: usize,
+    scope: AddonScope,
     resolved: ResolvedFactory,
+    metadata: Option<Box<Metadata>>,
+}
+
+#[derive(Debug)]
+struct Metadata {
+    summary: String,
+    schema: Option<Value>,
+}
+
+impl Factory {
+    fn description<'a>(&'a self, addon: &'a str, plugin: &'a str) -> Description<'a> {
+        AddonFactoryDescription {
+            addon,
+            plugin,
+            scope: self.scope,
+            identity: self.resolved.identity(),
+            update_mode: match self.resolved.update_mode() {
+                UpdateMode::Replayable => "replayable",
+                UpdateMode::RestartRequired => "restart_required",
+            },
+            summary: self.metadata.as_ref().map_or("", |m| &m.summary),
+            configuration_schema: self.metadata.as_ref().and_then(|m| m.schema.as_ref()),
+        }
+    }
 }
 
 type RegisterMarker = fn(&mut HostBuilder) -> rsi_host::Result<()>;
@@ -120,6 +160,12 @@ struct Declaration {
 }
 
 impl Declaration {
+    fn descriptions(&self) -> impl Iterator<Item = Description<'_>> {
+        self.factories
+            .iter()
+            .map(|(plugin, factory)| factory.description(&self.id, plugin))
+    }
+
     fn register_bindings(
         &self,
         builder: &mut HostBuilder,
@@ -212,27 +258,12 @@ impl StandardAddonBuilder {
         if self.addon.factories.len() >= limits.maximum_factories {
             return Err(capacity("addon factories", limits.maximum_factories));
         }
-        let plugin = plugin.as_str().to_owned();
-        let description = AddonFactoryDescription {
-            addon: self.addon.id.clone(),
-            plugin: plugin.clone(),
-            scope,
-            identity: resolved.identity().clone(),
-            update_mode: match resolved.update_mode() {
-                UpdateMode::Replayable => "replayable",
-                UpdateMode::RestartRequired => "restart_required",
-            }
-            .into(),
-            summary: String::new(),
-            configuration_schema: None,
-        };
-        let description_bytes = measure_description(&description)?;
         self.addon.factories.insert(
-            plugin,
+            plugin.as_str().to_owned(),
             Factory {
-                description,
-                description_bytes,
+                scope,
                 resolved,
+                metadata: None,
             },
         );
         Ok(self)
@@ -271,11 +302,17 @@ impl StandardAddonBuilder {
         let factory = self.addon.factories.get_mut(plugin).ok_or_else(|| {
             HostError::Bootstrap(format!("cannot describe undeclared factory `{plugin}`"))
         })?;
-        let mut description = factory.description.clone();
-        description.summary = summary.into();
-        description.configuration_schema = configuration_schema;
-        factory.description_bytes = measure_description(&description)?;
-        factory.description = description;
+        let summary = summary.into();
+        let mut description = factory.description(&self.addon.id, plugin);
+        description.summary = &summary;
+        description.configuration_schema = configuration_schema.as_ref();
+        measure_compact_json(&description, MAXIMUM_FACTORY_DESCRIPTION_BYTES).map_err(|()| {
+            HostError::Bootstrap("factory description exceeds its byte limit".into())
+        })?;
+        factory.metadata = Some(Box::new(Metadata {
+            summary,
+            schema: configuration_schema,
+        }));
         Ok(self)
     }
 
@@ -499,9 +536,11 @@ impl StandardAddonSet {
         let mut ids = BTreeSet::new();
         let mut plugins = BTreeSet::new();
         let mut exports = BTreeSet::new();
-        let mut description_bytes = 0_usize;
+        let limits = HostLimits::default();
+        let default_bytes = default_description_ceiling(&limits);
+        let mut description_ceiling = 0;
         let mut portable_keys = BTreeSet::new();
-        let max_factories = HostLimits::default().maximum_factories;
+        let max_factories = limits.maximum_factories;
         for StandardAddon(addon) in members {
             if !ids.insert(&addon.id) {
                 return Err(HostError::Bootstrap(format!(
@@ -518,13 +557,11 @@ impl StandardAddonSet {
                         plugin: plugin.clone().into(),
                     });
                 }
-                description_bytes += factory.description_bytes;
-                if description_bytes > MAXIMUM_ADDON_DESCRIPTION_BYTES {
-                    return Err(capacity(
-                        "addon descriptions",
-                        MAXIMUM_ADDON_DESCRIPTION_BYTES,
-                    ));
-                }
+                description_ceiling += if factory.metadata.is_some() {
+                    MAXIMUM_FACTORY_DESCRIPTION_BYTES
+                } else {
+                    default_bytes
+                };
             }
             for export in &addon.exports {
                 if !exports.insert(export.key) {
@@ -546,6 +583,19 @@ impl StandardAddonSet {
                 }
             }
         }
+        if rsi_counters::observe!(
+            Budgets,
+            description_ceiling > MAXIMUM_ADDON_DESCRIPTION_BYTES
+        ) {
+            let mut remaining = MAXIMUM_ADDON_DESCRIPTION_BYTES;
+            for StandardAddon(addon) in members {
+                for row in addon.descriptions() {
+                    remaining -= measure_compact_json(&row, remaining).map_err(|()| {
+                        capacity("addon descriptions", MAXIMUM_ADDON_DESCRIPTION_BYTES)
+                    })?;
+                }
+            }
+        }
         // The factory bound and uniqueness check span all roles. Only marker
         // identity and fragment namespaces are role-specific.
         for scope in [
@@ -563,9 +613,19 @@ impl StandardAddonSet {
     }
 
     /// Enumerates bounded authoring descriptions without invoking factories.
-    pub fn descriptions(&self) -> impl Iterator<Item = &AddonFactoryDescription> {
+    pub fn descriptions(&self) -> impl Iterator<Item = Description<'_>> {
+        self.declarations().flat_map(Declaration::descriptions)
+    }
+
+    pub(crate) fn matches_plugins(&self, expected: &BTreeSet<String>) -> bool {
         self.declarations()
-            .flat_map(|addon| addon.factories.values().map(|factory| &factory.description))
+            .map(|addon| addon.factories.len())
+            .sum::<usize>()
+            == expected.len()
+            && self
+                .declarations()
+                .flat_map(|addon| addon.factories.keys())
+                .all(|name| expected.contains(name))
     }
 
     /// Registers one role into a still-mutable generic Host catalog.
@@ -579,7 +639,7 @@ impl StandardAddonSet {
             for factory in addon
                 .factories
                 .values()
-                .filter(|factory| factory.description.scope == scope)
+                .filter(|factory| factory.scope == scope)
             {
                 builder.register_factory(factory.resolved.clone())?;
             }
@@ -621,7 +681,7 @@ impl StandardAddonSet {
         let mut catalog = AgentContributionCatalog::new(
             self.declarations()
                 .flat_map(|addon| addon.factories.values())
-                .filter(|factory| factory.description.scope == AddonScope::Agent)
+                .filter(|factory| factory.scope == AddonScope::Agent)
                 .map(|factory| factory.resolved.clone()),
         )
         .map_err(|error| HostError::Bootstrap(error.to_string()))?;
@@ -667,6 +727,7 @@ impl StandardAddonSet {
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         digest.update(b"rsi.standard.addons.v2");
+        let mut encoded = Vec::new();
         for addon in addons {
             component(&mut digest, b"addon-id");
             component(&mut digest, addon.id.as_bytes());
@@ -675,12 +736,13 @@ impl StandardAddonSet {
             for platform in &addon.platforms {
                 component(&mut digest, platform.as_bytes());
             }
-            for factory in addon.factories.values() {
+            for description in addon.descriptions() {
                 component(&mut digest, b"factory");
-                digest.update((factory.description_bytes as u64).to_le_bytes());
+                encoded.clear();
                 rsi_counters::observe!(Serialization);
-                serde_json::to_writer(&mut digest, &factory.description)
-                    .expect("immutable factory description was serialized at admission");
+                serde_json::to_writer(&mut encoded, &description)
+                    .expect("bounded factory description serializes into memory");
+                component(&mut digest, &encoded);
             }
             for marker in &addon.markers {
                 component(&mut digest, b"marker");
@@ -722,7 +784,7 @@ impl StandardAddonSet {
             if addon
                 .factories
                 .values()
-                .any(|factory| factory.description.scope != AddonScope::Application)
+                .any(|factory| factory.scope != AddonScope::Application)
                 || addon
                     .markers
                     .iter()
@@ -749,6 +811,12 @@ impl StandardAddonSet {
 fn component(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
+}
+
+fn default_description_ceiling(limits: &HostLimits) -> usize {
+    // Addon, plugin twice, and revision or digest, each at worst six JSON
+    // bytes per input byte, plus the fixed fields.
+    4 * 6 * limits.maximum_identifier_bytes + 256
 }
 
 fn identifier(kind: &'static str, value: &str) -> rsi_host::Result<()> {
@@ -826,11 +894,6 @@ pub(crate) fn measure_compact_json(
     let mut sink = CountingSink { len: 0, maximum };
     serde_json::to_writer(&mut sink, value).map_err(|_| ())?;
     Ok(sink.len)
-}
-
-fn measure_description(value: &impl Serialize) -> rsi_host::Result<usize> {
-    measure_compact_json(value, MAXIMUM_FACTORY_DESCRIPTION_BYTES)
-        .map_err(|()| HostError::Bootstrap("factory description exceeds its byte limit".into()))
 }
 
 impl AddonScope {
@@ -911,6 +974,92 @@ mod tests {
     }
 
     #[test]
+    fn default_description_ceiling_covers_fully_escaped_host_identifiers() {
+        let id = "\0".repeat(HostLimits::default().maximum_identifier_bytes);
+        let mut builder = StandardAddonBuilder::new(&id);
+        builder
+            .register_factory(
+                AddonScope::Application,
+                &id,
+                &id,
+                UpdateMode::RestartRequired,
+                Arc::new(rsi_tools::PortableToolsFactory),
+            )
+            .unwrap();
+        let set = StandardAddonSet::new([builder.build().unwrap()]).unwrap();
+        let description = set.descriptions().next().unwrap();
+        let bound = default_description_ceiling(&HostLimits::default());
+        assert!(bound <= MAXIMUM_FACTORY_DESCRIPTION_BYTES);
+        assert!(serde_json::to_vec(&description).unwrap().len() <= bound);
+    }
+
+    #[test]
+    fn metadata_at_the_aggregate_limit_is_accepted_but_one_extra_byte_is_not() {
+        let make = |extra: usize| {
+            let mut builder = StandardAddonBuilder::new("aggregate");
+            let count = MAXIMUM_ADDON_DESCRIPTION_BYTES / MAXIMUM_FACTORY_DESCRIPTION_BYTES;
+            for i in 0..=count {
+                builder
+                    .register_linked(
+                        format!("p{i:03}"),
+                        "1",
+                        UpdateMode::Replayable,
+                        Arc::new(rsi_tools::PortableToolsFactory),
+                    )
+                    .unwrap();
+            }
+            let blank = serde_json::to_vec(&builder.addon.descriptions().next().unwrap())
+                .unwrap()
+                .len();
+            let full = "x".repeat(MAXIMUM_FACTORY_DESCRIPTION_BYTES - blank);
+            // Leave room in the first row for one ordinary, undescribed factory.
+            for i in 0..count {
+                let summary = if i == 0 {
+                    &full[blank - extra..]
+                } else {
+                    &full
+                };
+                builder
+                    .describe_factory(&format!("p{i:03}"), summary, None)
+                    .unwrap();
+            }
+            builder.build()
+        };
+        make(0).unwrap();
+        assert!(matches!(
+            make(1),
+            Err(HostError::CapacityExceeded {
+                resource: "addon descriptions",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn descriptions_borrow_the_addon_name_across_scopes() {
+        let mut builder = StandardAddonBuilder::new("fixture.owner");
+        for (scope, id) in [
+            (AddonScope::Service, "service"),
+            (AddonScope::Agent, "agent"),
+        ] {
+            builder
+                .register_factory(
+                    scope,
+                    id,
+                    "v1",
+                    UpdateMode::Replayable,
+                    Arc::new(rsi_tools::PortableToolsFactory),
+                )
+                .unwrap();
+        }
+        let set = StandardAddonSet::new([builder.build().unwrap()]).unwrap();
+        let mut entries = set.descriptions();
+        let first = entries.next().unwrap();
+        let second = entries.next().unwrap();
+        assert_eq!(first.addon.as_ptr(), second.addon.as_ptr());
+    }
+
+    #[test]
     fn frozen_clones_share_identity_and_extensions_borrow_exact_descriptions() {
         let mut builder = StandardAddonBuilder::new("fixture.catalog");
         builder
@@ -935,13 +1084,18 @@ mod tests {
             .merged(StandardAddonBuilder::new("fixture.extra").build().unwrap())
             .unwrap();
         let factory = &set.declarations().next().unwrap().factories["fixture.plugin"];
+        let description = set.descriptions().next().unwrap();
         assert!(std::ptr::eq(
-            set.descriptions().next().unwrap(),
-            extended.descriptions().next().unwrap()
+            description.identity,
+            factory.resolved.identity()
+        ));
+        assert!(std::ptr::eq(
+            description.identity,
+            extended.descriptions().next().unwrap().identity
         ));
         assert_eq!(
-            factory.description_bytes,
-            serde_json::to_vec(&factory.description).unwrap().len()
+            serde_json::to_vec(&description).unwrap(),
+            serde_json::to_vec(&description.into_owned()).unwrap()
         );
         assert_ne!(extended.digest(), set.digest());
     }
