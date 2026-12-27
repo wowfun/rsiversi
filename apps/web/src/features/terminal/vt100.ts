@@ -84,6 +84,8 @@ interface SavedCursor {
   wrapPending: boolean;
 }
 
+type MarkedRow = (string | undefined)[];
+
 interface ScreenBuffer {
   capRows: number;
   dispTop: number;
@@ -92,7 +94,7 @@ interface ScreenBuffer {
   fgFlags: Uint32Array;
   bg: Uint32Array;
   rowWide: Uint8Array;
-  graphemes: Map<number, string> | null;
+  graphemes: (MarkedRow | undefined)[] | null;
 }
 
 function createBuffer(cols: number, capRows: number): ScreenBuffer {
@@ -252,10 +254,7 @@ export class Vt100Screen {
     buf.fgFlags.fill(0, base, end);
     buf.bg.fill(bg, base, end);
     buf.rowWide[phys] = 0;
-    if (buf.graphemes) {
-      for (let idx = base; idx < end; idx++) buf.graphemes.delete(idx);
-      if (buf.graphemes.size === 0) buf.graphemes = null;
-    }
+    if (buf.graphemes?.[phys]) buf.graphemes[phys] = undefined;
   }
 
   reset(): void {
@@ -307,45 +306,21 @@ export class Vt100Screen {
       const capRows = isPrimary ? this.#maxScrollback + rows : rows;
       const next = createBuffer(cols, capRows);
       const copySb = isPrimary ? Math.min(old.sbCount, this.#maxScrollback) : 0;
-      const physToDst = old.graphemes ? new Map<number, number>() : null;
-      for (let i = 0; i < copySb; i++) {
-        const oldPhys = (old.dispTop - copySb + i + old.capRows) % old.capRows;
-        const srcOff = oldPhys * oldCols;
-        const dstOff = i * cols;
-        next.codes.set(old.codes.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.fgFlags.set(old.fgFlags.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.bg.set(old.bg.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.rowWide[i] = old.rowWide[oldPhys]!;
-        if (copyCols < oldCols && old.codes[srcOff + copyCols] === WIDE_TAIL && copyCols > 0) {
-          next.codes[dstOff + copyCols - 1] = SPACE;
+      for (let dst = 0; dst < copySb + copyRows; dst++) {
+        const src = this.#physRow(old, dst - copySb);
+        const srcOff = src * oldCols;
+        const dstOff = dst * cols;
+        const split = copyCols < oldCols && old.codes[srcOff + copyCols] === WIDE_TAIL;
+        const width = split ? copyCols - 1 : copyCols;
+        next.codes.set(old.codes.subarray(srcOff, srcOff + width), dstOff);
+        next.fgFlags.set(old.fgFlags.subarray(srcOff, srcOff + width), dstOff);
+        next.bg.set(old.bg.subarray(srcOff, srcOff + width), dstOff);
+        next.rowWide[dst] = old.rowWide[src]!;
+        const marks = old.graphemes?.[src];
+        if (marks) {
+          if (marks.length > width) marks.length = width;
+          (next.graphemes ??= [])[dst] = marks;
         }
-        physToDst?.set(oldPhys, i);
-      }
-      for (let r = 0; r < copyRows; r++) {
-        const oldPhys = (old.dispTop + r) % old.capRows;
-        const dstPhys = copySb + r;
-        const srcOff = oldPhys * oldCols;
-        const dstOff = dstPhys * cols;
-        next.codes.set(old.codes.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.fgFlags.set(old.fgFlags.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.bg.set(old.bg.subarray(srcOff, srcOff + copyCols), dstOff);
-        next.rowWide[dstPhys] = old.rowWide[oldPhys]!;
-        if (copyCols < oldCols && old.codes[srcOff + copyCols] === WIDE_TAIL && copyCols > 0) {
-          next.codes[dstOff + copyCols - 1] = SPACE;
-        }
-        physToDst?.set(oldPhys, dstPhys);
-      }
-      if (old.graphemes && physToDst) {
-        const nextMap = new Map<number, string>();
-        for (const [idx, val] of old.graphemes) {
-          const oldPhys = Math.floor(idx / oldCols);
-          const c = idx % oldCols;
-          const dstPhys = physToDst.get(oldPhys);
-          if (dstPhys !== undefined && c < copyCols) {
-            nextMap.set(dstPhys * cols + c, val);
-          }
-        }
-        if (nextMap.size > 0) next.graphemes = nextMap;
       }
       next.dispTop = copySb;
       next.sbCount = copySb;
@@ -395,7 +370,7 @@ export class Vt100Screen {
         while (i < len) {
           let b = bytes[i]!;
           if (b >= 0x20 && b < 0x7f) {
-            if (!wrap && rowWide[phys] === 0 && !graphemes) {
+            if (!wrap && rowWide[phys] === 0 && !graphemes?.[phys]) {
               let limit = i + (cols - c);
               if (limit > len) limit = len;
               let idx = rowBase + c;
@@ -432,22 +407,10 @@ export class Vt100Screen {
               rowBase = phys * cols;
             }
             const idx = rowBase + c;
-            if (rowWide[phys] !== 0) {
-              const prev = codes[idx]!;
-              if (prev === WIDE_TAIL && c > 0) {
-                codes[idx - 1] = SPACE;
-                fgArr[idx - 1] = 0;
-                bgArr[idx - 1] = 0;
-              } else if (c + 1 < cols && codes[idx + 1] === WIDE_TAIL) {
-                codes[idx + 1] = SPACE;
-                fgArr[idx + 1] = 0;
-                bgArr[idx + 1] = 0;
-              }
-            }
+            this.#clearCell(buf, phys, c);
             codes[idx] = b;
             fgArr[idx] = fg;
             bgArr[idx] = bg;
-            if (graphemes) graphemes.delete(idx);
             if (!this.#allDirty) this.#dirtyRows[r] = 1;
             this.#anyDirty = true;
             if (c + 1 >= cols) {
@@ -482,9 +445,7 @@ export class Vt100Screen {
                 fgArr.fill(0, rowBase, rowBase + cols);
                 bgArr.fill(bg, rowBase, rowBase + cols);
                 rowWide[phys] = 0;
-                if (graphemes) {
-                  for (let k = rowBase; k < rowBase + cols; k++) graphemes.delete(k);
-                }
+                if (graphemes?.[phys]) graphemes[phys] = undefined;
                 this.#allDirty = true;
                 this.#anyDirty = true;
               } else {
@@ -764,10 +725,10 @@ export class Vt100Screen {
         }
         const base = buf.codes[idx]!;
         if (base !== SPACE && base !== WIDE_TAIL) {
-          if (!buf.graphemes) buf.graphemes = new Map();
-          const existing = buf.graphemes.get(idx) ?? String.fromCodePoint(base);
+          const row = ((buf.graphemes ??= [])[phys] ??= []);
+          const existing = row[c] ?? String.fromCodePoint(base);
           if (existing.length < 16) {
-            buf.graphemes.set(idx, existing + String.fromCodePoint(cp));
+            row[c] = existing + String.fromCodePoint(cp);
             this.#markRow(this.#row);
           }
         }
@@ -835,24 +796,23 @@ export class Vt100Screen {
     }
   }
 
+  #splitWide(buf: ScreenBuffer, phys: number, col: number): void {
+    const idx = phys * this.#cols + col;
+    if (col >= this.#cols || buf.codes[idx] !== WIDE_TAIL) return;
+    buf.codes.fill(SPACE, idx - 1, idx + 1);
+    buf.fgFlags.fill(0, idx - 1, idx + 1);
+    buf.bg.fill(0, idx - 1, idx + 1);
+    const marks = buf.graphemes?.[phys];
+    if (marks) marks[col - 1] = undefined;
+  }
+
   #clearCell(buf: ScreenBuffer, phys: number, col: number): void {
-    const cols = this.#cols;
-    const idx = phys * cols + col;
-    if (buf.rowWide[phys] !== 0) {
-      const prev = buf.codes[idx]!;
-      if (prev === WIDE_TAIL && col > 0) {
-        buf.codes[idx - 1] = SPACE;
-        buf.fgFlags[idx - 1] = 0;
-        buf.bg[idx - 1] = 0;
-        buf.graphemes?.delete(idx - 1);
-      } else if (col + 1 < cols && buf.codes[idx + 1] === WIDE_TAIL) {
-        buf.codes[idx + 1] = SPACE;
-        buf.fgFlags[idx + 1] = 0;
-        buf.bg[idx + 1] = 0;
-        buf.graphemes?.delete(idx + 1);
-      }
+    if (buf.rowWide[phys]) {
+      const isTail = buf.codes[phys * this.#cols + col] === WIDE_TAIL;
+      this.#splitWide(buf, phys, isTail ? col : col + 1);
     }
-    buf.graphemes?.delete(idx);
+    const marks = buf.graphemes?.[phys];
+    if (marks) marks[col] = undefined;
   }
 
   #eraseRange(row: number, startCol: number, endColExclusive: number): void {
@@ -862,32 +822,24 @@ export class Vt100Screen {
     const end = Math.min(cols, endColExclusive);
     if (start >= end) return;
     const phys = this.#physRow(buf, row);
-    const base = phys * cols;
-    if (buf.rowWide[phys] !== 0) {
-      if (start > 0 && buf.codes[base + start] === WIDE_TAIL) {
-        buf.codes[base + start - 1] = SPACE;
-        buf.fgFlags[base + start - 1] = 0;
-        buf.bg[base + start - 1] = 0;
-        buf.graphemes?.delete(base + start - 1);
-      }
-      if (end < cols && buf.codes[base + end] === WIDE_TAIL) {
-        buf.codes[base + end] = SPACE;
-        buf.fgFlags[base + end] = 0;
-        buf.bg[base + end] = 0;
-        buf.graphemes?.delete(base + end);
-      }
+    if (buf.rowWide[phys]) {
+      this.#splitWide(buf, phys, start);
+      this.#splitWide(buf, phys, end);
     }
-    buf.codes.fill(SPACE, base + start, base + end);
-    buf.fgFlags.fill(0, base + start, base + end);
-    buf.bg.fill(this.#style.bg, base + start, base + end);
-    if (start === 0 && end === cols) {
-      buf.rowWide[phys] = 0;
-    }
-    if (buf.graphemes) {
-      for (let c = start; c < end; c++) buf.graphemes.delete(base + c);
-      if (buf.graphemes.size === 0) buf.graphemes = null;
-    }
+    this.#clearCells(buf, phys, start, end);
     this.#markRow(row);
+  }
+
+  #clearCells(buf: ScreenBuffer, phys: number, start: number, end: number): void {
+    if (start === 0 && end === this.#cols) {
+      this.#clearRowPhys(buf, phys, this.#style.bg);
+    } else {
+      const base = phys * this.#cols;
+      buf.codes.fill(SPACE, base + start, base + end);
+      buf.fgFlags.fill(0, base + start, base + end);
+      buf.bg.fill(this.#style.bg, base + start, base + end);
+      buf.graphemes?.[phys]?.fill(undefined, start, end);
+    }
   }
 
   #lineFeed(): void {
@@ -927,19 +879,7 @@ export class Vt100Screen {
       buf.fgFlags.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.bg.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.rowWide[dstPhys] = buf.rowWide[srcPhys]!;
-    }
-    if (buf.graphemes) {
-      const nextMap = new Map<number, string>();
-      for (const [idx, val] of buf.graphemes) {
-        const phys = Math.floor(idx / cols);
-        const vis = (phys - buf.dispTop + buf.capRows) % buf.capRows;
-        if (vis >= this.#rows || vis < top || vis > bottom) {
-          nextMap.set(idx, val);
-        } else if (vis >= top + n) {
-          nextMap.set(this.#physRow(buf, vis - n) * cols + (idx % cols), val);
-        }
-      }
-      buf.graphemes = nextMap.size > 0 ? nextMap : null;
+      if (buf.graphemes) buf.graphemes[dstPhys] = buf.graphemes[srcPhys];
     }
     for (let r = bottom - n + 1; r <= bottom; r++) {
       this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
@@ -964,19 +904,7 @@ export class Vt100Screen {
       buf.fgFlags.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.bg.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.rowWide[dstPhys] = buf.rowWide[srcPhys]!;
-    }
-    if (buf.graphemes) {
-      const nextMap = new Map<number, string>();
-      for (const [idx, val] of buf.graphemes) {
-        const phys = Math.floor(idx / cols);
-        const vis = (phys - buf.dispTop + buf.capRows) % buf.capRows;
-        if (vis >= this.#rows || vis < top || vis > bottom) {
-          nextMap.set(idx, val);
-        } else if (vis <= bottom - n) {
-          nextMap.set(this.#physRow(buf, vis + n) * cols + (idx % cols), val);
-        }
-      }
-      buf.graphemes = nextMap.size > 0 ? nextMap : null;
+      if (buf.graphemes) buf.graphemes[dstPhys] = buf.graphemes[srcPhys];
     }
     for (let r = top; r < top + n; r++) {
       this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
@@ -1159,28 +1087,32 @@ export class Vt100Screen {
           this.#scrollUp(this.#row, this.#scrollBottom, this.#param(0, 1));
         }
         return;
-      case 0x40: { // @ ICH
-        const n = Math.min(this.#param(0, 1), this.#cols - this.#col);
-        if (n <= 0) return;
-        const buf = this.#active();
-        const base = this.#physRow(buf, this.#row) * this.#cols;
-        const end = base + this.#cols;
-        buf.codes.copyWithin(base + this.#col + n, base + this.#col, end - n);
-        buf.fgFlags.copyWithin(base + this.#col + n, base + this.#col, end - n);
-        buf.bg.copyWithin(base + this.#col + n, base + this.#col, end - n);
-        this.#eraseRange(this.#row, this.#col, this.#col + n);
-        return;
-      }
+      case 0x40: // @ ICH
       case 0x50: { // P DCH
-        const n = Math.min(this.#param(0, 1), this.#cols - this.#col);
-        if (n <= 0) return;
+        const insert = finalByte === 0x40;
+        const cols = this.#cols;
+        const n = Math.min(this.#param(0, 1), cols - this.#col);
         const buf = this.#active();
-        const base = this.#physRow(buf, this.#row) * this.#cols;
-        const end = base + this.#cols;
-        buf.codes.copyWithin(base + this.#col, base + this.#col + n, end);
-        buf.fgFlags.copyWithin(base + this.#col, base + this.#col + n, end);
-        buf.bg.copyWithin(base + this.#col, base + this.#col + n, end);
-        this.#eraseRange(this.#row, this.#cols - n, this.#cols);
+        const phys = this.#physRow(buf, this.#row);
+        const base = phys * cols;
+        const src = insert ? this.#col : this.#col + n;
+        const end = insert ? cols - n : cols;
+        const dst = insert ? this.#col + n : this.#col;
+        if (buf.rowWide[phys]) {
+          this.#splitWide(buf, phys, this.#col);
+          this.#splitWide(buf, phys, insert ? end : src);
+        }
+        buf.codes.copyWithin(base + dst, base + src, base + end);
+        buf.fgFlags.copyWithin(base + dst, base + src, base + end);
+        buf.bg.copyWithin(base + dst, base + src, base + end);
+        const marks = buf.graphemes?.[phys];
+        if (marks) {
+          marks.length = cols;
+          marks.copyWithin(dst, src, end);
+        }
+        const erase = insert ? this.#col : cols - n;
+        this.#clearCells(buf, phys, erase, erase + n);
+        this.#markRow(this.#row);
         return;
       }
       case 0x53: // S SU
@@ -1228,11 +1160,12 @@ export class Vt100Screen {
   readRowText(row: number): string {
     const buf = this.#active();
     const cols = this.#cols;
-    const base = this.#physRow(buf, row) * cols;
+    const phys = this.#physRow(buf, row);
+    const base = phys * cols;
     const codes = buf.codes;
-    const graphemes = buf.graphemes;
+    const graphemes = buf.graphemes?.[phys];
     let end = cols;
-    while (end > 0 && codes[base + end - 1] === SPACE && !graphemes?.has(base + end - 1)) {
+    while (end > 0 && codes[base + end - 1] === SPACE) {
       end--;
     }
     if (end === 0) return "";
@@ -1241,7 +1174,7 @@ export class Vt100Screen {
       const idx = base + c;
       const cp = codes[idx]!;
       if (cp === WIDE_TAIL) continue;
-      const grapheme = graphemes?.get(idx);
+      const grapheme = graphemes?.[c];
       out += grapheme ?? (cp < 0x10000 ? String.fromCharCode(cp) : String.fromCodePoint(cp));
     }
     return out;
@@ -1282,8 +1215,6 @@ export class Vt100Screen {
     const codes = buf.codes;
     const fgArr = buf.fgFlags;
     const bgArr = buf.bg;
-    const graphemes = buf.graphemes;
-
     const offset = this.historyOffset;
     const allDirty = this.#allDirty || offset > 0;
     this.#allDirty = false;
@@ -1293,7 +1224,9 @@ export class Vt100Screen {
       const rowEl = rowElements[r];
       if (!rowEl) continue;
 
-      const base = this.#physRow(buf, r - offset) * cols;
+      const phys = this.#physRow(buf, r - offset);
+      const graphemes = buf.graphemes?.[phys];
+      const base = phys * cols;
       const showCursorHere = offset === 0 && this.#cursorVisible && r === this.#row;
       let hasStyle = showCursorHere;
       if (!hasStyle) {
@@ -1327,8 +1260,7 @@ export class Vt100Screen {
         !(showCursorHere && end - 1 === this.#col) &&
         codes[base + end - 1] === SPACE &&
         bgArr[base + end - 1] === 0 &&
-        (fgArr[base + end - 1]! & ATTR_INVERSE) === 0 &&
-        !graphemes?.has(base + end - 1)
+        (fgArr[base + end - 1]! & ATTR_INVERSE) === 0
       ) {
         end--;
       }
@@ -1352,7 +1284,7 @@ export class Vt100Screen {
           const idx = base + nextC;
           const cp = codes[idx]!;
           if (cp !== WIDE_TAIL) {
-            const grapheme = graphemes?.get(idx);
+            const grapheme = graphemes?.[nextC];
             run += grapheme ?? (cp < 0x10000 ? String.fromCharCode(cp) : String.fromCodePoint(cp));
           }
           nextC++;

@@ -187,6 +187,48 @@ test("VT100 reports the cursor at the query, across chunks, with no private or s
   }
 });
 
+test("VT100 clears the whole annotated wide glyph on overwrite or clipping", () => {
+  const screen = new Vt100Screen(8, 2);
+  screen.writeText("\x1b[31m界\u0301\r\x1b[1CX");
+  assert.equal(screen.readRowText(0), " X");
+  const doc = createMockDocument();
+  const rows = [doc.createElement("div"), doc.createElement("div")];
+  screen.projectToDom(doc, rows);
+  assert.equal(rows[0].textContent.trimEnd(), " X");
+
+  screen.writeText("\r\nA\u0301界\u0301B\u0301");
+  screen.resize(2, 2);
+  screen.resize(8, 2);
+  assert.equal(screen.readRowText(1), "A\u0301");
+});
+
+test("VT100 character edits move combining marks with their cells and clear split wide characters", () => {
+  const screen = new Vt100Screen(6, 2);
+  screen.writeText("A\u0301B\u0301界\u0301C\u0301\r\x1b[C\x1b[@");
+  assert.equal(screen.readRowText(0), "A\u0301 B\u0301界\u0301C\u0301");
+  screen.writeText("\x1b[3P");
+  assert.equal(screen.readRowText(0), "A\u0301 C\u0301");
+  screen.writeText("\r\nA界\u0301Z\r\x1b[2C\x1b[@");
+  assert.equal(screen.readRowText(1), "A   Z");
+
+  screen.writeText("\r\x1b[2Kabcd界\u0301\r\x1b[P");
+  assert.equal(screen.readRowText(1), "bcd界\u0301");
+  screen.writeText("\x1b[4CX");
+  assert.equal(screen.readRowText(1), "bcd X");
+});
+
+test("VT100 region scroll and resize preserve marked lines in the screen and history ring", () => {
+  const screen = new Vt100Screen(6, 4, 2);
+  screen.writeText("H\u0301\r\nA\u0301\r\nB\u0301\r\nC\u0301\r\nD\u0301");
+  screen.writeText("\x1b[2;4r\x1b[S");
+  assert.deepEqual(screen.readScreenLines(), ["A\u0301", "C\u0301", "D\u0301", ""]);
+  screen.writeText("\x1b[T\x1b[4;1HY");
+  screen.resize(8, 4);
+  assert.equal(screen.readTranscript(), "H\u0301\nA\u0301\n\nC\u0301\nY");
+  screen.writeText("\x1b[?1049hO\u0301\x1b[?1049l");
+  assert.equal(screen.readTranscript(), "H\u0301\nA\u0301\n\nC\u0301\nY");
+});
+
 test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk boundaries for UTF-8, CJK wrap, CSI, SGR, alt-screen, and >8 KiB OSC discard", () => {
   const encoder = new TextEncoder();
   const payload =
