@@ -157,7 +157,10 @@ Start each settings or plugin surface with a fresh Home. Open the installed
 inventory and wait for usable built-in settings. On the reference, enable
 an optional feature with its keyboard switch only if it is off. Compare the
 first usable view, including differences in which catalog entries and controls
-ship. Capture Discover before starting source setup. For Connectors wait for
+ship. On Web search and fetch, compare the search provider selector on
+both sides. Wait for the native Host to offer its search provider, even
+when the selected value remains Off. Capture Discover before starting
+source setup. For Connectors wait for
 the native Add HTTP server action and the reference Add MCP server action in
 the Connectors group. The reference opens package details on activation.
 After enabling Connectors, reopen the inventory from the same signed-in

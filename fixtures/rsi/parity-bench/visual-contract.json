@@ -501,7 +501,7 @@
         },
         {
           "name": "setting",
-          "native": "[name=\"web_fetch\"], #plugin-config-web-search-provider",
+          "native": "#plugin-config-web-search-provider",
           "reference": "#plugin-config-web-search-provider"
         }
       ],

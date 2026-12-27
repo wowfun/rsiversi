@@ -21,7 +21,7 @@ const pluginItem = {
   'settings-agent-loop': { native: 'loop', ref: 'agent-loop', nativeReady: '[name="max_parallel_tool_calls"]', refReady: '#plugin-config-agent-loop-parallel' },
   'settings-subagent': { native: 'subagent', ref: 'subagent', nativeReady: '[name="max_depth"]', refReady: '#plugin-config-subagent-depth' },
   'settings-shell': { native: 'shell', ref: 'shell', nativeReady: '[name="timeout_ms"]', refReady: '#plugin-config-shell-timeout' },
-  'settings-web-search': { native: 'search', ref: 'web-search', nativeReady: '[name="web_fetch"], #plugin-config-web-search-provider', refReady: '#plugin-config-web-search-provider' },
+  'settings-web-search': { native: 'search', ref: 'web-search', nativeReady: '#plugin-config-web-search-provider:has(option[value="true"]:enabled)', refReady: '#plugin-config-web-search-provider' },
 }[surface];
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface) || Boolean(pluginItem);
 const conversation = [
