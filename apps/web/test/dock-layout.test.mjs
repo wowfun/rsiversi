@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createDockStore} from "../src/kernel/dockkit.ts";
+import {createTabHostPool} from "../src/kernel/tab-host.ts";
+
+const review = {kind:"builtin",tab:"review"};
+const files = {kind:"builtin",tab:"files"};
+const guide = {kind:"builtin",tab:"guide"};
+
+function storage(t) {
+  const before = Object.getOwnPropertyDescriptor(globalThis,"localStorage");
+  const writes = [];
+  const values = new Map();
+  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{
+    getItem:key => values.get(key) ?? null,
+    setItem(key,value) { writes.push(key); values.set(key,value); },
+    removeItem(key) { writes.push(key); values.delete(key); },
+  }});
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis,"localStorage",before);
+    else delete globalThis.localStorage;
+  });
+  return {writes,values,read:() => JSON.parse(values.get("rsi.sidebar-right.v1") ?? "[]")};
+}
+
+test("dockkit_undo_redo_is_geometry_only",t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectSession("root");
+  dock.selectRightTab(files);
+  const id = dock.openBrowserTab();
+  const tab = state().rightTab;
+  dock.openInSplit(review);
+  dock.floatTab(tab);
+  const first = state().floating[0].rect;
+  const writes = saved.writes.length;
+  dock.beginGesture();
+  for (let x=1; x<=200; x++) dock.setFloatRect(tab,{...first,x});
+  assert.equal(saved.writes.length,writes);
+  dock.endGesture();
+  assert.equal(state().floating[0].rect.x,200);
+  dock.navigateBrowserTab(id,{kind:"https",url:"https://example.net/",title:"Private"});
+  assert.equal(dock.undo(),true);
+  assert.deepEqual(state().floating[0].rect,first);
+  assert.equal(state().browserTabs[0].target.title,"Private");
+  assert.equal(dock.redo(),true);
+  assert.equal(state().floating[0].rect.x,200);
+  dock.undo();
+  dock.setSplitRatio(0.27);
+  assert.equal(dock.redo(),false);
+  assert.equal(state().splitRatio,0.27);
+  assert(!JSON.stringify(saved.read()).includes("Private"));
+});
+
+test("dockkit_revoked_target_cannot_resurrect",t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectSession("root");
+  dock.selectRightTab(files);
+  const plugin = {kind:"plugin",key:"uninstalled:one"};
+  dock.selectRightTab(plugin);
+  dock.openChatTab({id:"expired",title:"Work"});
+  dock.openInSplit(plugin);
+  dock.floatTab(plugin);
+  dock.moveTab(files,plugin);
+  dock.undo();
+  dock.reconcilePluginTabs(new Set());
+  dock.closeChatTabs();
+  assert.equal(dock.redo(),false);
+  assert.equal(dock.undo(),false);
+  assert.deepEqual(state().openTabs,[files]);
+  assert.equal(state().secondaryTab,null);
+  assert.deepEqual(state().floating,[]);
+  assert(!JSON.stringify(saved.read()).includes("expired"));
+  const reopened = createDockStore();
+  reopened.selectSession("root");
+  assert.deepEqual(reopened.store.getSnapshot().openTabs,[files]);
+});
+
+test("inspector checkpoints contain only bounded, non-authorizing layout keys",t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  dock.selectSession("root");
+  dock.syncViewportWidth(1100);
+  assert.equal(saved.writes.length,0);
+  dock.toggleRight();
+  dock.pinGuide();
+  dock.selectRightTab(files);
+  dock.openDocument({id:"sensitive",type:"file",name:"private.txt",path:"deadbeef"});
+  dock.openDocument({id:"new",type:"plan",seq:17});
+  dock.openInSplit(review);
+  dock.setSplitRatio(0.62);
+  dock.floatTab(files);
+  const before = saved.writes.length;
+  const restored = createDockStore();
+  restored.selectSession("root");
+  const state = restored.store.getSnapshot();
+  assert.equal(state.guidePinned,true);
+  assert.deepEqual(state.documents,[{type:"plan",seq:17,id:"plan-17"}]);
+  assert.equal(state.openTabs.length,4);
+  assert.equal(state.splitRatio,0.62);
+  assert.deepEqual(state.secondaryTab,review);
+  assert.deepEqual(state.floating[0].tab,files);
+  assert.equal(saved.writes.length,before);
+  assert(!JSON.stringify(saved.read()).includes("deadbeef"));
+  for (let index=0; index<32; index++) {
+    dock.selectSession("s"+index);
+    dock.selectRightTab(files);
+  }
+  assert.equal(saved.read().length,32);
+  assert.equal(saved.read()[0][0],"s0");
+  for (let i=0; i<500; i++) dock.openDocument({id:"p"+i,type:"plan",seq:i+1});
+  assert(saved.read().every(row => Buffer.byteLength(JSON.stringify(row)) <= 4096));
+  for (const entry of [
+    ["root",true,false,["plugin:evil"],0,-1,0.5,[]],
+    ["root",true,false,["plan-17","plan-17"],0,-1,0.5,[]],
+    ["root",true,false,["files"],0,-1,0.5,[[0,10,10,400,300]]],
+    ["root",true,false,["files"],0,-1,0.5,[["9".repeat(5000)]]],
+  ]) {
+    saved.values.set("rsi.sidebar-right.v1",JSON.stringify([entry]));
+    const clean = createDockStore();
+    clean.selectSession("root");
+    assert.deepEqual(clean.store.getSnapshot().openTabs,[guide]);
+    assert.equal(clean.store.getSnapshot().rightOpen,false);
+  }
+});
+
+test("foreground, eager and lazy opens retain the same host while limiting hidden slots",() => {
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  let mounted = 0;
+  const released = [];
+  const pool = createTabHostPool(tab => ({
+    element:{hidden:false,remove(){}},id:++mounted,transient:false,
+    dispose() { released.push(tab); },
+  }));
+  dock.store.subscribe(() => pool.sync(state()));
+  dock.selectRightTab(files);
+  const first = pool.get(state().rightTab);
+  dock.selectRightTab(review,{mode:"background-lazy"});
+  assert.equal(mounted,1);
+  dock.openDocument({type:"plan",seq:10,id:"plan"},{mode:"background-eager"});
+  assert.equal(mounted,2);
+  assert.equal(first.element.hidden,false);
+  dock.openInSplit(review);
+  assert.equal(mounted,3);
+  dock.floatTab(files);
+  assert.equal(Array.from(pool.entries()).find(([tab]) => tab.tab === "files")[1],first);
+  dock.dockTab(files);
+  assert.equal(pool.get(state().rightTab),first);
+  dock.toggleSplit();
+  for (let i=0; i<10; i++) dock.openChatTab({id:"chat-"+i,title:String(i)});
+  assert.equal([...pool.entries()].filter(([,host]) => host.element.hidden).length,6);
+  assert(released.some(tab => tab.tab === "files"));
+  const selected = state().rightTab;
+  dock.closeTab(selected);
+  assert.equal(pool.get(selected),undefined);
+  pool.clear();
+  assert.equal([...pool.entries()].length,0);
+});

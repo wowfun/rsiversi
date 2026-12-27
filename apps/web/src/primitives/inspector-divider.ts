@@ -8,7 +8,7 @@ type Move = (event: PointerEvent, final: boolean) => void;
 
 type BindDrag = (handle: HTMLElement, start: (event: PointerEvent) => Move) => void;
 
-export function createPanelDrag(doc: Document) {
+export function createPanelDrag(doc: Document, gesture?: {beginGesture(): void; endGesture(): void}) {
   const view = doc.defaultView!;
   let stop: (() => void) | undefined;
   const bind: BindDrag = (handle, start) => {
@@ -16,6 +16,7 @@ export function createPanelDrag(doc: Document) {
       if (stop || !event.isPrimary || event.button !== 0) return;
       const {pointerId} = event;
       const move = start(event);
+      gesture?.beginGesture();
       handle.setPointerCapture(pointerId);
 
       // If capture ends early, keep pointerup in this document even over an iframe.
@@ -29,6 +30,7 @@ export function createPanelDrag(doc: Document) {
         listeners.abort();
         shield.remove();
         if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+        gesture?.endGesture();
       };
       stop = finish;
       view.addEventListener("pointermove", e => {
@@ -36,8 +38,8 @@ export function createPanelDrag(doc: Document) {
       }, {signal});
       view.addEventListener("pointerup", e => {
         if (e.pointerId !== pointerId) return;
-        finish();
         move(e, true);
+        finish();
       }, {signal});
       view.addEventListener("pointercancel", e => {
         if (e.pointerId === pointerId) finish();

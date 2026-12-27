@@ -292,6 +292,8 @@ export function createInspectorTabs(
     closeOthers(tab: RightDockTab): void;
     closeRight(tab: RightDockTab): void;
     splitWith?(tab: RightDockTab): void;
+    drag?(tab: RightDockTab, event: PointerEvent): void;
+    pinGuide?(): void;
     secondary?: boolean;
   },
 ) {
@@ -315,10 +317,18 @@ export function createInspectorTabs(
     const hasOthers = state.openTabs.length > 1;
     const hasRight = index >= 0 && index < state.openTabs.length - 1;
     const hasPluginMenu = Boolean(slots.activeSessionId && handles["contextMenu.content"]);
-    if (!closable && !hasOthers && !hasRight && !hasPluginMenu) return;
+    const pin = actions.pinGuide;
+    const split = actions.splitWith;
+    if (!closable && !hasOthers && !hasRight && !hasPluginMenu && !pin && !split) return;
 
     event.preventDefault();
     const commands: ContextAction[] = [];
+    if (isGuideTab(tab) && pin) {
+      commands.push({id:"pin",label:t(state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide"),onSelect:pin});
+    }
+    if (split && hasOthers && !state.isCompactViewport) {
+      commands.push({id:"split",label:t("dock.split"),onSelect:() => split(tab)});
+    }
     if (closable) {
       commands.push({ id: "close", label: t("dock.closeTab"), onSelect: () => closeOne(tab) });
     }
@@ -395,12 +405,7 @@ export function createInspectorTabs(
       actions.select(row.tab, keyboard);
     };
 
-    chip.draggable = true;
-    chip.ondragstart = event => {
-      if (!event.dataTransfer) return;
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("application/x-rsi-dock-tab", tabId);
-    };
+    chip.onpointerdown = event => actions.drag?.(row.tab,event);
     chip.onclick = event => {
       event.stopPropagation();
       activate(event.detail === 0);

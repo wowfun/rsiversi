@@ -138,138 +138,213 @@ export function truncateDockTabTitle(raw: string, maxChars = 24): string {
   return `${chars.slice(0, Math.max(1, maxChars - 1)).join("")}…`;
 }
 
-export interface DockLayoutState {
-  leftOpen: boolean;
-  rightOpen: boolean;
-  rightTab: RightDockTab;
-  openTabs: readonly RightDockTab[];
-  rightAutoOpenedByPlugin: boolean;
-  browserTabs: readonly BrowserDockTab[];
-  chatTabs: readonly ChatDockTab[];
-  documents: readonly InspectorDocument[];
-  secondaryTab: RightDockTab | null;
-  splitRatio: number;
-  floatMode: boolean;
-  floatRect: DockFloatRect;
-  fullscreen: boolean;
-  isCompactViewport: boolean;
-  sidebarMode: "wide" | "narrow" | "drawer";
+export interface FloatingTab {
+  readonly tab: RightDockTab;
+  readonly rect: DockFloatRect;
 }
+
+interface Geometry {
+  readonly rightTab: RightDockTab;
+  readonly openTabs: readonly RightDockTab[];
+  readonly secondaryTab: RightDockTab | null;
+  readonly splitRatio: number;
+  readonly floating: readonly FloatingTab[];
+  readonly guidePinned: boolean;
+}
+
+interface SessionLayout extends Geometry {
+  readonly rightOpen: boolean;
+  readonly chatTabs: readonly ChatDockTab[];
+  readonly documents: readonly InspectorDocument[];
+}
+
+export interface DockLayoutState extends SessionLayout {
+  readonly leftOpen: boolean;
+  readonly rightAutoOpenedByPlugin: boolean;
+  readonly browserTabs: readonly BrowserDockTab[];
+  readonly eagerTab?: RightDockTab;
+  readonly fullscreen: boolean;
+  readonly isCompactViewport: boolean;
+  readonly sidebarMode: "wide" | "narrow" | "drawer";
+}
+
+export interface OpenTabOptions {
+  readonly replaceGuide?: boolean;
+  readonly mode?: "foreground" | "background-lazy" | "background-eager";
+  readonly split?: boolean;
+}
+
+const initialLayout: SessionLayout = {
+  rightOpen:false, rightTab:DEFAULT_RIGHT_DOCK_TAB, openTabs:[DEFAULT_RIGHT_DOCK_TAB],
+  secondaryTab:null, splitRatio:0.5, guidePinned:false, floating:[], documents:[], chatTabs:[],
+};
 
 export function isGuideTab(tab: RightDockTab): boolean {
   return tab.kind === "builtin" && tab.tab === "guide";
 }
 
 export function isTabClosable(state: Pick<DockLayoutState, "openTabs">, tab: RightDockTab): boolean {
-  return !(isGuideTab(tab) && state.openTabs.length === 1 && isGuideTab(state.openTabs[0]!));
-}
-
-function sameTabList(a: readonly RightDockTab[], b: readonly RightDockTab[]): boolean {
-  return a.length === b.length && a.every((tab, i) => rightDockTabEquals(tab, b[i]!));
-}
-
-function placeOpenTab(
-  state: DockLayoutState,
-  tab: RightDockTab,
-  replaceGuide = false,
-): readonly RightDockTab[] {
-  const existing = state.openTabs.findIndex(item => rightDockTabEquals(item, tab));
-  const shouldReplaceGuide = replaceGuide ||
-    (!isGuideTab(tab) && (isGuideTab(state.rightTab) || (!state.rightOpen && state.openTabs.length === 1 && isGuideTab(state.openTabs[0]!))));
-  if (shouldReplaceGuide && !isGuideTab(tab)) {
-    const guideIndex = state.openTabs.findIndex(isGuideTab);
-    if (existing >= 0) {
-      return guideIndex >= 0 ? state.openTabs.toSpliced(guideIndex, 1) : state.openTabs;
-    }
-    if (guideIndex >= 0) return state.openTabs.with(guideIndex, tab);
-    return [...state.openTabs, tab];
-  }
-  return existing >= 0 ? state.openTabs : [...state.openTabs, tab];
+  return !isGuideTab(tab) || state.openTabs.length > 1;
 }
 
 export function selectedDocument({rightTab, documents}: DockLayoutState) {
   if (rightTab.kind === "document") return documents.find(doc => doc.id === rightTab.id);
 }
 
-function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab): RightDockTab | null {
-  return secondaryTab && rightDockTabEquals(primary, secondaryTab) ? null : secondaryTab;
+function indexOf(tabs: readonly RightDockTab[], tab: RightDockTab) {
+  return tabs.findIndex(item => rightDockTabEquals(item, tab));
 }
 
-function showInspector(
-  state: DockLayoutState,
-  tab: RightDockTab,
-  autoOpened = false,
-  openTabs: readonly RightDockTab[] = placeOpenTab(state, tab),
-): DockLayoutState {
-  const leftOpen = state.leftOpen && state.sidebarMode === "wide";
-  if (state.rightOpen && state.leftOpen === leftOpen && state.rightAutoOpenedByPlugin === autoOpened
-      && rightDockTabEquals(state.rightTab, tab) && sameTabList(state.openTabs, openTabs)) return state;
-  return {
-    ...state,
-    rightTab: tab,
-    openTabs,
-    secondaryTab: secondaryBeside(state, tab),
-    rightOpen: true,
-    rightAutoOpenedByPlugin: autoOpened,
-    leftOpen,
-  };
+function geometry({rightTab, openTabs, secondaryTab, splitRatio, floating, guidePinned}: Geometry): Geometry {
+  return {rightTab, openTabs, secondaryTab, splitRatio, floating, guidePinned};
 }
 
-function removeTabs(state: DockLayoutState, shouldRemove: (tab: RightDockTab) => boolean): DockLayoutState {
-  const activeIndex = state.openTabs.findIndex(item => rightDockTabEquals(item, state.rightTab));
-  const remaining = state.openTabs.filter(tab => !shouldRemove(tab));
-  if (remaining.length === state.openTabs.length) return state;
-  const removedBrowserIds = new Set(
-    state.openTabs.filter(tab => tab.kind === "browser" && shouldRemove(tab)).map(tab => (tab as { kind: "browser"; id: string }).id),
-  );
-  const removedDocumentIds = new Set(
-    state.openTabs.filter(tab => tab.kind === "document" && shouldRemove(tab)).map(tab => (tab as { kind: "document"; id: string }).id),
-  );
-  const removedChatIds = new Set(
-    state.openTabs.filter(tab => tab.kind === "chat" && shouldRemove(tab)).map(tab => (tab as { kind: "chat"; id: string }).id),
-  );
-  const browserTabs = removedBrowserIds.size
-    ? state.browserTabs.filter(item => !removedBrowserIds.has(item.id))
-    : state.browserTabs;
-  const documents = removedDocumentIds.size
-    ? state.documents.filter(item => !removedDocumentIds.has(item.id))
-    : state.documents;
-  const chatTabs = removedChatIds.size
-    ? state.chatTabs.filter(item => !removedChatIds.has(item.id))
-    : state.chatTabs;
-  if (remaining.length === 0) {
-    return {
-      ...state,
-      browserTabs,
-      chatTabs,
-      documents,
-      openTabs: [DEFAULT_RIGHT_DOCK_TAB],
-      rightTab: DEFAULT_RIGHT_DOCK_TAB,
-      rightOpen: false,
-      fullscreen: false,
-      floatMode: false,
-      secondaryTab: null,
-      rightAutoOpenedByPlugin: false,
-    };
+function dockedTabs({openTabs, floating}: Geometry) {
+  return floating.length ? openTabs.filter(tab => !floating.some(item => rightDockTabEquals(tab, item.tab))) : openTabs;
+}
+
+export function primaryTabs(layout: Geometry) {
+  const {secondaryTab} = layout;
+  const tabs = dockedTabs(layout);
+  return secondaryTab ? tabs.filter(tab => !rightDockTabEquals(tab, secondaryTab)) : tabs;
+}
+
+function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = {}, autoOpened = false): DockLayoutState {
+  const foreground = !options.mode || options.mode === "foreground";
+  let openTabs = s.openTabs;
+  const existing = indexOf(openTabs, tab);
+  if (existing >= 0) tab = openTabs[existing]!;
+  const replace = foreground && !s.guidePinned && !isGuideTab(tab) && !options.split &&
+    (options.replaceGuide || isGuideTab(s.rightTab));
+  const guide = replace ? openTabs.findIndex(isGuideTab) : -1;
+  if (guide >= 0) openTabs = existing >= 0 ? openTabs.toSpliced(guide,1) : openTabs.with(guide,tab);
+  else if (existing < 0) openTabs = [...openTabs, tab];
+  if (!foreground) {
+    const eagerTab = options.mode === "background-eager" ? tab : undefined;
+    return openTabs === s.openTabs && eagerTab === s.eagerTab ? s : {...s, openTabs, eagerTab};
   }
-  const activeRemoved = shouldRemove(state.rightTab);
-  const rightTab = activeRemoved
-    ? (remaining[Math.min(Math.max(activeIndex, 0), remaining.length - 1)] ?? remaining[0]!)
-    : state.rightTab;
-  const secondaryCleaned = state.secondaryTab && shouldRemove(state.secondaryTab) ? null : state.secondaryTab;
-  return {
-    ...state,
-    browserTabs,
-    chatTabs,
-    documents,
-    openTabs: remaining,
-    rightTab,
-    secondaryTab: secondaryCleaned && rightDockTabEquals(rightTab, secondaryCleaned) ? null : secondaryCleaned,
-  };
+
+  const floating = s.floating.some(item => item.tab === tab)
+    ? s.floating.filter(item => item.tab !== tab) : s.floating;
+  let rightTab = tab;
+  let secondaryTab = s.secondaryTab === tab ? null : s.secondaryTab;
+  if (options.split && !s.isCompactViewport && s.rightOpen) {
+    const primary = tab === s.rightTab ? dockedTabs(s).find(other => other !== tab) : s.rightTab;
+    if (primary) {
+      rightTab = primary;
+      secondaryTab = tab;
+    }
+  }
+  const leftOpen = s.leftOpen && s.sidebarMode === "wide";
+  if (s.rightOpen && s.leftOpen === leftOpen && s.rightAutoOpenedByPlugin === autoOpened &&
+      s.rightTab === rightTab && s.secondaryTab === secondaryTab && s.openTabs === openTabs) return s;
+  return {...s, leftOpen, rightOpen:true, rightTab, secondaryTab, floating, openTabs, eagerTab:undefined,
+    rightAutoOpenedByPlugin:autoOpened};
+}
+
+function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab) => boolean): DockLayoutState {
+  const remaining = s.openTabs.filter(tab => !remove(tab));
+  if (remaining.length === s.openTabs.length) return s;
+  const floating = s.floating.filter(item => remaining.includes(item.tab));
+  const documents = s.documents.filter(doc => remaining.some(tab => tab.kind === "document" && doc.id === tab.id));
+  const browserTabs = s.browserTabs.filter(item => remaining.some(tab => tab.kind === "browser" && item.id === tab.id));
+  const chatTabs = s.chatTabs.filter(item => remaining.some(tab => tab.kind === "chat" && item.id === tab.id));
+  const secondary = s.secondaryTab && remaining.includes(s.secondaryTab) ? s.secondaryTab : null;
+  const candidates = remaining.filter(tab => tab !== secondary && !floating.some(item => item.tab === tab));
+  const rightTab = candidates.includes(s.rightTab) ? s.rightTab :
+    candidates[Math.min(s.openTabs.indexOf(s.rightTab), candidates.length - 1)] ?? secondary ?? DEFAULT_RIGHT_DOCK_TAB;
+  const empty = !remaining.includes(rightTab);
+  const close = (empty && s.rightTab.kind !== "plugin") || (s.rightAutoOpenedByPlugin && s.rightTab !== rightTab);
+  return {...s, rightTab, documents, browserTabs, chatTabs, floating, eagerTab:undefined,
+    rightAutoOpenedByPlugin:!close && s.rightAutoOpenedByPlugin,
+    rightOpen:!close && s.rightOpen, fullscreen:!close && s.fullscreen,
+    guidePinned:s.guidePinned && remaining.some(isGuideTab),
+    openTabs:empty ? [rightTab, ...remaining] : remaining,
+    secondaryTab:secondary === rightTab ? null : secondary};
 }
 
 function dismissInspector(state: DockLayoutState, leftOpen: boolean): DockLayoutState {
-  return { ...state, leftOpen, rightOpen: false, fullscreen: false, floatMode: false, rightAutoOpenedByPlugin: false };
+  return {...state, leftOpen, rightOpen:false, fullscreen:false, rightAutoOpenedByPlugin:false};
+}
+
+const CHECKPOINT = "rsi.sidebar-right.v1";
+const MAX_LAYOUTS = 32;
+const MAX_LAYOUT_BYTES = 4096;
+type Saved = [id:string, open:boolean, pinned:boolean, keys:string[], primary:number, secondary:number,
+  ratio:number, floats:[number,number,number,number,number][]];
+
+function checkpoint(id:string, s:SessionLayout):Saved | undefined {
+  const keys:string[] = [];
+  const tabs:RightDockTab[] = [];
+  const documents = s.documents.length ? new Map(s.documents.map(doc => [doc.id,doc])) : undefined;
+  for (const tab of s.openTabs) {
+    if (tab.kind === "builtin") keys.push(tab.tab);
+    else if (tab.kind === "document") {
+      const doc = documents?.get(tab.id);
+      if (!doc || doc.type === "file") continue;
+      keys.push(doc.type + "-" + doc.seq);
+    } else continue;
+    tabs.push(tab);
+  }
+  const floats:Saved[7] = [];
+  for (const {tab,rect} of s.floating) {
+    const index = tabs.indexOf(tab);
+    if (index >= 0) floats.push([index,rect.x,rect.y,rect.width,rect.height]);
+  }
+  const primary = tabs.indexOf(s.rightTab);
+  const open = s.rightOpen && primary >= 0;
+  if (!keys.length || (keys.length === 1 && keys[0] === "guide" && !s.guidePinned && !floats.length)) return;
+  return [id,open,s.guidePinned,keys,primary,s.secondaryTab ? tabs.indexOf(s.secondaryTab) : -1,s.splitRatio,floats];
+}
+
+function restore(saved: Saved, width: number, height: number): SessionLayout | undefined {
+  const [,rightOpen,guidePinned,keys,primary,secondary,splitRatio,rectangles] = saved;
+  if (!Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
+      typeof rightOpen !== "boolean" || typeof guidePinned !== "boolean" ||
+      !Number.isInteger(primary) || !Number.isInteger(secondary) || !Number.isFinite(splitRatio) ||
+      !Array.isArray(rectangles)) return;
+  const documents: InspectorDocument[] = [];
+  const openTabs: RightDockTab[] = [];
+  for (const key of keys) {
+    const tab = BUILTIN_RIGHT_DOCK_TABS.find(item => item === key);
+    if (tab) { openTabs.push({kind:"builtin",tab}); continue; }
+    if (typeof key !== "string") return;
+    const match = /^(plan|context|system_prompt|compaction|compact_command|plugin_compaction)-([1-9]\d*)$/.exec(key);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) return;
+    documents.push({id:key,type:match[1] as Exclude<InspectorDocument["type"],"file">,seq:Number(match[2])});
+    openTabs.push({kind:"document",id:key});
+  }
+  const floating: FloatingTab[] = [];
+  for (const rect of rectangles) {
+    if (!Array.isArray(rect) || rect.length !== 5 || !rect.every(Number.isSafeInteger)) return;
+    const [index,x,y,w,h] = rect;
+    const tab = openTabs[index];
+    if (!tab || w <= 0 || h <= 0 || floating.some(item => item.tab === tab)) return;
+    floating.push({tab,rect:clampFloatRect({x,y,width:w,height:h},width,height)});
+  }
+  const available = openTabs.filter(tab => !floating.some(item => item.tab === tab));
+  const rightTab = primary < 0 ? available[0] : openTabs[primary];
+  const secondaryTab = openTabs[secondary] ?? null;
+  if (!rightTab || !available.includes(rightTab) || secondaryTab === rightTab ||
+      (secondaryTab && !available.includes(secondaryTab))) return;
+  return {rightOpen,guidePinned:guidePinned && keys.includes("guide"),rightTab,secondaryTab,
+    splitRatio:clampSplitRatio(splitRatio),openTabs,documents,floating,chatTabs:[]};
+}
+
+function readLayouts() {
+  const entries = new Map<string,string>();
+  try {
+    const raw = localStorage.getItem(CHECKPOINT);
+    if (!raw || raw.length > (MAX_LAYOUT_BYTES+1)*MAX_LAYOUTS+1) return entries;
+    const layouts:unknown = JSON.parse(raw);
+    if (!Array.isArray(layouts) || layouts.length > MAX_LAYOUTS) return entries;
+    for (const entry of layouts) {
+      if (!Array.isArray(entry) || entry.length !== 8 || typeof entry[0] !== "string") continue;
+      const encoded = JSON.stringify(entry);
+      if (encoded.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(encoded)) entries.set(entry[0],encoded);
+    }
+  } catch { /* Storage is optional. */ }
+  return entries;
 }
 
 export function createDockStore(initialViewportWidth = 1440, windowMenu = false) {
@@ -277,36 +352,100 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   const modeFor = (width: number) =>
     width < drawerWidth ? "drawer" : width < SIDEBAR_AUTO_COLLAPSE ? "narrow" : "wide";
   const initialMode = modeFor(initialViewportWidth);
+  let width = initialViewportWidth;
+  let height = 900;
   let wideLeftPref = true;
   let nextBrowserSeq = 1;
-  let sessionId: string | null = null;
-  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "openTabs" | "chatTabs" | "documents" | "secondaryTab">>();
+  let sessionId:string|null = null;
+  let saved:ReturnType<typeof readLayouts> | undefined;
+  const sessions = new Map<string,SessionLayout>();
   const browserId = () => 'browser-' + nextBrowserSeq++;
-  const defaultFloat = clampFloatRect(
-    { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
-    Math.max(initialViewportWidth, 800),
-    900,
-  );
   const store = createStore<DockLayoutState>({
-    leftOpen: initialMode === "wide",
-    rightOpen: false,
-    rightTab: DEFAULT_RIGHT_DOCK_TAB,
-    openTabs: [DEFAULT_RIGHT_DOCK_TAB],
-    rightAutoOpenedByPlugin: false,
-    browserTabs: [],
-    chatTabs: [],
-    documents: [],
-    secondaryTab: null,
-    splitRatio: 0.5,
-    floatMode: false,
-    floatRect: defaultFloat,
-    fullscreen: false,
-    isCompactViewport: initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT,
-    sidebarMode: initialMode,
+    ...initialLayout, leftOpen:initialMode === "wide", rightAutoOpenedByPlugin:false, browserTabs:[],
+    fullscreen:false, isCompactViewport:width < SIDEBAR_DRAWER_BREAKPOINT, sidebarMode:initialMode,
   });
 
+  function save(s:DockLayoutState) {
+    if (!sessionId || !saved || s.rightAutoOpenedByPlugin) return;
+    const entry = checkpoint(sessionId,s);
+    const data = entry && JSON.stringify(entry);
+    if (saved.get(sessionId) === data) return;
+    const removed = saved.delete(sessionId);
+    if (data && data.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(data)) {
+      saved.set(sessionId,data);
+      if (saved.size > MAX_LAYOUTS) saved.delete(saved.keys().next().value!);
+    } else if (!removed) return;
+    try {
+      if (saved.size) localStorage.setItem(CHECKPOINT,"[" + [...saved.values()].join(",") + "]");
+      else localStorage.removeItem(CHECKPOINT);
+    } catch { /* Workbench remains usable without storage. */ }
+  }
+
+  // Only positions and live tab references can cross an undo boundary.
+  const past:Geometry[] = [];
+  const future:Geometry[] = [];
+  let drag:DockLayoutState | undefined;
+  function record(state:DockLayoutState, next:DockLayoutState) {
+    if (state === next) return;
+    future.length = 0;
+    past.push(geometry(state));
+    if (past.length > 80) past.shift();
+    save(next);
+  }
+
+  function change(update:(state:DockLayoutState) => DockLayoutState, layout = false) {
+    const state = store.getSnapshot();
+    const next = update(state);
+    if (next === state) return;
+    if (layout) {
+      if (!drag) record(state,next);
+    } else {
+      if (state.openTabs.some(tab => !next.openTabs.includes(tab))) {
+        past.length = future.length = 0;
+        drag = undefined;
+      }
+      save(next);
+    }
+    store.setState(next);
+  }
+
+  function step(from:Geometry[], to:Geometry[]) {
+    const prior = from.pop();
+    if (!prior) return false;
+    const state = store.getSnapshot();
+    to.push(geometry(state));
+    const openTabs = [...prior.openTabs, ...state.openTabs.filter(tab => !prior.openTabs.includes(tab) && !isGuideTab(tab))];
+    const next = {...state,...prior,openTabs,rightOpen:state.rightOpen || state.floating.length > prior.floating.length};
+    save(next);
+    store.setState(next);
+    return true;
+  }
+
+  function floatTab(tab:RightDockTab, rect?:DockFloatRect) {
+    change(s => {
+      const target = s.openTabs[indexOf(s.openTabs,tab)];
+      if (!target || s.isCompactViewport || s.floating.some(item => item.tab === target)) return s;
+      const next = dockedTabs(s).find(other => other !== target && other !== s.secondaryTab);
+      const rightTab = target !== s.rightTab ? s.rightTab : next ?? s.secondaryTab ?? DEFAULT_RIGHT_DOCK_TAB;
+      if (rightTab === target || (isGuideTab(rightTab) && isGuideTab(target))) return s;
+      const openTabs = s.openTabs.includes(rightTab) ? s.openTabs : [...s.openTabs,rightTab];
+      const offset = s.floating.length * 24;
+      const initial = rect ?? {x:width - 620 - offset,y:56 + offset,width:580,height:640};
+      return {...s, openTabs, rightTab, fullscreen:false, rightOpen:s.rightOpen && openTabs === s.openTabs,
+        secondaryTab:target === s.secondaryTab || rightTab === s.secondaryTab ? null : s.secondaryTab,
+        floating:[...s.floating,{tab:target,rect:clampFloatRect(initial,width,height)}]};
+    },true);
+  }
+
   return {
-    store,
+    store, floatTab,
+    undo:() => step(past,future),
+    redo:() => step(future,past),
+    beginGesture() { drag = store.getSnapshot(); },
+    endGesture() {
+      if (drag) record(drag,store.getSnapshot());
+      drag = undefined;
+    },
     toggleLeft: () =>
       store.setState(s => {
         const leftOpen = !s.leftOpen;
@@ -314,272 +453,155 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         if (s.sidebarMode === "wide") wideLeftPref = leftOpen;
         return { ...s, leftOpen };
       }),
-    toggleRight: (tab?: RightDockTab) =>
-      store.setState(s => s.rightOpen && (!tab || rightDockTabEquals(s.rightTab, tab))
-        ? { ...s, rightOpen: false, rightAutoOpenedByPlugin: false, fullscreen: false }
-        : showInspector(s, tab ?? s.rightTab)),
-    selectRightTab: (tab: RightDockTab, options?: { replaceGuide?: boolean }) =>
-      store.setState(s => showInspector(s, tab, false, placeOpenTab(s, tab, options?.replaceGuide))),
-    closeTab: (tab: RightDockTab) =>
-      store.setState(s => isTabClosable(s, tab)
-        ? removeTabs(s, item => rightDockTabEquals(item, tab))
-        : s),
-    closeOtherTabs: (keep: RightDockTab) =>
-      store.setState(s => removeTabs(s, item => !rightDockTabEquals(item, keep))),
-    closeTabsToRight: (anchor: RightDockTab) =>
-      store.setState(s => {
-        const index = s.openTabs.findIndex(item => rightDockTabEquals(item, anchor));
-        if (index < 0 || index >= s.openTabs.length - 1) return s;
-        const targets = s.openTabs.slice(index + 1);
-        return removeTabs(s, item => targets.some(t => rightDockTabEquals(t, item)));
-      }),
-    selectSession(next: string | null) {
-      if (next === sessionId) return;
+    toggleRight: (tab?:RightDockTab) => change(s => s.rightOpen && (!tab || rightDockTabEquals(s.rightTab,tab))
+      ? dismissInspector(s,s.leftOpen) : place(s,tab ?? s.rightTab)),
+    selectRightTab:(tab:RightDockTab,options?:OpenTabOptions) => change(s => place(s,tab,options)),
+    pinGuide:() => change(s => s.openTabs.some(isGuideTab) ? {...s, guidePinned:!s.guidePinned} : s, true),
+    closeTab:(tab:RightDockTab) => change(s => isTabClosable(s,tab)
+      ? removeTabs(s, item => rightDockTabEquals(item,tab)) : s),
+    closeOtherTabs:(tab:RightDockTab) => change(s => removeTabs(s, item => !rightDockTabEquals(item,tab))),
+    closeTabsToRight:(tab:RightDockTab) => change(s => {
+      const index = indexOf(s.openTabs,tab);
+      return index < 0 ? s : removeTabs(s,item => s.openTabs.indexOf(item) > index);
+    }),
+    moveTab(tab:RightDockTab, destination:RightDockTab) {
+      change(s => {
+        const from = indexOf(s.openTabs,tab);
+        const to = indexOf(s.openTabs,destination);
+        if (from < 0 || to < 0 || from === to) return s;
+        const openTabs = s.openTabs.slice();
+        openTabs.splice(to,0,...openTabs.splice(from,1));
+        return {...s,openTabs};
+      },true);
+    },
+    selectSession(next:string|null) {
+      if (sessionId === next) return;
       const s = store.getSnapshot();
-      const nonDefaultTabs = s.openTabs.length !== 1 || !isGuideTab(s.openTabs[0]!);
-      if (sessionId && (s.documents.length || s.chatTabs.length || nonDefaultTabs || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
-        const savedTabs = s.openTabs.filter(tab => tab.kind !== "plugin");
-        const openTabs = savedTabs.length ? savedTabs : [DEFAULT_RIGHT_DOCK_TAB];
-        const rightTab = s.rightTab.kind === "plugin"
-          ? (openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
-          : s.rightTab;
-        const secondaryTab = s.secondaryTab?.kind === "plugin" ? null : s.secondaryTab;
-        sessions.set(sessionId, {
-          rightTab,
-          openTabs,
-          chatTabs: s.chatTabs,
-          documents: s.documents,
-          rightOpen: s.rightOpen && !s.rightAutoOpenedByPlugin,
-          secondaryTab,
-        });
+      past.length = future.length = 0;
+      drag = undefined;
+      if (sessionId) {
+        const current = removeTabs(s,tab => tab.kind === "plugin" || tab.kind === "browser");
+        sessions.set(sessionId,{...geometry(current),chatTabs:current.chatTabs,documents:current.documents,
+          rightOpen:current.rightOpen && !s.rightAutoOpenedByPlugin});
+        if (sessions.size > MAX_LAYOUTS) sessions.delete(sessions.keys().next().value!);
       }
       sessionId = next;
-      const prior = next ? sessions.get(next) : undefined;
-      if (next && prior) sessions.delete(next);
-      const basePriorTabs = (prior?.openTabs ?? (s.browserTabs.length ? [] : [DEFAULT_RIGHT_DOCK_TAB])).filter(
-        tab => tab.kind !== "browser" || s.browserTabs.some(item => item.id === tab.id),
-      );
-      const missingBrowserTabs: RightDockTab[] = s.browserTabs
-        .filter(item => !basePriorTabs.some(tab => tab.kind === "browser" && tab.id === item.id))
-        .map(item => ({ kind: "browser", id: item.id }));
-      const validPriorTabs = [...basePriorTabs, ...missingBrowserTabs];
-      const openTabs = validPriorTabs.length ? validPriorTabs : [DEFAULT_RIGHT_DOCK_TAB];
-      const priorTab = prior?.rightTab ?? openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
-      const rightTab = openTabs.some(tab => rightDockTabEquals(tab, priorTab))
-        ? priorTab
-        : openTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB;
-      if (!prior && !s.rightOpen && !s.documents.length && !s.chatTabs.length && sameTabList(s.openTabs, openTabs) && rightDockTabEquals(s.rightTab, rightTab)) return;
-      store.setState({...s,
-        rightOpen: !!prior?.rightOpen && !s.isCompactViewport,
-        rightTab,
-        openTabs,
-        chatTabs: prior?.chatTabs ?? [],
-        documents: prior?.documents ?? [],
-        secondaryTab: s.isCompactViewport ? null : prior?.secondaryTab ?? null,
-        rightAutoOpenedByPlugin: false, fullscreen: false,
-      });
-    },
-    openDocument(document: InspectorDocument) {
-      const tab: RightDockTab = {kind:"document", id:document.id};
-      store.setState(s => {
-        const index = s.documents.findIndex(item => item.id === document.id);
-        const next = showInspector(s, tab);
-        const saved = s.documents[index];
-        if (!saved) return {...next, documents:[...s.documents, document]};
-        if (saved.type === "file" && document.type === "file" && saved.line !== document.line) {
-          return {...next, documents:s.documents.with(index, document)};
+      let prior:SessionLayout | undefined;
+      if (next) {
+        saved ??= readLayouts();
+        prior = sessions.get(next);
+        sessions.delete(next);
+        const checkpoint = saved.get(next);
+        if (checkpoint) {
+          saved.delete(next);
+          saved.set(next,checkpoint);
+          prior ??= restore(JSON.parse(checkpoint),width,height);
         }
-        return next;
+      }
+      const closed = !prior?.rightOpen || s.isCompactViewport;
+      const layout = prior ?? initialLayout;
+      const browsers = s.browserTabs.map(item => ({kind:"browser" as const,id:item.id}));
+      const openTabs = !browsers.length ? layout.openTabs : prior ? [...layout.openTabs,...browsers] : browsers;
+      store.setState({...s,...layout,openTabs,rightOpen:!closed,rightTab:prior?.rightTab ?? openTabs[0]!,
+        secondaryTab:s.isCompactViewport ? null : layout.secondaryTab,
+        floating:s.isCompactViewport ? [] : layout.floating,
+        eagerTab:undefined, rightAutoOpenedByPlugin:false,fullscreen:false});
+    },
+    openDocument(document:InspectorDocument,options?:OpenTabOptions) {
+      change(s => {
+        const next = place(s,{kind:"document",id:document.id},options);
+        const index = s.documents.findIndex(item => item.id === document.id);
+        const previous = s.documents[index];
+        if (!previous) return {...next, documents:[...s.documents,document]};
+        return previous.type === "file" && document.type === "file" && previous.line !== document.line
+          ? {...next,documents:s.documents.with(index,document)} : next;
       });
     },
-    closeDocument(id:string) {
+    closeDocument:(id:string) => change(s => removeTabs(s,tab => tab.kind === "document" && tab.id === id)),
+    resetBrowserTabs:(targets:readonly BrowserTarget[]) => {
       store.setState(s => {
-        if (!s.documents.some(item => item.id === id)) return s;
-        return removeTabs(s, tab => tab.kind === "document" && tab.id === id);
+        const state = removeTabs(s,tab => tab.kind === "browser");
+        if (!targets.length) return state;
+        const browserTabs = targets.map(target => ({id:browserId(),target}));
+        const added = browserTabs.map(item => ({kind:"browser" as const,id:item.id}));
+        const replace = !state.rightOpen && !state.guidePinned && state.openTabs.length === 1 && isGuideTab(state.rightTab);
+        return {...state,browserTabs,openTabs:replace ? added : [...state.openTabs,...added],
+          rightTab:replace ? added[0]! : state.rightTab};
       });
+      past.length = future.length = 0;
     },
-    resetBrowserTabs: (targets: readonly BrowserTarget[]) =>
-      store.setState(s => {
-        const browserTabs = targets.map(target => ({ id: browserId(), target }));
-        const kept = s.openTabs.filter(tab => tab.kind !== "browser");
-        const added = browserTabs.map(tab => ({ kind: "browser" as const, id: tab.id }));
-        const replaceIdleGuide = added.length > 0 && !s.rightOpen && kept.length === 1 && isGuideTab(kept[0]!);
-        const openTabs = replaceIdleGuide ? added : [...kept, ...added];
-        const finalTabs = openTabs.length ? openTabs : [DEFAULT_RIGHT_DOCK_TAB];
-        const rightTab = s.rightTab.kind === "browser" || replaceIdleGuide
-          ? (finalTabs[0] ?? DEFAULT_RIGHT_DOCK_TAB)
-          : s.rightTab;
-        return {
-          ...s,
-          browserTabs,
-          openTabs: finalTabs,
-          rightTab,
-          secondaryTab: s.rightTab.kind === "browser" || replaceIdleGuide ? secondaryBeside(s, rightTab) : s.secondaryTab,
-        };
-      }),
-    openBrowserTab: (options?: { replaceGuide?: boolean }) => {
+    openBrowserTab:(options?:OpenTabOptions) => {
       const id = browserId();
-      const tab: RightDockTab = { kind: "browser", id };
-      store.setState(s => ({
-        ...showInspector(s, tab, false, placeOpenTab(s, tab, options?.replaceGuide)),
-        browserTabs: [...s.browserTabs, { id }],
-      }));
+      change(s => ({...place(s,{kind:"browser",id},options),browserTabs:[...s.browserTabs,{id}]}));
       return id;
     },
-    navigateBrowserTab: (id: string, target: BrowserTarget) => {
+    navigateBrowserTab:(id:string,target:BrowserTarget) => {
       const state = store.getSnapshot();
       const index = state.browserTabs.findIndex(tab => tab.id === id);
       if (index < 0 || state.browserTabs[index]!.target?.url === target.url) return false;
-      store.setState({ ...state, browserTabs: state.browserTabs.with(index, { id, target }) });
+      store.setState({...state,browserTabs:state.browserTabs.with(index,{id,target})});
       return true;
     },
-    closeBrowserTab: (id: string) =>
-      store.setState(s => {
-        if (!s.browserTabs.some(item => item.id === id)) return s;
-        return removeTabs(s, tab => tab.kind === "browser" && tab.id === id);
-      }),
-    openChatTab: (chat: ChatDockTab, options?: { split?: boolean; replaceGuide?: boolean }) => {
-      const tab: RightDockTab = { kind: "chat", id: chat.id };
-      store.setState(s => {
+    closeBrowserTab:(id:string) => change(s => removeTabs(s,tab => tab.kind === "browser" && tab.id === id)),
+    openChatTab:(chat:ChatDockTab,options?:OpenTabOptions) => {
+      change(s => {
         const idx = s.chatTabs.findIndex(item => item.id === chat.id);
-        const chatTabs = idx >= 0 ? s.chatTabs.with(idx, chat) : [...s.chatTabs, chat];
-        const openTabs = placeOpenTab(s, tab, options?.replaceGuide);
-        if ((options?.split || s.secondaryTab !== null) && !s.isCompactViewport && s.rightOpen && !rightDockTabEquals(s.rightTab, tab)) {
-          return {
-            ...s,
-            chatTabs,
-            openTabs,
-            rightOpen: true,
-            secondaryTab: tab,
-            leftOpen: s.leftOpen && s.sidebarMode === "wide",
-          };
-        }
-        return {
-          ...showInspector(s, tab, false, openTabs),
-          chatTabs,
-        };
+        const chatTabs = idx >= 0 ? s.chatTabs.with(idx,chat) : [...s.chatTabs,chat];
+        const next = place(s,{kind:"chat",id:chat.id},{...options,split:options?.split ?? !!s.secondaryTab});
+        return {...next,chatTabs};
       });
     },
-    closeChatTabs: (predicate?: (chat: ChatDockTab) => boolean) =>
+    closeChatTabs:(predicate?:(chat:ChatDockTab) => boolean) => change(s => removeTabs(s,tab =>
+      tab.kind === "chat" && s.chatTabs.some(chat => chat.id === tab.id && (!predicate || predicate(chat))))),
+    openInSplit:(tab:RightDockTab) => change(s => place(s,tab,{split:true}),true),
+    toggleSplit:() => change(s => {
+      if (s.secondaryTab) return {...s, secondaryTab:null};
+      if (s.isCompactViewport) return s;
+      const others = dockedTabs(s).filter(tab => tab !== s.rightTab);
+      const peer = s.rightTab.kind === "chat" ? others.find(tab => tab.kind === "chat") : undefined;
+      const tab = s.rightTab.kind === "builtin" && s.rightTab.tab === "review" ? "files" :
+        s.rightTab.kind === "chat" ? "guide" : "review";
+      return place(s,peer ?? {kind:"builtin",tab},{split:true});
+    },true),
+    setSplitRatio:(ratio:number) => change(s => {
+      const splitRatio = clampSplitRatio(ratio);
+      return splitRatio === s.splitRatio ? s : {...s,splitRatio};
+    },true),
+    dockTab:(tab:RightDockTab) => change(s => place(s,tab),true),
+    setFloatRect:(tab:RightDockTab,rect:DockFloatRect) => change(s => {
+      const index = s.floating.findIndex(item => rightDockTabEquals(item.tab,tab));
+      if (index < 0) return s;
+      const next = clampFloatRect(rect,width,height);
+      if (sameRect(next,s.floating[index]!.rect)) return s;
+      return {...s,floating:s.floating.with(index,{tab:s.floating[index]!.tab,rect:next})};
+    },true),
+    toggleFullscreen:() => store.setState(s => ({...s,rightOpen:true,fullscreen:!s.fullscreen})),
+    autoOpenPluginTab:(key:string) => change(s => place(s,{kind:"plugin",key},{},!s.rightOpen || s.rightAutoOpenedByPlugin)),
+    reconcilePluginTabs:(keys:Pick<ReadonlySet<string>,"has">) =>
+      change(s => removeTabs(s,tab => tab.kind === "plugin" && !keys.has(tab.key))),
+    closeCompactDrawers:() => store.setState(s => s.isCompactViewport && (s.rightOpen || (s.sidebarMode === "drawer" && s.leftOpen))
+      ? dismissInspector(s,false) : s),
+    syncViewportWidth:(w:number,h = 900) => {
+      width = w;
+      height = h;
       store.setState(s => {
-        const targets = new Set(
-          s.chatTabs.filter(item => !predicate || predicate(item)).map(item => item.id),
-        );
-        if (!targets.size) return s;
-        return removeTabs(s, tab => tab.kind === "chat" && targets.has(tab.id));
-      }),
-    openInSplit: (tab: RightDockTab) =>
-      store.setState(s => {
-        if (s.isCompactViewport) return showInspector(s, tab);
-        const openTabs = placeOpenTab(s, tab);
-        if (!s.rightOpen) return showInspector(s, tab, false, openTabs);
-        if (rightDockTabEquals(s.rightTab, tab)) {
-          const fallback = openTabs.find(item => !rightDockTabEquals(item, tab));
-          if (!fallback) return { ...s, openTabs };
-          return { ...s, openTabs, rightTab: fallback, secondaryTab: tab };
-        }
-        return { ...s, rightOpen: true, openTabs, secondaryTab: tab };
-      }),
-    toggleSplit: () =>
-      store.setState(s => {
-        if (s.secondaryTab) return { ...s, rightOpen: true, secondaryTab: null };
-        if (s.rightTab.kind === "chat") {
-          const peerChat = s.openTabs.find(tab => tab.kind === "chat" && !rightDockTabEquals(tab, s.rightTab));
-          return {
-            ...s,
-            rightOpen: true,
-            secondaryTab: peerChat ?? { kind: "builtin", tab: "guide" },
-          };
-        }
-        const nextSecondary: RightDockTab = s.rightTab.kind === "builtin" && s.rightTab.tab === "review"
-          ? { kind: "builtin", tab: "files" }
-          : { kind: "builtin", tab: "review" };
-        return {
-          ...s,
-          rightOpen: true,
-          secondaryTab: nextSecondary,
-        };
-      }),
-    setSplitRatio: (ratio: number) =>
-      store.setState(s => {
-        const clamped = clampSplitRatio(ratio);
-        return clamped === s.splitRatio ? s : { ...s, splitRatio: clamped };
-      }),
-    toggleFloat: (viewportWidth = 1440, viewportHeight = 900) =>
-      store.setState(s => {
-        const nextFloat = !s.floatMode;
-        return {
-          ...s,
-          rightOpen: true,
-          floatMode: nextFloat,
-          fullscreen: nextFloat ? false : s.fullscreen,
-          floatRect: clampFloatRect(s.floatRect, viewportWidth, viewportHeight),
-        };
-      }),
-    setFloatRect: (rect: DockFloatRect, viewportWidth: number, viewportHeight: number) =>
-      store.setState(s => {
-        const floatRect = clampFloatRect(rect, viewportWidth, viewportHeight);
-        return sameRect(floatRect, s.floatRect) ? s : { ...s, floatRect };
-      }),
-    toggleFullscreen: () =>
-      store.setState(s => {
-        const nextFullscreen = !s.fullscreen;
-        return {
-          ...s,
-          rightOpen: true,
-          fullscreen: nextFullscreen,
-          floatMode: nextFullscreen ? false : s.floatMode,
-        };
-      }),
-    autoOpenPluginTab: (key: string) =>
-      store.setState(s => showInspector(s, { kind: "plugin", key }, !s.rightOpen || s.rightAutoOpenedByPlugin)),
-    reconcilePluginTabs: (availableKeys: Pick<ReadonlySet<string>, "has">) =>
-      store.setState(s => {
-        const missing = (tab: RightDockTab) => tab.kind === "plugin" && !availableKeys.has(tab.key);
-        if (!s.openTabs.some(missing) && !missing(s.rightTab)) return s;
-        const remaining = s.openTabs.filter(tab => !missing(tab));
-        const activeMissing = missing(s.rightTab);
-        const openTabs = remaining.length ? remaining : [DEFAULT_RIGHT_DOCK_TAB];
-        const rightTab = activeMissing ? openTabs[0]! : s.rightTab;
-        if (activeMissing && s.rightAutoOpenedByPlugin) {
-          return {
-            ...s,
-            rightOpen: false,
-            openTabs,
-            rightTab,
-            secondaryTab: secondaryBeside(s, rightTab),
-            rightAutoOpenedByPlugin: false,
-          };
-        }
-        return {
-          ...s,
-          openTabs,
-          rightTab,
-          secondaryTab: secondaryBeside(s, rightTab),
-          rightAutoOpenedByPlugin: s.rightAutoOpenedByPlugin && !activeMissing,
-        };
-      }),
-    closeCompactDrawers: () =>
-      store.setState(s => s.isCompactViewport && (s.rightOpen || (s.sidebarMode === "drawer" && s.leftOpen))
-        ? dismissInspector(s, false) : s),
-    syncViewportWidth: (width: number, height = 900) =>
-      store.setState(s => {
-        const isCompact = width < SIDEBAR_DRAWER_BREAKPOINT;
+        const compact = width < SIDEBAR_DRAWER_BREAKPOINT;
         const sidebarMode = modeFor(width);
-        const sameLayout = isCompact === s.isCompactViewport && sidebarMode === s.sidebarMode;
-        if (sameLayout && !s.floatMode) return s;
-        const floatRect = s.floatMode ? clampFloatRect(s.floatRect, width, height) : s.floatRect;
-        if (sameLayout) return sameRect(floatRect, s.floatRect) ? s : { ...s, floatRect };
-        return {
-          ...s,
-          isCompactViewport: isCompact,
-          sidebarMode,
-          floatRect,
-          floatMode: isCompact ? false : s.floatMode,
-          secondaryTab: isCompact ? null : s.secondaryTab,
-          leftOpen: sidebarMode === "wide" ? wideLeftPref : sidebarMode === s.sidebarMode && s.leftOpen && !s.rightOpen,
-        };
-      }),
+        const sameLayout = compact === s.isCompactViewport && sidebarMode === s.sidebarMode;
+        let floating = s.floating;
+        if (compact && !s.isCompactViewport) {
+          past.length = future.length = 0;
+          floating = [];
+        } else if (s.floating.length) {
+          const updated = s.floating.map(({tab,rect}) => ({tab,rect:clampFloatRect(rect,width,height)}));
+          if (updated.some((item,i) => !sameRect(item.rect,s.floating[i]!.rect))) floating = updated;
+        }
+        if (sameLayout) return s.floating === floating ? s : {...s,floating};
+        return {...s,isCompactViewport:compact,sidebarMode,floating,
+          secondaryTab:compact ? null : s.secondaryTab,
+          leftOpen:sidebarMode === "wide" ? wideLeftPref : sidebarMode === s.sidebarMode && s.leftOpen && !s.rightOpen};
+      });
+    },
   };
 }
 
