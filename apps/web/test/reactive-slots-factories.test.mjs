@@ -3,6 +3,7 @@ import test from "node:test";
 import { CredentialScanner } from "../src/features/secret-mask/credential-scanner.ts";
 import { formatTables } from "../src/features/secret-mask/format-tables.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
+import { loadMarkdownGrammar } from "../src/plugins/markdown.ts";
 import {
   ALL_SLOT_CATALOG,
   CLIENT_FACTORY_CATALOG,
@@ -1254,7 +1255,7 @@ test("SlotRegistry enforces children ownership (SlotOwnershipError / StaleAuthor
   owner2.dispose();
 });
 
-test("installWorkbenchComposition declares the catalog with operable mount and deterministic disposal", () => {
+test("installWorkbenchComposition declares the catalog with operable mount and deterministic disposal", async () => {
   setLocale("en");
   const doc = createMiniDocument();
   const slots = new SlotRegistry();
@@ -1361,6 +1362,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
     if (name === "sidebar.files.tree") assert.equal(host.firstChild.tagName,"UL");
     if (name === "conversation.chat.reasoning.content") {
+      await loadMarkdownGrammar();
       assert.equal(host.find(el => el.tagName === "STRONG").textContent, "Step 1");
       assert(!host.find(el => el.tagName === "DETAILS"));
     }
@@ -1402,7 +1404,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   }
 });
 
-test("a failed live factory hands just its own mount to the current default", () => {
+test("a failed live factory hands just its own mount to the current default", async () => {
   const slots = new SlotRegistry();
   const comp = installWorkbenchComposition(slots);
   const doc = createMiniDocument();
@@ -1422,6 +1424,7 @@ test("a failed live factory hands just its own mount to the current default", ()
   const retired=reject;
   text="**Latest**";
   retired();
+  await loadMarkdownGrammar();
   assert.equal(a.find(el=>el.tagName==="STRONG").textContent,"Latest");
   assert.equal(b.textContent,"first");
   register("later");
