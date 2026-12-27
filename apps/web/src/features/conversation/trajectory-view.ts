@@ -8,7 +8,7 @@ import { recordedCode } from "../../primitives/syntax-highlight.ts";
 import { mergeRequests, renderRequest, type LedgerEntry as Entry } from "./trajectory-request.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown } from "../../plugins/markdown.ts";
 
-type RecordBody = {show():void;dispose():void; updateStream():void; tool?:HTMLDetailsElement};
+type RecordBody = {show(open:boolean):void;dispose():void; updateStream():void; tool?:HTMLDetailsElement};
 type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
 type Summarize = (text:string, limit:number)=>{prefix:string;continued:boolean};
 type Source = {entry:Entry; inherited:boolean};
@@ -665,7 +665,7 @@ function createRow(
       }
     } else expanded.delete(entry);
     toggle?.setAttribute("aria-expanded",String(open));
-    content?.show();
+    content?.show(open);
   }
   let toggle:HTMLButtonElement|undefined;
   let preview:HTMLElement|undefined;

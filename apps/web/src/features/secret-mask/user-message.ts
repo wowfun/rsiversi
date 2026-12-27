@@ -13,15 +13,44 @@ export function createUserText() {
   let scanner: CredentialScanner | undefined;
   let visible: Map<HTMLButtonElement, (reveal: boolean) => void> | undefined;
 
-  function conceal(root?: Node, remember = false) {
+  let choices: WeakMap<object, Set<number>> | undefined;
+
+  function conceal(root?: Node) {
+    if (!root) choices = undefined;
     if (!visible?.size) return;
-    let restore: ((reveal: boolean) => void)[] | undefined;
     for (const [button, show] of visible) {
-      if (root && !root.contains(button)) continue;
-      if (remember) (restore ??= []).push(show);
-      show(false);
+      if (!root || root.contains(button)) show(false);
     }
-    if (restore) return () => { for (const show of restore) show(true); };
+  }
+
+  // Chat splits leading quotes into blocks. Trajectory renders the same text
+  // in one block. Only user-selected mask positions cross that boundary.
+  function message(entry:object, paint:(part:(el:HTMLElement, text:string)=>void)=>void) {
+    let controls: {button:HTMLButtonElement; toggle:()=>void}[] | undefined;
+    const bind:BindToggle = (button, toggle) => {
+      const index = (controls ??= []).push({button, toggle}) - 1;
+      listen(button, () => {
+        toggle();
+        let selected = choices?.get(entry);
+        if (visible?.has(button)) {
+          if (!selected) (choices ??= new WeakMap()).set(entry, selected = new Set());
+          selected.add(index);
+        } else {
+          selected?.delete(index);
+          if (!selected?.size) choices?.delete(entry);
+        }
+      });
+    };
+    paint((el,text) => render(el,text,bind));
+    if (!controls) return;
+    return () => {
+      const selected = choices?.get(entry);
+      if (!selected) return;
+      for (const index of selected) {
+        const control = controls![index];
+        if (control && !visible?.has(control.button)) control.toggle();
+      }
+    };
   }
 
   function render(container: HTMLElement, text: string, bind: BindToggle | null = listen, run?: RenderRun) {
@@ -80,5 +109,5 @@ export function createUserText() {
     return { prefix: text.slice(0, Math.min(limit, match.start)), continued: true };
   }
 
-  return {render, prefix, conceal};
+  return {render, prefix, conceal, message, forget:(entry:object) => choices?.delete(entry)};
 }

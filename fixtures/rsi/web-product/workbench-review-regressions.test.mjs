@@ -10447,6 +10447,11 @@ async function checkMaskLifetime(context, origin, locale) {
     await page.locator("#rsi-tab-trajectory").click();
     await row.locator(".rsi-record-toggle").click();
     assert.equal(await reveal.getAttribute("aria-pressed"),"true");
+    await row.locator(".rsi-record-toggle").click();
+    assert.equal(await reveal.getAttribute("aria-pressed"),"false");
+    assert(!await row.evaluate(el=>el.textContent.includes("q".repeat(36))));
+    await row.locator(".rsi-record-toggle").click();
+    assert.equal(await reveal.getAttribute("aria-pressed"),"true");
     await reveal.click();
     await row.locator(".rsi-record-toggle").click();
     assert.equal(await reveal.getAttribute("aria-pressed"),"false");

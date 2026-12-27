@@ -1967,11 +1967,11 @@ Sent user text, including each leading quotation, masks recognized provider
 tokens, private keys and passwords in connection URLs. Each value can be
 revealed independently. Copy message
 and model submission preserve the original text. The display mask is local
-to the rendered message. A detached row retains no revealed text and
-an invisible control cannot reveal a value. Switching between Chat and
-Trajectory or filtering the same retained row preserves the user's choice.
-Scrolling a row out of the mounted window, leaving the reading surface or
-changing Sessions resets the mask. Each masked value and its eye button stay
+to the rendered message. A folded or detached row retains no revealed text
+and an invisible control cannot reveal a value. Chat and Trajectory share
+the reveal choice for each value in the same mounted message. Folding a
+record or switching views keeps only which values to show when it reopens.
+Evicting the row, leaving the reading surface or changing Sessions resets the mask. Each masked value and its eye button stay
 together.
 A fixed-width font keeps single-width tokens stable when toggled. The button
 reads its original range from the message only when activated. The same

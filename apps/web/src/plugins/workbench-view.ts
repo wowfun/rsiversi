@@ -3317,8 +3317,10 @@ export function mountWorkbenchApp(
         });
     } else {
       row.userContent = "native";
-      if (row.renderedMode === "trajectory") return userTextRenderer.render(body, entry.text);
-      renderUserContent(body, entry.text, userTextRenderer.render);
+      row.restoreMasks = userTextRenderer.message(entry, paint => {
+        if (row.renderedMode === "trajectory") paint(body, entry.text);
+        else renderUserContent(body, entry.text, paint);
+      });
     }
     if (focused) focusCopy(row);
   }
@@ -3626,13 +3628,20 @@ export function mountWorkbenchApp(
     row.tool?.setMounted(true);
     return {
       get tool() { return row.tool?.element; },
-      show() { if (!inherited && entry.files) durableRows.messages?.updateImages(row); },
+      show(open:boolean) {
+        if (open) row.restoreMasks?.();
+        else if (row.restoreMasks) userTextRenderer.conceal(el);
+        if (!inherited && entry.files) durableRows.messages?.updateImages(row);
+      },
       updateStream() {
         row.stream?.(entry.text,entry.textCursor);
         syncReasoning(row,true);
       },
       dispose() {
-        if (entry.role === "user") userTextRenderer.conceal(el);
+        if (row.restoreMasks) {
+          userTextRenderer.conceal(el);
+          if (controller.store.getSnapshot().viewMode === "trajectory") userTextRenderer.forget(entry);
+        }
         releaseMessage(row);
         removeReasoning(row);
         row.tool = undefined;
@@ -3895,7 +3904,10 @@ export function mountWorkbenchApp(
         if (el.dataset.entryId) {
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
-            if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, controller.store.getSnapshot().viewMode === "trajectory");
+            if (row.restoreMasks) {
+              userTextRenderer.conceal(el);
+              if (controller.store.getSnapshot().viewMode === "chat") userTextRenderer.forget(row.entry);
+            }
             releaseMessage(row);
           }
         }
@@ -4002,13 +4014,10 @@ export function mountWorkbenchApp(
           const files = row.actions && renderTurnTail(row.actions, item?.tail);
           messages?.renderTurn(el, row.actions, item?.tail, files);
         }
-        if (row.restoreMasks) {
-          row.restoreMasks();
-          row.restoreMasks = undefined;
-        }
         if (messages) messages.render(row);
         else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
         else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
+        row.restoreMasks?.();
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", !!item?.nested);
           if (item?.nested) el.style.setProperty("--depth", String(item.nested));
