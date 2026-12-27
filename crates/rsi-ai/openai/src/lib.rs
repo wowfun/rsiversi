@@ -20,10 +20,9 @@ use http::{HeaderValue, Method};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
-    HostedTool, ImageEvent, ImageRequest, LanguageEvent, LanguageModelLimits,
-    LanguageRequest, MAX_LANGUAGE_OUTPUT_BYTES, MessageContent, MessageRole,
-    ProviderExtension, ResponseFormat, Source, TokenUsage, ToolCallKind, ToolChoice,
-    ToolDefinition, validate_json_structure,
+    HostedTool, ImageEvent, ImageRequest, LanguageEvent, LanguageModelLimits, LanguageRequest,
+    MAX_LANGUAGE_OUTPUT_BYTES, MessageContent, MessageRole, ProviderExtension, ResponseFormat,
+    Source, TokenUsage, ToolCallKind, ToolChoice, ToolDefinition, validate_json_structure,
 };
 use rsi_ai_provider::{
     AbortSignal, AdapterFuture, DeferredLanguageAdapterHandle, DeferredLanguageAdapterStream,
@@ -297,14 +296,14 @@ struct OpenAiPluginConfig {
     #[serde(default)]
     reasoning_values: EffortValues,
     #[serde(skip_serializing_if = "Option::is_none")]
-    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
+    retry_policy: Option<rsi_ai_provider::DeploymentRetryPolicy>,
 }
 
 #[derive(Debug)]
 struct PreparedOpenAiPlugin {
     deployment: String,
     credential: rsi_credentials_protocol::CredentialRef,
-    retry_policy: rsi_ai_protocol::RetryPolicy,
+    retry_policy: rsi_ai_provider::DeploymentRetryPolicy,
     language: bool,
     image: bool,
     adapter: OpenAiConfig,

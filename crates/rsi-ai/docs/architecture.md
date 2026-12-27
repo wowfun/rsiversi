@@ -51,7 +51,8 @@ during Prepare or in a later deferred checkpoint/batch. The snapshot freezes dep
 endpoint fingerprint, config generation, redacted credential source, call ID
 and bounded retry policy. A provider attempt never retries
 itself. A durable orchestrator may retry only after persisting failure evidence,
-only when policy admits the error kind and dispatch scope. The default requires
+only when policy admits the error kind or exact provider code and the dispatch
+scope. The default requires
 proven non-dispatch. An explicit language-regeneration policy may permit
 uncertain pure generation, retaining the original dispatch evidence and possible
 duplicate-charge risk; it grants no permission to repeat external tools.

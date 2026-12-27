@@ -16,7 +16,16 @@ and adapters advance the same typed checkpoint in place.
 
 `Prepared<T>` always owns its executor; consuming Start enforces one-shot use.
 Provider registration materializes the default retry policy only when
-the deployment supplies no override. HTTP factories move validated configuration maps into the adapter.
+the deployment supplies no override. An explicit Language policy must select
+a failure kind or a provider code. The optional `retryable_codes` list contains
+up to 16 distinct provider identifiers with the same 1–255 printable,
+non-space ASCII bytes as a provider error code. A match is exact and
+case-sensitive. Only the Language call pinned to this registration can
+use the list. It shares one immutable copy across active calls. Neither
+the error classification nor the [dispatch policy](../protocol/README.md)
+changes on a match.
+
+HTTP factories move validated configuration maps into the adapter.
 They declare retained state from typed fields at preparation without
 materializing a second JSON buffer. Concrete HTTP adapters share immutable configuration with their prepared and
 deferred calls, pinning the selected generation without copying model catalogs.

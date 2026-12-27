@@ -740,6 +740,57 @@ pub trait ImageAdapter: fmt::Debug + Send + Sync {
     ) -> AdapterFuture<Result<Prepared<ImageAdapterStream>, AiError>>;
 }
 
+/// Settings for a deployment, including its live Language error classifier.
+#[derive(Clone, Debug, Default)]
+pub struct DeploymentRetryPolicy {
+    policy: RetryPolicy,
+    codes: Option<Arc<[String]>>,
+}
+
+impl From<RetryPolicy> for DeploymentRetryPolicy {
+    fn from(policy: RetryPolicy) -> Self {
+        Self {
+            policy,
+            codes: None,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DeploymentRetryPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default)]
+            retryable_codes: Vec<String>,
+            #[serde(flatten)]
+            policy: RetryPolicy,
+        }
+        let Wire {
+            retryable_codes: codes,
+            policy,
+        } = Wire::deserialize(decoder)?;
+        if codes.is_empty() && policy.retryable_kinds().is_empty() {
+            return Err(D::Error::custom("select a failure kind or a provider code"));
+        }
+        if codes.len() > 16 {
+            return Err(D::Error::custom("at most 16 retryable provider codes"));
+        }
+        for (i, code) in codes.iter().enumerate() {
+            rsi_ai_protocol::validate_identifier("retryable_codes", code)
+                .map_err(D::Error::custom)?;
+            if codes[..i].contains(code) {
+                return Err(D::Error::custom("duplicate retryable provider code"));
+            }
+        }
+        Ok(Self {
+            policy,
+            codes: (!codes.is_empty()).then(|| codes.into()),
+        })
+    }
+}
+
 /// Immutable deployment registration consumed by capability routers.
 #[derive(Clone)]
 pub struct ProviderRegistration {
@@ -751,7 +802,7 @@ pub struct ProviderRegistration {
     endpoint_fingerprint: String,
     config_generation: u64,
     credential: Option<CredentialRef>,
-    retry_policy: RetryPolicy,
+    retry_policy: DeploymentRetryPolicy,
     language: Option<Arc<dyn LanguageAdapter>>,
     image: Option<Arc<dyn ImageAdapter>>,
 }
@@ -807,7 +858,12 @@ impl ProviderRegistration {
 
     /// Returns the finite orchestration retry facts.
     pub const fn retry_policy(&self) -> &RetryPolicy {
-        &self.retry_policy
+        &self.retry_policy.policy
+    }
+
+    /// Shares the deployment's optional provider codes with a live Language call.
+    pub fn retryable_codes(&self) -> Option<Arc<[String]>> {
+        self.retry_policy.codes.clone()
     }
 
     pub fn language(&self) -> Option<&Arc<dyn LanguageAdapter>> {
@@ -849,7 +905,7 @@ pub struct ProviderRegistrationBuilder {
     endpoint_fingerprint: String,
     config_generation: u64,
     credential: Option<CredentialRef>,
-    retry_policy: Option<RetryPolicy>,
+    retry_policy: Option<DeploymentRetryPolicy>,
     language: Option<Arc<dyn LanguageAdapter>>,
     image: Option<Arc<dyn ImageAdapter>>,
 }
@@ -876,9 +932,9 @@ impl ProviderRegistrationBuilder {
     }
 
     #[must_use]
-    /// Replaces the finite retry facts attached to prepared snapshots.
-    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
-        self.retry_policy = Some(policy);
+    /// Replaces the deployment retry policy.
+    pub fn with_retry_policy(mut self, policy: impl Into<DeploymentRetryPolicy>) -> Self {
+        self.retry_policy = Some(policy.into());
         self
     }
 
@@ -1149,6 +1205,37 @@ fn validate_id(field: &str, value: &str) -> Result<(), ProviderSdkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retryable_provider_codes_are_exact_bounded_and_only_live_in_the_registration() {
+        use serde_json::{from_value, json};
+        let mut draft = json!({
+            "max_retries": 1, "retryable_kinds": [], "initial_delay_ms": 10,
+            "max_delay_ms": 100, "jitter_per_mille": 10, "allow_language_regeneration": true
+        });
+        assert!(from_value::<DeploymentRetryPolicy>(draft.clone()).is_err());
+        for codes in [
+            json!([""]),
+            json!(["bad code"]),
+            json!(["公司"]),
+            json!(["same", "same"]),
+            json!(["a".repeat(256)]),
+            json!((0..17).map(|i| i.to_string()).collect::<Vec<_>>()),
+        ] {
+            draft["retryable_codes"] = codes;
+            assert!(from_value::<DeploymentRetryPolicy>(draft.clone()).is_err());
+        }
+        draft["retryable_codes"] = json!(["E", "e", "a".repeat(255)]);
+        let parsed: DeploymentRetryPolicy = from_value(draft.clone()).unwrap();
+        assert_eq!(parsed.codes.unwrap().len(), 3);
+        let snapshot = serde_json::to_value(&parsed.policy).unwrap();
+        assert!(snapshot.get("retryable_codes").is_none());
+        assert_eq!(from_value::<RetryPolicy>(snapshot).unwrap(), parsed.policy);
+        draft["retryable_kinds"] = json!(["server"]);
+        assert!(from_value::<DeploymentRetryPolicy>(draft.clone()).is_ok());
+        draft["other"] = json!(true);
+        assert!(from_value::<DeploymentRetryPolicy>(draft).is_err());
+    }
 
     #[derive(Debug, Default)]
     struct Resolver(std::sync::atomic::AtomicUsize);

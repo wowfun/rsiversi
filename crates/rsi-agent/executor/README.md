@@ -389,6 +389,10 @@ pre-marker finalizer snapshot a second time.
 The executor delegates all prompt reconstruction and compaction to
 `rsi-agent-context`; it never reads a Workspace implicitly. Effect-owned
 pre-terminal finalizers run before the sole terminal Fact.
+The executor matches a terminal Language failure against the frozen failure
+kinds or the selected deployment's [exact codes](../../rsi-ai/provider/README.md).
+Either match still requires an available attempt, an admissible dispatch
+and an in-range delay. Cancellation prevents scheduling.
 On an eligible provider failure the executor records the chosen delay and next
 effect identity with the failed attempt and flushes before starting its timer.
 Local backoff uses an independent jitter sample from the new effect's random

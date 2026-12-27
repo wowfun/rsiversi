@@ -32,11 +32,16 @@ the [product schemas](../../../schemas/rsi-ai/README.md); aggregate and temporal
 invariants remain enforced by this package.
 Retry policies validate their limits and unique failure kinds at construction
 and decoding. Prepared snapshots reuse the typed policy.
-A provider may configure 0–16 retries, 1–16 distinct failure kinds, an
+A provider may configure 0–16 retries, up to 16 distinct failure kinds, an
 initial delay of at least 1 ms, a maximum delay up to 60,000 ms no
 smaller than the initial delay, and jitter of 0–1,000 per mille. By
 default only proven non-dispatch is eligible. Language regeneration
 must be explicit to allow uncertain or known dispatch.
+An empty kind list authorizes no kind on its own. A live prepared Language
+call may also supply [exact provider codes](../provider/README.md) from its
+deployment. They describe the active registration, never a durable right
+to repeat a call. The Session records the actual failure and scheduling
+decision without copying deployment code lists into every model intent.
 Message construction and decoding validate the role and every content block.
 Assembling or decoding a Language request checks the messages' aggregate limits
 and Tool call relationships once. Changing request options reuses those checked

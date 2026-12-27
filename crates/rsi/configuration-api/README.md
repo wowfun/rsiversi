@@ -262,7 +262,9 @@ profile without provider credentials, wire mappings or another settings copy.
 
 A deployment can supply `retry_policy` using the validated
 [AI retry policy](../../rsi-ai/protocol/README.md). Absence uses the
-adapter's policy. Zero retries disables automatic retry. Opting in to
+adapter's policy. A custom policy can select failure kinds or
+[exact provider codes](../../rsi-ai/provider/README.md).
+Zero retries disables automatic retry. Opting in to
 language regeneration can incur duplicate charges for a dispatched
 generation. It grants no additional tool or image execution authority.
 Adapters [own the model settings](../../rsi-ai/openai/README.md#model-settings).

@@ -9,8 +9,8 @@ use http::{HeaderName, HeaderValue, Method, header};
 use rsi_ai_protocol::{
     AiError, DiscoveredModel, DispatchStatus, ErrorKind, ErrorPhase, ImageToolResultCapability,
     LanguageModelLimits, LanguageModelProfiles, LanguageProfile, LanguageRequest,
-    MAX_DISCOVERY_BYTES, MessageContent, ReasoningEffortProfile, RetryPolicy, ToolCallKind,
-    ToolDialect, validate_discovered_models,
+    MAX_DISCOVERY_BYTES, MessageContent, ReasoningEffortProfile, ToolCallKind, ToolDialect,
+    validate_discovered_models,
 };
 use rsi_ai_provider::{
     AbortSignal, AdapterFuture, AdmittedLanguageRequest, LanguageAdapter, LanguageAdapterStream,
@@ -196,7 +196,7 @@ struct Config {
     #[serde(default)]
     reasoning_values: rsi_ai_provider::EffortValues,
     #[serde(default)]
-    retry_policy: RetryPolicy,
+    retry_policy: rsi_ai_provider::DeploymentRetryPolicy,
 }
 
 #[derive(Debug)]
@@ -204,7 +204,7 @@ struct Deployment<D> {
     name: String,
     credential: CredentialRef,
     api: Api<D>,
-    retry: RetryPolicy,
+    retry: rsi_ai_provider::DeploymentRetryPolicy,
 }
 
 /// Concrete provider plugins select a dialect and may inject a test transport.

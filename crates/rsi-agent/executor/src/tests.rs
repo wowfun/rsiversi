@@ -1763,19 +1763,20 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
         ] {
             let error = AiError::new(kind, ErrorPhase::Stream, dispatch, "fixture").unwrap();
             for attempt in 0..5 {
-                assert!(should_retry(&snapshot, &error, attempt));
+                assert!(should_retry(&snapshot, &error, attempt, &[]));
                 assert!(
                     retry_delay_ms(&snapshot.retry_policy, &error, attempt, u32::MAX) <= 10_000
                 );
             }
-            assert!(!should_retry(&snapshot, &error, 5));
+            assert!(!should_retry(&snapshot, &error, 5, &[]));
             let exact = error.clone().with_retry_after_ms(10_000);
-            assert!(should_retry(&snapshot, &exact, 0));
+            assert!(should_retry(&snapshot, &exact, 0, &[]));
             assert_eq!(retry_delay_ms(&snapshot.retry_policy, &exact, 0, 0), 10_000);
             assert!(!should_retry(
                 &snapshot,
                 &error.clone().with_retry_after_ms(10_001),
-                0
+                0,
+                &[]
             ));
             if matches!(
                 dispatch,
@@ -1783,13 +1784,63 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
             ) {
                 let mut image = snapshot.clone();
                 image.capability = AiCapability::Image;
-                assert!(!should_retry(&image, &error, 0));
+                assert!(!should_retry(&image, &error, 0, &[]));
                 let mut generic = snapshot.clone();
                 generic.retry_policy = RetryPolicy::default();
-                assert!(!should_retry(&generic, &error, 0));
+                assert!(!should_retry(&generic, &error, 0, &[]));
             }
         }
     }
+}
+
+#[test]
+fn exact_provider_codes_cannot_bypass_retry_limits_or_dispatch() {
+    use rsi_ai_protocol::{
+        AiCapability, AiError, DispatchStatus, ErrorKind, ErrorPhase, RetryPolicy,
+    };
+    let (_, facts) = completed_model_with_tool_call();
+    let mut snapshot = facts
+        .iter()
+        .find_map(|fact| match fact.body() {
+            SessionFactBody::ModelIntent { snapshot, .. } => Some(snapshot.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let failure = AiError::new(
+        ErrorKind::InvalidRequest,
+        ErrorPhase::Stream,
+        DispatchStatus::Dispatched,
+        "gateway_busy",
+    )
+    .unwrap();
+    let codes = ["gateway_busy".to_owned()];
+    let coded = failure.clone().with_provider_code("gateway_busy").unwrap();
+    snapshot.retry_policy = RetryPolicy::new(1, vec![], 10, 100, 0).unwrap();
+    assert!(!should_retry(&snapshot, &coded, 0, &codes));
+    snapshot.retry_policy = snapshot.retry_policy.with_language_regeneration();
+    assert!(should_retry(&snapshot, &coded, 0, &codes));
+    assert!(!should_retry(&snapshot, &failure, 0, &codes));
+    assert!(!should_retry(
+        &snapshot,
+        &coded,
+        0,
+        &["Gateway_Busy".to_owned()]
+    ));
+    assert!(!should_retry(&snapshot, &coded, 1, &codes));
+    assert!(!should_retry(
+        &snapshot,
+        &coded.clone().with_retry_after_ms(101),
+        0,
+        &codes
+    ));
+    assert!(!should_retry(
+        &snapshot,
+        &coded.clone().with_kind(ErrorKind::Cancelled),
+        0,
+        &codes
+    ));
+    snapshot.capability = AiCapability::Image;
+    assert!(!should_retry(&snapshot, &coded, 0, &codes));
 }
 
 fn short_page_history(recovered: bool) -> (TurnClaim, CheckpointFixture) {

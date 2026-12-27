@@ -137,7 +137,6 @@ impl RetryPolicy {
         jitter_per_mille: u16,
     ) -> Result<Self, AiContractError> {
         if max_retries > 16
-            || retryable_kinds.is_empty()
             || retryable_kinds.len() > 16
             || retryable_kinds
                 .iter()
@@ -188,9 +187,9 @@ impl RetryPolicy {
         self.max_retries
     }
 
-    /// Returns whether the policy admits one provider-neutral failure kind.
-    pub fn retries(&self, kind: ErrorKind) -> bool {
-        self.retryable_kinds.contains(&kind)
+    /// The kind list may be empty when a deployment selects only specific provider codes.
+    pub fn retryable_kinds(&self) -> &[ErrorKind] {
+        &self.retryable_kinds
     }
 
     /// Returns the initial backoff in milliseconds.
@@ -678,6 +677,10 @@ pub trait DeferredLanguageCall: fmt::Debug + Send + 'static {
 pub trait PreparedLanguageCall: fmt::Debug + Send + 'static {
     /// Returns redacted facts that may be committed before Start.
     fn snapshot(&self) -> &PreparedCallSnapshot;
+    /// Exact codes from this pinned deployment, shared only while the call is live.
+    fn retryable_codes(&self) -> Option<Arc<[String]>> {
+        None
+    }
     /// Consumes this operation and starts exactly one provider attempt.
     async fn start(
         self: Box<Self>,

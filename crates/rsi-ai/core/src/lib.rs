@@ -335,7 +335,10 @@ impl LanguageCall for Router {
             .prepare_admitted(context.with_origin(origin), input)
             .await?;
         validate_prepared_snapshot(prepared.snapshot(), &expected_call)?;
-        Ok(Box::new(PinnedLanguageCall { prepared }))
+        Ok(Box::new(PinnedLanguageCall {
+            prepared,
+            retryable_codes: route.registration.retryable_codes(),
+        }))
     }
 
     async fn prepare_deferred(
@@ -456,10 +459,15 @@ fn remove_route(state: &Weak<RouterState>, deployment: &str, registration_id: u6
 #[derive(Debug)]
 struct PinnedLanguageCall {
     prepared: Prepared<LanguageAdapterStream>,
+    retryable_codes: Option<Arc<[String]>>,
 }
 
 #[async_trait]
 impl PreparedLanguageCall for PinnedLanguageCall {
+    fn retryable_codes(&self) -> Option<Arc<[String]>> {
+        self.retryable_codes.clone()
+    }
+
     fn snapshot(&self) -> &PreparedCallSnapshot {
         self.prepared.snapshot()
     }

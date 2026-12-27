@@ -614,7 +614,7 @@ fn registration(generation: u64, starts: Arc<AtomicUsize>) -> Arc<ProviderRegist
 fn registration_with_policy(
     generation: u64,
     starts: Arc<AtomicUsize>,
-    retry_policy: RetryPolicy,
+    retry_policy: impl Into<rsi_ai_provider::DeploymentRetryPolicy>,
 ) -> Arc<ProviderRegistration> {
     Arc::new(
         ProviderRegistration::builder("test", "scripted")
@@ -934,8 +934,17 @@ async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generat
     let model = ModelRef::new("test", "model").unwrap();
     let first_starts = Arc::new(AtomicUsize::new(0));
     let gate = RegistrationGate::new();
+    let policy: rsi_ai_provider::DeploymentRetryPolicy =
+        serde_json::from_value(serde_json::json!({
+            "max_retries": 1, "retryable_kinds": [], "initial_delay_ms": 10,
+            "max_delay_ms": 100, "jitter_per_mille": 0, "retryable_codes": ["gateway_busy"]
+        }))
+        .unwrap();
     let first = registrar
-        .register_language(registration(1, Arc::clone(&first_starts)), gate.clone())
+        .register_language(
+            registration_with_policy(1, Arc::clone(&first_starts), policy),
+            gate.clone(),
+        )
         .unwrap();
     assert!(calls.describe(&model).is_err());
     gate.commit();
@@ -980,6 +989,10 @@ async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generat
         )
         .unwrap();
     second_gate.commit();
+    assert_eq!(
+        prepared.retryable_codes().unwrap().as_ref(),
+        ["gateway_busy"]
+    );
     let mut stream = prepared.start(CancellationToken::new()).await.unwrap();
     assert!(matches!(
         stream.next().await.unwrap().unwrap(),
@@ -987,15 +1000,9 @@ async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generat
     ));
     assert_eq!(first_starts.load(Ordering::SeqCst), 1);
     assert_eq!(second_starts.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        calls
-            .prepare(model.clone(), request)
-            .await
-            .unwrap()
-            .snapshot()
-            .config_generation,
-        2
-    );
+    let latest = calls.prepare(model.clone(), request).await.unwrap();
+    assert_eq!(latest.snapshot().config_generation, 2);
+    assert!(latest.retryable_codes().is_none());
     drop(second);
     assert!(calls.describe(&model).is_err());
 

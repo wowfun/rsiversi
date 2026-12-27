@@ -13,7 +13,6 @@ pub use fields::{
     PreparedFields,
 };
 
-use rsi_ai_provider::ModelCatalog;
 use rsi_ai_openai::{OpenAiConfig, OpenAiResponsesAdapter, ResponsesState};
 use rsi_ai_openai_compatible::{
     ChatCompletionsAdapter, ChatCompletionsConfig, DeveloperMessageRole,
@@ -21,6 +20,7 @@ use rsi_ai_openai_compatible::{
 use rsi_ai_protocol::{
     AiError, LanguageModelLimits, LanguageRequest, MessageContent, MessageRole, ToolCallKind,
 };
+use rsi_ai_provider::ModelCatalog;
 use rsi_ai_provider::{
     AdapterFuture, LanguageAdapter, LanguageAdapterStream, LanguageRegistrarContract,
     PrepareContext, Prepared, ProviderPublication, ProviderRegistration,
@@ -433,7 +433,7 @@ struct DeepSeekPluginConfig {
     #[serde(default)]
     protocol: DeepSeekProtocol,
     #[serde(skip_serializing_if = "Option::is_none")]
-    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
+    retry_policy: Option<rsi_ai_provider::DeploymentRetryPolicy>,
     language_models: BTreeMap<String, LanguageModelLimits>,
     #[serde(default)]
     model_names: BTreeMap<String, String>,
@@ -508,7 +508,7 @@ impl DeepSeekPluginConfig {
 struct PreparedDeepSeekPlugin {
     deployment: String,
     credential: rsi_credentials_protocol::CredentialRef,
-    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
+    retry_policy: Option<rsi_ai_provider::DeploymentRetryPolicy>,
     http_timeouts: DeepSeekTimeouts,
     adapter: DeepSeekConfig,
 }
@@ -636,6 +636,7 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
                 )
                 .expect("static DeepSeek retry policy")
                 .with_language_regeneration()
+                .into()
             }))
             .with_credential(prepared.credential)
             .with_protocol(

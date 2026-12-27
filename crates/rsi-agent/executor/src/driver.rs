@@ -1115,6 +1115,7 @@ impl Driver {
         mut attempt: ModelStreamContext<'_>,
         prepared: Box<dyn rsi_ai_protocol::PreparedLanguageCall>,
     ) -> std::result::Result<ModelAttempt, DriveFailure> {
+        let codes = prepared.retryable_codes();
         let (evidence, capacity) = read_model_attempt(prepared, &mut attempt).await?;
         let ModelStreamContext {
             purpose,
@@ -1135,7 +1136,12 @@ impl Driver {
                     || capacity
                     || cancellation.is_cancelled()
                     || stop.is_cancelled())
-                    && should_retry(snapshot, error, number) =>
+                    && should_retry(
+                        snapshot,
+                        error,
+                        number,
+                        codes.as_deref().unwrap_or_default(),
+                    ) =>
             {
                 let (effect_id, sample) = next_effect_id_with_sample().map_err(fatal)?;
                 Some(rsi_agent_session_protocol::ScheduledModelRetry {

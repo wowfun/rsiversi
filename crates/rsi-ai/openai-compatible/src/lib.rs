@@ -15,7 +15,6 @@ use std::{
 use async_stream::stream;
 use futures_util::StreamExt as _;
 use http::{HeaderName, HeaderValue, Method};
-use rsi_ai_provider::{EffortValues, ModelCatalog};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     HostedTool, ImageToolResultCapability, ImageToolResultMode, LanguageEvent, LanguageModelLimits,
@@ -26,6 +25,7 @@ use rsi_ai_provider::{
     AdapterFuture, LanguageAdapter, LanguageAdapterStream, LanguageRegistrarContract,
     PrepareContext, Prepared, ProviderPublication, ProviderRegistration,
 };
+use rsi_ai_provider::{EffortValues, ModelCatalog};
 use rsi_ai_transport::{
     ChatCompletionsChunk, HttpRequest, HttpTransport, JsonBase64Replacement, JsonRequestBody,
     MAX_PROVIDER_REQUEST_BODY_BYTES, SseTermination, decode_sse_with_idle, invalid_request_error,
@@ -391,14 +391,14 @@ struct CompatiblePluginConfig {
     #[serde(default)]
     reasoning_values: EffortValues,
     #[serde(skip_serializing_if = "Option::is_none")]
-    retry_policy: Option<rsi_ai_protocol::RetryPolicy>,
+    retry_policy: Option<rsi_ai_provider::DeploymentRetryPolicy>,
 }
 
 #[derive(Debug)]
 struct PreparedCompatiblePlugin {
     deployment: String,
     credential: rsi_credentials_protocol::CredentialRef,
-    retry_policy: rsi_ai_protocol::RetryPolicy,
+    retry_policy: rsi_ai_provider::DeploymentRetryPolicy,
     adapter: ChatCompletionsConfig,
 }
 

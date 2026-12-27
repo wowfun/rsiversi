@@ -248,9 +248,17 @@ pub(super) fn should_retry(
     snapshot: &PreparedCallSnapshot,
     error: &rsi_ai_protocol::AiError,
     attempt: u8,
+    codes: &[String],
 ) -> bool {
     attempt < snapshot.retry_policy.max_retries()
-        && snapshot.retry_policy.retries(error.kind())
+        && error.kind() != ErrorKind::Cancelled
+        && (snapshot
+            .retry_policy
+            .retryable_kinds()
+            .contains(&error.kind())
+            || error
+                .provider_code()
+                .is_some_and(|code| codes.iter().any(|item| item == code)))
         && snapshot
             .retry_policy
             .permits_dispatch(snapshot.capability, error.dispatch_status())
