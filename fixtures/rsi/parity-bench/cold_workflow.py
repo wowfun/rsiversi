@@ -81,7 +81,7 @@ def evaluate_cold(runs, *, desktop=False):
     exceeds = {}
     medians = {}
     for key, timing in report["milestones"].items():
-        field = "driver_settled" if desktop and key == "settled" else "driver"
+        field = "driver_settled" if key == "settled" else "driver"
         floors = {side: [sample["times"].get(field) for sample in samples] for side, samples in runs.items()}
         if not desktop:
             # Web uses one shared Chromium driver per pair.
@@ -93,9 +93,10 @@ def evaluate_cold(runs, *, desktop=False):
         exceeds[key] = driver >= limit if driver and limit else None
         medians[field + "_median_ms"] = ({side: result.get("blank_" + side) for side in runs}
                                           if desktop else driver)
-    ordered = not desktop or (all(t["status"] != "missing_samples" for t in adjusted.values())
-                              and all(run["times"]["driver_settled"] <= run["times"]["driver"]
-                                      for samples in runs.values() for run in samples))
+    drivers = runs.values() if desktop else [runs["native"]]
+    ordered = (all(t["status"] != "missing_samples" for t in adjusted.values())
+               and all(run["times"]["driver_settled"] <= run["times"]["driver"]
+                       for samples in drivers for run in samples))
     return {"workload": name.replace("-", "_"), **report, **medians, "driver_ordered": ordered,
             "driver_exceeds_target": exceeds, "blank_adjusted": adjusted,
             "passed": (ordered and report["ordered"] and report["reopened"] and report["acknowledged"]

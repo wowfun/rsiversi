@@ -44,7 +44,7 @@ def instrumented_case(name, captures):
 class SuiteTest(unittest.TestCase):
     def test_cold_workflow_requires_both_durable_timing_and_reopen(self):
         runs = {
-            "native": [{"times": {"driver": 0.5, "settled": 1, "durable": 2},
+            "native": [{"times": {"driver_settled": 0.25, "driver": 0.5, "settled": 1, "durable": 2},
                         "durable": {"source": "session/history", "terminal_seq": 22, "reopened": True}}
                        for _ in range(3)],
             "reference": [{"times": {"settled": 80, "durable": 90},
@@ -53,6 +53,10 @@ class SuiteTest(unittest.TestCase):
                           for _ in range(3)],
         }
         report = evaluate_cold(runs)
+        self.assertEqual(report["blank_adjusted"]["settled"]["blank_reference"], 0.25)
+        self.assertEqual(report["blank_adjusted"]["durable"]["blank_native"], 0.5)
+        with patch.dict(runs["native"][1]["times"], driver_settled=0.6):
+            self.assertFalse(evaluate_cold(runs)["passed"])
         self.assertTrue(report["milestones"]["settled"]["passed"])
         self.assertFalse(report["driver_exceeds_target"]["durable"])
         self.assertTrue(report["blank_adjusted"]["durable"]["passed"])

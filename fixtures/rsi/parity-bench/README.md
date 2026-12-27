@@ -470,12 +470,14 @@ within the Store watermark. The reference's authenticated archive preflight
 flushes the live writer and reads the persisted session log before responding.
 After timing, both products stop, restart and reopen the same conversation.
 Its last prompt and complete reply must survive with no further model request.
-A separate driver baseline per pair measures local child-host launch-link
-handoff, Chromium startup, a blank loopback HTML5 module + WebSocket + held
-HTTP stream stub, and matching Playwright locator step dispatch across the
-seven workflow milestones. Keep the raw milestones and compare the median
-driver cost with one fiftieth of each raw reference time. For Web acceptance
-subtract this driver median from both products' median times at each endpoint.
+For each pair, run one fresh Chromium against the same small loopback
+child used by the Desktop workflow. Start timing at child creation and
+include launch handoff, Chromium startup, HTML5 module and WebSocket
+bootstrap, a held HTTP stream and Playwright dispatch through all seven
+milestones. Record visible settlement and the subsequent HTTP
+acknowledgement separately. Keep the raw milestones. At each endpoint
+compare the shared driver median with one fiftieth of the corresponding
+raw reference time and subtract it from both products' medians.
 Apply the release residual rules at both endpoints. The
 durability, ordering and disk checks apply independently. Operating-system file
 caches are shared across runs.
@@ -489,7 +491,19 @@ seeding, the stop or final readback counts towards the ratio. Report raw
 full-family milestones alongside `blank_adjusted` ratios that subtract each
 desktop engine's matching local child-host handoff, blank loopback HTML5
 module + WebSocket + held HTTP stream window launch, and WebDriver/CDP
-milestone step floor; both `blank_adjusted` endpoints must reach 50×.
+milestone step floor. Both `blank_adjusted` endpoints must reach 50×.
+For each product sample run one fresh driver window against the same small
+loopback child and record its view and screenshot. It contains only the
+controls and text needed to dispatch and observe the workflow, with no app
+assets, generated workload, persistence or simulated service dependencies.
+Measure from child creation through visible settlement (`driver_settled`)
+and through a single HTTP acknowledgement (`driver`). Subtract the median
+of the matching endpoint for each engine. Preserve the three raw samples.
+The blank WebKitGTK window uses WebKitWebDriver's MiniBrowser and Electron
+uses a bare BrowserWindow. WebView2 uses the same leased Desktop executable
+for both windows with a direct frontend handoff for the blank window. These
+floors estimate driver and renderer cost. Shell, process launch and viewport
+fitting costs can differ across engines.
 Use the first native view as the target for each Electron workbench.
 Require the same viewport, display density, locale and resolved theme.
 Record time spent fitting the Electron window separately within the
