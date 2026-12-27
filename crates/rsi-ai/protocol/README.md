@@ -115,6 +115,13 @@ rejected event with a failure terminal may continue from that prefix.
 reasoning or Tool-argument fragment directly to its output block. Its
 serialized state is diagnostic.
 
+For parsed JSON, `validate_json_structure` enforces depth and node
+limits. `validated_compact_json_len` also measures the compact encoding
+during that traversal, using each parsed number's spelling and the
+UTF-8 widths of escaped keys and values. `json_escaped_str_len` includes
+the two string delimiters. `json_escaped_char_len` measures a character
+within them. A length that exceeds `usize` saturates at `usize::MAX`.
+
 `ProviderExtension` is a construction- and decode-validated closed value. Its
 namespace, version, JSON value, and exact encoded length are immutable and
 shared across clones; callers receive borrowed accessors rather than mutable

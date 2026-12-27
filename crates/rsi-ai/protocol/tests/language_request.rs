@@ -4,7 +4,7 @@ use rsi_ai_protocol::{
     MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MeasuredMessages,
     MediaDescriptor, MediaKind, Message, MessageContent, ProviderExtension,
     ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice,
-    ToolDefinition, validate_json_structure,
+    ToolDefinition, validate_json_structure, validated_compact_json_len,
 };
 use std::collections::BTreeMap;
 
@@ -691,6 +691,30 @@ fn response_schema_reports_the_typed_json_node_limit() {
 }
 
 #[test]
+fn compact_measurement_matches_the_parsed_number_spelling_and_escaped_utf8() {
+    let mut text = (0..=127).map(char::from).collect::<String>();
+    text.push_str("é树🚀\u{2028}");
+    let quoted_bytes = serde_json::to_vec(&text).unwrap().len();
+    assert_eq!(rsi_ai_protocol::json_escaped_str_len(&text), quoted_bytes);
+    assert_eq!(
+        text.chars()
+            .map(rsi_ai_protocol::json_escaped_char_len)
+            .sum::<usize>()
+            + 2,
+        quoted_bytes
+    );
+    let numbers: serde_json::Value = serde_json::from_str(
+        "[-0,0,-2.5,18446744073709551616,-9223372036854775809,0.000000000000001,3.30,2.12e+70]",
+    )
+    .unwrap();
+    let value = json!({(text.clone()): [numbers, text, null, false, true, {}, [], {"": ""}]});
+    assert_eq!(
+        validated_compact_json_len(&value).unwrap(),
+        serde_json::to_vec(&value).unwrap().len()
+    );
+}
+
+#[test]
 fn public_json_structure_validator_enforces_exact_depth_and_node_bounds() {
     fn require_standard_error<T: std::error::Error>() {}
     require_standard_error::<rsi_ai_protocol::JsonStructureError>();
@@ -701,8 +725,17 @@ fn public_json_structure_validator_enforces_exact_depth_and_node_bounds() {
     }
     validate_json_structure(&exact_depth).expect("exact depth");
     assert_eq!(
-        validate_json_structure(&json!([exact_depth])).expect_err("depth overflow"),
+        validated_compact_json_len(&exact_depth).unwrap(),
+        serde_json::to_vec(&exact_depth).unwrap().len()
+    );
+    let deep = json!([exact_depth]);
+    assert_eq!(
+        validate_json_structure(&deep).expect_err("depth overflow"),
         rsi_ai_protocol::JsonStructureError::TooDeep
+    );
+    assert_eq!(
+        validated_compact_json_len(&deep).err(),
+        validate_json_structure(&deep).err()
     );
 
     let exact_nodes = json!(vec![
@@ -711,12 +744,20 @@ fn public_json_structure_validator_enforces_exact_depth_and_node_bounds() {
     ]);
     validate_json_structure(&exact_nodes).expect("array plus children equals node limit");
     assert_eq!(
-        validate_json_structure(&json!(vec![
-            serde_json::Value::Null;
-            rsi_ai_protocol::MAX_JSON_NODES
-        ]))
-        .expect_err("node overflow"),
+        validated_compact_json_len(&exact_nodes).unwrap(),
+        serde_json::to_vec(&exact_nodes).unwrap().len()
+    );
+    let wide = json!(vec![
+        serde_json::Value::Null;
+        rsi_ai_protocol::MAX_JSON_NODES
+    ]);
+    assert_eq!(
+        validate_json_structure(&wide).expect_err("node overflow"),
         rsi_ai_protocol::JsonStructureError::TooManyNodes
+    );
+    assert_eq!(
+        validated_compact_json_len(&wide).err(),
+        validate_json_structure(&wide).err()
     );
 }
 

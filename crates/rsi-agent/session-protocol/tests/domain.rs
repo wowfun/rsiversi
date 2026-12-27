@@ -502,6 +502,30 @@ fn opaque_domain_states_validate_identity_revision_and_json_at_decode() {
 }
 
 #[test]
+fn domain_lengths_follow_the_retained_value_after_duplicate_and_escape_decoding() {
+    struct Repeated;
+    impl serde::Serialize for Repeated {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap as _;
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("key", "superseded")?;
+            map.serialize_entry("key", "树")?;
+            map.end()
+        }
+    }
+    let typed = DomainStateValue::encode(&Repeated).unwrap();
+    let parsed: DomainStateValue =
+        serde_json::from_str(r#"{ "key": "superseded", "key": "\u6811" }"#).unwrap();
+    assert_eq!(typed, parsed);
+    assert_eq!(typed.value(), &serde_json::json!({"key": "树"}));
+    assert_eq!(
+        typed.encoded_len(),
+        serde_json::to_vec(typed.value()).unwrap().len()
+    );
+    assert!(typed.encoded_len() < serde_json::to_vec(&Repeated).unwrap().len());
+}
+
+#[test]
 fn complete_domain_value_limits_apply_to_constructors_encoding_and_decode() {
     let fitting = "x".repeat(MAXIMUM_DOMAIN_STATE_BYTES - 2);
     let state = DomainStateValue::encode(&fitting).unwrap();

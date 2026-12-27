@@ -1,6 +1,6 @@
 //! Mechanically bounded complete domain state; semantic validation belongs to its codec.
 
-use crate::{Result, SessionError, compact_json_len, validate_identifier};
+use crate::{Result, SessionError, validate_identifier};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smol_str::SmolStr;
@@ -123,19 +123,7 @@ impl DomainStateValue {
 
     /// Returns the canonical byte length of a parsed value within the Domain structure and size limits.
     pub fn validated_len(value: &serde_json::Value) -> Result<usize> {
-        rsi_counters::observe!(Verification);
-        rsi_counters::observe!(Budgets);
-        rsi_ai_protocol::validate_json_structure(value)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let encoded_len = compact_json_len(value)?;
-        if rsi_counters::observe!(Budgets, encoded_len > MAXIMUM_DOMAIN_STATE_BYTES) {
-            return Err(SessionError::TooLarge {
-                kind: "domain state",
-                maximum: MAXIMUM_DOMAIN_STATE_BYTES,
-                actual: encoded_len,
-            });
-        }
-        Ok(encoded_len)
+        crate::checked_json_len(value, "domain state", MAXIMUM_DOMAIN_STATE_BYTES)
     }
 
     /// Serializes typed linked state with a bounded output writer before allocating JSON.

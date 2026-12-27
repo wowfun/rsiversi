@@ -106,34 +106,93 @@ impl std::error::Error for JsonStructureError {}
 
 /// Enforces the shared nesting-depth and node-count limits on arbitrary JSON.
 pub fn validate_json_structure(value: &Value) -> Result<(), JsonStructureError> {
-    let mut nodes = 0;
-    validate_json_at(value, 0, &mut nodes)
+    validate_json_at::<false>(value, 0, &mut 0, &mut 0)
 }
 
-fn validate_json_at(
+// A non-ASCII UTF-8 byte passes through unchanged. Only ASCII can expand.
+const JSON_WIDTHS: [u8; 256] = {
+    let mut widths = [1; 256];
+    let mut byte = 0u8;
+    while byte < 128 {
+        widths[byte as usize] = match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        };
+        byte += 1;
+    }
+    widths
+};
+
+/// UTF-8 bytes of one character inside a compact JSON string.
+#[must_use]
+pub const fn json_escaped_char_len(ch: char) -> usize {
+    if ch.is_ascii() {
+        JSON_WIDTHS[ch as usize] as usize
+    } else {
+        ch.len_utf8()
+    }
+}
+
+/// Compact JSON bytes including both quotes, saturating on overflow.
+#[must_use]
+pub fn json_escaped_str_len(text: &str) -> usize {
+    text.bytes().fold(2, |len, byte| {
+        len.saturating_add(usize::from(JSON_WIDTHS[usize::from(byte)]))
+    })
+}
+
+/// Validates the parsed JSON and measures its compact encoding, saturating on overflow.
+///
+/// # Errors
+/// Returns the same depth or node-count error as [`validate_json_structure`].
+pub fn validated_compact_json_len(value: &Value) -> Result<usize, JsonStructureError> {
+    let mut bytes = 0;
+    validate_json_at::<true>(value, 0, &mut 0, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn validate_json_at<const MEASURE: bool>(
     value: &Value,
     depth: usize,
     nodes: &mut usize,
+    bytes: &mut usize,
 ) -> Result<(), JsonStructureError> {
     if depth > MAX_JSON_DEPTH {
         return Err(JsonStructureError::TooDeep);
     }
-    *nodes = nodes.saturating_add(1);
+    *nodes += 1;
     if *nodes > MAX_JSON_NODES {
         return Err(JsonStructureError::TooManyNodes);
+    }
+    // Containers contribute both delimiters and one comma between adjacent entries.
+    if MEASURE {
+        *bytes = bytes.saturating_add(match value {
+            Value::Null | Value::Bool(true) => 4,
+            Value::Bool(false) => 5,
+            Value::Number(n) => n.as_str().len(),
+            Value::String(text) => json_escaped_str_len(text),
+            Value::Array(items) => 2 + items.len().saturating_sub(1),
+            Value::Object(items) => 2 + items.len().saturating_sub(1),
+        });
     }
     match value {
         Value::Array(values) => {
             for value in values {
-                validate_json_at(value, depth + 1, nodes)?;
+                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes)?;
             }
         }
         Value::Object(values) => {
-            for value in values.values() {
-                validate_json_at(value, depth + 1, nodes)?;
+            for (key, value) in values {
+                if MEASURE {
+                    *bytes = bytes
+                        .saturating_add(json_escaped_str_len(key))
+                        .saturating_add(1);
+                }
+                validate_json_at::<MEASURE>(value, depth + 1, nodes, bytes)?;
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        Value::Null | Value::Bool(_) | Value::String(_) | Value::Number(_) => {}
     }
     Ok(())
 }

@@ -696,6 +696,11 @@ retains the executor's existing failed-Turn behavior.
 
 Complete domain values use a bounded JSON envelope (256 KiB, the shared JSON
 depth/node limits), an exact identity/version and a checked revision.
+Domain values and command arguments use the
+[AI protocol's compact measurement](../../rsi-ai/protocol/README.md)
+of the parsed value for their respective byte limits. A typed Domain
+encoder also bounds its output before parsing. Its input length can
+differ from the retained length when decoding merges duplicate keys.
 Domain names use the bounded ASCII identifier grammar. The immutable name
 fits inline when short and shares storage between clones when long. The
 wire field remains a string. The compact snapshot length is exact for every

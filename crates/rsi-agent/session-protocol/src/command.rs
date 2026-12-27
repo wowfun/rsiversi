@@ -1,8 +1,6 @@
 //! Bounded invocation identity shared by draft, durable command and UI adapters.
 
-use crate::{
-    ContributionId, DomainRequestId, MessageAttribution, Result, SessionError, compact_json_len,
-};
+use crate::{ContributionId, DomainRequestId, MessageAttribution, Result, SessionError};
 use serde::{Deserialize, Serialize};
 mod receipt;
 pub use receipt::{CommandOutcome, SessionCommandReceipt};
@@ -241,16 +239,7 @@ impl Eq for CommandArguments {}
 impl CommandArguments {
     /// Validates JSON structure and canonical bytes; null is an explicit value.
     pub fn new(value: serde_json::Value) -> Result<Self> {
-        rsi_ai_protocol::validate_json_structure(&value)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let actual = compact_json_len(&value)?;
-        if actual > MAXIMUM_COMMAND_ARGUMENT_BYTES {
-            return Err(SessionError::TooLarge {
-                kind: "command arguments",
-                maximum: MAXIMUM_COMMAND_ARGUMENT_BYTES,
-                actual,
-            });
-        }
+        crate::checked_json_len(&value, "command arguments", MAXIMUM_COMMAND_ARGUMENT_BYTES)?;
         Ok(Self(std::sync::Arc::new(value)))
     }
 

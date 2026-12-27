@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 
+pub use rsi_ai_protocol::json_escaped_str_len;
 use rsi_ai_protocol::{
     AiCapability, ImageRequest, MAX_IMAGE_OUTPUTS, ModelRef, PreparedCallSnapshot,
 };
@@ -3506,6 +3507,26 @@ impl SessionFact {
     pub fn into_body(self) -> SessionFactBody {
         self.body
     }
+}
+
+fn checked_json_len(
+    value: &serde_json::Value,
+    kind: &'static str,
+    maximum: usize,
+) -> Result<usize> {
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Budgets);
+    rsi_counters::observe!(Counting);
+    let actual = rsi_ai_protocol::validated_compact_json_len(value)
+        .map_err(|error| SessionError::Invalid(error.to_string()))?;
+    if rsi_counters::observe!(Budgets, actual > maximum) {
+        return Err(SessionError::TooLarge {
+            kind,
+            maximum,
+            actual,
+        });
+    }
+    Ok(actual)
 }
 
 /// Counts compact UTF-8 JSON bytes of `value` without allocating a buffer.

@@ -3,7 +3,8 @@
 use crate::{Result, SessionError};
 use rsi_ai_protocol::{
     ContentDeltaKind as DeltaKind, LanguageAssembler, LanguageAssemblyError, LanguageEvent,
-    LanguageOutput, LanguageStreamValidator, TokenUsage,
+    LanguageOutput, LanguageStreamValidator, TokenUsage, json_escaped_char_len,
+    json_escaped_str_len,
 };
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -91,27 +92,6 @@ const fn u64_decimal_len(value: u64) -> usize {
         1
     } else {
         (value.ilog10() + 1) as usize
-    }
-}
-
-/// Exact byte length of `serde_json::to_string(text)` without allocating.
-fn json_escaped_str_len(text: &str) -> usize {
-    let mut len = 2; // opening and closing quotes
-    for byte in text.bytes() {
-        len += match byte {
-            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
-            0x00..=0x1f => 6,
-            _ => 1,
-        };
-    }
-    len
-}
-
-const fn char_json_len(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\x08' | '\x0c' | '\n' | '\r' | '\t' => 2,
-        '\x00'..='\x1f' => 6,
-        _ => ch.len_utf8(),
     }
 }
 
@@ -888,7 +868,7 @@ impl LivePages {
         let mut start = 0;
         let mut bytes = 0;
         for (i, ch) in text.char_indices() {
-            let width = char_json_len(ch);
+            let width = json_escaped_char_len(ch);
             if bytes + width > MAX_LIVE_FRAGMENT_JSON_BYTES {
                 self.push(make(text[start..i].into(), true), HEADER + bytes);
                 start = i;
