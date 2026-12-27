@@ -1,6 +1,4 @@
-use super::{
-    ApiError, CallOrigin, Navigation, Result, SessionId, SessionMetadata, visible_summary,
-};
+use super::{CallOrigin, Navigation, Result, SessionId, SessionMetadata, visible_summary};
 use rsi_agent_session_protocol::TurnId;
 use serde::{Deserialize, Serialize};
 
@@ -25,11 +23,7 @@ impl Navigation {
             turn_id: turn.clone(),
         };
         let (_admission, protection) = {
-            let _writer = self
-                .writer
-                .acquire()
-                .await
-                .map_err(|_| ApiError::ShuttingDown)?;
+            let _writer = self.write_permit().await?;
             let doc = self.document();
             let previous = doc.records.get(session);
             if previous.is_some_and(|row| {
@@ -58,11 +52,7 @@ impl Navigation {
             },
             None => request.await,
         };
-        let _writer = self
-            .writer
-            .acquire()
-            .await
-            .map_err(|_| ApiError::ShuttingDown)?;
+        let _writer = self.write_permit().await?;
         let doc = self.document();
         let Some(current) = doc
             .records

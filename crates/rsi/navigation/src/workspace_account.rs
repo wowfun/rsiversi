@@ -149,11 +149,7 @@ impl Navigation {
     ) -> Result<()> {
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _writer = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _writer = owner.write_permit().await?;
                 let current = owner.document();
                 let removals: Vec<_> = retired
                     .into_iter()
@@ -233,7 +229,7 @@ impl Navigation {
                     first
                 };
                 if first {
-                    let permit = owner.writer.acquire().await;
+                    let permit = owner.write_permit().await;
                     let batch = std::mem::take(
                         &mut *(owner.pending_attaches.lock()).expect("attachment queue poisoned"),
                     );
@@ -381,11 +377,7 @@ impl Navigation {
     ) -> Result<BoxFuture<'static, Result<WorkspaceMoveOutcome>>> {
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _permit = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _permit = owner.write_permit().await?;
                 let record = match owner.workspace.get(&workspace).await {
                     Ok(record) => record,
                     Err(WorkspaceError::Unknown(_)) => {

@@ -17,8 +17,9 @@ cancel that worker. From the moment References returns a capture, History owns
 it until delivery. Failed source or target authorization, reply validation and
 abandoned delivery all release that exact pending capture. Lost workers or ambiguous shutdown
 return `OutcomeUnknown`; partial effects are never
-reported as a definitive pre-execution rejection. Retirement drains before releasing
-the lease. Each native Store window admits at most 256 Facts and 16 MiB before
+reported as a definitive pre-execution rejection. A request registers for draining before taking a worker slot.
+Retirement closes admission, cancels outstanding work and drains registered
+workers before releasing the lease. Each native Store window admits at most 256 Facts and 16 MiB before
 body decoding. Combined discovery and search use spare windows to finish
 longer native conversations in the same index transaction. The first window
 observes the target horizon. Subsequent reads stop once it is covered, at a

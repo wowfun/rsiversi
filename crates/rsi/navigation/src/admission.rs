@@ -1,14 +1,13 @@
 use futures_util::future::BoxFuture;
 use rsi_api_protocol::{ApiError, Result};
-use rsi_counters::Mutex;
 use rsi_meta::Execution;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
+use tokio_util::task::task_tracker::TaskTrackerToken;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Debug)]
 pub(super) struct Admission {
-    closed: Mutex<bool>,
     pub(super) slots: Arc<Semaphore>,
     pub(super) tasks: TaskTracker,
     read_stop: CancellationToken,
@@ -18,7 +17,6 @@ pub(super) struct Admission {
 impl Admission {
     pub(super) fn new(slots: usize, execution: Execution) -> Arc<Self> {
         Arc::new(Self {
-            closed: Mutex::new(false),
             slots: Arc::new(Semaphore::new(slots)),
             tasks: TaskTracker::new(),
             read_stop: CancellationToken::new(),
@@ -26,25 +24,32 @@ impl Admission {
         })
     }
 
-    pub(super) fn run_mutation<T: Send + 'static>(
-        &self,
-        work: impl FnOnce() -> BoxFuture<'static, Result<T>>,
-    ) -> Result<BoxFuture<'static, Result<T>>> {
-        let closed = self.closed.lock().expect("request admission poisoned");
-        if *closed {
-            return Err(ApiError::ShuttingDown);
-        }
+    fn admit(&self) -> Result<(OwnedSemaphorePermit, TaskTrackerToken)> {
+        // Register first. Closing the semaphore either refuses this request
+        // or finds its drain token already held through the end of the work.
+        let drain = self.tasks.token();
+        rsi_counters::observe!(Budgets);
         let permit = self
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
+            .map_err(|error| match error {
+                TryAcquireError::Closed => ApiError::ShuttingDown,
+                TryAcquireError::NoPermits => ApiError::Capacity,
+            })?;
+        Ok((permit, drain))
+    }
+
+    pub(super) fn run_mutation<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> BoxFuture<'static, Result<T>>,
+    ) -> Result<BoxFuture<'static, Result<T>>> {
+        let admission = self.admit()?;
         let future = work();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
+        let task = self.execution.spawn(async move {
+            let _admission = admission;
             future.await
-        }));
-        drop(closed);
+        });
         Ok(Box::pin(async move {
             task.await.map_err(|_| ApiError::OutcomeUnknown)?
         }))
@@ -54,46 +59,32 @@ impl Admission {
         self: &Arc<Self>,
         work: impl FnOnce() -> BoxFuture<'static, Result<T>> + Send + 'static,
     ) -> Result<BoxFuture<'static, Result<T>>> {
-        let closed = self.closed.lock().expect("request admission poisoned");
-        if *closed {
+        if self.slots.is_closed() {
             return Err(ApiError::ShuttingDown);
         }
-        let admission = self.clone();
-        drop(closed);
+        let owner = self.clone();
         Ok(Box::pin(async move {
-            let (task, abandon) = {
-                let closed = admission.closed.lock().expect("request admission poisoned");
-                if *closed {
-                    return Err(ApiError::ShuttingDown);
-                }
-                let permit = admission
-                    .slots
-                    .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| ApiError::Capacity)?;
-                let stop = admission.read_stop.clone();
-                let abandoned = CancellationToken::new();
-                let abandon = abandoned.clone().drop_guard();
-                let task = admission.execution.spawn(admission.tasks.track_future(async move {
-                    let _permit = permit;
-                    tokio::select! { biased; () = stop.cancelled() => Err(ApiError::ShuttingDown), () = abandoned.cancelled() => Err(ApiError::ShuttingDown), result = async move { work().await } => result }
-                }));
-                (task, abandon)
-            };
-            let result = task.await.map_err(|_| ApiError::Unavailable)?;
-            abandon.disarm();
-            result
+            let admission = owner.admit()?;
+            let (mut reply, response) = oneshot::channel();
+            let stop = owner.read_stop.clone();
+            owner.execution.spawn_detached(async move {
+                let result = tokio::select! {
+                    biased;
+                    () = reply.closed() => return,
+                    () = stop.cancelled() => Err(ApiError::ShuttingDown),
+                    result = async move { work().await } => result,
+                };
+                drop(admission);
+                let _ = reply.send(result);
+            });
+            response.await.map_err(|_| ApiError::Unavailable)?
         }))
     }
 
     pub(super) async fn close(&self) {
-        {
-            let mut closed = self.closed.lock().expect("request admission poisoned");
-            *closed = true;
-            self.read_stop.cancel();
-            self.slots.close();
-            self.tasks.close();
-        }
+        self.slots.close();
+        self.read_stop.cancel();
+        self.tasks.close();
         self.tasks.wait().await;
     }
 }
@@ -101,6 +92,21 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn retired_admission_rejects_both_entry_points_without_constructing_work() {
+        let admission = Admission::new(1, Execution::native(tokio::runtime::Handle::current()));
+        admission.close().await;
+        assert!(matches!(
+            admission.run_read::<()>(|| unreachable!()),
+            Err(ApiError::ShuttingDown)
+        ));
+        assert!(matches!(
+            admission.run_mutation::<()>(|| unreachable!()),
+            Err(ApiError::ShuttingDown)
+        ));
+        assert!(admission.tasks.is_empty());
+    }
+
     #[tokio::test]
     async fn retirement_settles_a_polled_read_even_while_its_waiter_is_parked() {
         let admission = Admission::new(1, Execution::native(tokio::runtime::Handle::current()));

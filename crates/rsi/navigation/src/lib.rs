@@ -380,6 +380,14 @@ impl Navigation {
     pub fn archived_sessions(&self) -> ArchivedSessions {
         ArchivedSessions(self.document())
     }
+    async fn write_permit(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        rsi_counters::observe!(Budgets);
+        self.writer
+            .acquire()
+            .await
+            .map_err(|_| ApiError::ShuttingDown)
+    }
+
     fn run_mutation<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce(Arc<Self>) -> BoxFuture<'static, Result<T>>,
@@ -790,11 +798,7 @@ impl Navigation {
         let expected = revision(expected)?;
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _writer = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _writer = owner.write_permit().await?;
                 let document = owner.document();
                 if document.revision != expected {
                     return Err(ApiError::Invalid(
@@ -852,11 +856,7 @@ impl Navigation {
         rsi_navigation_api::validate_title(&request.title)?;
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _writer = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _writer = owner.write_permit().await?;
                 let summary = visible_summary(owner.store.session_summary(&request.session).await)?
                     .ok_or_else(|| ApiError::Invalid("Session is not available".into()))?;
                 let _admission = owner.admit_metadata(&summary.header, &origin)?;
@@ -905,11 +905,7 @@ impl Navigation {
     ) -> Result<BoxFuture<'static, Result<PinOutcome>>> {
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _permit = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _permit = owner.write_permit().await?;
                 let document = owner.document();
                 let previous = document.records.get(&session);
                 let Some(header) = owner.metadata_header(&session).await? else {
@@ -1174,6 +1170,7 @@ impl rsi_session_protocol::SessionPurgeCleanup for PurgeCleanup {
             .await
             .map_err(|e| SessionError::Backend(e.to_string()))?
             .ok_or_else(|| SessionError::NotFound(operation.into()))?;
+        rsi_counters::observe!(Budgets);
         let permit = owner
             .writer
             .clone()

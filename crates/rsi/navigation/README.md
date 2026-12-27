@@ -152,8 +152,10 @@ expected title or revision when the edit reaches it.
 Finite query, pin, order-seed and summary reads use the caller ownership and
 first-poll retirement contract above. The writer owns
 global expected-revision CAS and holds the accepted operation through durable
-commit and publication if its caller disappears. Retirement closes admission
-before draining. Authenticated devices can edit navigation without a configuration
+commit and publication if its caller disappears. Requests register for
+draining before taking a slot. Retirement closes the slots, cancels reads
+and waits for admitted work. An abandoned read closes its reply channel,
+so even a parked caller does not hold up shutdown. Authenticated devices can edit navigation without a configuration
 grant. Archiving hides the Session and suspends future scheduled deliveries to
 it. The executor checks this committed membership before each new model attempt,
 including retries, compaction, manual sends and background wakeups. Subagents

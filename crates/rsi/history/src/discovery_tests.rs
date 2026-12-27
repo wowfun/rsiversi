@@ -729,6 +729,13 @@ async fn catalog_case(case: CatalogCase) {
         Err(ApiError::Unauthorized)
     ));
     owner.close().await;
+    let closed: Result<()> = owner
+        .dispatch(false, CancellationToken::new(), |_, _| async {
+            panic!("work was constructed after the history lease closed")
+        })
+        .await;
+    assert_eq!(closed, Err(ApiError::ShuttingDown));
+    assert!(owner.tasks.is_empty());
     references.close().await;
     assert!(runtime.shutdown().await.is_clean());
 }

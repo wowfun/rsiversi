@@ -60,7 +60,6 @@ pub struct ProductHistorySearch {
     slots: Arc<Semaphore>,
     writer: Arc<Semaphore>,
     stop: CancellationToken,
-    admission: Mutex<()>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     discovery: Mutex<std::collections::VecDeque<discovery::Pass>>,
     native_meta: Mutex<source::NativeMetadata>,
@@ -107,16 +106,12 @@ impl ProductHistorySearch {
             slots: Arc::new(Semaphore::new(2)),
             writer: Arc::new(Semaphore::new(1)),
             stop: CancellationToken::new(),
-            admission: Mutex::new(()),
             protection: sources.protection,
             discovery: Mutex::new(std::collections::VecDeque::new()),
             native_meta: Mutex::new(std::collections::BTreeMap::new()),
         }))
     }
     /// Executes one finite request. A dropped waiter never releases a dispatched worker.
-    ///
-    /// # Panics
-    /// Panics if an earlier panic poisoned admission state.
     pub async fn call(
         self: &Arc<Self>,
         authority: HistoryAuthority,
@@ -142,6 +137,17 @@ impl ProductHistorySearch {
         T: Send + 'static,
         F: std::future::Future<Output = Result<T>> + Send + 'static,
     {
+        check(&cancellation)?;
+        let drain = self.tasks.token();
+        rsi_counters::observe!(Budgets);
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|error| match error {
+                tokio::sync::TryAcquireError::Closed => ApiError::ShuttingDown,
+                tokio::sync::TryAcquireError::NoPermits => ApiError::Capacity,
+            })?;
         let stop = self.stop.child_token();
         let guard = stop.clone().drop_guard();
         let (_waiter, worker) = if mutation {
@@ -150,27 +156,18 @@ impl ProductHistorySearch {
             (Some(guard), None)
         };
         let worker_stop = stop.clone();
-        let task = {
-            let _lock = self.admission.lock().expect("history admission");
-            check(&self.stop)?;
-            check(&cancellation)?;
-            let permit = self
-                .slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| ApiError::Capacity)?;
-            let owner = self.clone();
-            self.execution.spawn(self.tasks.track_future(async move {
-                let _permit = permit;
-                let _guard = worker;
-                settlement::worker(
-                    Box::pin(run(owner, worker_stop.clone())),
-                    mutation,
-                    &worker_stop,
-                )
-                .await
-            }))
-        };
+        let owner = self.clone();
+        let task = self.execution.spawn(async move {
+            let _drain = drain;
+            let _permit = permit;
+            let _guard = worker;
+            settlement::worker(
+                Box::pin(run(owner, worker_stop.clone())),
+                mutation,
+                &worker_stop,
+            )
+            .await
+        });
         let deadline = self
             .execution
             .deadline_after(std::time::Duration::from_secs(30));
@@ -180,18 +177,16 @@ impl ProductHistorySearch {
         tokio::select! {biased;()=cancellation.cancelled()=>Err(ApiError::ShuttingDown),()=self.stop.cancelled()=>Err(ApiError::ShuttingDown),result=deadline.timeout(task)=>result.map_err(|_|ApiError::Unavailable)?.map_err(|_|ApiError::Unavailable)?}
     }
     /// Closes admission and drains actual reads and `SQLite` workers before releasing the lease.
-    ///
-    /// # Panics
-    /// Panics if an earlier panic poisoned admission state.
     pub async fn close(&self) {
-        {
-            let _lock = self.admission.lock().expect("history admission");
-            self.stop.cancel();
-            self.slots.close();
-            self.tasks.close();
-        }
+        self.slots.close();
+        self.stop.cancel();
+        self.tasks.close();
         self.tasks.wait().await;
         self.cache.close().await;
+    }
+    fn write_permit(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        rsi_counters::observe!(Budgets);
+        self.writer.try_acquire().map_err(|_| ApiError::Capacity)
     }
     async fn execute(
         &self,
@@ -223,7 +218,7 @@ impl ProductHistorySearch {
         }
         let reply = match &request {
             Request::Advance { .. } => {
-                let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
+                let _writer = self.write_permit()?;
                 let (key, coverage) = self
                     .cache
                     .prepare_advance(scope.clone(), source.identity.clone(), stop.clone())
@@ -240,7 +235,7 @@ impl ProductHistorySearch {
                     .await?
             }
             Request::Rebuild { .. } => {
-                let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
+                let _writer = self.write_permit()?;
                 self.cache
                     .rebuild(cache::key(scope), source.identity, stop.clone())
                     .await?

@@ -170,11 +170,7 @@ impl Navigation {
         self.require_archive_owner(&origin)?;
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _permit = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
+                let _permit = owner.write_permit().await?;
                 let record = match owner.workspace.get(&request.workspace).await {
                     Ok(record) => record,
                     Err(rsi_workspace_protocol::WorkspaceError::Unknown(_)) => {
@@ -216,7 +212,7 @@ impl Navigation {
                             admissions.push(admission);
                             targets.push((session, header));
                         }
-                        Err(ApiError::Unauthorized) => continue,
+                        Err(ApiError::Unauthorized) => {},
                         Err(error) => return Err(error),
                     }
                 }
@@ -276,11 +272,7 @@ impl Navigation {
         session: &SessionId,
         action: rsi_navigation_api::ArchiveAction,
     ) -> Result<ArchiveUpdate> {
-        let _permit = self
-            .writer
-            .acquire()
-            .await
-            .map_err(|_| ApiError::ShuttingDown)?;
+        let _permit = self.write_permit().await?;
         let current = self.document();
         let previous = current.records.get(session);
         let archived = previous.is_some_and(|row| row.archived);

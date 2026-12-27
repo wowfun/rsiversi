@@ -397,7 +397,7 @@ impl ProductHistorySearch {
                 .visible(&mut access, range, &unavailable, warm_epoch, stop)
                 .await?;
             if let Request::Reset { after, .. } = &request {
-                let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
+                let _writer = self.write_permit()?;
                 let mut keys = Vec::new();
                 for ((key, status), owner) in view
                     .sources
@@ -491,7 +491,7 @@ impl ProductHistorySearch {
         full_slice: bool,
         stop: &CancellationToken,
     ) -> Result<(Visibility, QueryProgress)> {
-        let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
+        let _writer = self.write_permit()?;
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
         let (mut cursor, pass_start_epoch) = if let Some(token) = after {
