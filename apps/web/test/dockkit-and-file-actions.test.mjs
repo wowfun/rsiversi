@@ -317,11 +317,39 @@ test("document tabs retain selection only within their Session and reuse each fi
   dock.selectSession("A");
   assert.equal(state().rightTab.id, file.id);
   assert.equal(state().documents[1].line, 6);
-  dock.closeDocument(file.id);
+  dock.closeTab(state().rightTab);
   assert.equal(state().rightTab.id, plan.id);
-  dock.closeDocument(plan.id);
+  dock.closeTab(state().rightTab);
   assert.equal(state().rightTab.tab, "guide");
   dock.selectSession("B");
   assert.equal(state().rightTab.id, plan.id);
   assert.equal(state().documents.length, 1);
+});
+
+test("returning from a preview keeps the other pane and unrelated tab bindings", () => {
+  for (const split of [false, true]) {
+    const dock = createDockStore(1440);
+    const get = dock.store.getSnapshot;
+    dock.selectSession("session");
+    const other = {kind:"builtin",tab:"tasks"};
+    const files = {kind:"builtin",tab:"files"};
+    const file = {id:"file-78",type:"file",path:"78",name:"x"};
+    dock.openBrowserTab();
+    dock.openChatTab({id:"child", title:"Child"});
+    dock.selectRightTab(other);
+    dock.selectRightTab(files, {split});
+    dock.openDocument(file, {split});
+    const before = get();
+    const updates = [];
+    dock.store.subscribe(() => updates.push(get()));
+    dock.returnToFiles(file.id, split);
+    const next = get();
+    assert.deepEqual(updates,[next]);
+    assert.deepEqual(next.rightTab,split ? other : files);
+    assert.deepEqual(next.secondaryTab,split ? files : null);
+    assert.deepEqual(next.documents,[]);
+    assert.equal(next.chatTabs,before.chatTabs);
+    assert.equal(next.browserTabs,before.browserTabs);
+    assert.equal(next.floating,before.floating);
+  }
 });

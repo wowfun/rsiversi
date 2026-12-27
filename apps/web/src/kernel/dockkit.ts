@@ -244,13 +244,25 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
     rightAutoOpenedByPlugin:autoOpened};
 }
 
+// Unchanged tab lists retain their subscribers' current views.
+function without<T>(items: readonly T[], remove: (item:T) => boolean): readonly T[] {
+  const first = items.findIndex(remove);
+  if (first < 0) return items;
+  const kept = items.slice(0,first);
+  for (let i = first + 1; i < items.length; i++) {
+    const item = items[i]!;
+    if (!remove(item)) kept.push(item);
+  }
+  return kept;
+}
+
 function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab) => boolean): DockLayoutState {
-  const remaining = s.openTabs.filter(tab => !remove(tab));
-  if (remaining.length === s.openTabs.length) return s;
-  const floating = s.floating.filter(item => remaining.includes(item.tab));
-  const documents = s.documents.filter(doc => remaining.some(tab => tab.kind === "document" && doc.id === tab.id));
-  const browserTabs = s.browserTabs.filter(item => remaining.some(tab => tab.kind === "browser" && item.id === tab.id));
-  const chatTabs = s.chatTabs.filter(item => remaining.some(tab => tab.kind === "chat" && item.id === tab.id));
+  const remaining = without(s.openTabs,remove);
+  if (remaining === s.openTabs) return s;
+  const floating = without(s.floating,item => !remaining.includes(item.tab));
+  const documents = without(s.documents,doc => !remaining.some(tab => tab.kind === "document" && doc.id === tab.id));
+  const browserTabs = without(s.browserTabs,item => !remaining.some(tab => tab.kind === "browser" && item.id === tab.id));
+  const chatTabs = without(s.chatTabs,item => !remaining.some(tab => tab.kind === "chat" && item.id === tab.id));
   const secondary = s.secondaryTab && remaining.includes(s.secondaryTab) ? s.secondaryTab : null;
   const candidates = remaining.filter(tab => tab !== secondary && !floating.some(item => item.tab === tab));
   const rightTab = candidates.includes(s.rightTab) ? s.rightTab :
@@ -527,7 +539,9 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
           ? {...next,documents:s.documents.with(index,document)} : next;
       });
     },
-    closeDocument:(id:string) => change(s => removeTabs(s,tab => tab.kind === "document" && tab.id === id)),
+    returnToFiles:(id:string, split:boolean) => change(s => removeTabs(
+      place(s,{kind:"builtin",tab:"files"},{split}), tab => tab.kind === "document" && tab.id === id,
+    )),
     resetBrowserTabs:(targets:readonly BrowserTarget[]) => {
       store.setState(s => {
         const state = removeTabs(s,tab => tab.kind === "browser");

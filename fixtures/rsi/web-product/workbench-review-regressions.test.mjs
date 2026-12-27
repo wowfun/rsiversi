@@ -573,7 +573,19 @@ async function checkPreviewRace(browser, origin, locale) {
     await fileTab.click();
     await frame.getByText("Draft 6").waitFor();
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),6);
-    console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6}));
+    const back = await page.evaluate(() => {
+      const {store} = window.__E2E__.app.dock;
+      const updates = [];
+      const stop = store.subscribe(() => {
+        const {rightTab,documents} = store.getSnapshot();
+        updates.push([rightTab.tab,documents.length]);
+      });
+      document.querySelector('.rsi-dock-host:not([hidden]) .rsi-file-preview > header > button:last-child').click();
+      stop();
+      return {updates,focus:document.activeElement.title};
+    });
+    assert.deepEqual(back,{updates:[["files",0]],focus:"notes.txt"});
+    console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6,back}));
   } finally { await page.close(); }
 }
 

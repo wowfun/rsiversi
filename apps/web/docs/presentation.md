@@ -172,7 +172,10 @@ Tab closes both levels and continues from the trigger. Removing the row
 retires its menu.
 
 Every file opens in its own document tab with its own scroll, find and
-selection state. A resizable navigator pushes the viewer at wide sizes,
+selection state. The preview toolbar's Close action retires its tab and
+returns to Files in one dock update, restoring focus to the file when it
+is still listed. Closing the tab from the strip selects a remaining tab.
+A resizable navigator pushes the viewer at wide sizes,
 overlays it in a narrow pane and fills a phone drawer. The navigator
 groups search results under expandable parent folders and follows the
 Session's Local or SSH execution location. Files group New File and New

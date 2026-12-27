@@ -4601,8 +4601,7 @@ export function mountWorkbenchApp(
   const openHistoryDocument:OpenHistory = ({type, seq}) =>
     requestPane(() => dock.openDocument({type, seq, id:type + "-" + seq}));
 
-  function openPresentedFile(file?: WorkspaceFileSelection, split = false) {
-    if (!file) return split ? dock.openInSplit({kind:"builtin",tab:"files"}) : openNativeInspector("files");
+  function openPresentedFile(file: WorkspaceFileSelection, split = false) {
     const active = selectedDocument(dock.store.getSnapshot());
     const readPane = primaryHost()?.controls;
     if (readPane?.openFile && active?.type === "file" && active.path === file.path && active.line === file.line) {
@@ -5101,13 +5100,13 @@ export function mountWorkbenchApp(
       const files = mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers,
         localLauncher, slots, composition.handles, file, selected => {
           const split = !!content.closest(".rsi-dock-secondary");
-          openPresentedFile(selected, split);
-          if (!selected && file) {
-            dock.closeDocument("file-" + file.path);
-            const layout = dock.store.getSnapshot();
-            const focused = split ? layout.secondaryTab : layout.rightTab;
-            if (focused) tabHosts.get(focused)?.controls?.focusFiles?.(file.path);
-          }
+          if (selected) return openPresentedFile(selected, split);
+          if (!file) return;
+          const {path} = file;
+          requestPane(() => dock.returnToFiles("file-" + path, split));
+          const layout = dock.store.getSnapshot();
+          const focused = split && layout.secondaryTab ? layout.secondaryTab : layout.rightTab;
+          tabHosts.get(focused)?.controls?.focusFiles?.(path);
         });
       host.controls = {tab:"files", ...files};
       if (focus !== undefined && !host.element.hidden) files.focusFiles(focus);
@@ -6182,7 +6181,7 @@ export function mountWorkbenchApp(
             if (rightOpen && panelArea.hidden) {
               if (rightTab.kind === "terminal") return closeInspectorTab(rightTab);
               if (rightTab.kind === "browser") return closeAndForgetBrowserTab(rightTab.id);
-              if (rightTab.kind === "document") return dock.closeDocument(rightTab.id);
+              if (rightTab.kind === "document") return dock.closeTab(rightTab);
             }
             void bridge.invoke({kind:"close_window"});
           },
