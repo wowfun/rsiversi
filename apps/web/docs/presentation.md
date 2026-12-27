@@ -2665,7 +2665,8 @@ tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]
 from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
 carrying a Plugins heading. Enabling Custom plugin indexes reveals My plugins
 and Discover tabs. The selection underline appears only when another tab is
-available. Refresh and Add plugin share the right side. Add plugin has a
+available. Refresh and Add plugin share the right side on My plugins.
+Add plugin has a
 `320px` split menu with two-line actions and a `plugins.add.actions` slot.
 Back stays visible without hovering and returns to the conversation.
 Arrow keys move focus across the top tabs. Enter or Space selects a tab.
@@ -2729,9 +2730,11 @@ dismisses secret inputs and pending credential confirmations. Other settings
 drafts, including MCP import choices, remain available while the page is
 hidden. Returning to Connectors in the same Plugins view keeps the current
 server list and its settings revision. Reopening Plugins reads a new list.
-With no repository or installed packages, Discover explains how to get
-started. Adding a source reveals the repository fields without contacting
-the publisher. Verifying the form or selecting a saved source requests
+With no repository or installed packages, Discover offers Add index source
+as its single action. The source form and populated catalog each offer
+Refresh. Adding a source reveals the repository fields without contacting
+the publisher. The Add plugin shortcut waits for the Host's initial catalog
+read, then focuses the source name. Verifying the form or selecting a saved source requests
 a signed listing. Saving a source is explicit. Forgetting a saved entry
 keeps installed packages and the launch default intact.
 A failed first read leaves Refresh available. If retrying opens an empty

@@ -12440,15 +12440,6 @@ button.rsi-history-notice { cursor: pointer; }
   margin-inline: auto;
   padding: 20px 20px 48px;
 }
-.rsi-market-header.is-empty {
-  position: absolute;
-  top: 8px;
-  inset-inline-end: 20px;
-  opacity: 0;
-}
-.rsi-market-header.is-empty:focus-within {
-  opacity: 1;
-}
 .rsi-discover-empty:not([hidden]) {
   display: flex;
   flex-direction: column;
@@ -12471,9 +12462,6 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-discover-empty > button { position: relative; display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; height: 28px; min-height: 28px; padding: 0 10px; border-radius: var(--rsi-radius-md); font-size: 12px; }
 .rsi-discover-empty > button::before { content: ""; position: absolute; inset: -8px 0; }
 .rsi-discover-empty > button .rsi-icon { width: 12px; height: 12px; }
-[data-plugin-panel][data-active-top-tab="discover"] :is(.rsi-plugins-refresh, .rsi-plugins-add-group) {
-  display: none;
-}
 @media (width < 768px) {
   #rsi-plugins-installed { position: relative; grid-template-columns: minmax(0, 1fr); }
   .rsi-mine-resizer { display: none; }

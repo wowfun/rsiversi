@@ -464,7 +464,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (signal.aborted || !customIndexesEnabled) return;
     selectTopTab("discover");
-    if (addSource) market?.openSourceForm();
+    if (addSource) await market?.openSourceForm();
   }
 
   async function openNewServer() {
@@ -894,9 +894,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }, {signal});
 
   topRefresh.addEventListener("click", () => {
-    if (selected === "discover") {
-      panels.get("discover")?.panel.querySelector<HTMLButtonElement>(".rsi-market-header button")?.click();
-    } else if (activeSubView === "enhancements") {
+    if (activeSubView === "enhancements") {
       enhancements?.refresh();
     } else if (activeSubView === "workspace") {
       void controller.refreshWorkspacePlugins();
@@ -1061,7 +1059,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       releaseTab = undefined;
     }
     selected = tab;
-    screen.dataset.activeTopTab = typeof tab === "string" ? tab : "extra";
+    topRefresh.hidden = addGroup.hidden = tab !== "installed";
     syncTopTabTitles();
     control.setAttribute("aria-selected", "true");
     panel.hidden = false;

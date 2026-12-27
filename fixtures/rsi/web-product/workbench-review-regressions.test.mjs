@@ -8030,10 +8030,14 @@ async function checkAddActions(context,origin,locale) {
     const discover=page.locator('[data-plugin-tab="discover"]');
     const market=page.locator("#rsi-plugins-discover");
     await discover.click();
-    await market.getByRole("button",{name: locale==="en"?"Refresh":"刷新"}).click();
+    const retry=market.getByRole("button",{name: locale==="en"?"Refresh":"刷新"});
+    assert(await retry.evaluate(node=>node.checkVisibility({opacityProperty:true})));
+    await retry.press("Enter");
     const summary=market.locator("summary");
     const openSource=market.locator("summary:visible, .rsi-discover-empty button:visible").first();
     await openSource.waitFor();
+    assert(await openSource.evaluate(node=>node===document.activeElement));
+    assert(await retry.isHidden());
     const form=await market.locator("form").elementHandle();
     await page.evaluate(()=>{
       const env=window.__E2E__;

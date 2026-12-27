@@ -74,7 +74,8 @@ export function mountPackageMarket(
   }
   const {element, button} = pluginControls(doc);
   const catalog = element("div", "", "rsi-discover-inner");
-  const header = element("div", "", "rsi-market-header is-empty");
+  const header = element("div", "", "rsi-market-header");
+  header.hidden = true;
   const title = element("h2");
   const refresh = button("", () => void request("status", {}));
   const notice = element("p", "", "rsi-market-notice");
@@ -92,12 +93,14 @@ export function mountPackageMarket(
   const introTitle = element("h2");
   const introText = element("p", "", "rsi-muted-note");
   const introAddLabel = element("span");
-  const introAddBtn = button("", () => {
+  function showSource() {
     intro.hidden = true;
-    source.hidden = false;
+    header.hidden = source.hidden = false;
     source.open = true;
-    summary.textContent = t("market.source");
     syncActions();
+  }
+  const introAddBtn = button("", () => {
+    showSource();
     summary.focus();
   }, "rsi-btn rsi-btn-primary");
   introAddBtn.append(icon(doc, "plus-sm"), introAddLabel);
@@ -340,12 +343,10 @@ export function mountPackageMarket(
   function draw(selection: Selection) {
     const listing = selection.listing;
     const isEmptySources = !(listing || selection.default_source || selection.sources?.length || selection.installed.length);
-    header.classList.toggle("is-empty", isEmptySources);
-    intro.hidden = !isEmptySources;
-    source.hidden = isEmptySources && !source.open;
+    intro.hidden = !isEmptySources || source.open;
+    header.hidden = source.hidden = !intro.hidden;
     drawSources(selection);
-    summary.textContent = listing ? t("market.active", { name: listing.source.name })
-      : t(intro.hidden ? "market.source" : "market.add");
+    summary.textContent = listing ? t("market.active", { name: listing.source.name }) : t("market.source");
     offers.replaceChildren();
     listed.clear();
     if (listing) {
@@ -480,7 +481,7 @@ export function mountPackageMarket(
     const rejection = error instanceof MuxCallError ? error : undefined;
     const detail = rejection?.detail as Record<string, string> | undefined;
     if (detail?.code === "unauthorized" || rejection?.kind === "unauthorized") {
-      refresh.hidden = controls.hidden = true;
+      header.hidden = controls.hidden = true;
       showProgress();
       syncActions();
       notice.textContent = t("market.owner");
@@ -539,9 +540,10 @@ export function mountPackageMarket(
       } else if (action === "discover") {
         (search.hidden ? summary : search).focus();
       } else if (action === "forget-source") summary.focus();
-      else if (!initial) (intro.hidden ? refresh : summary).focus();
+      else if (!initial) (intro.hidden ? refresh : introAddBtn).focus();
     } catch (error) {
       if (lifetime.signal.aborted) return;
+      header.hidden = false;
       refresh.disabled = false;
       failure(error, !read, !initial);
     }
@@ -593,10 +595,11 @@ export function mountPackageMarket(
         if (after === state.installed.at(-1)?.name) break;
       }
     },
-    openSourceForm() {
-      source.hidden = false;
-      source.open = true;
-      syncActions();
+    async openSourceForm() {
+      if (!state) await ready;
+      if (lifetime.signal.aborted || panel.hidden || controls.hidden) return;
+      closeConfig?.();
+      showSource();
       name.input.focus();
     },
     dispose() {

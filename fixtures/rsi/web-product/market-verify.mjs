@@ -44,13 +44,16 @@ async function exercise(locale, width, height, colorScheme) {
     await connectWithLocalLaunch(page, service.launchUrl);
     await openDiscover();
   }
-  async function openDiscover() {
+  async function openPlugins() {
     if (!await page.locator('[data-action="open-plugins"]:visible').count()) {
       await page.locator('[data-action="toggle-navigation"]:visible').first().click();
     }
     await page.locator('[data-action="open-plugins"]:visible').click();
-    const discover = page.locator('[data-plugin-tab="discover"]');
     await page.locator('[data-plugin-tab="installed"]').waitFor();
+  }
+  async function openDiscover() {
+    await openPlugins();
+    const discover = page.locator('[data-plugin-tab="discover"]');
     if (!await discover.count()) {
       await page.locator('[data-aux-row="custom-indexes"]').click();
       const feature = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
@@ -90,6 +93,7 @@ async function exercise(locale, width, height, colorScheme) {
     const setup = panel.locator('summary:visible, .rsi-discover-empty button:visible').first();
     const name = panel.locator('input[name=name]');
     assert(!await name.isVisible());
+    assert.equal(await panel.getByRole('button').count(),1);
     await screen('empty');
     await setup.press('Enter');
     await name.waitFor();
@@ -97,6 +101,12 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await name.evaluate(field => field === document.activeElement));
     assert.equal(requests.length,initial);
     await screen('source');
+    await page.locator('[data-action="close-plugins"]').click();
+    await openPlugins();
+    await page.locator('[data-action="add-plugin-options"]').click();
+    await page.locator('.rsi-plugins-add-item:has(strong)').click();
+    await panel.locator('input[name=name]:focus').waitFor();
+    assert.equal(requests.length,initial);
     const guest = await browser.newPage({locale});
     try {
       await connectWithDeviceReceipt(guest,service.origin,service.register('Package guest'));
