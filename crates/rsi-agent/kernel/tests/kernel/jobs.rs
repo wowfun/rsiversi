@@ -410,31 +410,47 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         stdout_bytes: 32,
         stderr_bytes: 32,
     };
+    let (generation, watch) = kernel
+        .watch_output(
+            &submitted.session_id,
+            header,
+            &request.turn_id,
+            &request.effect_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation, request.generation);
+    assert_eq!(watch.id, request.job_id);
+    assert!(
+        kernel
+            .watch_output(
+                &SessionId::new("foreign").unwrap(),
+                header,
+                &request.turn_id,
+                &request.effect_id
+            )
+            .await
+            .is_err()
+    );
     let page = kernel
         .peek_job(
             &submitted.session_id,
             header,
-            request.clone(),
-            CancellationToken::new(),
+            &request,
+            &CancellationToken::new(),
         )
-        .await
         .unwrap();
-    assert_eq!(
-        page.preview.unwrap().stdout.bytes(32).unwrap(),
-        vec![0, 255, 10]
-    );
+    assert_eq!(page.unwrap().stdout.bytes(32).unwrap(), vec![0, 255, 10]);
     let reads = source.reads.load(Ordering::SeqCst);
     let mut stale = request.clone();
     stale.generation += 1;
     assert!(matches!(
-        kernel
-            .peek_job(
-                &submitted.session_id,
-                header,
-                stale,
-                CancellationToken::new()
-            )
-            .await,
+        kernel.peek_job(
+            &submitted.session_id,
+            header,
+            &stale,
+            &CancellationToken::new()
+        ),
         Err(TurnError::StaleClaim)
     ));
     assert!(
@@ -442,10 +458,9 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
             .peek_job(
                 &SessionId::new("foreign").unwrap(),
                 header,
-                request.clone(),
-                CancellationToken::new()
+                &request,
+                &CancellationToken::new()
             )
-            .await
             .is_err()
     );
     assert!(
@@ -453,18 +468,16 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
             .peek_job(
                 &submitted.session_id,
                 &"0".repeat(64),
-                request.clone(),
-                CancellationToken::new()
+                &request,
+                &CancellationToken::new()
             )
-            .await
             .is_err()
     );
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
         kernel
-            .peek_job(&submitted.session_id, header, request.clone(), cancelled)
-            .await
+            .peek_job(&submitted.session_id, header, &request, &cancelled)
             .is_err()
     );
     assert_eq!(source.reads.load(Ordering::SeqCst), reads);
@@ -475,10 +488,9 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
             .peek_job(
                 &submitted.session_id,
                 header,
-                wrong,
-                CancellationToken::new()
+                &wrong,
+                &CancellationToken::new()
             )
-            .await
             .is_err()
     );
     let mut too_small = request.clone();
@@ -488,22 +500,19 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
             .peek_job(
                 &submitted.session_id,
                 header,
-                too_small,
-                CancellationToken::new()
+                &too_small,
+                &CancellationToken::new()
             )
-            .await
             .is_err()
     );
     source.revoke_during_read.store(true, Ordering::SeqCst);
     assert!(matches!(
-        kernel
-            .peek_job(
-                &submitted.session_id,
-                header,
-                request,
-                CancellationToken::new()
-            )
-            .await,
+        kernel.peek_job(
+            &submitted.session_id,
+            header,
+            &request,
+            &CancellationToken::new()
+        ),
         Err(TurnError::StaleClaim)
     ));
     kernel.shutdown(worker).await.unwrap();

@@ -22,7 +22,7 @@ test("a paged request joins its live silent Tool call and reads exact evidence o
       }
       if (path.includes("/session/evidence/1/read")) {
         reads.push(input);
-        return {target,body:{intent_seq:11,section:input.section,content:{availability:"available",text:"exact",more:false,start:0,total_bytes:5}}};
+        return {target,body:{intent_seq:11,section:input.section,content:{availability:"available",text:"exact",start:0,total_bytes:5}}};
       }
       return {body:[]};
     },

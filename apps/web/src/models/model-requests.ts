@@ -10,7 +10,7 @@ type Comparison =
      hosted_changed:boolean; choice_changed:boolean};
 
 export type RequestEvidencePage =
-  | {availability:"available"; text:string; start:number; total_bytes:number; more:boolean; sha256:string}
+  | {availability:"available"; text:string; start:number; total_bytes:number; next_offset?:number; sha256:string}
   | {availability:"unavailable"; reason:Unavailable}
   | {availability:"tool_summary"; names:string[]; hosted:unknown[]; choice:unknown; comparison:Comparison};
 

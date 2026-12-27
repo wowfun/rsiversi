@@ -53,10 +53,9 @@ impl SessionJobOwner {
         if let Some(execution) = &self.execution {
             prepared = prepared.with_execution(execution.clone())?;
         }
-        let origin = job.origin.as_deref().ok_or_else(|| {
+        let origin = job.origin.ok_or_else(|| {
             TurnError::Invariant("background job lacks its originating effect".into())
         })?;
-        let id = format!("job-notice-{:x}", Sha256::digest(origin.as_bytes()));
         let status = match job.status {
             rsi_jobs::JobStatus::Completed => "completed",
             rsi_jobs::JobStatus::Failed => "failed",
@@ -73,7 +72,7 @@ impl SessionJobOwner {
             summary.clone()
         } else {
             let preview = if output_bytes <= 2048 {
-                jobs.peek(scope, &job.id, origin, [2048; 2])
+                jobs.peek(scope, &job.id, &origin, [2048; 2])
                     .map_err(|error| TurnError::Invalid(error.to_string()))?
             } else {
                 None
@@ -81,11 +80,11 @@ impl SessionJobOwner {
             completion_text(&summary, preview)
         };
         let message = AgentMessage {
-            message_id: MessageId::new(id.clone())
+            message_id: MessageId::new(origin.as_str())
                 .map_err(|error| TurnError::Invalid(error.to_string()))?,
             source: AgentMessageSource::Application {
                 attribution: Some(rsi_agent_session_protocol::MessageAttribution {
-                    id,
+                    id: origin,
                     source: serde_json::json!({"kind":"tool-jobs","form":"notice","summary":summary}),
                 }),
             },
@@ -236,14 +235,14 @@ impl TurnJobs for AgentKernel {
         Ok((generation, source.watch_output(effect).await?))
     }
 
-    async fn peek_job(
+    fn peek_job(
         &self,
         session: &SessionId,
         header_sha256: &str,
-        request: rsi_agent_turn_protocol::JobPreviewRequest,
-        cancellation: CancellationToken,
-    ) -> TurnResult<rsi_agent_turn_protocol::JobPreviewPage> {
-        use rsi_agent_turn_protocol::{JobPreview, JobPreviewPage, JobPreviewStream};
+        request: &rsi_agent_turn_protocol::JobPreviewRequest,
+        cancellation: &CancellationToken,
+    ) -> TurnResult<Option<rsi_agent_turn_protocol::JobPreview>> {
+        use rsi_agent_turn_protocol::{JobPreview, JobPreviewStream};
         request.validate()?;
         if cancellation.is_cancelled() {
             return Err(TurnError::ShuttingDown);
@@ -253,7 +252,7 @@ impl TurnJobs for AgentKernel {
             return Err(TurnError::StaleClaim);
         }
         let preview = source
-            .peek(&request)?
+            .peek(request)?
             .map(|read| {
                 if read.job.id != request.job_id
                     || read.job.origin.as_deref() != Some(request.effect_id.as_str())
@@ -270,11 +269,6 @@ impl TurnJobs for AgentKernel {
                 })
             })
             .transpose()?;
-        let page = JobPreviewPage {
-            session_id: session.clone(),
-            request: request.clone(),
-            preview,
-        };
         let (current_generation, current_source) =
             self.job_source(session, header_sha256, &request.turn_id)?;
         if cancellation.is_cancelled() {
@@ -286,7 +280,7 @@ impl TurnJobs for AgentKernel {
         {
             return Err(TurnError::StaleClaim);
         }
-        Ok(page)
+        Ok(preview)
     }
     async fn read_jobs(
         &self,

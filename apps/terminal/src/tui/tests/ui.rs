@@ -8,6 +8,37 @@ use std::sync::{
 use termina::event::KeyEvent;
 
 #[tokio::test]
+async fn request_evidence_uses_the_exact_utf8_continuation_and_stops_on_the_final_page() {
+    use rsi_agent_session_protocol::EvidenceSection;
+    use rsi_session_protocol::{EvidencePage, EvidencePageContent};
+    let (mut client, _, runtime, surface) = client().await;
+    let page = |start, text: &str, next_offset| EvidencePage {
+        intent_seq: 8,
+        section: EvidenceSection::System,
+        content: EvidencePageContent::Available {
+            sha256: "a".repeat(64),
+            total_bytes: 6,
+            start,
+            text: text.into(),
+            next_offset,
+        },
+    };
+    request_details::show_evidence(&mut client.state, page(0, "证", Some(3)));
+    assert_eq!(client.state.detail.as_deref(), Some("证"));
+    assert!(
+        matches!(&client.state.detail_next, Some(Action::Evidence(read)) if read.offset == 3 && read.intent_seq == 8)
+    );
+    request_details::show_evidence(&mut client.state, page(3, "据", None));
+    assert_eq!(client.state.detail.as_deref(), Some("据"));
+    assert!(client.state.detail_next.is_none());
+    assert!(
+        matches!(&client.state.detail_previous, Some(Action::Evidence(read)) if read.offset == 0)
+    );
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn stale_history_diagnostics_escape_terminal_controls() {
     let (mut client, _, runtime, surface) = client().await;
     let request = rsi_history_api::Request::Query {

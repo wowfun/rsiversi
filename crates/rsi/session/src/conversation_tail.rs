@@ -83,6 +83,7 @@ mod tests {
             running: false,
             last_terminal_turn: None,
             turn_usage: std::collections::BTreeMap::new(),
+            model_requests: Vec::new(),
             last_settled_seq: None,
             unmatched_tool_intents: vec![],
             entries: vec![],

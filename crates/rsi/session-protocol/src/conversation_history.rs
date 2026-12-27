@@ -370,6 +370,9 @@ pub struct ConversationHistoryPage {
     /// Adjacent pages can contain different parts of one Turn.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub turn_usage: BTreeMap<TurnId, ConversationTurnUsage>,
+    /// Model effects in Fact order, including partial requests on page boundaries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_requests: Vec<crate::ConversationModelRequest>,
     /// Last conversation settlement in the scanned window, including invisible attempts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_settled_seq: Option<u64>,
@@ -770,6 +773,7 @@ fn project_facts(
         running: false,
         last_terminal_turn: None,
         turn_usage: BTreeMap::new(),
+        model_requests: Vec::new(),
         last_settled_seq: None,
         unmatched_tool_intents: Vec::new(),
         entries: Vec::new(),
@@ -823,9 +827,14 @@ impl ConversationHistoryPage {
         }
     }
 
+    fn accepted(&mut self, turn_id: TurnId, ms: u64) {
+        self.running = true;
+        self.turn_usage.entry(turn_id).or_default().admitted_ms = Some(ms);
+    }
+
     fn settled(
         &mut self,
-        turn_id: TurnId,
+        turn_id: &TurnId,
         seq: u64,
         ms: u64,
         effect_id: EffectId,
@@ -834,7 +843,7 @@ impl ConversationHistoryPage {
     ) {
         let mut entry = if purpose == ModelEventPurpose::Conversation {
             self.last_settled_seq = Some(seq);
-            ConversationEntryView::answer(&turn_id, seq, ms, effect_id, attempt)
+            ConversationEntryView::answer(turn_id, seq, ms, effect_id, attempt)
         } else {
             None
         };
@@ -855,10 +864,6 @@ impl ConversationHistoryPage {
             }
         }
         self.entries.extend(entry);
-        self.turn_usage
-            .entry(turn_id)
-            .or_default()
-            .settle(attempt.usage());
     }
 
     fn project(&mut self, facts: Vec<rsi_agent_session_protocol::SessionFact>) {
@@ -866,6 +871,9 @@ impl ConversationHistoryPage {
         for fact in facts {
             let seq = fact.seq();
             let ms = fact.timestamp_ms();
+            let usage = fact.body().language_attempt().and_then(|attempt| {
+                crate::ConversationModelRequest::observe(&mut self.model_requests, &fact, attempt)
+            });
             match fact.into_body() {
                 SessionFactBody::ImportedExchange {
                     asked_at_ms,
@@ -876,17 +884,13 @@ impl ConversationHistoryPage {
                     self.imported(seq, ms, asked_at_ms, question, reply);
                 }
                 SessionFactBody::TurnAccepted { turn_id, text, .. } => {
-                    self.running = true;
                     if !text.is_empty() {
                         self.entries
                             .push(ConversationEntryView::user(&turn_id, seq, ms, text));
                     }
-                    self.turn_usage.entry(turn_id).or_default().admitted_ms = Some(ms);
+                    self.accepted(turn_id, ms);
                 }
-                SessionFactBody::MessageTurnAccepted { turn_id, .. } => {
-                    self.turn_usage.entry(turn_id).or_default().admitted_ms = Some(ms);
-                    self.running = true;
-                }
+                SessionFactBody::MessageTurnAccepted { turn_id, .. } => self.accepted(turn_id, ms),
                 SessionFactBody::InputMessageClaimed {
                     turn_id,
                     source,
@@ -907,7 +911,8 @@ impl ConversationHistoryPage {
                     attempt,
                     purpose,
                 } => {
-                    self.settled(turn_id, seq, ms, effect_id, purpose, &attempt);
+                    self.settled(&turn_id, seq, ms, effect_id, purpose, &attempt);
+                    self.turn_usage.entry(turn_id).or_default().settle(usage);
                 }
                 SessionFactBody::ToolIntent {
                     turn_id,
@@ -1056,6 +1061,12 @@ mod tests {
         );
         assert_eq!(entries[1]["notice"]["kind"], "max_tokens");
         assert_eq!(entries[2]["notice"]["kind"], "compact_command");
+        let [request] = page.model_requests.as_slice() else {
+            panic!()
+        };
+        assert_eq!(request.effect_id.as_str(), "manual");
+        assert!(request.turn_id.is_none());
+        assert_eq!(request.purpose, Some(ModelEventPurpose::ContextCompaction));
         assert!(entries[2].get("turn_id").is_none());
         assert!(page.entries.iter().all(|item| item.text.is_empty()));
         assert_eq!(page.last_settled_seq, None);
@@ -1136,6 +1147,27 @@ mod tests {
         let tail = facts.split_off(4);
         let first = project_facts(true, 0, 5, 6, None, facts.clone());
         let last = project_facts(true, 0, 7, 6, Some(5), tail.clone());
+        let [summary, start] = first.model_requests.as_slice() else {
+            panic!()
+        };
+        assert_eq!(summary.purpose, Some(ModelEventPurpose::ContextCompaction));
+        assert_eq!(
+            (summary.seq, summary.started_seq, summary.settled_seq),
+            (2, Some(2), Some(3))
+        );
+        assert_eq!(summary.first_output_ms, Some(1));
+        assert_eq!(summary.elapsed_ms, Some(2));
+        assert_eq!(
+            summary.finish_reason,
+            Some(rsi_ai_protocol::FinishReason::Stop)
+        );
+        assert!(summary.tokens.is_some());
+        let [settled] = last.model_requests.as_slice() else {
+            panic!()
+        };
+        assert_eq!(start.effect_id, settled.effect_id);
+        assert_eq!((start.started_seq, start.settled_seq), (Some(4), None));
+        assert_eq!((settled.started_seq, settled.settled_seq), (None, Some(5)));
         let before = &first.turn_usage[&turn_id];
         assert!(first.is_root && before.admitted_ms == Some(1) && before.end.is_none());
         assert_eq!((before.started, before.settled), (2, 1));

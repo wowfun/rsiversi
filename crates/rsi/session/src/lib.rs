@@ -1346,6 +1346,36 @@ impl LocalSessionHandle {
         }
     }
 
+    async fn job_preview(
+        &self,
+        request: &rsi_agent_turn_protocol::JobPreviewRequest,
+    ) -> Result<Option<rsi_agent_turn_protocol::JobPreview>> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            let service = self
+                .jobs
+                .as_ref()
+                .ok_or_else(|| SessionError::NotFound("live job output".into()))?;
+            let header = self.header_snapshot().await?;
+            let _permit = self
+                .preview_workers
+                .try_acquire()
+                .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Capacity))?;
+            service
+                .peek_job(
+                    self.session_id(),
+                    header.fingerprint(),
+                    request,
+                    &self.projection_stopped,
+                )
+                .map_err(|error| match error {
+                    TurnError::StaleClaim => SessionError::NotFound("live job output".into()),
+                    error => map_turn_error(error),
+                })
+        })
+        .await
+    }
+
     fn begin_draft_activity(&self) -> Result<Option<drafts::Activity>> {
         begin_draft_activity(&self.published, || {
             self.lease
@@ -1883,7 +1913,10 @@ impl SessionHandle for LocalSessionHandle {
                     (Binding::Background(jobs,scope,job),watch.changes)
                 }
                 JobOutputTarget::Foreground {turn_id,effect_id} => {
-                    let header = owner.header_snapshot().await?;
+                    let header = {
+                        let _admission = owner.admit()?;
+                        owner.header_snapshot().await?
+                    };
                     let jobs = owner.jobs.as_ref().ok_or_else(||SessionError::NotFound("live job output".into()))?;
                     let watch = jobs.watch_output(owner.session_id(),header.fingerprint(),&turn_id,&effect_id);
                     let (generation, watch) = tokio::select! {
@@ -1908,8 +1941,8 @@ impl SessionHandle for LocalSessionHandle {
                         let _admission = owner.admit()?;
                         background_sample(jobs.as_ref(),scope,job)?
                     }
-                    Binding::Foreground(request) => match owner.peek_job(request.clone()).await {
-                        Ok(page) => page.preview,
+                    Binding::Foreground(request) => match owner.job_preview(request).await {
+                        Ok(preview) => preview,
                         Err(SessionError::NotFound(_)) => None,
                         Err(error) => Err(error)?,
                     }
@@ -1957,30 +1990,11 @@ impl SessionHandle for LocalSessionHandle {
         &self,
         request: rsi_agent_turn_protocol::JobPreviewRequest,
     ) -> Result<rsi_agent_turn_protocol::JobPreviewPage> {
-        self.read_until_retired(async {
-        let _admission = self.admit()?;
-        request.validate().map_err(map_turn_error)?;
-        let _permit = self
-            .preview_workers
-            .try_acquire()
-            .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Capacity))?;
-        let service = self
-            .jobs
-            .as_ref()
-            .ok_or_else(|| SessionError::NotFound("live job output".into()))?;
-        let header = self.header_snapshot().await?;
-        let cancellation = self.projection_stopped.child_token();
-        let _cancel_on_drop = cancellation.clone().drop_guard();
-        let page = tokio::select! {
-            () = cancellation.cancelled() => return Err(SessionError::ShuttingDown),
-            result = service.peek_job(self.session_id(), header.fingerprint(), request.clone(), cancellation.clone()) => result,
-        }.map_err(|error| match error {
-            TurnError::StaleClaim => SessionError::NotFound("live job output".into()),
-            error => map_turn_error(error),
-        })?;
-        Ok(page)
-
-        }).await
+        Ok(rsi_agent_turn_protocol::JobPreviewPage {
+            preview: self.job_preview(&request).await?,
+            session_id: self.session_id().clone(),
+            request,
+        })
     }
     async fn evidence(
         &self,
@@ -2884,6 +2898,7 @@ impl SessionHandle for LocalSessionHandle {
                     running: false,
                     last_terminal_turn: None,
                     turn_usage: std::collections::BTreeMap::new(),
+                    model_requests: Vec::new(),
                     last_settled_seq: None,
                     unmatched_tool_intents: Vec::new(),
                     entries: Vec::new(),

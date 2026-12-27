@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
-import { startService, waitUntil } from './service.mjs';
+import { fixtureUsage, startService, waitUntil } from './service.mjs';
 import { configureProgram, nativePrograms } from './program-fixture.mjs';
 import {
   openWorkspaceSession,
@@ -81,6 +81,40 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       assert(results.every(event => event.result.is_error === false), JSON.stringify(results));
       assert.equal(results[0].result.value.total_lines, 2);
       assert.deepEqual(results[1].result.value, {total:42});
+      const read = async (operation, version, input) => {
+        const reply = await rsiApi(page, protocols.session, 'session', operation, version, 'read',
+          {target:sessionId,input});
+        assert.equal(reply.status, 200);
+        assert.equal(reply.body.target, sessionId);
+        return reply.body.body;
+      };
+      const {model_requests:requests} = await read('conversation-history',14,{before:null,limit:64,include_inherited:false});
+      assert.equal(requests.length, 2);
+      const attempts = events.filter(event => event.type === 'model_attempt_settled');
+      for (const [index,request] of requests.entries()) {
+        const {effect_id,attempt:{records}} = attempts[index];
+        assert.equal(request.effect_id, effect_id);
+        assert(request.intent_seq < request.started_seq && request.started_seq < request.settled_seq);
+        const first = records.find(record => record.k === (index ? 'text' : 'tool_args'));
+        assert.equal(request.first_output_ms, first.t0);
+        assert.equal(request.elapsed_ms, records.at(-1).t);
+        assert.equal(request.tokens.output_tokens, fixtureUsage.completion_tokens);
+      }
+      const tools = async (offset, maximum_bytes) => (await read('evidence',1,{
+        intent_seq:requests[1].intent_seq,section:'tools',offset,maximum_bytes,
+      })).content;
+      const first = await tools(0,1024);
+      assert.equal(first.availability,'available');
+      assert.equal(first.next_offset, Buffer.byteLength(first.text));
+      const last = await tools(first.next_offset,262144);
+      assert.equal(last.start,first.next_offset);
+      assert.equal(last.next_offset,undefined);
+      assert.equal(last.sha256,first.sha256);
+      const source = first.text + last.text;
+      assert.equal(Buffer.byteLength(source),first.total_bytes);
+      assert.match(source, /"run_code"/);
+      return {attempts:requests.map(({first_output_ms,elapsed_ms}) => ({first_output_ms,elapsed_ms})),
+        toolBytes:first.total_bytes};
     }
 
     await start('PTC_FIXTURE_COMPLETE');
@@ -103,11 +137,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.screenshot({path:join(folder,'read-approval.png')});
     await nested.locator('[data-action="approve-tool"]').click();
     await settled(0, 'completed');
-    await verifyResult();
+    const restored = await verifyResult();
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
     await openWorkspaceSession(page, workspace, sessionId);
-    await verifyResult();
+    assert.deepEqual(await verifyResult(), restored);
     const tool = page.locator('.rsi-tool-result[data-tool-name="run_code"]');
     const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
     await tool.or(fold).first().waitFor();
@@ -115,6 +149,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const closed = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
       if (await closed.isVisible()) await closed.click();
     }
+    assert.equal(await tool.locator(':scope > summary').innerText(), 'Source and result');
+    const group = page.locator('.rsi-tool-fold');
+    assert.equal(await group.locator('.rsi-process-summary').innerText(), 'Count the input lines');
+    assert.equal(await group.locator('[data-action="inspect-tool"]').count(),1);
+    assert.equal(await tool.locator('[data-action="inspect-tool"]').count(),0);
     await tool.locator(':scope > summary').click();
     const output = tool.locator(':scope > div .rsi-tool-output');
     assert.deepEqual(JSON.parse(await output.innerText()), {total:42});
@@ -149,7 +188,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(await completedReads(), 2, 'cancelled turn never reruns settled calls');
     assert.deepEqual(await nativePrograms(service), [], 'no Node process after reopen');
     assert.deepEqual(errors, []);
-    results.push({scope:'ptc',browser:name,version:browser.version(),pid,restoredTotal:42, wrongOwner:wrongOwner.status, wrongId:wrongId.body.body, completedReads:2, cancelled:true, ok:true});
+    results.push({scope:'ptc',browser:name,version:browser.version(),pid,restoredTotal:42, restored, wrongOwner:wrongOwner.status, wrongId:wrongId.body.body, completedReads:2, cancelled:true, ok:true});
   } catch (error) {
     await recordTaskFailure(page, folder, { error: String(error), errors });
     throw error;

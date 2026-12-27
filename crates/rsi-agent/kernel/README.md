@@ -310,9 +310,11 @@ dimensions retain their own errors. Rejection publishes no part of the batch.
 
 The current-Turn Jobs read port relays an Executor-published weak status source.
 It authenticates publication against the exact claim and validates the active
-Session/Header/Turn before and after sampling outside Kernel locks. The Kernel
-does not construct a Jobs authority, read output, report, wait or kill a job.
-Claim replacement or retirement invalidates the source; restart has no sources.
+Session/Header/Turn before and after each borrowed preview outside Kernel locks.
+Claim replacement or retirement invalidates the source. Restart has no live
+sources. The separate Session-scoped completion owner uses the originating
+tool effect as both notification identity and attribution. Job numbers can
+repeat after restart. Each detached or promoted effect can complete once.
 The returned view follows the [shared Jobs contract](../../rsi/session-protocol/README.md).
 
 Continuation admission owns a separate sealed live authority bound to Session,

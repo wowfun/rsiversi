@@ -448,7 +448,7 @@ async fn sixty_four_pages_reuse_only_the_selected_section_and_exact_reference() 
                 sha256,
                 start,
                 text: part,
-                more,
+                next_offset,
                 total_bytes,
             } = page.content
             else {
@@ -463,12 +463,11 @@ async fn sixty_four_pages_reuse_only_the_selected_section_and_exact_reference() 
                 sha256,
                 evidence.part(EvidenceSection::System).unwrap().sha256()
             );
-            offset += u32::try_from(part.len()).unwrap();
             joined.push_str(&part);
             pages += 1;
-            if !more {
-                break;
-            }
+            let Some(next) = next_offset else { break };
+            assert_eq!(next as usize, joined.len());
+            offset = next;
         }
         assert_eq!(joined, text);
         assert_eq!(pages, 64);

@@ -2535,8 +2535,8 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         maximum_bytes: usize,
     ) -> Result<StoreBackwardFactPage>;
     /// Reads conversation-relevant Facts from the latest `limit` Fact window
-    /// before `exclusive_before_seq`, skipping deserialization of non-display
-    /// step/intent records when supported by the Store. For a zero cursor,
+    /// before `exclusive_before_seq`, retaining every language attempt stage
+    /// and skipping internal records when supported by the Store. For a zero cursor,
     /// include inbox metadata and open-Turn state from the same snapshot.
     async fn read_conversation_facts_before(
         &self,

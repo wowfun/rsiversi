@@ -61,8 +61,9 @@ pub enum EvidencePageContent {
         start: u32,
         /// Exact source bytes without presentation labels.
         text: String,
-        /// Whether another page follows this text.
-        more: bool,
+        /// Byte offset for the following page, absent at the end of the section.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_offset: Option<u32>,
     },
     /// The intent explicitly omitted all request evidence.
     Unavailable {
@@ -230,7 +231,7 @@ impl EvidencePage {
             total_bytes,
             start,
             text,
-            more,
+            next_offset,
         } = &self.content
         {
             let end = (*start as usize)
@@ -246,8 +247,9 @@ impl EvidencePage {
                 || *start < expected_start
                 || *start - expected_start > 3
                 || end > *total_bytes as usize
-                || *more != (end < *total_bytes as usize)
-                || (*more && text.is_empty())
+                || next_offset.map(|offset| offset as usize)
+                    != (end < *total_bytes as usize).then_some(end)
+                || (next_offset.is_some() && text.is_empty())
             {
                 return Err(SessionError::Invalid(
                     "invalid request evidence source window".into(),
@@ -256,4 +258,34 @@ impl EvidencePage {
         }
         Ok(())
     }
+}
+
+#[test]
+fn utf8_evidence_continuations_must_match_the_exclusive_source_offset() {
+    let read = EvidenceRead {
+        intent_seq: 1,
+        section: EvidenceSection::System,
+        tool_summary: false,
+        offset: 0,
+        maximum_bytes: 4,
+    };
+    let page = |total_bytes, next_offset| EvidencePage {
+        intent_seq: read.intent_seq,
+        section: read.section,
+        content: EvidencePageContent::Available {
+            sha256: "a".repeat(64),
+            total_bytes,
+            start: 0,
+            text: "证".into(),
+            next_offset,
+        },
+    };
+    assert!(page(6, Some(3)).validate(&read).is_ok());
+    for offset in [None, Some(0), Some(1), Some(5), Some(6)] {
+        assert!(page(6, offset).validate(&read).is_err());
+    }
+    assert!(page(3, None).validate(&read).is_ok());
+    assert!(page(3, Some(3)).validate(&read).is_err());
+    let last = serde_json::to_value(page(3, None)).unwrap();
+    assert!(last["content"].get("next_offset").is_none());
 }

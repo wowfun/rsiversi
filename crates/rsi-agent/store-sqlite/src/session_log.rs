@@ -2682,8 +2682,10 @@ impl FactReadMode {
             | b"tool_result" => true,
             b"image_requested" => self == Self::HistoryReferenceOnly,
             b"message_turn_accepted"
+            | b"model_intent"
             | b"model_started"
             | b"tool_intent"
+            | b"tool_started"
             | b"turn_terminal"
             | b"context_compaction_installed"
             | b"plugin_context_compacted"
@@ -2757,7 +2759,7 @@ pub(super) fn read_facts_admitted(
 }
 
 /// Materializes only conversation-relevant Facts from an admitted sequence slice,
-/// skipping JSON deserialization of large internal records (`ModelIntent`, `Step*`, etc.).
+/// skipping JSON deserialization of internal records such as prompt-free Steps.
 pub(super) fn read_conversation_facts_admitted(
     root: &Path,
     connection: &Connection,

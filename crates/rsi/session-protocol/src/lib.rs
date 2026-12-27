@@ -44,6 +44,8 @@ pub use reads::{
 
 mod recorded_tool;
 pub use recorded_tool::{RecordedToolContract, RecordedToolRead, RecordedToolResult};
+mod conversation_request;
+pub use conversation_request::{ConversationModelRequest, RequestCompaction, RequestFailure};
 mod conversation_history;
 pub use conversation_history::{
     ContextSource, ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,

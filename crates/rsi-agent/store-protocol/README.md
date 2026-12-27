@@ -349,7 +349,9 @@ cut. Index and offline validation reject missing, mismatched or fabricated
 terminal correlations. The schema cutover is explicit; old database files are
 preserved and never automatically rewritten.
 
-The latest conversation window includes pending message metadata, the
+Every conversation window includes the preparation, start and settlement
+Facts for language attempts within its scanned range. The latest window
+also includes pending message metadata, the
 inbox pause flag and whether any accepted Turn remains open at its Fact
 and control cursors. This state comes from the same snapshot even when the
 window starts after acceptance or every scanned Fact is filtered out.

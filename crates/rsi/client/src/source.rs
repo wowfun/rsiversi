@@ -112,12 +112,16 @@ impl SessionController {
                             maximum,
                         )?),
                         EvidencePageContent::Available {
-                            text, start, more, ..
+                            text,
+                            start,
+                            total_bytes,
+                            next_offset,
+                            ..
                         } => Ok(FieldWindow {
                             start: start as usize,
-                            end: start as usize + text.len(),
+                            end: next_offset.unwrap_or(total_bytes) as usize,
                             text,
-                            more,
+                            more: next_offset.is_some(),
                         }),
                     };
                 }

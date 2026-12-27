@@ -98,6 +98,14 @@ async fn malformed_provider_terminal_preserves_failed_attempt_after_cold_restart
             })
             .collect();
         assert_eq!(attempts.len(), 1);
+        let page = handle.conversation_history_before(None, 128).await.unwrap();
+        let [row] = page.model_requests.as_slice() else {
+            panic!("one language attempt")
+        };
+        assert_eq!(row.failure.as_ref().unwrap().kind, ErrorKind::Protocol);
+        assert_eq!(row.elapsed_ms, Some(attempts[0].elapsed_ms()));
+        assert_eq!(row.first_output_ms, attempts[0].first_output_ms());
+        assert_eq!(row.tokens, attempts[0].usage());
         let events: Vec<_> = attempts[0].events().map(|event| event.unwrap().1).collect();
         assert!(
             matches!(events.last(), Some(LanguageEvent::Failed {error, ..}) if error.kind() == ErrorKind::Protocol)
@@ -136,18 +144,16 @@ async fn section(
         let EvidencePageContent::Available {
             start,
             text: part,
-            more,
+            next_offset,
             ..
         } = page.content
         else {
             panic!("actual request evidence missing")
         };
         assert_eq!(start, offset);
-        offset += u32::try_from(part.len()).unwrap();
         text.push_str(&part);
-        if !more {
-            break;
-        }
+        let Some(next) = next_offset else { break };
+        offset = next;
         assert!(text.len() < 16 * 1024 * 1024);
     }
     text
@@ -203,6 +209,30 @@ async fn evidence_matches_actual_request_reuses_original_sections_and_survives_r
     assert_eq!(requests.lock().unwrap().len(), 2);
     let original_seq = intents[0].seq();
     let second_seq = intents[1].seq();
+    let page = handle.conversation_history_before(None, 128).await.unwrap();
+    assert_eq!(page.model_requests.len(), 2);
+    for (row, intent) in page.model_requests.iter().zip(intents.iter()) {
+        let SessionFactBody::ModelIntent {
+            effect_id,
+            snapshot,
+            ..
+        } = intent.body()
+        else {
+            unreachable!()
+        };
+        assert_eq!(row.intent_seq, Some(intent.seq()));
+        assert_eq!(&row.effect_id, effect_id);
+        assert_eq!(row.timestamp_ms, intent.timestamp_ms());
+        assert_eq!(row.model.as_ref(), Some(&snapshot.model));
+        assert_eq!(row.deployment_id.as_ref(), Some(&snapshot.deployment_id));
+        assert!(row.started_seq.unwrap() < row.settled_seq.unwrap());
+        assert!(row.failure.is_none() && row.unavailable.is_none());
+    }
+    assert!(
+        !serde_json::to_string(&page.model_requests)
+            .unwrap()
+            .contains("todo_write")
+    );
     let SessionFactBody::ModelIntent { evidence, .. } = intents[1].body() else {
         unreachable!()
     };

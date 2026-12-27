@@ -73,6 +73,16 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     .unwrap();
     let job = &status.page().jobs[0];
     assert!(!job.reported);
+    let history = handle.conversation_history_before(None, 128).await.unwrap();
+    let [active] = history.unmatched_tool_intents.as_slice() else {
+        panic!("one pending tool")
+    };
+    assert!(
+        active.started,
+        "reopening a running tool preserves its execution phase"
+    );
+    assert_eq!(active.turn_id, turn);
+    assert_eq!(Some(active.effect_id.as_str()), job.origin.as_deref());
     let mut roster = handle.observe_background_jobs().await.unwrap();
     assert!(roster.next().await.unwrap().unwrap().is_empty());
     let request = rsi_agent_turn_protocol::JobPreviewRequest {
@@ -361,7 +371,7 @@ async fn background_round_trip(explicit: bool) {
         b"fixture complete"
     );
     assert!(reopened.next().await.is_none());
-    assert_completion_wake(&handle, &requests).await;
+    assert_completion_wake(&handle, &requests, identity.origin.as_str()).await;
     daemon.shutdown().await;
     server.abort();
     let _ = server.await;
@@ -498,6 +508,7 @@ fn terminals(facts: &[rsi_agent_session_protocol::SessionFact]) -> usize {
 async fn assert_completion_wake(
     handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
     requests: &Mutex<Vec<serde_json::Value>>,
+    origin: &str,
 ) {
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         let mut ticks = tokio::time::interval(std::time::Duration::from_millis(35));
@@ -505,6 +516,13 @@ async fn assert_completion_wake(
             ticks.tick().await;
             let history = handle.history_before(None, 128).await.unwrap();
             if terminals(&history.facts) == 2 {
+                assert!(history.facts.iter().any(|fact| matches!(fact.body(),
+                    SessionFactBody::InputMessageClaimed {
+                        source: rsi_agent_session_protocol::InputMessageSource::Application {
+                            message_id, attribution: Some(source), ..
+                        }, ..
+                    } if message_id.as_str() == origin && source.id == origin
+                )));
                 break;
             }
         }

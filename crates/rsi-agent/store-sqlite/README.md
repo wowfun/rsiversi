@@ -12,9 +12,12 @@ only the durable references declared by the typed Header, Fact or control.
 
 Conversation and reference windows both retain imported exchanges.
 The shared selector reads the body type directly from the canonical frame.
-Backward conversation windows keep the small `ModelStarted` Facts alongside
-Turn boundaries and settled attempts. Internal preparation snapshots and Step
-records can be skipped without changing page cursors or attempt counts.
+Backward conversation windows retain model and tool intents, starts and
+settlements for the same request and activity projection as live sessions.
+They skip
+unrelated internal records, including prompt-free Step preparations, without
+changing page cursors. Request evidence references stay unresolved during
+projection. Opening an individual section resolves its original source.
 
 Live summary and access reads select the Header and check retirement in the
 same indexed statement. An access batch reuses that statement inside one
@@ -892,8 +895,9 @@ commit publishes its proof even if its last waiter subsequently leaves. Long col
 therefore do not hold the foreground reader or writer.
 Multi-statement reads, including fork selection,
 use a deferred transaction so watermarks and rows come from one WAL snapshot.
-For a Step fork, the Store checks the producing Conversation model intent
-and Turn against canonical history. The existing ordered control anchors
+For a Step fork, the validated Conversation-intent index and Fact Turn
+ordinal identify the producing request. Resolving this boundary never opens
+its inline evidence or decompresses a Fact segment. The ordered control anchors
 resolve its paired control position without an extra checkpoint or a scan of
 control payloads. Only the invoking Turn may be open at the resulting cut.
 For a Turn fork, selection uses terminal sequence. The accepted Turns in a balanced interval

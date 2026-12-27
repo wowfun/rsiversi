@@ -129,6 +129,21 @@ standalone row when the attempt produced no text. A retry conveys no final
 Turn outcome. No prompt, summary or raw model stream is duplicated in the
 conversation projection.
 
+Each conversation page retains one `model_requests` summary per prepared
+language effect in the scanned range, including silent Tool calls, retries
+and paid context compactions. A page beginning at start or settlement
+returns the observed part. Adjacent parts join by Turn and effect, with
+no Turn for manual compaction. The earliest loaded stage supplies the
+sequence and timestamp. Intent, start and settlement sequences stay
+distinct. A request without an intent in view cannot fetch its envelope.
+The settlement supplies the actual elapsed time, first nonempty output
+offset, provider Usage, finish or safe failure, and scheduled retry if
+present. No missing value is estimated. Request bodies stay in their
+original Facts and are read through attached Session evidence, on demand.
+An available evidence page includes `next_offset` only when another
+page follows. It is the exclusive UTF-8 byte offset after the returned
+text, so a client can continue without encoding displayed text again.
+
 Conversation Tool entries and pending intents carry optional `tool_meta`
 display fields selected from their intent. These include the task name,
 message target, command or program description, skill name, or a file,

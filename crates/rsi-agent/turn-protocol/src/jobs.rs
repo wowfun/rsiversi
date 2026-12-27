@@ -140,13 +140,13 @@ pub trait TurnJobs: fmt::Debug + Send + Sync + 'static {
         effect: &rsi_agent_session_protocol::EffectId,
     ) -> Result<(u64, rsi_jobs::JobOutputWatch)>;
     /// Peeks one exact origin, validating current claim before and after capture.
-    async fn peek_job(
+    fn peek_job(
         &self,
         session: &SessionId,
         header_sha256: &str,
-        request: crate::JobPreviewRequest,
-        cancellation: CancellationToken,
-    ) -> Result<crate::JobPreviewPage>;
+        request: &crate::JobPreviewRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<crate::JobPreview>>;
     /// Samples one finite page, checking cancellation and live claim on both sides.
     async fn read_jobs(
         &self,

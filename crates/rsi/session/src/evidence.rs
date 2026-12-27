@@ -86,9 +86,7 @@ impl State {
     fn make_room(&mut self, budget: &ByteBudget) -> Result<()> {
         let mut size = self.entries.len() + 1;
         let mut bytes = budget.used() + MAXIMUM_REQUEST_EVIDENCE_BYTES;
-        if size > MAXIMUM_ENTRIES
-            || bytes > budget.limit()
-        {
+        if size > MAXIMUM_ENTRIES || bytes > budget.limit() {
             let mut candidates = self
                 .entries
                 .iter()
@@ -106,9 +104,7 @@ impl State {
             candidates.sort_by_key(|(used, ..)| *used);
             let mut victims = Vec::new();
             for (_, key, weight) in candidates {
-                if size <= MAXIMUM_ENTRIES
-                    && bytes <= budget.limit()
-                {
+                if size <= MAXIMUM_ENTRIES && bytes <= budget.limit() {
                     break;
                 }
                 if size <= MAXIMUM_ENTRIES && weight == 0 {
@@ -118,9 +114,7 @@ impl State {
                 bytes -= weight;
                 victims.push(key.clone());
             }
-            if size > MAXIMUM_ENTRIES
-                || bytes > budget.limit()
-            {
+            if size > MAXIMUM_ENTRIES || bytes > budget.limit() {
                 return Err(SessionError::Capacity);
             }
             for victim in victims {
@@ -447,7 +441,9 @@ fn window(text: &str, sha256: &str, request: &EvidenceRead) -> Result<EvidencePa
         total_bytes: u32::try_from(text.len()).expect("validated evidence fits 16 MiB"),
         start: u32::try_from(page.start).expect("page is within validated evidence"),
         text: page.text,
-        more: page.more,
+        next_offset: page
+            .more
+            .then(|| u32::try_from(page.end).expect("page is within validated evidence")),
     })
 }
 

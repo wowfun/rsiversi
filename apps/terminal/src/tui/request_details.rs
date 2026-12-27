@@ -168,11 +168,11 @@ pub(super) fn show_evidence(state: &mut State, page: rsi_session_protocol::Evide
         EvidencePageContent::Available {
             start,
             text,
-            more,
+            next_offset,
             total_bytes,
             ..
         } => {
-            let next = start + u32::try_from(text.len()).expect("validated evidence page fits u32");
+            let end = next_offset.unwrap_or(total_bytes);
             // The exact source page stays separate from paging labels and notices.
             state.open_detail(text);
             let action = |offset| {
@@ -189,9 +189,9 @@ pub(super) fn show_evidence(state: &mut State, page: rsi_session_protocol::Evide
                     u32::try_from(transcript::WINDOW).expect("source page fits u32"),
                 ))
             });
-            state.detail_next = more.then(|| action(next));
+            state.detail_next = next_offset.map(action);
             state.notice(format!(
-                "Request {} · {:?} · bytes {start}..{next} / {total_bytes} · ←/→ pages",
+                "Request {} · {:?} · bytes {start}..{end} / {total_bytes} · ←/→ pages",
                 page.intent_seq, page.section
             ));
         }

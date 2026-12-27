@@ -203,6 +203,11 @@ owner. The local Session reads it from its attached state regardless of
 whether the caller requests coordinates. The flag grants no write or
 configuration permission. A failed model attempt marks its visible assistant
 entry with `is_error`, even if a retry later succeeds.
+The optional `model_requests` list contains the
+[attempt summaries](../session-protocol/README.md) in Fact order. All
+stage coordinates belong to this window. The separate `evidence` read
+resolves an exact section by the intent sequence, including a recorded
+earlier reference. It can report unavailable evidence.
 The optional `turn_usage` map groups the window's evidence by local Turn ID.
 Each part includes `admitted_ms` for an acceptance in this window and
 `end` for a terminal Fact. The latter uses the Turn outcome's `status`
@@ -248,9 +253,10 @@ identities and retention. Invalid remote shapes are API errors. Exhausted
 local retention remains a capacity error.
 Metrics is a read-only v1 operation returning a
 validated fixed watermark, progress and checked Session totals in at most 64 KiB.
-Evidence is a read-only v1 operation: one exact request section, at most 256 KiB
-decoded source per page and a 2 MiB encoded response ceiling. Clients revalidate
-source identity, byte offsets, UTF-8 progress and package-level unavailability.
+Evidence is a read-only v1 operation. Each page of one exact request section
+permits at most 256 KiB decoded source and a 2 MiB encoded response. Clients
+check source identity, byte offsets, the optional UTF-8 continuation
+[`next_offset`](../session-protocol/README.md) and package-level unavailability.
 Other schemas retain their existing versions. ModelEvent purpose tags remain
 present in bounded partial history and observation payloads.
 

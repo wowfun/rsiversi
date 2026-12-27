@@ -291,9 +291,10 @@ The caller uses that claim generation and job ID for subsequent peeks.
 Retirement or a promoted process cannot be rebound under that request.
 
 `TurnJobs::peek_job` samples process-local output through the original executor's
-weak Jobs source. The returned page identifies the Session, active Turn, nonzero claim
-generation, job ID and durable Tool effect. Kernel revalidates the live source
-after sampling. Each stream is at most 32 KiB; their combined raw budget is
+weak Jobs source. It borrows the request and cancellation token, samples
+synchronously and returns only the preview. The Session owner binds a finite
+reply to the original request. Streams reuse their request without copying its
+identifiers per sample. Kernel revalidates the live source after sampling. Each stream is at most 32 KiB; their combined raw budget is
 40 KiB so base64 plus bounded identity metadata fits a 60 KiB page and a 64 KiB
 Session API reply, including its target envelope.
 Kernel validates raw stream lengths and offsets before encoding each stream once.

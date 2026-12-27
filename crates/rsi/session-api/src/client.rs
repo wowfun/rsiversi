@@ -1267,6 +1267,13 @@ impl SessionHandle for Handle {
             || page
                 .last_settled_seq
                 .is_some_and(|seq| !scanned.contains(&seq))
+            || page.model_requests.iter().any(|request| {
+                !scanned.contains(&request.seq)
+                    || [request.intent_seq, request.started_seq, request.settled_seq]
+                        .into_iter()
+                        .flatten()
+                        .any(|seq| !scanned.contains(&seq))
+            })
             || page
                 .unmatched_tool_intents
                 .iter()
