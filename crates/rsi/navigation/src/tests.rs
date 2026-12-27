@@ -270,6 +270,11 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
                     .all(|entry| filter.matches_archive(entry.metadata.archived))
             );
             assert_eq!(page.pins.len(), expected_pins);
+            if archived != Some(true) {
+                assert!(page.scanned <= 65, "ordinary rows plus the pin");
+            } else if entries.is_empty() {
+                assert_eq!(page.scanned, 256);
+            }
             entries.extend(page.entries);
             after = page.next;
             if after.is_none() {
@@ -768,8 +773,7 @@ async fn check_membership_lookups(enrolled: bool) {
         sessions
     );
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
-    // Only exact summaries read access separately.
-    assert_eq!(store.activity_read_counts(), (0, 1, 0));
+    assert_eq!(store.activity_read_counts(), (0, 0, 0));
     let order = owner
         .order_seed(&CallOrigin::Local, rsi_navigation_api::OrderScope::All)
         .unwrap()
@@ -1206,9 +1210,9 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
         .unwrap();
     assert_eq!(absent.entries, [None]);
     assert_eq!(absent.metadata_revision, "1");
-    // Two access batches for 300 members and five for their exact summaries.
+    // Only manual-order membership needs access batches for these nonempty rows.
     let (_, access, individual) = store.activity_read_counts();
-    assert_eq!((access, individual), (7, 0));
+    assert_eq!((access, individual), (2, 0));
     owner.close().await;
 }
 #[test]

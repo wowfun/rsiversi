@@ -119,10 +119,14 @@ by default (or an explicit optional `limit` up to 256 within that same 256-row s
 Delegated subagent child Sessions are excluded from sidebar pages and order seeds
 so subagents remain inside their parent's agent tree instead of appearing as
 top-level conversations, while independent conversation forks stay listed.
-Unprotected non-blank rows (`!row.protected && row.durable_fact_seq > 0`) are
-admitted directly from the activity snapshot without a second `session_access`
-Header read, while protected or zero-Fact rows still pass `visible_batch` for
-protection View leases and inherited-history blank checks.
+The ordinary unfiltered directory requests its page size plus the number
+of pins, up to 256 rows. Archive-only, workspace and text filters can scan
+the full 256. Excluded rows can shorten a page. Continuation still advances
+past them. Pages, pins and exact summaries admit unprotected rows with recorded
+Facts from the activity snapshot without a second Header read. Protected and
+zero-Fact rows still require protection View leases and an inherited-history
+blank check. Manual-order membership lacks these fields and uses the complete
+access batch.
 An unchanged registration uses the coordinate/activity index. Registrations
 with folder edits can have members in several directories, so their filtered
 queries intersect visible activity with the registration account. Search covers

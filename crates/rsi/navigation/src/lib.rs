@@ -90,9 +90,12 @@ struct Candidate<'a> {
 }
 impl Candidate<'_> {
     fn needs_access(&self) -> bool {
-        self.activity
-            .is_none_or(|row| row.protected || row.durable_fact_seq == 0)
+        self.activity.is_none_or(needs_header)
     }
+}
+
+fn needs_header(row: &StoreActivityRow) -> bool {
+    row.protected || row.durable_fact_seq == 0
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Counts {
@@ -501,6 +504,14 @@ impl Navigation {
                     .read(&origin, after)
             })
             .transpose()?;
+        let scan_limit = if filter.query.is_empty()
+            && filter.matches_archive(false)
+            && filter.workspace == WorkspaceFilter::All
+        {
+            (max_entries + document.counts.pins).min(256)
+        } else {
+            256
+        };
         let page = self
             .store
             .list_session_activity(
@@ -510,7 +521,7 @@ impl Navigation {
                     rsi_agent_store_protocol::ActivityScope::Workspace,
                 ),
                 cut.as_ref(),
-                256,
+                scan_limit,
             )
             .await
             .map_err(|_| ApiError::Unavailable)?;

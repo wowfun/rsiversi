@@ -198,47 +198,44 @@ impl Navigation {
                     .session_activity_summaries(&request.sessions)
                     .await
                     .map_err(|_| ApiError::Unavailable)?;
+                let mut ids = Vec::new();
                 for slot in &mut rows {
-                    if slot.as_ref().is_some_and(|row| {
-                        !visibility.locations().contains(row.coordinates.location())
-                    }) {
+                    let Some(row) = slot else { continue };
+                    if !visibility.locations().contains(row.coordinates.location()) {
                         *slot = None;
+                    } else if super::needs_header(row) {
+                        ids.push(row.session_id.clone());
                     }
                 }
-                let ids = rows
-                    .iter()
-                    .flatten()
-                    .map(|row| row.session_id.clone())
-                    .collect::<Vec<_>>();
                 let mut leases = Vec::new();
                 let mut grants = owner
                     .visible_batch(&ids, &origin, &mut leases)
                     .await?
                     .into_iter();
                 let default_metadata = rsi_navigation_api::SessionMetadata::default();
-                let mut entries = Vec::with_capacity(rows.len());
-                for slot in &mut rows {
-                    let entry = if let Some(row) = slot.as_ref()
-                        && let Some((_, blank)) = grants.next().flatten()
-                    {
+                let mut entries: Vec<_> = rows
+                    .into_iter()
+                    .map(|slot| {
+                        let row = slot?;
+                        let blank = if super::needs_header(&row) {
+                            let (_, blank) = grants.next().flatten()?;
+                            blank
+                        } else {
+                            false
+                        };
                         let metadata = document
                             .records
                             .get(&row.session_id)
                             .map_or(&default_metadata, |stored| &stored.metadata);
-                        Some(navigation_entry(row, blank, None, metadata))
-                    } else {
-                        *slot = None;
-                        None
-                    };
-                    entries.push(entry);
-                }
+                        Some(navigation_entry(&row, blank, None, metadata))
+                    })
+                    .collect();
                 let mut admitted = owner.workspace_lookups(
                     &document,
-                    entries
-                        .iter_mut()
-                        .flatten()
-                        .zip(rows.iter().flatten())
-                        .map(|(entry, row)| (entry, document.membership(&row.session_id))),
+                    entries.iter_mut().flatten().map(|entry| {
+                        let workspace = document.membership(&entry.session);
+                        (entry, workspace)
+                    }),
                 );
                 while let Some((entry, workspace)) = admitted.next().await {
                     entry.workspace = workspace?
