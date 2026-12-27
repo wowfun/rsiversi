@@ -116,7 +116,7 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
                     "allow_image_input":false,
                     "credential":{"owner":"rsi.ai.provider.openai-compatible","slot":"default"},
                     "language_models":{"fixture-model":{
-                        "context_window_tokens":128000, "default_output_reserve_tokens":4096,
+                        "context_window_tokens":128_000, "default_output_reserve_tokens":4096,
                         "max_output_reserve_tokens":16384,
                     }}
                 }),

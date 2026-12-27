@@ -635,8 +635,10 @@ replacement and teardown through the SDK with author-supplied semantic probes.
 
 `StandardComposition::with_addons` carries the same immutable declarations into
 preview and embedded/daemon startup. A composition and its clones share one
-frozen linked Agent catalog. Replacing the supplied declarations starts a new
-catalog. A staged native selection extends the linked catalog for activation,
+frozen linked Agent catalog. Its immutable declarations are shared when
+assembling additional roles. The catalog computes its ordered identity on
+first use and retains only the result. Replacing the supplied declarations
+starts a new catalog. A staged native selection extends the linked catalog for activation,
 while the Host launch identity covers the linked declarations and Service
 factories independently of the native selection. The Agent compiler and contribution catalog
 are derived from the declared Agent factories, including the built-in tools and

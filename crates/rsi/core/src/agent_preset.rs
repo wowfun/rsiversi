@@ -163,7 +163,6 @@ impl AgentPresetManager {
     }
 
     pub(crate) fn composition_identity(&self) -> &str {
-        rsi_counters::observe!(Fingerprinting);
         &self.composition_identity
     }
 
@@ -230,7 +229,7 @@ pub(crate) fn native_agent_profile_compiler(
     rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     digest.update(b"rsi.native-agent-declarations/v1\0");
-    digest.update(base.digest().map_err(host_boot)?.as_bytes());
+    digest.update(base.digest().as_bytes());
     digest.update(
         rsi_counters::observe!(Serialization, serde_json::to_vec(selected)).map_err(host_boot)?,
     );
@@ -258,6 +257,7 @@ pub(crate) fn standard_agent_compiler_identity(
     coding_tools_enabled: bool,
     addons: &crate::StandardAddonSet,
 ) -> Result<String> {
+    rsi_counters::observe!(Fingerprinting);
     Ok(
         standard_agent_compiler(paths, coding_tools_enabled, addons)?
             .frozen_source_digest(&[], &[]),
@@ -269,11 +269,7 @@ fn standard_agent_compiler(
     coding_tools_enabled: bool,
     addons: &crate::StandardAddonSet,
 ) -> Result<ProfileCompiler> {
-    agent_compiler(
-        paths,
-        coding_tools_enabled,
-        addons.digest().map_err(host_boot)?,
-    )
+    agent_compiler(paths, coding_tools_enabled, addons.digest().to_owned())
 }
 fn agent_compiler(
     paths: &HostPaths,

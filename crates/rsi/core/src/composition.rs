@@ -1694,7 +1694,7 @@ impl StandardComposition {
             ))?;
         }
         let service_addon = builder.build()?;
-        let frozen_digest = self.linked_agent_addons()?.digest_with(&service_addon)?;
+        let frozen_digest = self.linked_agent_addons()?.digest_with(&service_addon);
         let addons = agent_addons.merged(service_addon)?;
         let factories: Vec<_> = addons.descriptions().cloned().collect();
         #[cfg(unix)]
@@ -2758,10 +2758,7 @@ mod tests {
         assert!(linked.same_generation(copy.agent_addons().unwrap()));
         let addon = StandardAddonBuilder::new("fixture.extra").build().unwrap();
         let extended = copy.with_addons(StandardAddonSet::new([addon]).unwrap());
-        assert_ne!(
-            linked.digest().unwrap(),
-            extended.agent_addons().unwrap().digest().unwrap()
-        );
+        assert_ne!(linked.digest(), extended.agent_addons().unwrap().digest());
         assert!(linked.same_generation(original.agent_addons().unwrap()));
     }
 

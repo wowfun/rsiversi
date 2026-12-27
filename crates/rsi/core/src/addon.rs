@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Maximum descriptive JSON bytes retained by one factory.
 pub const MAXIMUM_FACTORY_DESCRIPTION_BYTES: usize = 65_536;
@@ -54,7 +54,7 @@ pub struct AddonFactoryDescription {
     pub configuration_schema: Option<Value>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Factory {
     description: AddonFactoryDescription,
     description_bytes: usize,
@@ -64,7 +64,7 @@ struct Factory {
 type RegisterMarker = fn(&mut HostBuilder) -> rsi_host::Result<()>;
 type RegisterAgentMarker = fn(&mut AgentContributionCatalog) -> rsi_meta_profile::Result<()>;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Marker {
     scope: AddonScope,
     lane: &'static str,
@@ -74,7 +74,7 @@ struct Marker {
     generation_isolated: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct DomainExport {
     key: &'static str,
     publish: for<'a> fn(&mut ActivationPlan, DomainLookup<'a>) -> rsi_meta::Result<()>,
@@ -101,12 +101,15 @@ impl DomainLookup<'_> {
 /// Explicit mutable declaration; building executes no factory code.
 #[derive(Debug)]
 pub struct StandardAddonBuilder {
-    addon: StandardAddon,
+    addon: Declaration,
 }
 
 /// Immutable addon declaration. A Profile separately chooses activation.
 #[derive(Clone, Debug)]
-pub struct StandardAddon {
+pub struct StandardAddon(Arc<Declaration>);
+
+#[derive(Debug)]
+struct Declaration {
     id: String,
     platforms: BTreeSet<String>,
     factories: BTreeMap<String, Factory>,
@@ -120,7 +123,7 @@ impl StandardAddonBuilder {
     /// Starts a portable declaration with an explicit product identity.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
-            addon: StandardAddon {
+            addon: Declaration {
                 id: id.into(),
                 platforms: BTreeSet::new(),
                 factories: BTreeMap::new(),
@@ -430,28 +433,41 @@ impl StandardAddonBuilder {
     /// Freezes and structurally checks the declaration without prepare or activation.
     pub fn build(self) -> rsi_host::Result<StandardAddon> {
         identifier("addon", &self.addon.id)?;
-        for platform in &self.addon.platforms {
-            identifier("addon platform", platform)?;
-        }
-        StandardAddonSet::new([self.addon.clone()])?;
-        Ok(self.addon)
+        let addon = StandardAddon(Arc::new(self.addon));
+        StandardAddonSet::from_members(vec![addon.clone()]).validate()?;
+        Ok(addon)
     }
 }
 
 /// Frozen declarations shared by product preview, compiler, and startup paths.
 #[derive(Clone, Debug, Default)]
-pub struct StandardAddonSet {
-    addons: Arc<[StandardAddon]>,
+pub struct StandardAddonSet(Arc<Frozen>);
+
+#[derive(Debug, Default)]
+struct Frozen {
+    members: Vec<StandardAddon>,
+    digest: OnceLock<String>,
 }
 
 impl StandardAddonSet {
+    fn from_members(members: Vec<StandardAddon>) -> Self {
+        Self(Arc::new(Frozen {
+            members,
+            digest: OnceLock::new(),
+        }))
+    }
+
+    fn declarations(&self) -> impl Iterator<Item = &Declaration> {
+        self.0.members.iter().map(|addon| addon.0.as_ref())
+    }
+
     #[cfg(unix)]
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.addons, &other.addons)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub(crate) fn exported_contracts(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.addons.iter().flat_map(|addon| {
+        self.declarations().flat_map(|addon| {
             addon
                 .exports
                 .iter()
@@ -460,35 +476,43 @@ impl StandardAddonSet {
     }
     /// Freezes an ordered set, rejecting all duplicate identities before use.
     pub fn new(addons: impl IntoIterator<Item = StandardAddon>) -> rsi_host::Result<Self> {
-        let mut frozen = Vec::new();
+        let members: Vec<_> = addons
+            .into_iter()
+            .take(MAXIMUM_STANDARD_ADDONS + 1)
+            .collect();
+        if members.len() > MAXIMUM_STANDARD_ADDONS {
+            return Err(capacity("standard addons", MAXIMUM_STANDARD_ADDONS));
+        }
+        let set = Self::from_members(members);
+        // A single declaration was already checked by its builder.
+        if set.0.members.len() > 1 {
+            set.validate()?;
+        }
+        Ok(set)
+    }
+
+    fn validate(&self) -> rsi_host::Result<()> {
         let mut ids = BTreeSet::new();
         let mut plugins = BTreeSet::new();
         let mut exports = BTreeSet::new();
         let mut description_bytes = 0_usize;
-        for addon in addons {
-            if frozen.len() >= MAXIMUM_STANDARD_ADDONS {
-                return Err(capacity("standard addons", MAXIMUM_STANDARD_ADDONS));
-            }
-            if !ids.insert(addon.id.clone()) {
+        let max_factories = HostLimits::default().maximum_factories;
+        for addon in self.declarations() {
+            if !ids.insert(&addon.id) {
                 return Err(HostError::Bootstrap(format!(
                     "duplicate addon `{}`",
                     addon.id
                 )));
             }
-            for plugin in addon.factories.keys() {
-                if plugins.len() >= HostLimits::default().maximum_factories {
-                    return Err(capacity(
-                        "addon factories",
-                        HostLimits::default().maximum_factories,
-                    ));
+            for (plugin, factory) in &addon.factories {
+                if plugins.len() >= max_factories {
+                    return Err(capacity("addon factories", max_factories));
                 }
-                if !plugins.insert(plugin.clone()) {
+                if !plugins.insert(plugin) {
                     return Err(HostError::DuplicatePlugin {
                         plugin: plugin.clone().into(),
                     });
                 }
-            }
-            for factory in addon.factories.values() {
                 description_bytes += factory.description_bytes;
                 if description_bytes > MAXIMUM_ADDON_DESCRIPTION_BYTES {
                     return Err(capacity(
@@ -505,11 +529,7 @@ impl StandardAddonSet {
                     )));
                 }
             }
-            frozen.push(addon);
         }
-        let set = Self {
-            addons: frozen.into(),
-        };
         for scope in [
             AddonScope::Service,
             AddonScope::Agent,
@@ -517,17 +537,16 @@ impl StandardAddonSet {
             AddonScope::Client,
         ] {
             let mut builder = HostBuilder::without_paths("addon-validation");
-            set.register_into(&mut builder, scope)?;
+            self.register_into(&mut builder, scope)?;
             builder.build()?;
         }
-        let _catalog = set.agent_catalog()?;
-        Ok(set)
+        self.agent_catalog()?;
+        Ok(())
     }
 
     /// Enumerates bounded authoring descriptions without invoking factories.
     pub fn descriptions(&self) -> impl Iterator<Item = &AddonFactoryDescription> {
-        self.addons
-            .iter()
+        self.declarations()
             .flat_map(|addon| addon.factories.values().map(|factory| &factory.description))
     }
 
@@ -537,7 +556,7 @@ impl StandardAddonSet {
         builder: &mut HostBuilder,
         scope: AddonScope,
     ) -> rsi_host::Result<()> {
-        for addon in self.addons.iter() {
+        for addon in self.declarations() {
             for marker in addon.markers.iter().filter(|marker| marker.scope == scope) {
                 (marker.register)(builder)?;
             }
@@ -560,7 +579,7 @@ impl StandardAddonSet {
         plan: &mut ActivationPlan,
         source: DomainLookup<'_>,
     ) -> rsi_meta::Result<()> {
-        for addon in self.addons.iter() {
+        for addon in self.declarations() {
             for export in &addon.exports {
                 (export.publish)(plan, source)?;
             }
@@ -570,11 +589,11 @@ impl StandardAddonSet {
 
     /// Combines one declaration with this frozen set, validating all identities.
     pub fn merged(&self, addon: StandardAddon) -> rsi_host::Result<Self> {
-        Self::new(std::iter::once(addon).chain(self.addons.iter().cloned()))
+        Self::new(std::iter::once(addon).chain(self.0.members.iter().cloned()))
     }
 
     pub(crate) fn validate_platform(&self, platform: &str) -> rsi_host::Result<()> {
-        for addon in self.addons.iter() {
+        for addon in self.declarations() {
             if !addon.platforms.is_empty() && !addon.platforms.contains(platform) {
                 return Err(HostError::Bootstrap(format!(
                     "addon `{}` does not support `{platform}`",
@@ -587,16 +606,14 @@ impl StandardAddonSet {
 
     pub(crate) fn agent_catalog(&self) -> rsi_host::Result<AgentContributionCatalog> {
         let mut catalog = AgentContributionCatalog::new(
-            self.addons
-                .iter()
+            self.declarations()
                 .flat_map(|addon| addon.factories.values())
                 .filter(|factory| factory.description.scope == AddonScope::Agent)
                 .map(|factory| factory.resolved.clone()),
         )
         .map_err(|error| HostError::Bootstrap(error.to_string()))?;
         for marker in self
-            .addons
-            .iter()
+            .declarations()
             .flat_map(|addon| &addon.markers)
             .filter(|marker| marker.scope == AddonScope::Agent)
         {
@@ -604,8 +621,7 @@ impl StandardAddonSet {
                 .map_err(|error| HostError::Bootstrap(error.to_string()))?;
         }
         for key in self
-            .addons
-            .iter()
+            .declarations()
             .flat_map(|addon| &addon.portable_isolations)
         {
             catalog
@@ -616,25 +632,25 @@ impl StandardAddonSet {
     }
 
     pub(crate) fn agent_isolation_markers(&self, lane: &str) -> Vec<String> {
-        self.addons
-            .iter()
+        self.declarations()
             .flat_map(|addon| &addon.markers)
             .filter(|marker| marker.scope == AddonScope::Agent && marker.lane == lane)
             .map(|marker| marker.key.to_owned())
             .collect()
     }
 
-    pub(crate) fn digest(&self) -> rsi_host::Result<String> {
-        Self::declaration_digest(self.addons.iter())
+    pub(crate) fn digest(&self) -> &str {
+        self.0
+            .digest
+            .get_or_init(|| Self::declaration_digest(self.declarations()))
     }
 
-    pub(crate) fn digest_with(&self, service: &StandardAddon) -> rsi_host::Result<String> {
-        Self::declaration_digest(std::iter::once(service).chain(self.addons.iter()))
+    pub(crate) fn digest_with(&self, service: &StandardAddon) -> String {
+        Self::declaration_digest(std::iter::once(service.0.as_ref()).chain(self.declarations()))
     }
 
-    fn declaration_digest<'a>(
-        addons: impl Iterator<Item = &'a StandardAddon>,
-    ) -> rsi_host::Result<String> {
+    fn declaration_digest<'a>(addons: impl Iterator<Item = &'a Declaration>) -> String {
+        rsi_counters::observe!(Fingerprinting);
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         digest.update(b"rsi.standard.addons.v2");
@@ -648,11 +664,14 @@ impl StandardAddonSet {
             }
             for factory in addon.factories.values() {
                 component(&mut digest, b"factory");
-                component(&mut digest, &bounded_json(&factory.description)?);
+                digest.update((factory.description_bytes as u64).to_le_bytes());
+                rsi_counters::observe!(Serialization);
+                serde_json::to_writer(&mut digest, &factory.description)
+                    .expect("immutable factory description was serialized at admission");
             }
             for marker in &addon.markers {
                 component(&mut digest, b"marker");
-                component(&mut digest, &bounded_json(&marker.scope)?);
+                component(&mut digest, marker.scope.digest_tag());
                 component(
                     &mut digest,
                     if marker.generation_isolated {
@@ -665,7 +684,7 @@ impl StandardAddonSet {
             }
             for (scope, fragment) in &addon.fragments {
                 component(&mut digest, b"fragment");
-                component(&mut digest, &bounded_json(scope)?);
+                component(&mut digest, scope.digest_tag());
                 component(&mut digest, fragment.source_digest().as_bytes());
             }
             component(&mut digest, b"agent-portable-isolations");
@@ -682,11 +701,11 @@ impl StandardAddonSet {
             }
             component(&mut digest, b"addon-end");
         }
-        Ok(hex::encode(digest.finalize()))
+        hex::encode(digest.finalize())
     }
 
     pub(crate) fn validate_application_only(&self) -> rsi_host::Result<()> {
-        for addon in self.addons.iter() {
+        for addon in self.declarations() {
             if addon
                 .factories
                 .values()
@@ -710,7 +729,7 @@ impl StandardAddonSet {
 
     /// Combines two frozen sets, rejecting duplicate identities.
     pub fn merged_set(&self, other: &Self) -> rsi_host::Result<Self> {
-        Self::new(self.addons.iter().chain(other.addons.iter()).cloned())
+        Self::new(self.0.members.iter().chain(other.0.members.iter()).cloned())
     }
 }
 
@@ -789,6 +808,8 @@ pub(crate) fn measure_compact_json(
         }
     }
     rsi_counters::observe!(Serialization);
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Budgets);
     let mut sink = CountingSink { len: 0, maximum };
     serde_json::to_writer(&mut sink, value).map_err(|_| ())?;
     Ok(sink.len)
@@ -799,16 +820,16 @@ fn measure_description(value: &impl Serialize) -> rsi_host::Result<usize> {
         .map_err(|()| HostError::Bootstrap("factory description exceeds its byte limit".into()))
 }
 
-fn bounded_json(value: &impl Serialize) -> rsi_host::Result<Vec<u8>> {
-    rsi_counters::observe!(Serialization);
-    let bytes =
-        serde_json::to_vec(value).map_err(|error| HostError::Bootstrap(error.to_string()))?;
-    if bytes.len() > MAXIMUM_FACTORY_DESCRIPTION_BYTES {
-        return Err(HostError::Bootstrap(
-            "factory description exceeds its byte limit".into(),
-        ));
+impl AddonScope {
+    // These bytes participate in the persisted v2 declaration identity.
+    fn digest_tag(self) -> &'static [u8] {
+        match self {
+            Self::Service => b"\"service\"",
+            Self::Agent => b"\"agent\"",
+            Self::Application => b"\"application\"",
+            Self::Client => b"\"client\"",
+        }
     }
-    Ok(bytes)
 }
 
 fn profile_error(error: &rsi_meta_profile::ProfileError) -> HostError {
@@ -826,6 +847,54 @@ mod tests {
     }
 
     #[test]
+    fn all_scope_tags_keep_the_serialized_v2_identity() {
+        for scope in [
+            AddonScope::Service,
+            AddonScope::Agent,
+            AddonScope::Application,
+            AddonScope::Client,
+        ] {
+            assert_eq!(scope.digest_tag(), serde_json::to_vec(&scope).unwrap());
+        }
+    }
+
+    #[test]
+    fn frozen_clones_share_identity_and_extensions_borrow_exact_descriptions() {
+        let mut builder = StandardAddonBuilder::new("fixture.catalog");
+        builder
+            .register_linked(
+                "fixture.plugin",
+                "1",
+                UpdateMode::Replayable,
+                Arc::new(rsi_tools::PortableToolsFactory),
+            )
+            .unwrap()
+            .describe_factory(
+                "fixture.plugin",
+                "工具 \"search\"\n",
+                Some(serde_json::json!({ "enum": ["a", "b"] })),
+            )
+            .unwrap();
+        let set = StandardAddonSet::new([builder.build().unwrap()]).unwrap();
+        let clone = set.clone();
+        assert!(std::ptr::eq(set.digest(), clone.digest()));
+
+        let extended = clone
+            .merged(StandardAddonBuilder::new("fixture.extra").build().unwrap())
+            .unwrap();
+        let factory = &set.declarations().next().unwrap().factories["fixture.plugin"];
+        assert!(std::ptr::eq(
+            set.descriptions().next().unwrap(),
+            extended.descriptions().next().unwrap()
+        ));
+        assert_eq!(
+            factory.description_bytes,
+            serde_json::to_vec(&factory.description).unwrap().len()
+        );
+        assert_ne!(extended.digest(), set.digest());
+    }
+
+    #[test]
     fn service_identity_keeps_the_exact_order_of_the_linked_catalog() {
         let linked = StandardAddonSet::new([
             StandardAddonBuilder::new("linked.first").build().unwrap(),
@@ -835,8 +904,8 @@ mod tests {
         let service = StandardAddonBuilder::new("fixture.service")
             .build()
             .unwrap();
-        let identity = linked.digest_with(&service).unwrap();
-        assert_eq!(identity, linked.merged(service).unwrap().digest().unwrap());
+        let identity = linked.digest_with(&service);
+        assert_eq!(identity, linked.merged(service).unwrap().digest());
     }
 
     #[test]
@@ -848,7 +917,7 @@ mod tests {
         let shared = StandardAddonSet::new([shared.build().unwrap()])
             .unwrap()
             .digest()
-            .unwrap();
+            .to_owned();
         // v2 shared-marker encoding: marker / scope / lane / key, with no
         // isolation field. Review changes to this persisted identity explicitly.
         assert_eq!(
@@ -860,7 +929,7 @@ mod tests {
         let isolated = StandardAddonSet::new([isolated.build().unwrap()])
             .unwrap()
             .digest()
-            .unwrap();
+            .to_owned();
         assert_ne!(isolated, shared);
     }
 }
