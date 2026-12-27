@@ -25,7 +25,7 @@ impl ValidatedSessionCache {
 
     fn insert_pin(&mut self, id: &SessionId) -> Result<SessionValidationLease> {
         let pins = &mut self.pins;
-        if pins.len() == SESSION_PIN_CAPACITY {
+        if rsi_counters::observe!(Budgets, pins.len() == SESSION_PIN_CAPACITY) {
             pins.retain(|_, pin| pin.strong_count() > 0);
             if pins.len() == SESSION_PIN_CAPACITY {
                 return Err(StoreError::ValidationBusy);
