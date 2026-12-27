@@ -79,8 +79,10 @@ nonqueued request slots bound concurrent attention operations. A finite read
 starts on first poll and retires on abandonment or shutdown. An accepted mark
 settles even if its caller disconnects. Neither operation hydrates a Session. The live feed coalesces reading changes and
 rechecks visibility before publishing each replacement. Cold reminders are
-resolved in batches of 64. The page retains the first authorized entries in
-priority and identity order across resident and cold Sessions. The Host
+resolved in identity order in batches of at most 64. Higher-priority entries
+reserve their places first. Once enough reminders and one further visible
+row establish the page and its truncation, no more identities need checking.
+Unread residents compete with cold reminders in the same identity order. The Host
 uses the bounded identity widths and pending request lengths to skip JSON
 measurement when the whole page fits even under maximum escaping. Only exact
 encoded sizes may cause a cut, including the envelope and separators. The [attention contract](../navigation-api/README.md) covers the case where the first row alone exceeds the limit. It also samples

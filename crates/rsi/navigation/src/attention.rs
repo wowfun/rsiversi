@@ -275,30 +275,46 @@ impl Attention {
         scoped: &dyn rsi_session_protocol::SessionService,
         entries: &[Entry],
     ) -> Result<Vec<Entry>> {
-        let managed: std::collections::BTreeSet<_> = entries
-            .iter()
-            .map(|entry| &entry.position.conversation)
-            .collect();
+        // Unread residents compete with cold reminders by identity. Only higher
+        // priorities have guaranteed places. One extra row proves truncation.
+        let mut needed = MAXIMUM_ENTRIES + 1;
+        let mut managed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.status != Status::Unread {
+                needed -= 1;
+                if needed == 0 {
+                    return Ok(Vec::new());
+                }
+            }
+            if let ConversationIdentity::Native(session) = &entry.position.conversation {
+                managed.push(session);
+            }
+        }
+        managed.sort_unstable();
         let mut after = None;
         let mut cold = Vec::new();
+        let mut batch = Vec::new();
+        let mut limit = needed.min(64);
         loop {
             use std::ops::Bound::{Excluded, Unbounded};
-            let batch: Vec<_> = self
-                .records
-                .rows
-                .lock()
-                .expect("reading records")
-                .range((after.as_ref().map_or(Unbounded, Excluded), Unbounded))
-                .filter_map(|(id, record)| match id {
-                    ConversationIdentity::Native(session)
-                        if record.reading().unread() && !managed.contains(id) =>
-                    {
-                        Some(session.clone())
-                    }
-                    _ => None,
-                })
-                .take(64)
-                .collect();
+            batch.clear();
+            batch.extend(
+                self.records
+                    .rows
+                    .lock()
+                    .expect("reading records")
+                    .range((after.as_ref().map_or(Unbounded, Excluded), Unbounded))
+                    .filter_map(|(id, record)| match id {
+                        ConversationIdentity::Native(session)
+                            if record.reading().unread()
+                                && managed.binary_search(&session).is_err() =>
+                        {
+                            Some(session.clone())
+                        }
+                        _ => None,
+                    })
+                    .take(limit),
+            );
             if batch.is_empty() {
                 break;
             }
@@ -306,6 +322,7 @@ impl Attention {
                 .visible_activity_sessions(&batch)
                 .await
                 .map_err(session_error)?;
+            let previous = cold.len();
             let records = self.records.rows.lock().expect("reading records");
             for session in visible {
                 let id = ConversationIdentity::Native(session);
@@ -313,13 +330,16 @@ impl Attention {
                     cold.push(native_entry(id, *record, Status::Unread, 0, Vec::new()));
                 }
             }
-            if batch.len() < 64 || cold.len() > MAXIMUM_ENTRIES {
+            if batch.len() < limit || cold.len() >= needed {
                 break;
             }
-            after = batch
-                .into_iter()
-                .next_back()
-                .map(ConversationIdentity::Native);
+            // Keep scanning full batches across inaccessible or retired rows.
+            limit = if cold.len() - previous == batch.len() {
+                (needed - cold.len()).min(64)
+            } else {
+                64
+            };
+            after = batch.pop().map(ConversationIdentity::Native);
         }
         Ok(cold)
     }

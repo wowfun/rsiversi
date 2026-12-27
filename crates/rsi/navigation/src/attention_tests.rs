@@ -11,6 +11,7 @@ struct Sources(
     Arc<std::sync::atomic::AtomicUsize>,
     Arc<Mutex<Vec<CallOrigin>>>,
     Vec<rsi_session_protocol::SessionActivity>,
+    Arc<Mutex<Vec<usize>>>,
 );
 #[async_trait]
 impl SessionIngress for Sources {
@@ -59,6 +60,8 @@ impl SessionService for Sources {
         &self,
         ids: &[rsi_agent_session_protocol::SessionId],
     ) -> rsi_session_protocol::Result<Vec<rsi_agent_session_protocol::SessionId>> {
+        self.4.lock().unwrap().push(ids.len());
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         Ok(ids
             .iter()
             .filter(|id| id.as_str() == "visible" || id.as_str().starts_with("cold-"))
@@ -147,11 +150,18 @@ fn fixture() -> Attention {
     fixture_with(Vec::new())
 }
 fn fixture_with(native: Vec<rsi_session_protocol::SessionActivity>) -> Attention {
+    recording_fixture(native, Arc::default())
+}
+fn recording_fixture(
+    native: Vec<rsi_session_protocol::SessionActivity>,
+    batches: Arc<Mutex<Vec<usize>>>,
+) -> Attention {
     let sources = Arc::new(Sources(
         Arc::new(Mutex::new(ExternalStatus::Ready)),
         Arc::default(),
         Arc::default(),
         native,
+        batches,
     ));
     Attention {
         session: sources.clone(),
@@ -480,6 +490,59 @@ async fn first_page_orders_cold_and_managed_reminders_together() {
             ConversationIdentity::Native(SessionId::new(format!("cold-{n:03}")).unwrap())
         );
     }
+}
+
+#[tokio::test]
+async fn high_priority_activity_leaves_only_the_visible_remainder_to_check() {
+    use rsi_agent_session_protocol::SessionId;
+    let managed = (0..64)
+        .map(|n| rsi_session_protocol::SessionActivity {
+            session: SessionId::new(format!("busy-{n}")).unwrap(),
+            fact_seq: 1,
+            status: ActivityStatus::Running,
+            running_subagents: 0,
+            requests: Vec::new(),
+            truncated: false,
+        })
+        .collect();
+    let batches = Arc::default();
+    let owner = recording_fixture(managed, Arc::clone(&batches));
+    for index in 0..200 {
+        owner.records.handle(&SessionActivityEvent::TurnEnded {
+            session: SessionId::new(format!("cold-{index:03}")).unwrap(),
+            sequence: 1,
+            failed: false,
+        });
+    }
+    let page = owner.read(&CallOrigin::Local).await.unwrap();
+    page.validate().unwrap();
+    assert!(page.truncated);
+    assert_eq!(page.entries.len(), MAXIMUM_ENTRIES);
+    assert_eq!(*batches.lock().unwrap(), [64, 9]);
+
+    // A short final slice can be entirely private. Resume full batches
+    // across it and keep the later authorized reminder.
+    batches.lock().unwrap().clear();
+    for index in 64..200 {
+        owner.records.handle(&SessionActivityEvent::Retired(
+            SessionId::new(format!("cold-{index:03}")).unwrap(),
+        ));
+    }
+    for id in (0..75)
+        .map(|n| format!("private-{n}"))
+        .chain(["visible".to_owned()])
+    {
+        owner.records.handle(&SessionActivityEvent::TurnEnded {
+            session: SessionId::new(id).unwrap(),
+            sequence: 1,
+            failed: false,
+        });
+    }
+    let page = owner.read(&CallOrigin::Local).await.unwrap();
+    assert!(!page.truncated);
+    assert!(page.entries.iter().any(|row| row.position.conversation
+        == ConversationIdentity::Native(SessionId::new("visible").unwrap())));
+    assert_eq!(*batches.lock().unwrap(), [64, 9, 64, 3]);
 }
 
 #[tokio::test]
