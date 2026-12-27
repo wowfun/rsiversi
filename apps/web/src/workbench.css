@@ -4688,14 +4688,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   overflow-wrap: anywhere;
 }
 
-.rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rsi-transcript-rows:not([data-virtualized]) > .rsi-entry[data-heavy-entry] {
-  contain: layout style paint;
-}
-.rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rsi-transcript-rows:not([data-virtualized]) > .rsi-entry[data-heavy-entry]:not(:last-child) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 200lh;
-}
-
 .rsi-entry-user {
   align-self: flex-end;
   /* Resolve against the parent column so viewport units stop at the transcript. */

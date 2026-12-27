@@ -590,8 +590,10 @@ for the Session panel, turn navigation, keyboard scrolling and a floating
 Jump to latest control. The control appears above the composer when the
 reader leaves the end. New output follows an end-aligned reader without
 moving someone reading earlier history. Showing or hiding the running
-status also preserves this choice. The status and final reply stay clear
-of the composer when following output.
+status also preserves this choice. A burst of partial messages between
+paints leaves the latest text visible to a reader at the end. The status
+and final reply stay clear of the composer when following output. The
+next prompt preserves the height of the preceding reply.
 
 A new conversation centers the workspace and composer in the same column.
 The workspace and preset controls use 13px text in a 28px row. On touch

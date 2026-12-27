@@ -3449,11 +3449,6 @@ export function mountWorkbenchApp(
       row.el.className = "rsi-entry rsi-entry-" + entry.role;
       row.el.dataset.entryId = entry.id;
     }
-    if (!streaming && entry.text.length >= 16_384) {
-      row.el.dataset.heavyEntry = "true";
-    } else if (row.el.dataset.heavyEntry) {
-      delete row.el.dataset.heavyEntry;
-    }
     if (entry.turnId) {
       row.el.dataset.turnId = entry.turnId;
     } else {
@@ -4215,7 +4210,6 @@ export function mountWorkbenchApp(
   let inheritedHistory: ReturnType<typeof mountInheritedHistory> | undefined;
   let previousTranscriptSessionId: string | null = null;
   let pendingSessionOpenAnchor = true;
-  let deferredHeavyScrollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const syncHistoryControls = (state: WorkbenchModelState) => {
     const hideEarlier = state.earlierHistoryBefore === null;
@@ -4467,25 +4461,8 @@ export function mountWorkbenchApp(
       const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
       if (trajectory.status.textContent !== status) trajectory.status.textContent = status;
     }
-    if (deferredHeavyScrollTimer !== undefined) {
-      clearTimeout(deferredHeavyScrollTimer);
-      deferredHeavyScrollTimer = undefined;
-    }
     if (matches && anchorToEnd && !durableRows.isVirtualized()) {
-      const tailLen = Math.max(
-        state.entries.at(-1)?.text.length ?? 0,
-        state.liveEntries.at(-1)?.text.length ?? 0,
-      );
-      if (state.activeSessionRunning && tailLen >= 16_384 && typeof doc.defaultView?.setTimeout === "function") {
-        deferredHeavyScrollTimer = setTimeout(() => {
-          deferredHeavyScrollTimer = undefined;
-          if (!workbenchDisposed && !transcript.hidden && !durableRows.isVirtualized()) {
-            scrollBody.scrollTop = scrollBody.scrollHeight;
-          }
-        }, 0);
-      } else {
-        scrollBody.scrollTop = scrollBody.scrollHeight;
-      }
+      scrollBody.scrollTop = scrollBody.scrollHeight;
     }
     if (pendingReveal) {
       const target = pendingReveal;
@@ -5814,8 +5791,6 @@ export function mountWorkbenchApp(
     if (sessionChanged) {
       clearTimeout(deferredPostTurnTimer);
       deferredPostTurnTimer = undefined;
-      clearTimeout(deferredHeavyScrollTimer);
-      deferredHeavyScrollTimer = undefined;
       extensions?.close();
       actionCards.reset();
       if (next.draft === prevModel.draft) {
@@ -6682,8 +6657,6 @@ export function mountWorkbenchApp(
       workbenchDisposed = true;
       clearTimeout(deferredPostTurnTimer);
       deferredPostTurnTimer = undefined;
-      clearTimeout(deferredHeavyScrollTimer);
-      deferredHeavyScrollTimer = undefined;
       unsubReferences();
       quota.dismiss();
       activePanel?.dispose();

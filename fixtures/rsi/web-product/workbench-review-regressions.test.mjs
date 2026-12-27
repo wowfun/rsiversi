@@ -16116,6 +16116,40 @@ async function checkConversationScroll(context, origin, locale) {
         };
       });
       assert(Math.abs(status.remaining) <= 1 && status.clearance >= 0, JSON.stringify({length, status}));
+      const burst = await reader.evaluate(async el => {
+        const store = window.__E2E__.controller.store;
+        // Several chunks can arrive together before the next paint.
+        for (const count of [360, 720, 1080]) {
+          const text = "Long live reply with an additional line every few words. ".repeat(count);
+          store.setState(s => ({...s, liveEntries:[
+            {id:"partial", role:"assistant", turnId:"next", text, streaming:true},
+          ]}));
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return el.scrollHeight - el.clientHeight - el.scrollTop;
+      });
+      assert(Math.abs(burst) <= 1, JSON.stringify({length, burst}));
+      if (length === 8) {
+        const nextTurn = await reader.evaluate(async el => {
+          const {store} = window.__E2E__.controller;
+          const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          store.setState(s => ({
+            ...s, activeSessionRunning:false, liveEntries:[],
+            entries:[...s.entries, {id:"next", role:"user", turnId:"next", text:"Long answer"},
+              {...s.liveEntries[0], streaming:false}],
+          }));
+          await paint();
+          store.setState(s => ({ ...s, entries:[...s.entries,
+            {id:"later", role:"user", turnId:"later", text:"Next question"}],
+          }));
+          await paint();
+          return el.scrollHeight - el.clientHeight - el.scrollTop;
+        });
+        assert(Math.abs(nextTurn) <= 1, JSON.stringify({length, nextTurn}));
+      }
+      await page.evaluate(() => {
+        window.__E2E__.controller.store.setState(s => ({...s, liveEntries:[]}));
+      });
       await setRunning(false);
       await atEnd();
       assert.equal(await jump.count(), 0);
