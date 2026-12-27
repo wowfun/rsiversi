@@ -554,6 +554,7 @@ impl Driver {
             let result = run.callback(&producer, async {
                 let prepared = assembler.assemble(rsi_agent_composition_protocol::PromptInput {
                     cwd: claim.working_coordinates().path(),
+                    workspace_roots: claim.execution().map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
                     header: claim.header(), model: selection.expect("BeforeStep selection"),
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,

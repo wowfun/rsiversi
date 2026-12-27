@@ -2052,23 +2052,85 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
 }
 
 #[test]
+fn step_fork_does_not_transfer_an_in_flight_region_summary() {
+    let (mut state, mut facts, _) = history(None);
+    let selected = state
+        .plan_compaction(
+            &rsi_ai_protocol::LanguageRequestOptions::default(),
+            &ModelRef::new("deployment", "model").unwrap(),
+            &profile(),
+            Some(CompactionTrigger::Region { start: 1, end: 1 }),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    let mut pending = model_bodies(
+        "current",
+        "in-flight",
+        ModelPurpose::ContextCompaction(Box::new(selected.plan)),
+        "Must never appear in the child",
+        None,
+        FinishReason::Stop,
+    );
+    pending.pop().unwrap();
+    append(&mut state, &mut facts, pending);
+    let child_header = step_header("instructions", "current", facts.last().unwrap().seq(), 1);
+    let mut child = ModelContextState::open(
+        Arc::new(DefaultContextBuilder::default()),
+        child_header.clone(),
+        ContextLimits::default(),
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    child
+        .ingest(ContextPage::ForkSource(&child_header))
+        .unwrap();
+    child.ingest(ContextPage::ForkSeed(&facts)).unwrap();
+    child.ingest(ContextPage::FinishSeed).unwrap();
+    let view = wire(&mut child);
+    assert!(view.contains("evidence evidence"));
+    assert!(!view.contains("Must never appear"));
+}
+
+#[test]
 fn pre_step_fork_reconstructs_the_post_compaction_view_without_child_effects() {
-    let (mut parent,mut history,_) = history(Some(80_000));
+    let (mut parent, mut history, _) = history(Some(80_000));
     let frozen = plan(&parent);
-    append(&mut parent,&mut history,model_bodies(
-        "current","summary",ModelPurpose::ContextCompaction(Box::new(frozen)),
-        "preserved compacted work",None,FinishReason::Stop,
-    ));
+    append(
+        &mut parent,
+        &mut history,
+        model_bodies(
+            "current",
+            "summary",
+            ModelPurpose::ContextCompaction(Box::new(frozen)),
+            "preserved compacted work",
+            None,
+            FinishReason::Stop,
+        ),
+    );
     let through = history.last().unwrap().seq();
-    let header = step_header("instructions","current",through,1);
-    append(&mut parent,&mut history,model_bodies(
-        "current","excluded",ModelPurpose::Conversation,
-        "private parent delegation",None,FinishReason::Stop,
-    ));
+    let header = step_header("instructions", "current", through, 1);
+    append(
+        &mut parent,
+        &mut history,
+        model_bodies(
+            "current",
+            "excluded",
+            ModelPurpose::Conversation,
+            "private parent delegation",
+            None,
+            FinishReason::Stop,
+        ),
+    );
     let mut previous = None;
-    for size in [1,history.len()] {
-        let mut child = ModelContextState::open(Arc::new(DefaultContextBuilder::default()),header.clone(),
-            ContextLimits::default(),rsi_agent_context::ContextBudget::default()).unwrap();
+    for size in [1, history.len()] {
+        let mut child = ModelContextState::open(
+            Arc::new(DefaultContextBuilder::default()),
+            header.clone(),
+            ContextLimits::default(),
+            rsi_agent_context::ContextBudget::default(),
+        )
+        .unwrap();
         child.ingest(ContextPage::ForkSource(&header)).unwrap();
         for page in history[..usize::try_from(through).unwrap()].chunks(size) {
             child.ingest(ContextPage::ForkSeed(page)).unwrap();
@@ -2079,7 +2141,7 @@ fn pre_step_fork_reconstructs_the_post_compaction_view_without_child_effects() {
         assert!(view.contains("original task"));
         assert!(!view.contains("private parent delegation"));
         if let Some(first) = previous.replace(view.clone()) {
-            assert_eq!(first,view);
+            assert_eq!(first, view);
         }
     }
 }

@@ -82,14 +82,16 @@ impl BeginFlight {
 }
 
 tokio::task_local! {
-    pub(super) static FIRST_TOOL: std::cell::Cell<Option<Arc<BeginFlight>>>;
+    pub(super) static OBSERVATION: Arc<BeginFlight>;
 }
 
 pub(super) async fn first_tool(retirement: &CancellationToken) {
-    let Ok(Some(flight)) = FIRST_TOOL.try_with(std::cell::Cell::take) else {
+    let Ok(flight) = OBSERVATION.try_with(Arc::clone) else {
         return;
     };
-    flight.tool_called.store(true, Ordering::Release);
+    if flight.tool_called.swap(true, Ordering::AcqRel) {
+        return;
+    }
     flight.await_begin(retirement).await;
     if retirement.is_cancelled() {
         return;
@@ -99,6 +101,21 @@ pub(super) async fn first_tool(retirement: &CancellationToken) {
     tokio::select! { biased;
         _ = tokio::time::timeout(OBSERVATION_WAIT, flight.interval.first_tool(stop)) => {},
         () = retirement.cancelled() => {},
+    }
+}
+
+pub(super) async fn tool_intents(
+    facts: &[Arc<rsi_agent_session_protocol::SessionFact>],
+    retirement: &CancellationToken,
+) {
+    let Ok(interval) = OBSERVATION.try_with(|flight| flight.interval.clone()) else {
+        return;
+    };
+    let stop = retirement.child_token();
+    let _guard = stop.clone().drop_guard();
+    tokio::select! {biased;
+        () = retirement.cancelled() => {},
+        _ = tokio::time::timeout(OBSERVATION_WAIT, interval.tool_intents(facts,stop)) => {},
     }
 }
 
@@ -242,20 +259,17 @@ mod tests {
                 .is_cancelled()
         );
         let (_tracker, work) = super::super::controlled_work::Tracker::new();
-        FIRST_TOOL
-            .scope(
-                std::cell::Cell::new(Some(BeginFlight::immediate(interval.clone(), false))),
-                async {
-                    let retirement = CancellationToken::new();
-                    let start = Instant::now();
-                    first_tool(&retirement).await;
-                    assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
-                    let notified = implementation.tool.lock().unwrap().clone().unwrap();
-                    assert!(notified.is_cancelled());
-                    first_tool(&retirement).await;
-                    assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
-                },
-            )
+        OBSERVATION
+            .scope(BeginFlight::immediate(interval.clone(), false), async {
+                let retirement = CancellationToken::new();
+                let start = Instant::now();
+                first_tool(&retirement).await;
+                assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
+                let notified = implementation.tool.lock().unwrap().clone().unwrap();
+                assert!(notified.is_cancelled());
+                first_tool(&retirement).await;
+                assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
+            })
             .await;
         let before = Instant::now();
         end(interval, false, work, &CancellationToken::new()).await;

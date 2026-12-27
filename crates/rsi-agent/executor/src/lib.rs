@@ -369,6 +369,11 @@ struct PreparedToolEffect {
     prepared: Box<dyn PreparedToolCall>,
 }
 
+enum ToolInput {
+    Model(ModelToolCall),
+    Nested(ToolCall),
+}
+
 struct PendingToolEffect {
     origin: rsi_agent_session_protocol::ToolOrigin,
     program_role: rsi_tools_protocol::ToolProgramRole,

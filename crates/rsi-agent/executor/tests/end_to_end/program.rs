@@ -450,3 +450,116 @@ async fn nested_uncertainty_reaches_coordinator_as_typed_failure_before_turn_int
     drop((echo, coordinator));
     stack.dispose(language, executor).await;
 }
+
+#[derive(Debug)]
+struct Pair {
+    both_started: Barrier,
+    settled: AtomicUsize,
+}
+#[async_trait]
+impl ToolExecutor for Pair {
+    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+        self.both_started.wait().await;
+        self.settled.fetch_add(1, Ordering::Release);
+        ToolResult::new(arguments, vec![], false)
+    }
+}
+
+#[derive(Debug)]
+struct PairCoordinator;
+#[async_trait]
+impl ToolExecutor for PairCoordinator {
+    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+        let calls = execution.extension::<ProgramToolCalls>().unwrap();
+        let call = |n: u8| {
+            calls.0.call(
+                "echo".into(),
+                json!({"n":n}),
+                execution.cancellation.clone(),
+            )
+        };
+        let (left, right) = tokio::try_join!(call(19), call(23))?;
+        let total = left.value["n"].as_u64().unwrap() + right.value["n"].as_u64().unwrap();
+        ToolResult::new(json!({"total":total}), vec![], false)
+    }
+}
+
+#[tokio::test]
+async fn sdk_bindings_run_concurrently_and_direct_model_access_is_unknown() {
+    for direct in [false, true] {
+        let stack = BaseStack::activate().await;
+        let pair = Arc::new(Pair {
+            both_started: Barrier::new(2),
+            settled: AtomicUsize::new(0),
+        });
+        let register = |name, role, scheduling, executor| {
+            stack
+                .tool_registrar
+                .register(ToolRegistration {
+                    output: None,
+                    definition: ToolDefinition::new(name, "program test", json!({"type":"object"}))
+                        .unwrap()
+                        .with_scheduling(scheduling)
+                        .with_program_role(role),
+                    run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                        std::time::Duration::from_secs(2),
+                    ),
+                    executor,
+                })
+                .unwrap()
+        };
+        let echo = register(
+            "echo",
+            ToolProgramRole::Callable,
+            ToolScheduling::ParallelSafe,
+            pair.clone(),
+        );
+        let coordinator = register(
+            "run_code",
+            ToolProgramRole::Coordinator,
+            ToolScheduling::Exclusive,
+            Arc::new(PairCoordinator),
+        );
+        let provider = Arc::new(LanguageFixture {
+            outcomes: Mutex::new(VecDeque::from([
+                StartOutcome::Stream(tool_calls_script(&[(
+                    "program",
+                    if direct { "echo" } else { "run_code" },
+                    "{}",
+                )])),
+                StartOutcome::Stream(answer_script()),
+            ])),
+            requests: Mutex::new(vec![]),
+            starts: Arc::new(AtomicUsize::new(0)),
+            store: stack.store.clone(),
+            retry_policy: RetryPolicy::default(),
+        });
+        let language = stack
+            .activate_language("program-pair", provider.clone())
+            .await;
+        let executor = stack.activate_executor("program-pair-executor").await;
+        let (_, outcome) = stack.submit_and_wait("execute").await;
+        if direct {
+            assert!(
+                matches!(&outcome,TurnOutcome::Failed { code, .. } if code == "UNKNOWN_TOOL"),
+                "{outcome:?}"
+            );
+            assert_eq!(pair.settled.load(Ordering::Acquire), 0);
+        } else {
+            assert_eq!(outcome, TurnOutcome::Completed);
+            assert_eq!(pair.settled.load(Ordering::Acquire), 2);
+        }
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests[0].tools().len(), 1);
+            let coordinator = &requests[0].tools()[0];
+            assert_eq!(coordinator.name(), "run_code");
+            assert_eq!(
+                coordinator.input_schema()["$defs"]["echo"]["type"],
+                "object"
+            );
+        }
+        drop((echo, coordinator));
+        stack.dispose(language, executor).await;
+    }
+}

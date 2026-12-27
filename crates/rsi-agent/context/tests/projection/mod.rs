@@ -468,6 +468,32 @@ fn header(system: &str) -> SessionHeader {
 }
 
 fn fork_header(system: &str, terminal_seq: u64, effective_turns: u64) -> SessionHeader {
+    fork_header_at(
+        system,
+        terminal_seq,
+        effective_turns,
+        rsi_agent_session_protocol::ForkPoint::before(&TurnId::new("turn-spawn").unwrap()),
+    )
+}
+
+fn step_header(system: &str, turn: &str, through: u64, effective_turns: u64) -> SessionHeader {
+    fork_header_at(
+        system,
+        through,
+        effective_turns,
+        rsi_agent_session_protocol::ForkPoint::BeforeStep {
+            turn_id: TurnId::new(turn).unwrap(),
+            model_intent_seq: through + 1,
+        },
+    )
+}
+
+fn fork_header_at(
+    system: &str,
+    terminal_seq: u64,
+    effective_turns: u64,
+    point: rsi_agent_session_protocol::ForkPoint,
+) -> SessionHeader {
     let parent = header(system);
     let parent_id = parent.session_id().clone();
     let parent_fingerprint = parent.fingerprint().to_owned();
@@ -479,12 +505,10 @@ fn fork_header(system: &str, terminal_seq: u64, effective_turns: u64) -> Session
                 parent: rsi_agent_session_protocol::HistoryOrigin {
                     parent_session_id: parent_id.clone(),
                     parent_header_fingerprint: parent_fingerprint,
-                    point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
-                        turn_id: TurnId::new("turn-spawn").unwrap(),
-                    },
+                    point,
                     resolved_after_seq: 0,
-                    resolved_terminal_seq: terminal_seq,
-                    resolved_terminal_control_seq: effective_turns,
+                    resolved_fact_seq: terminal_seq,
+                    resolved_control_seq: effective_turns.max(1),
                     requested_turns: ForkTurnSelection::All,
                     effective_turns,
                 }
@@ -669,6 +693,33 @@ fn tool_result_facts(result: ToolResult) -> Vec<SessionFact> {
             conclusion: None,
         },
     ])
+}
+
+#[test]
+fn first_turn_seed_closes_only_balanced_history_across_pages() {
+    let history = tool_result_facts(ToolResult::new(json!({"answer":42}), vec![], false).unwrap());
+    let intent = history
+        .iter()
+        .position(|fact| matches!(fact.body(), SessionFactBody::ModelIntent { .. }))
+        .unwrap();
+    for end in 1..=history.len() {
+        let header = step_header("", "turn-1", history[end - 1].seq(), 0);
+        let mut fold =
+            ContextFold::new(header.clone(), rsi_agent_context::ContextBudget::default()).unwrap();
+        fold.begin_seed_source(&header).unwrap();
+        let (tail, first) = history[..end].split_last().unwrap();
+        fold.apply_seed_page(first).unwrap();
+        let finish = fold
+            .apply_seed_page(std::slice::from_ref(tail))
+            .and_then(|()| fold.finish_seed());
+        if end == intent || end == history.len() {
+            finish.unwrap();
+            let messages = fold.project(ContextLimits::default()).unwrap();
+            assert_eq!(messages.messages().len(), if end == intent { 1 } else { 3 });
+        } else {
+            assert!(finish.is_err(), "accepted unbalanced Step ending at {end}");
+        }
+    }
 }
 
 #[test]

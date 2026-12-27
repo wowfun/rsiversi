@@ -881,8 +881,8 @@ fn fork_checkpoint_claim(parent_session_id: SessionId) -> TurnClaim {
                 turn_id: TurnId::new("turn-checkpoint-spawn").unwrap(),
             },
             resolved_after_seq: 0,
-            resolved_terminal_seq: 3,
-            resolved_terminal_control_seq: 1,
+            resolved_fact_seq: 3,
+            resolved_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 1,
         }

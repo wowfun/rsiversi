@@ -466,10 +466,14 @@ parent binding, and only `All` can continue an inherited chain. The fold retains
 one bounded source Header at a time and keeps the original source Session on
 model replay and compaction references.
 Seed pages must begin immediately after `resolved_after_seq`, remain contiguous
-across page boundaries, and finish exactly at `resolved_terminal_seq` before
-the next source or child Facts may be projected. Each inherited interval contains only
-balanced completed turns at that boundary. The parent interval does not advance
-the child's Fact cursor.
+across page boundaries, and finish exactly at `resolved_fact_seq` before
+the next source or child Facts may be projected. At `BeforeStep`, the fold
+checks the invoking Turn for unanswered Tool calls or pending foreground models
+before closing its projection as history. A concurrent region summary belongs
+to the parent. Until it settles, the selected original text remains in the
+child's inherited context. There is no fabricated terminal Fact.
+All other inherited Turns must already be closed. The parent interval does
+not advance the child's Fact cursor.
 
 Checkpoint encoding writes through a private capped writer directly into its
 final envelope buffer. The complete envelope counts against the existing byte

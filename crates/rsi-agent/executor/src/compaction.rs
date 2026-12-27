@@ -47,6 +47,8 @@ pub(super) fn admitted_options(
             }
         });
     }
+    super::program::present_catalog(&mut definitions)
+        .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
     if let Some(cap) = output_cap {

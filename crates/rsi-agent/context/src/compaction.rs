@@ -1436,7 +1436,7 @@ impl ContextFold {
                 self.header.history_origin().is_some_and(|origin| {
                     source.session == origin.parent_session_id
                         && source.after_seq >= origin.resolved_after_seq
-                        && source.through_seq <= origin.resolved_terminal_seq
+                        && source.through_seq <= origin.resolved_fact_seq
                 })
             };
             if !visible {
@@ -1480,7 +1480,7 @@ impl ContextFold {
                 self.header.history_origin().is_some_and(|origin| {
                     prior.session == origin.parent_session_id
                         && prior.finished_seq > origin.resolved_after_seq
-                        && prior.finished_seq <= origin.resolved_terminal_seq
+                        && prior.finished_seq <= origin.resolved_fact_seq
                 })
             };
             if !visible {

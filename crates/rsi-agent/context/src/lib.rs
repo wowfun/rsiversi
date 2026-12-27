@@ -861,8 +861,18 @@ impl ContextFold {
             .ok_or_else(|| ContextError::Invalid("fork source must precede its Facts".into()))?
             .history_origin()
             .ok_or_else(|| ContextError::Invalid("fork seed requires fork lineage".into()))?;
-        let terminal_seq = origin.resolved_terminal_seq;
+        let terminal_seq = origin.resolved_fact_seq;
         let parent_session = origin.parent_session_id.clone();
+        let partial_turn = match &origin.point {
+            rsi_agent_session_protocol::ForkPoint::BeforeStep { turn_id, .. }
+                if facts
+                    .last()
+                    .is_some_and(|fact| fact.borrow().seq() == terminal_seq) =>
+            {
+                Some(turn_id.clone())
+            }
+            _ => None,
+        };
         let mut expected = self
             .seed_through_seq
             .checked_add(1)
@@ -881,10 +891,28 @@ impl ContextFold {
                 .checked_add(1)
                 .ok_or_else(|| ContextError::Invalid("parent Fact sequence exhausted".into()))?;
         }
+        if let Some(turn_id) = partial_turn {
+            let key = TurnKey::new(&parent_session, &turn_id);
+            let index = *self.turn_index.get(&key).ok_or_else(|| {
+                ContextError::Invalid("fork prefix lacks its invoking Turn".into())
+            })?;
+            let turn = &mut self.turns[index];
+            if turn.terminal || !turn.claimed.is_empty() {
+                return Err(ContextError::Invalid("unbalanced pre-Step history".into()));
+            }
+            // Validate while still live. Terminal projection may synthesize
+            // missing results and would conceal a broken source boundary.
+            outcomes::validate_view(&turn.messages, &turn.batches, false)?;
+            turn.terminal = true;
+            self.pending_models.retain(|_, active| {
+                active.turn_id.as_ref() != Some(&turn_id) || !active.purpose.is_region()
+            });
+            self.set_step_prompt(&rsi_agent_session_protocol::StepPrompt::default())?;
+        }
         Ok(())
     }
 
-    /// Closes seed loading only after exact interval coverage and balanced terminal Turns.
+    /// Closes seed loading after exact interval coverage and balanced history.
     pub fn finish_seed(&self) -> Result<()> {
         self.ensure_usable()?;
         if self.through_seq != 0 {
@@ -916,7 +944,7 @@ impl ContextFold {
             .ok_or_else(|| ContextError::Invalid("fork source is absent".into()))?
             .history_origin()
             .ok_or_else(|| ContextError::Invalid("fork seed requires fork lineage".into()))?
-            .resolved_terminal_seq;
+            .resolved_fact_seq;
         if self.seed_through_seq != terminal_seq {
             return Err(ContextError::Invalid(format!(
                 "fork seed must cover the complete inherited interval through parent Fact {terminal_seq}"

@@ -131,7 +131,11 @@ impl CheckpointScheduler {
         self.changed.notify_waiters();
     }
 
-    async fn coalesce(&self, session_id: &SessionId, mut current: CheckpointRequest) -> CheckpointRequest {
+    async fn coalesce(
+        &self,
+        session_id: &SessionId,
+        mut current: CheckpointRequest,
+    ) -> CheckpointRequest {
         if current.minimum.facts > 1 && !self.closed.is_cancelled() {
             tokio::select! {
                 biased;
@@ -301,7 +305,7 @@ async fn seed_checkpoint(
             .map_err(|error| context_outcome(&error))?;
         let origin = source.history_origin().ok_or(CheckpointFailure::Invalid)?;
         let mut parent_cursor = origin.resolved_after_seq;
-        while parent_cursor < origin.resolved_terminal_seq {
+        while parent_cursor < origin.resolved_fact_seq {
             let page = reader
                 .read_facts(
                     source.session_id(),

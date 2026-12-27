@@ -1,23 +1,74 @@
 //! Bounded foreground dispatch while the coordinator still owns its exact claim.
 use super::*;
+use futures_util::stream::FuturesUnordered;
 use rsi_agent_session_protocol::{MAXIMUM_PROGRAM_OUTSTANDING_CALLS, ToolOrigin};
 use rsi_agent_turn_protocol::{ProgramToolCalls, ProgramToolDispatcher};
 use rsi_tools_protocol::{ToolDefinition, ToolProgramRole};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex as Cursor, mpsc, oneshot};
 
 fn program_eligible(definition: &ToolDefinition) -> bool {
     definition.program_role() == ToolProgramRole::Callable
-        && definition.scheduling() != ToolScheduling::ExclusiveFinal
+}
+
+pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> SandboxMode {
+    match arguments.get("sandbox_permissions").and_then(Value::as_str) {
+        Some("danger-full-access") => SandboxMode::DangerFullAccess,
+        Some("workspace-write") if current == SandboxMode::ReadOnly => SandboxMode::WorkspaceWrite,
+        _ => current,
+    }
+}
+
+/// The model and the worker share one sealed selection. Model-visible
+/// schemas for SDK-only tools live under run_code rather than in tools[].
+pub(super) fn present_catalog(
+    definitions: &mut Vec<ToolDefinition>,
+) -> rsi_tools_protocol::Result<()> {
+    let Some(coordinator) = definitions.iter().find(|definition| {
+        definition.name() == "run_code" && definition.program_role() == ToolProgramRole::Coordinator
+    }) else {
+        return Ok(());
+    };
+    let mut bindings = serde_json::Map::new();
+    for definition in definitions
+        .iter()
+        .filter(|definition| program_eligible(definition))
+    {
+        let mut arguments = definition.input_schema().clone();
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.insert("description".into(), Value::from(definition.description()));
+        }
+        bindings.insert(definition.name().to_owned(), arguments);
+    }
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let mut schema = coordinator.input_schema().clone();
+    schema["$defs"] = Value::Object(bindings);
+    let description = format!(
+        "{} Use each $defs entry as the argument schema for await tools.<name>(args). These bindings are available only in this program.",
+        coordinator.description()
+    );
+    let visible = ToolDefinition::new("run_code", description, schema)?
+        .with_program_role(ToolProgramRole::Coordinator);
+    definitions.retain_mut(|definition| {
+        if definition.name() == "run_code" {
+            *definition = visible.clone();
+        }
+        !program_eligible(definition)
+    });
+    Ok(())
 }
 
 struct RequestInput {
+    scheduling: ToolScheduling,
     name: String,
     arguments: Value,
     cancellation: CancellationToken,
 }
-struct Request {
+type Reply = oneshot::Sender<rsi_tools_protocol::Result<ToolResult>>;
+pub(super) struct Request {
     input: RequestInput,
-    reply: oneshot::Sender<rsi_tools_protocol::Result<ToolResult>>,
+    reply: Reply,
     _permit: OwnedSemaphorePermit,
 }
 #[derive(Debug)]
@@ -27,53 +78,33 @@ struct Dispatch {
     capacity: Arc<Semaphore>,
 }
 
-#[derive(Debug)]
-struct SelectedDispatch {
-    inner: ProgramToolCalls,
-    names: Vec<String>,
-}
-#[async_trait]
-impl ProgramToolDispatcher for SelectedDispatch {
-    fn definitions(&self) -> Vec<ToolDefinition> {
-        self.inner
-            .0
-            .definitions()
-            .into_iter()
-            .filter(|definition| {
-                self.names
+pub(super) fn selected_dispatch(
+    composition: &AgentCompositionPin,
+    names: Option<&[String]>,
+    sender: mpsc::Sender<Request>,
+) -> ProgramToolCalls {
+    let mut definitions = Vec::new();
+    composition.tools().visit_definitions(&mut |definition| {
+        if program_eligible(definition)
+            && names.is_none_or(|names| {
+                names
                     .binary_search_by(|name| name.as_str().cmp(definition.name()))
                     .is_ok()
             })
-            .collect()
-    }
-    async fn call(
-        &self,
-        name: String,
-        arguments: Value,
-        cancellation: CancellationToken,
-    ) -> rsi_tools_protocol::Result<ToolResult> {
-        if self.names.binary_search(&name).is_err() {
-            return Err(ToolError::Unknown(name));
+        {
+            definitions.push(definition.clone());
         }
-        self.inner.0.call(name, arguments, cancellation).await
-    }
-}
-pub(super) fn selected_dispatch(
-    program: ProgramToolCalls,
-    names: Option<&[String]>,
-) -> ProgramToolCalls {
-    match names {
-        None => program,
-        Some(names) => ProgramToolCalls(Arc::new(SelectedDispatch {
-            inner: program,
-            names: names.to_vec(),
-        })),
-    }
+    });
+    ProgramToolCalls(Arc::new(Dispatch {
+        definitions,
+        sender,
+        capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
+    }))
 }
 #[async_trait]
 impl ProgramToolDispatcher for Dispatch {
-    fn definitions(&self) -> Vec<ToolDefinition> {
-        self.definitions.clone()
+    fn definitions(&self) -> &[ToolDefinition] {
+        &self.definitions
     }
     async fn call(
         &self,
@@ -84,13 +115,13 @@ impl ProgramToolDispatcher for Dispatch {
         if cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        if !self
+        let Some(definition) = self
             .definitions
             .iter()
-            .any(|definition| definition.name() == name)
-        {
+            .find(|definition| definition.name() == name)
+        else {
             return Err(ToolError::Unknown(name));
-        }
+        };
         let _permit = self
             .capacity
             .clone()
@@ -100,6 +131,7 @@ impl ProgramToolDispatcher for Dispatch {
         self.sender
             .try_send(Request {
                 input: RequestInput {
+                    scheduling: definition.scheduling(),
                     name,
                     arguments,
                     cancellation: cancellation.clone(),
@@ -133,9 +165,9 @@ impl Driver {
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-        coordinator: Option<&mut ModelContextState>,
+        coordinator: Option<(&mut ModelContextState, SandboxMode)>,
     ) -> std::result::Result<(ToolResult, Vec<Arc<SessionFact>>), DriveFailure> {
-        let Some(fold) = coordinator else {
+        let Some((fold, sandbox)) = coordinator else {
             return self
                 .start_tool_raw(
                     effect_id,
@@ -154,17 +186,6 @@ impl Driver {
                 .map(|result| (result, vec![]));
         };
         let (sender, mut receiver) = mpsc::channel(MAXIMUM_PROGRAM_OUTSTANDING_CALLS);
-        let mut definitions = Vec::new();
-        composition.tools().visit_definitions(&mut |definition| {
-            if program_eligible(definition) {
-                definitions.push(definition.clone());
-            }
-        });
-        let extension = ProgramToolCalls(Arc::new(Dispatch {
-            definitions,
-            sender,
-            capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
-        }));
         let combined = combine_cancellation(cancellation, stop);
         let token = combined.token();
         let run = self.start_tool_raw(
@@ -175,76 +196,114 @@ impl Driver {
             claim,
             job_scope,
             scheduling,
-            turn_policy.sandbox,
+            sandbox,
             &token,
             stop,
-            Some(extension),
+            Some(sender),
         );
         tokio::pin!(run);
-        let mut ordinal = 1_u32;
+        // One task polls all nested calls. FIFO admission gives each request
+        // its ordinal before releasing the cursor for actual Tool execution.
+        let fold = Cursor::new(fold);
+        let mut active = FuturesUnordered::new();
+        let mut ordinal = 0_u32;
         let mut settled = Vec::new();
+        let mut deferred: Option<Request> = None;
+        let mut exclusive = false;
+        let mut closed = false;
+        let mut completed = None;
+        let mut failure = None;
         loop {
-            let request = tokio::select! {
-                result = &mut run => return result.map(|result| (result, settled)),
-                request = receiver.recv() => match request {
-                    Some(request) => request,
-                    None => return run.await.map(|result| (result, settled)),
-                },
+            if closed && active.is_empty() {
+                let result = match completed {
+                    Some(result) => result,
+                    None => run.await,
+                };
+                return match failure {
+                    Some(failure) => Err(failure),
+                    None => result.map(|result| (result, settled)),
+                };
+            }
+            let request = if active.is_empty()
+                && let Some(request) = deferred.take()
+            {
+                request
+            } else {
+                tokio::select! {
+                    biased;
+                    result = &mut run, if completed.is_none() => {
+                        completed = Some(result);
+                        closed = true;
+                        deferred = None;
+                        continue;
+                    },
+                    Some((reply, outcome)) = active.next(), if !active.is_empty() => {
+                        exclusive = false;
+                        let reply: Reply = reply;
+                        match outcome {
+                            Ok((result, fact)) => {
+                                settled.push(fact);
+                                let _ = reply.send(Ok(result));
+                            }
+                            Err(error) => {
+                                let reply_error = match &error {
+                                    DriveFailure::Turn(TurnOutcome::Interrupted { .. })
+                                    | DriveFailure::SettledTool {
+                                        outcome: TurnOutcome::Interrupted { .. }, ..
+                                    } => ToolError::OutcomeUnknown,
+                                    _ => ToolError::Execution(
+                                        "program Tool execution failed; see its durable evidence".into(),
+                                    ),
+                                };
+                                let _ = reply.send(Err(reply_error));
+                                failure.get_or_insert(error);
+                                receiver.close();
+                                while let Ok(request) = receiver.try_recv() {
+                                    let _ = request.reply.send(Err(ToolError::Cancelled));
+                                }
+                                deferred = None;
+                                closed = true;
+                                combined.cancel();
+                            }
+                        }
+                        continue;
+                    }
+                    request = receiver.recv(), if !closed && !exclusive && deferred.is_none() => match request {
+                        Some(request) => request,
+                        None => { closed = true; continue; },
+                    },
+                }
             };
             if request.input.cancellation.is_cancelled() {
                 let _ = request.reply.send(Err(ToolError::Cancelled));
                 continue;
             }
+            if request.input.scheduling != ToolScheduling::ParallelSafe {
+                if !active.is_empty() {
+                    deferred = Some(request);
+                    continue;
+                }
+                exclusive = true;
+            }
+            ordinal = ordinal
+                .checked_add(1)
+                .ok_or_else(|| fatal("program ordinal exhausted"))?;
             let nested = self.run_program_call(
                 effect_id,
                 ordinal,
                 claim,
                 composition,
                 job_scope,
-                fold,
-                &request.input,
+                &fold,
+                request.input,
                 turn_policy,
                 &token,
                 stop,
             );
-            tokio::pin!(nested);
-            let outcome = tokio::select! {
-                result=&mut run=>{
-                    // Completion is not cancellation: settle under the original Turn token.
-                    // A completed script cannot abandon an admitted internal effect.
-                    let (_, fact) = nested.await?;
-                    settled.push(fact);
-                    let _=request.reply.send(Err(ToolError::Cancelled));
-                    return result.map(|result| (result, settled));
-                }
-                outcome=&mut nested=>outcome,
-            };
-            match outcome {
-                Ok((result, fact)) => {
-                    settled.push(fact);
-                    let _ = request.reply.send(Ok(result));
-                }
-                Err(failure) => {
-                    let error = match &failure {
-                        DriveFailure::Turn(TurnOutcome::Interrupted { .. })
-                        | DriveFailure::SettledTool {
-                            outcome: TurnOutcome::Interrupted { .. },
-                            ..
-                        } => ToolError::OutcomeUnknown,
-                        _ => ToolError::Execution(
-                            "program Tool execution failed; see its durable evidence".into(),
-                        ),
-                    };
-                    let _ = request.reply.send(Err(error));
-                    receiver.close();
-                    combined.cancel();
-                    let _ = run.await;
-                    return Err(failure);
-                }
-            }
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or_else(|| fatal("program ordinal exhausted"))?;
+            active.push(async move {
+                let _permit = request._permit;
+                (request.reply, nested.await)
+            });
         }
     }
 
@@ -259,24 +318,15 @@ impl Driver {
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         job_scope: Option<&JobScopeAuthority>,
-        fold: &mut ModelContextState,
-        request: &RequestInput,
+        fold: &Cursor<&mut ModelContextState>,
+        request: RequestInput,
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
     ) -> std::result::Result<(ToolResult, Arc<SessionFact>), DriveFailure> {
-        let definition = composition
-            .tools()
-            .definition(&request.name)
-            .filter(program_eligible)
-            .ok_or_else(|| {
-                failed(
-                    "program.ineligible",
-                    "program Tool is not eligible in its frozen catalog",
-                )
-            })?;
         let combined = combine_cancellation(cancellation, &request.cancellation);
         let token = combined.token();
+        let mut cursor = fold.lock().await;
         let origin = ToolOrigin::Program {
             parent_effect_id: parent.clone(),
             ordinal,
@@ -286,13 +336,12 @@ impl Driver {
                 &origin,
                 claim,
                 composition,
-                ModelToolCall {
+                ToolInput::Nested(ToolCall {
                     id: next_effect_id().map_err(fatal)?.to_string(),
-                    name: request.name.clone(),
-                    arguments: serde_json::to_string(&request.arguments).map_err(fatal)?,
-                    kind: ToolCallKind::Function,
-                },
-                definition.scheduling(),
+                    name: request.name,
+                    arguments: request.arguments,
+                }),
+                request.scheduling,
                 turn_policy,
                 &token,
                 stop,
@@ -302,7 +351,7 @@ impl Driver {
             ToolPreparation::Ready(pending) => pending,
             ToolPreparation::ShortCircuit(short) => {
                 let fact = self
-                    .execute_short_circuit_tool(claim, composition, fold, short)
+                    .execute_short_circuit_tool(claim, composition, &mut cursor, short)
                     .await?;
                 let SessionFactBody::ToolResult { result, .. } = fact.body() else {
                     return Err(fatal("program short-circuit settlement has no result"));
@@ -311,7 +360,7 @@ impl Driver {
             }
             ToolPreparation::Rejected(body) => {
                 let fact = self
-                    .publish_durable(claim, fold, vec![*body])
+                    .publish_durable(claim, &mut cursor, vec![*body])
                     .await?
                     .into_facts()
                     .into_iter()
@@ -331,8 +380,9 @@ impl Driver {
             }
         };
         let prepared = self
-            .publish_tool_start(claim, composition, fold, pending)
+            .publish_tool_start(claim, composition, &mut cursor, pending)
             .await?;
+        drop(cursor);
         let result = self
             .start_tool_raw(
                 &prepared.effect_id,
@@ -341,15 +391,16 @@ impl Driver {
                 composition,
                 claim,
                 job_scope,
-                definition.scheduling(),
+                request.scheduling,
                 turn_policy.sandbox,
                 &token,
                 stop,
                 None,
             )
             .await?;
+        let mut cursor = fold.lock().await;
         let fact = self
-            .publish_tool_result(claim, composition, fold, prepared.intent, result)
+            .publish_tool_result(claim, composition, &mut cursor, prepared.intent, result)
             .await?;
         let SessionFactBody::ToolResult { result, .. } = fact.body() else {
             return Err(fatal("program settlement has no result"));

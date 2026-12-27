@@ -363,7 +363,10 @@ scheduling. The executor rejects such a call before publishing any Tool effect
 unless it is last in provider source order, and injects the lane-parking
 authority only into that scheduling class. `Exclusive` and `ParallelSafe`
 calls cannot observe or release it, so a parallel batch never shares one
-lane-parking authority. A single activation-level
+lane-parking authority. A program may call a parking Tool only when the
+owner separately declares it Callable. Internal calls have no provider
+source order. They drain earlier siblings and exclude later calls while
+the lane is parked. A single activation-level
 coordinator owns lane failure, shutdown, retained-Tool cleanup, and the one
 absolute shutdown deadline; an individual lane never performs global cleanup.
 The host deadline is five seconds. A stopped drive gets at most four seconds
@@ -531,15 +534,21 @@ source with a ToolCalls finish and unconsumed, completed calls. A Stop, empty
 response, already consumed batch or repeated marker cannot reopen model work.
 
 Foreground program dispatch uses the claim's exact sealed Tool catalog. Only
-Local Callable definitions are eligible; recursive coordinators, Agent controls,
-human interaction and Portable tools are unavailable. Each internal call runs
+Local Callable definitions are eligible. In PTC the model sees their SDK names
+and argument schemas on the coordinator. Calling a binding directly returns
+`UNKNOWN_TOOL`. Recursive coordinators, human interaction and Portable tools are
+unavailable. A coordinator's explicit one-shot sandbox increase is prepared
+under the requested mode and requires approval of that exact plan. Nested
+calls still use the Turn policy. Each internal call runs
 through the existing policy, approval, durable start, retained result and domain
 settlement path with explicit Program provenance. Executor supplies a bounded
 process-local dispatch extension; model arguments cannot construct it.
 
 A foreground Program coordinator borrows the current Turn Context cursor for
-nested Tool preparation and settlement. It does not open another cursor or replay
-from sequence zero; parallel ordinary Tools never share a mutable cursor.
+nested Tool preparation and settlement. Source-ordered admission and result
+publication each have exclusive use of that cursor. Up to ten parallel-safe
+Tool executions can overlap between these boundaries. An exclusive call
+waits for earlier executions and blocks later admission until it settles.
 
 When a foreground coordinator completes with an internal call already started,
 the executor settles that call under its original timeout and cancellation before
@@ -572,3 +581,17 @@ truthful dispatch status; no incomplete attempt authorizes Tool calls. Tool
 optional evidence has an independent per-call limit, defaulting to 32 KiB.
 
 `optional_tool_evidence_bytes` independently limits optional evidence for each Tool call (default 32 KiB, configurable from 0 through 1 MiB). Zero omits optional evidence; mandatory result identity and lifecycle facts remain required.
+
+On each registered Turn the Executor asks the Session owner for its directory
+grants before callbacks, observation and Tools. Model context and Tool
+preparation use that same snapshot. A source reader receives no extra writes.
+
+A live observer receives admitted Tool intent facts before the Tool can run.
+The first call still settles the shared baseline. Later calls can capture
+individual previously untouched targets without repeating baseline work.
+
+During a Tool follow-up the Executor keeps the [live provider replay](../../rsi-ai/protocol/README.md)
+of the current model sequence in memory. It detaches live-only Tool state from
+the terminal event before journaling or broadcasting it. A new user input, provider switch,
+terminal reply or finished Turn releases that state. Cold recovery never starts
+a new model call to reconstruct it.

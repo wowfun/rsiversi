@@ -38,6 +38,23 @@ impl Driver {
             let _ignored = self.turns.release(&claim);
             return;
         }
+        if claim.workspace_environment().is_some()
+            && let Some(owner) = self
+                .scope
+                .lookup_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>()
+            && let Err(error) = claim.readmit_workspace(owner.as_ref()).await
+        {
+            let _ = publish_terminal(
+                &*self.turns,
+                &self.config,
+                &claim,
+                failure_outcome("workspace.admission", bounded(&error.to_string())),
+            )
+            .await;
+            drop(guard);
+            let _ignored = self.turns.release(&claim);
+            return;
+        }
         let key = (claim.session_id().clone(), claim.turn_id().clone());
         self.controlled_work
             .lock()
@@ -100,9 +117,7 @@ impl Driver {
             .map(|interval| observation::BeginFlight::spawn(interval.clone(), stop, deadline));
         let drive = self.run_observed_claim(&mut claim, stop);
         if let Some(flight) = &flight {
-            observation::FIRST_TOOL
-                .scope(std::cell::Cell::new(Some(flight.clone())), drive)
-                .await;
+            observation::OBSERVATION.scope(flight.clone(), drive).await;
         } else {
             drive.await;
         }
@@ -595,7 +610,21 @@ impl Driver {
             let tools = composition.tools();
             let mut scheduled = VecDeque::with_capacity(calls.len());
             let total_calls = calls.len();
+            let sdk_only = tools.program_role("run_code")
+                == Some(rsi_tools_protocol::ToolProgramRole::Coordinator)
+                && selected_tools
+                    .as_ref()
+                    .is_none_or(|names| names.iter().any(|name| name == "run_code"));
             for (index, call) in calls.enumerate() {
+                if sdk_only
+                    && tools.program_role(&call.name)
+                        == Some(rsi_tools_protocol::ToolProgramRole::Callable)
+                {
+                    return Err(failed(
+                        "UNKNOWN_TOOL",
+                        format!("Use tools.{} inside run_code", call.name),
+                    ));
+                }
                 if selected_tools
                     .as_ref()
                     .is_some_and(|names| names.binary_search(&call.name).is_err())
@@ -1202,7 +1231,7 @@ impl Driver {
                 },
                 claim,
                 composition,
-                call,
+                ToolInput::Model(call),
                 scheduling,
                 turn_policy,
                 cancellation,
@@ -1242,14 +1271,17 @@ impl Driver {
                 turn_policy,
                 cancellation,
                 stop,
-                matches!(
-                    prepared.intent.body(),
+                match prepared.intent.body() {
                     SessionFactBody::ToolIntent {
                         program_role: rsi_tools_protocol::ToolProgramRole::Coordinator,
+                        arguments,
                         ..
-                    }
-                )
-                .then_some(&mut *fold),
+                    } => Some((
+                        &mut *fold,
+                        super::program::coordinator_sandbox(turn_policy.sandbox, arguments),
+                    )),
+                    _ => None,
+                },
             )
             .await
         {
@@ -1289,7 +1321,7 @@ impl Driver {
         origin: &rsi_agent_session_protocol::ToolOrigin,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
-        call: ModelToolCall,
+        call: ToolInput,
         scheduling: ToolScheduling,
         turn_policy: ResolvedTurnPolicy,
         cancellation: &CancellationToken,
@@ -1302,20 +1334,27 @@ impl Driver {
             return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
         }
         let effect_id = next_effect_id().map_err(fatal)?;
-        let invocation = match call.kind {
-            ToolCallKind::Function => {
-                ToolInvocation::from_json(effect_id.as_str(), call.id, call.name, &call.arguments)
-                    .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?
-            }
-            ToolCallKind::Freeform => ToolInvocation::new(
-                effect_id.as_str(),
-                ToolCall {
-                    id: call.id,
-                    name: call.name,
-                    arguments: Value::String(call.arguments),
-                },
-            )
-            .map_err(|error| tool_failure(&error))?,
+        let invocation = match call {
+            ToolInput::Nested(call) => ToolInvocation::new(effect_id.as_str(), call)
+                .map_err(|error| tool_failure(&error))?,
+            ToolInput::Model(call) => match call.kind {
+                ToolCallKind::Function => ToolInvocation::from_json(
+                    effect_id.as_str(),
+                    call.id,
+                    call.name,
+                    &call.arguments,
+                )
+                .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
+                ToolCallKind::Freeform => ToolInvocation::new(
+                    effect_id.as_str(),
+                    ToolCall {
+                        id: call.id,
+                        name: call.name,
+                        arguments: Value::String(call.arguments),
+                    },
+                )
+                .map_err(|error| tool_failure(&error))?,
+            },
         };
         let name = &invocation.call().name;
         let program_role = composition
@@ -1332,6 +1371,11 @@ impl Driver {
             ));
         }
         let identity = prepared.identity().clone();
+        let native_mode = if program_role == rsi_tools_protocol::ToolProgramRole::Coordinator {
+            super::program::coordinator_sandbox(turn_policy.sandbox, &invocation.call().arguments)
+        } else {
+            turn_policy.sandbox
+        };
         // The application worker runs as the operator, independently of the
         // sandbox chosen for native processes in this Turn.
         let (execution_mode, middleware) = match composition.request_tool_route(name) {
@@ -1339,11 +1383,12 @@ impl Driver {
                 (SandboxMode::DangerFullAccess, middleware)
             }
             rsi_agent_composition_protocol::RequestToolRoute::Native(middleware) => {
-                (turn_policy.sandbox, middleware)
+                (native_mode, middleware)
             }
         };
-        let needs_elevation =
-            prepared.requires_full_access() && turn_policy.sandbox != SandboxMode::DangerFullAccess;
+        let needs_elevation = native_mode != turn_policy.sandbox
+            || (prepared.requires_full_access()
+                && turn_policy.sandbox != SandboxMode::DangerFullAccess);
         let (require_approval, rejection, native_short_circuit) = self
             .tool_policy_decision(
                 claim,
@@ -1381,6 +1426,10 @@ impl Driver {
         let combined = combine_cancellation(cancellation, stop);
         let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
             .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+                direct_model: matches!(
+                    origin,
+                    rsi_agent_session_protocol::ToolOrigin::Model { .. }
+                ),
                 scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
             }))
             .map_err(fatal)?;
@@ -1393,7 +1442,7 @@ impl Driver {
                 .prepare_execution(ToolStart {
                     cancellation: combined.token(),
                     policy: ToolExecutionPolicy {
-                        mode: turn_policy.sandbox,
+                        mode: native_mode,
                         cwd: cwd.clone(),
                         workspace: cwd,
                     },
@@ -1431,10 +1480,15 @@ impl Driver {
                 .await
                 .map_err(execution_support::turn_failure)?;
             let within_ceiling = execution_mode == turn_policy.sandbox && !needs_elevation;
+            let limits = plan.as_ref().and_then(|plan| plan.limits);
+            let adjusted = limits.map(|limits| limits.approval_key(identity.request_sha256()));
+            let digest = adjusted
+                .as_deref()
+                .unwrap_or_else(|| identity.request_sha256());
             approval = match crate::approval::resolve(
                 policy,
                 &name,
-                identity.request_sha256(),
+                digest,
                 claim.working_coordinates(),
                 execution_mode,
                 execution_review.as_ref(),
@@ -1456,7 +1510,8 @@ impl Driver {
                             tool_approval_review(
                                 claim,
                                 &arguments,
-                                &identity,
+                                digest,
+                                limits,
                                 execution_mode,
                                 within_ceiling
                                     && composition.domains().contains(
@@ -2117,7 +2172,7 @@ impl Driver {
         sandbox_mode: SandboxMode,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-        program: Option<rsi_agent_turn_protocol::ProgramToolCalls>,
+        program: Option<tokio::sync::mpsc::Sender<super::program::Request>>,
     ) -> std::result::Result<ToolResult, DriveFailure> {
         let execution_cancel = cancellation.child_token();
         let _cancel_on_drop = execution_cancel.clone().drop_guard();
@@ -2137,8 +2192,11 @@ impl Driver {
                 .map_err(|error| fatal(error.to_string()))?;
         }
         if let Some(program) = program {
-            let caller = self.turns.tool_caller(claim, effect_id).map_err(fatal)?;
-            let program = super::program::selected_dispatch(program, caller.source_tools());
+            let caller = extensions
+                .get::<rsi_agent_turn_protocol::AgentCallerAuthority>()
+                .expect("exact Tool caller");
+            let program =
+                super::program::selected_dispatch(composition, caller.source_tools(), program);
             extensions = extensions.with(Arc::new(program)).map_err(fatal)?;
         }
         let started = prepared.start(ToolStart {
@@ -2494,6 +2552,7 @@ impl Driver {
             })
         {
             observation::first_tool(&self.stopped).await;
+            observation::tool_intents(receipt.facts(), &self.stopped).await;
         }
         Ok(receipt)
     }
@@ -2708,7 +2767,7 @@ impl Driver {
                 .history_origin()
                 .ok_or_else(|| failed("context.invalid_fork", "source has no fork interval"))?;
             let mut cursor = origin.resolved_after_seq;
-            while cursor < origin.resolved_terminal_seq {
+            while cursor < origin.resolved_fact_seq {
                 let page = reader
                     .read_facts(
                         source.session_id(),
@@ -2764,11 +2823,17 @@ async fn policy_stage<T>(
 fn tool_approval_review(
     claim: &TurnClaim,
     arguments: &serde_json::Value,
-    identity: &ToolResultIdentity,
+    digest: &str,
+    limits: Option<rsi_tools_protocol::ProcessLimits>,
     execution_mode: SandboxMode,
     remember: bool,
     execution: Option<rsi_execution::ExecutionReview>,
 ) -> serde_json::Result<rsi_approval_protocol::ApprovalReview> {
+    let mut arguments = arguments.clone();
+    if let Some(limits) = limits {
+        arguments["foreground_wait_ms"] = limits.foreground_wait_ms.into();
+        arguments["hard_execution_limit_ms"] = limits.hard_execution_limit_ms.into();
+    }
     Ok(rsi_approval_protocol::ApprovalReview {
         can_remember: remember
             && (execution.is_some()
@@ -2777,13 +2842,13 @@ fn tool_approval_review(
                     rsi_agent_session_protocol::ExecutionLocation::Local
                 )),
         execution,
-        arguments: arguments.clone(),
+        arguments,
         cwd: claim.working_coordinates().path().to_owned(),
         sandbox: serde_json::to_value(execution_mode)?
             .as_str()
             .expect("sandbox enum is a string")
             .to_owned(),
-        request_sha256: identity.request_sha256().to_owned(),
+        request_sha256: digest.to_owned(),
     })
 }
 

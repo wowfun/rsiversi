@@ -182,7 +182,7 @@ impl Batch<'_> {
                     &origin,
                     self.claim,
                     self.composition,
-                    call,
+                    ToolInput::Model(call),
                     ToolScheduling::ParallelSafe,
                     self.policy,
                     self.cancellation,
