@@ -328,8 +328,10 @@ the backdrop and all visible controls. Brand masks apply outside the two dialog
 bounds so a covered logo cannot mask differences in the controls.
 
 Use `--shell-visual settings` to open Settings from the sidebar, including
-from the drawer on phones. It compares the initially selected section and
-its surrounding dialog across the same matrix. Compare the entire painted
+from the drawer on phones. On both products wait for the language control
+in the foreground dialog. The dialog can open before the initial section
+loads. Compare that section and the surrounding dialog across the same
+matrix. Compare the entire painted
 language selector including its arrow. Coarse-pointer targets extend beyond
 the visible control and are checked separately in Web interaction tests.
 Dialog components in these

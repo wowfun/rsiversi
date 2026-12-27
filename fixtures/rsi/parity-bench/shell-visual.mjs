@@ -232,6 +232,9 @@ try {
                 await text.waitFor();
                 assert.ok((await text.innerText()).trim().length);
               }
+            } else {
+              const language = contract.components.find(item => item.name === 'language');
+              await overlay.locator(language[product]).waitFor();
             }
           } else if (surface === 'schedule') {
             await page.getByRole('button', {name: locale === 'en' ? 'Automation tasks' : '自动化任务', exact:true}).click();
