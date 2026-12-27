@@ -38,7 +38,12 @@ control input closes when that Application attachment retires or disappears;
 Desktop then uses the same document close path as a window close.
 
 The window loads the static Web workbench bundle using a one-use launch
-ticket and connects directly to the Host's native Serve gateway. Its private WebView data lives beneath the selected state home.
+ticket and connects directly to the Host's native Serve gateway. Only a
+launch that opens a window prepares its WebView profile beneath the
+selected state home. On Unix the profile must be a directory owned by
+the current user. Desktop rejects a symbolic link at the profile path,
+creates a missing directory privately and repairs existing permissions
+only when they differ from 0700.
 The Host's [Desktop listener contract](../serve/README.md#resident-product-listeners)
 preserves its Origin across restarts so that saved [shortcuts](../web/docs/persistence.md)
 remain accessible. Unsubmitted composer input belongs to the current document.
@@ -104,7 +109,7 @@ Each
 request also checks the main window, current URL and generated descriptor.
 At most eight native requests run concurrently; excess requests fail with a busy
 diagnostic before admission, including export chunks.
-Dialog and clipboard plugins grant no document-accessible plugin commands.
+The dialog plugin grants no document-accessible plugin commands.
 
 Workspace Download and Save As use the [native file bridge](../../crates/rsi/desktop-bridge/README.md).
 Rust streams the pinned Session file from the trusted application origin
@@ -145,9 +150,15 @@ watchdog deadline.
 Those exit paths settle
 active workbench requests, then acknowledge native close. A failed document can acknowledge once cleanup settles; an unresponsive
 document reports a timeout and drains native work before exit.
-Clipboard text authority is write-only, with a 16 MiB UTF-8 bound matching the native bridge request limit.
-The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) confines
-native operations to the admitted top frame. The folder picker, window commands
+
+Desktop opens the system clipboard on the first authorized action. A single
+handle remains available to serve selections until native work drains on
+exit. Clipboard access uses the blocking pool. The document can write text
+but can receive pasted text only through the terminal menu's native Paste
+choice. Image reads release the clipboard before streaming the returned
+pixels through PNG and Base64 encoding. The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md)
+defines the size limits and confines native operations to the admitted
+top frame. The folder picker, window commands
 and Edit menu target the window hosting that same WebView.
 Linux and Windows use workbench title-bar controls and a synchronized
 native theme. The document follows native fullscreen changes through

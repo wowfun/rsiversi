@@ -6600,13 +6600,14 @@ dependencies = [
 name = "rsi-desktop"
 version = "0.0.1"
 dependencies = [
+ "arboard",
  "async-stream",
  "base64 0.22.1",
- "flate2",
  "getrandom 0.3.4",
  "gtk",
  "hex",
  "libloading 0.8.9",
+ "png 0.18.1",
  "reqwest 0.12.28",
  "rsi-api-http",
  "rsi-counters",
@@ -6618,11 +6619,11 @@ dependencies = [
  "rsi-session-export",
  "rsi-session-protocol",
  "rsi-web-control",
+ "rustix 1.1.4",
  "serde_json",
  "tao",
  "tauri",
  "tauri-build",
- "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tempfile",
  "tokio",
@@ -10127,21 +10128,6 @@ dependencies = [
  "serde_json",
  "tauri-utils",
  "walkdir",
-]
-
-[[package]]
-name = "tauri-plugin-clipboard-manager"
-version = "2.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4136fb69d967753d000423d7e5f863f89bf949efbdfbecb43a580426a01a0194"
-dependencies = [
- "arboard",
- "log",
- "serde",
- "serde_json",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.20",
 ]
 
 [[package]]

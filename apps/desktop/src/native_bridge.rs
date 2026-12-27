@@ -1,18 +1,14 @@
-use base64::Engine as _;
+use crate::clipboard::{self, Action as Clipboard};
 use rsi_desktop_bridge::Operation;
-use std::io::Write as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use tauri::{AppHandle, DragDropEvent, Manager as _, Url, Webview};
-use tauri_plugin_clipboard_manager::ClipboardExt as _;
 use tauri_plugin_dialog::DialogExt as _;
 use tokio::sync::oneshot;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-const MAX_CLIPBOARD_IMAGE_DIM: u32 = 8192;
-const MAX_CLIPBOARD_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DROPPED_FILES: usize = 64;
 
 pub(super) struct Bridge {
@@ -25,6 +21,7 @@ pub(super) struct Bridge {
     #[cfg(target_os = "linux")]
     pub tray_requested: AtomicBool,
     pub tasks: TaskTracker,
+    pub clipboard: rsi_counters::Mutex<Option<arboard::Clipboard>>,
     pub exports: Arc<crate::save::Exports>,
     runtime: tokio::runtime::Handle,
     close: Mutex<CloseState>,
@@ -89,6 +86,7 @@ impl Bridge {
             #[cfg(target_os = "linux")]
             tray_requested: AtomicBool::new(false),
             tasks: TaskTracker::new(),
+            clipboard: rsi_counters::Mutex::new(None),
             exports: Arc::new(crate::save::Exports::default()),
             runtime,
             close: Mutex::default(),
@@ -199,6 +197,7 @@ impl Bridge {
         }
         self.exports.shutdown().await;
         self.tasks.wait().await;
+        self.clipboard.lock().expect("clipboard").take();
     }
 }
 pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
@@ -336,7 +335,9 @@ pub(super) async fn rsi_bridge(
                 })
                 .map_err(crate::error)?;
         }
-        Operation::Clipboard { text } => app.clipboard().write_text(text).map_err(crate::error)?,
+        Operation::Clipboard { text } => {
+            return clipboard::run(&owner, Clipboard::Write(text)).await;
+        }
         Operation::ExportOpen { event } => return owner.exports.open(app.clone(), event).await,
         Operation::ExportWrite { token, event } => owner.exports.write(&token, event).await?,
         Operation::ExportFinish { token } => return owner.exports.finish(&token).await,
@@ -395,44 +396,14 @@ pub(super) async fn rsi_bridge(
             return Ok(serde_json::json!({ "path": utf8 }));
         }
         Operation::ReadClipboardImage {} => {
-            // Clipboard::read_image must never execute on the GTK main thread.
-            let app_handle = app.clone();
-            let result =
-                tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
-                    let Ok(image) = app_handle.clipboard().read_image() else {
-                        return Ok(serde_json::Value::Null);
-                    };
-                    let width = image.width();
-                    let height = image.height();
-                    let png = encode_rgba_png(width, height, image.rgba())?;
-                    if png.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
-                        return Err("Clipboard image exceeds 16 MiB".into());
-                    }
-                    rsi_counters::observe!(Encoding);
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
-                    Ok(serde_json::json!({
-                        "media_type": "image/png",
-                        "base64": encoded,
-                        "width": width,
-                        "height": height,
-                    }))
-                })
-                .await
-                .map_err(|_| "Native clipboard image task failed".to_owned())??;
-            return Ok(result);
+            return clipboard::run(&owner, Clipboard::ReadImage).await;
         }
         #[cfg(any(windows, target_os = "linux"))]
         Operation::Menu { menu, x, y, locale } => {
             let choice = crate::menu::show(&webview, menu, x, y, locale).await?;
             match choice {
                 Some("quit") => owner.request_close(app),
-                Some("paste") => {
-                    let text = app.clipboard().read_text().map_err(crate::error)?;
-                    if text.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
-                        return Err("Clipboard text exceeds 16 MiB".into());
-                    }
-                    return Ok(serde_json::json!({"paste":text}));
-                }
+                Some("paste") => return clipboard::run(&owner, Clipboard::Paste).await,
                 _ => return Ok(serde_json::json!(choice)),
             }
         }
@@ -521,68 +492,6 @@ fn project_drag_drop_event(event: &DragDropEvent) -> serde_json::Value {
     }
 }
 
-fn crc32_ieee(chunks: &[&[u8]]) -> u32 {
-    let mut crc = 0xFFFF_FFFF_u32;
-    for slice in chunks {
-        for &byte in *slice {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                let mask = 0_u32.wrapping_sub(crc & 1);
-                crc = (crc >> 1) ^ (0xEDB8_8320_u32 & mask);
-            }
-        }
-    }
-    !crc
-}
-
-fn push_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), String> {
-    let len = u32::try_from(data.len()).map_err(|_| "PNG chunk exceeds u32 bound".to_owned())?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(&kind);
-    out.extend_from_slice(data);
-    let crc = crc32_ieee(&[&kind, data]);
-    out.extend_from_slice(&crc.to_be_bytes());
-    Ok(())
-}
-
-pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    if width == 0
-        || height == 0
-        || width > MAX_CLIPBOARD_IMAGE_DIM
-        || height > MAX_CLIPBOARD_IMAGE_DIM
-    {
-        return Err("Clipboard image dimensions exceed bounds".into());
-    }
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "Clipboard image size overflow".to_owned())?;
-    if expected > MAX_CLIPBOARD_RGBA_BYTES || rgba.len() != expected {
-        return Err("Clipboard image buffer exceeds bounds or mismatches dimensions".into());
-    }
-    let row_bytes = (width as usize) * 4;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    for row in rgba.chunks_exact(row_bytes) {
-        encoder.write_all(&[0_u8]).map_err(crate::error)?;
-        encoder.write_all(row).map_err(crate::error)?;
-    }
-    let compressed = encoder.finish().map_err(crate::error)?;
-    let mut png = Vec::with_capacity(8 + 25 + 12 + compressed.len() + 12);
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    let mut ihdr = [0_u8; 13];
-    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8] = 8; // 8-bit depth
-    ihdr[9] = 6; // RGBA
-    ihdr[10] = 0; // Deflate
-    ihdr[11] = 0; // Standard filter
-    ihdr[12] = 0; // No interlace
-    push_png_chunk(&mut png, *b"IHDR", &ihdr)?;
-    push_png_chunk(&mut png, *b"IDAT", &compressed)?;
-    push_png_chunk(&mut png, *b"IEND", &[])?;
-    Ok(png)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +509,7 @@ mod tests {
                 "desktop": {"version":env!("CARGO_PKG_VERSION"),"package":null}
             })
         );
+        assert!(bridge.clipboard.lock().unwrap().is_none());
     }
 
     #[test]
@@ -704,23 +614,6 @@ mod tests {
         let second = state.begin().unwrap();
         assert!(state.acknowledge(first.0).is_err());
         assert!(!second.1.is_cancelled());
-    }
-    #[test]
-    fn encode_rgba_png_emits_valid_signature_chunks_and_bounds() {
-        let rgba = [
-            255, 0, 0, 255, 0, 255, 0, 255, // row 0
-            0, 0, 255, 255, 255, 255, 255, 255, // row 1
-        ];
-        let png = encode_rgba_png(2, 2, &rgba).unwrap();
-        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(&png[12..16], b"IHDR");
-        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 2);
-        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 2);
-        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
-        // Reject zero/oversized/mismatched dimensions.
-        assert!(encode_rgba_png(0, 2, &[]).is_err());
-        assert!(encode_rgba_png(2, 2, &rgba[..12]).is_err());
-        assert!(encode_rgba_png(MAX_CLIPBOARD_IMAGE_DIM + 1, 1, &[]).is_err());
     }
     #[test]
     fn project_drag_drop_event_bounds_entries_and_detects_directories() {

@@ -21,11 +21,11 @@ rsi-session-protocol = { path = "../../crates/rsi/session-protocol" }
 getrandom.workspace = true
 hex.workspace = true
 base64.workspace = true
-flate2.workspace = true
+arboard = { version = "=3.6.1", features = ["wayland-data-control"] }
+png = "=0.18.1"
 async-stream.workspace = true
 rsi-session-export = { path = "../../crates/rsi/session-export" }
 tauri-plugin-dialog = "=2.7.1"
-tauri-plugin-clipboard-manager = "=2.3.3"
 rsi-host = { path = "../../crates/rsi-host/core" }
 serde_json.workspace = true
 tempfile.workspace = true
@@ -36,6 +36,9 @@ tauri = { version = "=2.11.5", features = ["tray-icon"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-version = "=0.1.7"

@@ -29,16 +29,26 @@ pub(super) fn prepare(state: &Path) -> Result<PathBuf, String> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(&data).map_err(super::error)?;
-        if std::fs::symlink_metadata(&data)
-            .map_err(super::error)?
-            .is_symlink()
-        {
-            return Err("WebView data directory cannot be a symlink".into());
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        let profile = match std::fs::symlink_metadata(&data) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&data)
+                    .map_err(super::error)?;
+                std::fs::symlink_metadata(&data)
+            }
+            result => result,
         }
-        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
-            .map_err(super::error)?;
+        .map_err(super::error)?;
+        if !profile.is_dir() || profile.uid() != rustix::process::geteuid().as_raw() {
+            return Err("WebView data requires a directory owned by the current user. Symlinks are unsupported.".into());
+        }
+        if profile.mode() & 0o7777 != 0o700 {
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
+                .map_err(super::error)?;
+        }
     }
     Ok(data)
 }
@@ -130,5 +140,49 @@ if ($env:RSI_ACL_SET -eq '1') {
             b"operator data"
         );
         assert!(!state.join("desktop-webview").exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    #[test]
+    fn profile_is_private_on_creation_and_only_repaired_when_needed() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state/rsiversi");
+        let data = prepare(&state).unwrap();
+        assert_eq!(data.metadata().unwrap().mode() & 0o7777, 0o700);
+        let retained = data.join("retained");
+        std::fs::write(&retained, b"WebView data").unwrap();
+        for mode in [0o755, 0o000] {
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(prepare(&state).unwrap(), data);
+            assert_eq!(data.metadata().unwrap().mode() & 0o7777, 0o700);
+            assert_eq!(std::fs::read(&retained).unwrap(), b"WebView data");
+        }
+        let changed = || {
+            let profile = data.metadata().unwrap();
+            (profile.ctime(), profile.ctime_nsec())
+        };
+        let before = changed();
+        assert_eq!(prepare(&state).unwrap(), data);
+        assert_eq!(changed(), before);
+    }
+
+    #[test]
+    fn profile_rejects_files_and_symlinks_without_changing_them() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("desktop-webview");
+        std::fs::write(&path, b"operator data").unwrap();
+        assert!(prepare(state.path()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"operator data");
+        std::fs::remove_file(&path).unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(target.path(), std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink(target.path(), &path).unwrap();
+        assert!(prepare(state.path()).is_err());
+        assert_eq!(target.path().metadata().unwrap().mode() & 0o7777, 0o750);
     }
 }

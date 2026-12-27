@@ -1,3 +1,4 @@
+mod clipboard;
 mod data;
 mod device_info;
 mod drag_out;
@@ -67,18 +68,10 @@ fn run() -> Result<i32, String> {
         .max_blocking_threads(4);
     let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
-    let (launched, data) = std::thread::scope(|scope| {
-        let state_dir = options.paths.state();
-        let data_handle = scope.spawn(move || data::prepare(state_dir));
-        let launched = prepare_launch(&options, &runtime);
-        let data = data_handle
-            .join()
-            .map_err(|_| "Desktop state preparation worker failed".to_owned())?;
-        Ok::<_, String>((launched?, data?))
-    })?;
-    let Some((stream, launch)) = launched else {
+    let Some((stream, launch)) = prepare_launch(&options, &runtime)? else {
         return Ok(0);
     };
+    let data = data::prepare(options.paths.state())?;
     let mut root = launch.clone();
     root.set_fragment(None);
     let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone(), package));
@@ -260,7 +253,6 @@ fn create_window(
     let setup_owner = owner.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(owner)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
