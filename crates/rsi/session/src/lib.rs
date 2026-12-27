@@ -349,9 +349,9 @@ impl LocalSessionService {
         &self,
         state: HandleState,
         lease: Option<drafts::DraftLease>,
+        lifecycle: rsi_session_protocol::SessionEpoch,
     ) -> Result<Arc<LocalSessionHandle>> {
         let header = state.header()?;
-        let lifecycle = self.lifecycles.attach(header.session_id())?;
         self.activity.opened(header.session_id());
         Ok(Arc::new(LocalSessionHandle {
             lifecycle,
@@ -411,7 +411,15 @@ impl LocalSessionService {
         self.check_origin()?;
         // Retain the gate before Header observation so retirement cannot lose
         // this in-flight attachment when the previous handles disappear.
-        let _lifecycle = self.lifecycles.gate(session_id)?;
+        let (lifecycle, shared) = self.lifecycles.gate(session_id)?.attach_with_header()?;
+        let authorize = |header: &SessionHeader| {
+            self.protect_header(header)?;
+            self.admit(header.coordinates().location()).map(drop)
+        };
+        if let Some(header) = shared {
+            authorize(&header)?;
+            return self.handle_from_state(HandleState::Attached(header), None, lifecycle);
+        }
         if let Some(handle) = self.drafts.get(session_id).await? {
             let handle = self.bind_handle(&handle)?;
             match handle.header().await {
@@ -432,8 +440,7 @@ impl LocalSessionService {
             .session_summary(session_id)
             .await
             .map_err(map_store_error)?;
-        self.protect_header(&summary.header)?;
-        self.admit(summary.header.coordinates().location())?;
+        authorize(&summary.header)?;
         if summary.is_blank() {
             return self
                 .open_draft(
@@ -442,7 +449,9 @@ impl LocalSessionService {
                 )
                 .await;
         }
-        self.handle_from_state(HandleState::Attached(Arc::new(summary.header)), None)
+        let header = Arc::new(summary.header);
+        lifecycle.share_published_header(&header)?;
+        self.handle_from_state(HandleState::Attached(header), None, lifecycle)
     }
 
     async fn open_draft(
@@ -618,7 +627,8 @@ impl LocalSessionService {
                 .await
                 .map_err(map_store_error)?;
         }
-        self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease))
+        let lifecycle = self.lifecycles.attach(draft.header().session_id())?;
+        self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease), lifecycle)
     }
 
     async fn prepare_fork_draft(
@@ -684,7 +694,8 @@ impl LocalSessionService {
         prepared.retain_source(Arc::new(source_lifetime));
         let mut draft = AgentSessionDraft::from_prepared(prepared, Arc::clone(&self.composition));
         self.initialize_team(&mut draft)?;
-        self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease))
+        let lifecycle = self.lifecycles.attach(draft.header().session_id())?;
+        self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease), lifecycle)
     }
 }
 
@@ -1445,6 +1456,9 @@ impl LocalSessionHandle {
         self.projection_changed();
         if matching {
             self.finish_workspace_enrollment().await?;
+            // Only bypass draft lookup once enrollment needs no retry.
+            // Concurrent retirement cannot undo a successful publication.
+            let _ = self.lifecycle.share_published_header(state.header()?);
         } else if let Some(lease) = &self.lease {
             lease.published();
         }

@@ -1996,6 +1996,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-approval-protocol",
  "rsi-conversation",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-goal",

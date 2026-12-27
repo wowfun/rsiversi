@@ -1,12 +1,10 @@
 use super::{Arc, Result, SessionError, SessionId};
+use rsi_counters::Mutex;
 use rsi_session_protocol::{SessionEpoch, SessionLifecycle};
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex as StdMutex, Weak},
-};
+use std::{collections::BTreeMap, sync::Weak};
 
 #[derive(Debug, Default)]
-pub(super) struct Lifecycles(StdMutex<BTreeMap<SessionId, Weak<SessionLifecycle>>>);
+pub(super) struct Lifecycles(Mutex<BTreeMap<SessionId, Weak<SessionLifecycle>>>);
 impl Lifecycles {
     pub(super) fn attached(&self, session: &SessionId) -> bool {
         self.0
@@ -29,7 +27,7 @@ impl Lifecycles {
             return Ok(gate);
         }
         entries.retain(|_, gate| gate.strong_count() != 0);
-        if entries.len() >= 1024 {
+        if rsi_counters::observe!(Budgets, entries.len() >= 1024) {
             return Err(SessionError::Capacity);
         }
         let gate = Arc::new(SessionLifecycle::default());

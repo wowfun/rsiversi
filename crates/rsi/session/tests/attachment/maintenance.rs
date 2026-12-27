@@ -377,6 +377,15 @@ async fn purge_scenario(scenario: u8) {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
     ));
     let handle = service.attach(header.session_id()).await.unwrap();
+    let original_header = handle.header().await.unwrap();
+    let unavailable = service
+        .as_ref()
+        .clone()
+        .with_execution(Arc::new(RemovedExecution));
+    assert!(matches!(
+        unavailable.attach(header.session_id()).await,
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    ));
     let mut exporting = handle
         .export(rsi_session_protocol::export::ExportOptions::default())
         .await
@@ -606,10 +615,14 @@ async fn purge_scenario(scenario: u8) {
         let status = service.purge_status("service-purge").await.unwrap();
         assert_eq!(status.is_some(), scenario == 3);
         if scenario != 3 {
-            assert!(
-                service.attach(header.session_id()).await.is_ok(),
-                "confirmed absence reopens fresh handles"
-            );
+            let reopened = service
+                .attach(header.session_id())
+                .await
+                .expect("confirmed absence reopens fresh handles");
+            assert!(!Arc::ptr_eq(
+                &original_header,
+                &reopened.header().await.unwrap()
+            ));
             assert!(
                 handle.header().await.is_err(),
                 "the old handle remains fenced"

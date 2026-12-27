@@ -9,6 +9,7 @@ publish = false
 [features]
 parity-counters = [
     "rsi-counters/enabled",
+    "rsi-session-protocol/parity-counters",
     "rsi-agent-session-protocol/parity-counters",
     "rsi-api-protocol/parity-counters",
     "rsi-navigation/parity-counters",

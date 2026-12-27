@@ -4827,6 +4827,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "libc",
  "rsi-agent-session-protocol",
  "rsi-api-http",
  "rsi-api-local-transport",
@@ -5007,6 +5008,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-approval-protocol",
  "rsi-conversation",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-goal",

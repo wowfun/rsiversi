@@ -1,6 +1,7 @@
 //! Process-local Session admission and read-to-source ownership transfer.
-use crate::{Result, SessionError};
-use std::sync::{Arc, Mutex};
+use crate::{Result, SessionError, SessionHeader};
+use rsi_counters::Mutex;
+use std::sync::{Arc, MutexGuard, Weak};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -15,6 +16,7 @@ enum Phase {
 struct State {
     epoch: u64,
     phase: Phase,
+    header: Weak<SessionHeader>,
     reads: usize,
     hard: usize,
     cancel: CancellationToken,
@@ -31,6 +33,7 @@ impl Default for SessionLifecycle {
             state: Mutex::new(State {
                 epoch: 1,
                 phase: Phase::Open,
+                header: Weak::new(),
                 reads: 0,
                 hard: 0,
                 cancel: CancellationToken::new(),
@@ -61,13 +64,25 @@ pub struct SessionClosing {
 }
 impl SessionLifecycle {
     // A poisoned partially transitioned gate cannot safely admit new ownership.
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("Session lifecycle poisoned")
     }
 
     /// Binds a newly attached handle to the current open generation.
     pub fn attach(self: &Arc<Self>) -> Result<SessionEpoch> {
+        self.bind(&self.lock())
+    }
+
+    /// Binds an attachment and borrows any live published Header from the
+    /// same epoch. The caller must still authorize the Header and location.
+    pub fn attach_with_header(
+        self: &Arc<Self>,
+    ) -> Result<(SessionEpoch, Option<Arc<SessionHeader>>)> {
         let state = self.lock();
+        Ok((self.bind(&state)?, state.header.upgrade()))
+    }
+
+    fn bind(self: &Arc<Self>, state: &State) -> Result<SessionEpoch> {
         if state.phase != Phase::Open {
             return Err(SessionError::ShuttingDown);
         }
@@ -84,7 +99,7 @@ impl SessionLifecycle {
     /// Atomically closes distinct gates in caller-supplied stable identity order.
     /// No reader is cancelled unless every gate admits retirement.
     pub fn close_many(gates: &[Arc<Self>]) -> Result<Vec<SessionClosing>> {
-        if gates.len() > 256
+        if rsi_counters::observe!(Budgets, gates.len() > 256)
             || gates
                 .iter()
                 .enumerate()
@@ -107,6 +122,7 @@ impl SessionLifecycle {
         let mut owners = Vec::with_capacity(gates.len());
         for (gate, state) in gates.iter().zip(&mut states) {
             state.phase = Phase::Closing;
+            state.header = Weak::new();
             state.cancel.cancel();
             owners.push(SessionClosing {
                 gate: gate.clone(),
@@ -119,11 +135,23 @@ impl SessionLifecycle {
 impl SessionEpoch {
     /// Rejects closed or previous generations, including cached Header reads.
     pub fn check(&self) -> Result<()> {
+        self.open_state().map(drop)
+    }
+
+    /// Shares only this Session's immutable, published Header. A weak
+    /// association expires with its last owner and is cleared on close.
+    pub fn share_published_header(&self, header: &Arc<SessionHeader>) -> Result<()> {
+        self.open_state()?.header = Arc::downgrade(header);
+        Ok(())
+    }
+
+    fn open_state(&self) -> Result<MutexGuard<'_, State>> {
         let state = self.gate.lock();
+        rsi_counters::observe!(Verification);
         if state.phase != Phase::Open || state.epoch != self.epoch {
             Err(SessionError::ShuttingDown)
         } else {
-            Ok(())
+            Ok(state)
         }
     }
     /// Admits a cancellable read with a retained completion guard.
@@ -135,10 +163,7 @@ impl SessionEpoch {
         self.begin(true)
     }
     fn begin(&self, hard: bool) -> Result<SessionLifecycleActivity> {
-        let mut state = self.gate.lock();
-        if state.phase != Phase::Open || state.epoch != self.epoch {
-            return Err(SessionError::ShuttingDown);
-        }
+        let mut state = self.open_state()?;
         let count = if hard {
             &mut state.hard
         } else {
@@ -161,6 +186,7 @@ impl SessionLifecycleActivity {
     /// Atomically promotes the exact read owner before it can authorize native work.
     pub fn promote(&mut self) -> Result<()> {
         let mut state = self.gate.lock();
+        rsi_counters::observe!(Verification);
         if state.phase != Phase::Open || state.epoch != self.epoch {
             return Err(SessionError::ShuttingDown);
         }
@@ -209,6 +235,7 @@ impl SessionClosing {
     /// Marks the same durable retirement complete after the Store receipt confirms it.
     pub fn purged(&self) -> Result<()> {
         let mut state = self.gate.lock();
+        rsi_counters::observe!(Verification);
         if state.epoch != self.epoch || state.phase != Phase::Retiring {
             return Err(SessionError::ShuttingDown);
         }
@@ -219,6 +246,7 @@ impl SessionClosing {
 impl Drop for SessionClosing {
     fn drop(&mut self) {
         let mut state = self.gate.lock();
+        rsi_counters::observe!(Verification);
         if state.epoch == self.epoch
             && state.phase == Phase::Closing
             && let Some(epoch) = state.epoch.checked_add(1)

@@ -729,8 +729,14 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                     Err(SessionError::NotFound(_))
                 ));
             }
+            let reads = store.activity_read_counts().2;
             let attached = service.attach(draft.session_id()).await.unwrap();
-            assert_eq!(*attached.header().await.unwrap(), durable);
+            let attached_header = attached.header().await.unwrap();
+            assert_eq!(*attached_header, durable);
+            assert_eq!(Arc::ptr_eq(&attached_header, &draft), !conflicting);
+            if !conflicting {
+                assert_eq!(store.activity_read_counts().2, reads);
+            }
             assert_eq!(
                 attached
                     .history_before(None, 128)

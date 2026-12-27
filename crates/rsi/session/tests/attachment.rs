@@ -1975,6 +1975,15 @@ async fn attach_and_history_need_only_the_durable_store() {
     let snapshot = handle.header().await.unwrap();
     assert_eq!(*snapshot, header);
     assert!(Arc::ptr_eq(&snapshot, &handle.header().await.unwrap()));
+    let reads = store.activity_read_counts().2;
+    let peer = application.attach(&session_id).await.unwrap();
+    assert_eq!(
+        store.activity_read_counts().2,
+        reads,
+        "duplicate Header read"
+    );
+    assert!(Arc::ptr_eq(&snapshot, &peer.header().await.unwrap()));
+    drop(peer);
     assert_eq!(
         handle.history_before(None, 8).await.unwrap().facts,
         [accepted]
@@ -2051,6 +2060,11 @@ async fn attach_and_history_need_only_the_durable_store() {
             .await
             .unwrap()
     );
+    drop(handle);
+    let reads = store.activity_read_counts().2;
+    let next = application.attach(&session_id).await.unwrap();
+    assert_eq!(store.activity_read_counts().2, reads + 1);
+    assert!(!Arc::ptr_eq(&snapshot, &next.header().await.unwrap()));
 }
 
 async fn approval_tree(

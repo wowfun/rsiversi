@@ -239,6 +239,10 @@ read. Read-to-source promotion uses the same gate lock, so either promotion wins
 and maintenance reports Busy, or closing wins and promotion fails. Closing waits
 for actual read guards to drain. A failed pre-retirement attempt reopens a new
 epoch; old handles never regain admission. Durable retirement cannot reopen.
+An open epoch may share a weak reference to its immutable published Header.
+Closing discards the association before reopening can bind a new generation.
+This reference grants no authority. The Session service still admits the
+caller and its execution location on every attachment.
 Recording acknowledged durable retirement is an infallible, idempotent transition
 on the unique closing owner. Callers drain reads before Store admission; once the
 Store commits, this transition cannot abandon another selected gate halfway through.
