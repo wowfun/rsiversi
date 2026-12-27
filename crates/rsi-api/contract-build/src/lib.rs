@@ -261,7 +261,7 @@ mod tests {
             r#"{"name":"fixture.wire","version":1,} "#,
             r#"{"name":"fixture.wire"}"#,
             r#"{"version":1}"#,
-            r#"{}"#,
+            "{}",
             r#"{"name":"fixture.wire","version":1} trailing"#,
             r#"{"name":"fixture\u002ewire","version":1}"#,
         ] {

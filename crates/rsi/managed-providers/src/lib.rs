@@ -480,7 +480,7 @@ rsi_persistence_testkit::payload_contract!(
     |_: &std::path::Path, stored: u32| {
         let spec = domain_spec("memory".into());
         let descriptor = rsi_storage::UnitDescriptor::new(
-            spec.id, spec.version, spec.compatible_versions, Default::default(), true, spec.layout
+            spec.id, spec.version, spec.compatible_versions, std::collections::BTreeMap::new(), true, spec.layout
         ).unwrap();
         assert!(matches!(
             descriptor.admit_version(stored),

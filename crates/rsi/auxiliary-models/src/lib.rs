@@ -145,7 +145,7 @@ impl ModelSupport for Models {
                 tokio::select! {
                     biased;
                     () = stop.cancelled() => None,
-                    result = tokio::time::timeout(Duration::from_secs(60),
+                    result = tokio::time::timeout(Duration::from_mins(1),
                         title(language.as_ref(), &session, selection, output, &prompt, cancellation)) => result.ok().flatten(),
                 }
             };

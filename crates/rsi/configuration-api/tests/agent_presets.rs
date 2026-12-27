@@ -155,7 +155,7 @@ async fn preset_edits_distinguish_conflicts_from_lost_or_mismatched_receipts() {
         expected: "opened".into(),
         draft: AgentPresetDraft {
             content: "format = 1".into(),
-            changes: Default::default(),
+            changes: std::collections::BTreeMap::new(),
         },
     };
     let delete = AgentPresetDelete {

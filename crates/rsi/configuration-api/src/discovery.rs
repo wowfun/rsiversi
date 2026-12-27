@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn transient_and_stored_provider_keys_share_the_same_wire_bounds() {
         for (key, valid) in [
-            ("".to_owned(), false),
+            (String::new(), false),
             ("fixture-secret key".to_owned(), false),
             ("fixture-secret\t".to_owned(), false),
             ("fixture-secret€".to_owned(), false),
