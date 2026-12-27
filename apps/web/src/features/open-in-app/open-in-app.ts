@@ -1,6 +1,7 @@
 import { localFileTarget } from "../files/file-path.ts";
 import { createStore } from "../../kernel/store.ts";
 import { icon } from "../../primitives/icon.ts";
+import { moveMenuFocus } from "../../primitives/menu-navigation.ts";
 import { t } from "../../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../../kernel/mux-client.ts";
 import { DIRECTORY_PICKER_API_CONTRACT } from "../../kernel/wire-contracts.ts";
@@ -167,6 +168,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
   const updates = new WeakMap<Element, () => void>();
   const menu = doc.createElement("div");
   menu.className = "rsi-open-in-menu";
+  menu.popover = "manual";
   menu.setAttribute("role", "menu");
   let anchor: {toggle: HTMLButtonElement; path: string} | undefined;
   let disposed = false;
@@ -185,12 +187,27 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     if (!menu.parentNode?.contains(event.target as Node)) closeMenu();
   }
 
+  function scrolled(event: Event) {
+    if ((event.target as Node).contains(anchor!.toggle)) closeMenu();
+  }
+
+  function positionMenu() {
+    const active = doc.activeElement;
+    if (active && menu.contains(active)) active.scrollIntoView({block:"nearest", inline:"nearest"});
+    const {top,right,bottom} = anchor!.toggle.getBoundingClientRect();
+    const above = top > doc.defaultView!.innerHeight - bottom;
+    menu.style.setProperty("--menu-x", `calc(${right}px - 100%)`);
+    menu.style.setProperty("--menu-y", above ? `calc(${top - 4}px - 100%)` : `${bottom + 4}px`);
+  }
+
   function closeMenu() {
     if (!anchor) return;
     anchor.toggle.setAttribute("aria-expanded", "false");
     anchor = undefined;
     doc.removeEventListener("pointerdown", outside);
     doc.removeEventListener("focusin", outside);
+    doc.removeEventListener("scroll", scrolled, true);
+    doc.defaultView!.removeEventListener("resize", positionMenu);
     menu.remove();
     menu.replaceChildren();
   }
@@ -204,18 +221,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       toggle?.focus();
       return;
     }
-    const index = Array.prototype.indexOf.call(menu.children, event.target);
-    const count = menu.childElementCount;
-    let next: number;
-    switch (event.key) {
-      case "Home": next = 0; break;
-      case "End": next = count - 1; break;
-      case "ArrowDown": next = (index + 1) % count; break;
-      case "ArrowUp": next = (index + count - 1) % count; break;
-      default: return;
-    }
-    event.preventDefault();
-    (menu.children[next] as HTMLElement).focus();
+    moveMenuFocus(event);
   });
 
   function button({workspace, path:relative, onStatus}: ButtonOptions) {
@@ -266,11 +272,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       if (notice && path === target()) onStatus?.(t(notice));
     }
 
-    function renderMenuItems(path: string, apps: LocalApp[], focusLast?: boolean) {
-      const active = doc.activeElement as HTMLElement | null;
-      const focusedAppId = focusLast === undefined && active && menu.contains(active)
-        ? active.dataset.openAppId
-        : undefined;
+    function renderMenuItems(path: string, apps: LocalApp[], focusLast: boolean) {
       const items = apps.map(app => {
         const item = doc.createElement("button");
         item.type = "button";
@@ -298,11 +300,8 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         return item;
       });
       menu.replaceChildren(...items);
-      if (focusLast !== undefined) {
-        items.at(focusLast ? -1 : 0)?.focus();
-      } else if (focusedAppId !== undefined) {
-        (items.find(el => el.dataset.openAppId === focusedAppId) ?? items[0])?.focus();
-      }
+      menu.showPopover();
+      items.at(focusLast ? -1 : 0)?.focus();
     }
 
     function showMenu(last = false) {
@@ -311,14 +310,15 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       if (!path || busy || !toggle.parentNode || anchor?.toggle === toggle) return;
       closeMenu();
       anchor = {toggle, path};
+      positionMenu();
       menu.setAttribute("aria-label", toggle.title);
       root.append(menu);
       renderMenuItems(path, fileApps, last);
-      const bounds = root.getBoundingClientRect();
-      menu.dataset.above = String(bounds.top > (doc.defaultView?.innerHeight ?? 0) - bounds.bottom);
       toggle.setAttribute("aria-expanded", "true");
       doc.addEventListener("pointerdown", outside);
       doc.addEventListener("focusin", outside);
+      doc.addEventListener("scroll", scrolled, true);
+      doc.defaultView!.addEventListener("resize", positionMenu);
     }
 
     primary.addEventListener("click", () => void launch(chosen));

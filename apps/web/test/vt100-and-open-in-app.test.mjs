@@ -54,7 +54,13 @@ class MockElement {
     this.listeners = new Map();
     this.styleAssigned = false;
     const self = this;
-    this.style = new Proxy({}, {
+    this.style = new Proxy({
+      setProperty(name) {
+        self.styleAssigned = true;
+        assert.equal(self.className,"rsi-open-in-menu");
+        assert.match(name,/^--menu-[xy]$/);
+      },
+    }, {
       set(_t, prop, value) {
         self.styleAssigned = true;
         throw new Error(`CSP violation: inline style.${String(prop)} = ${String(value)}`);
@@ -131,6 +137,7 @@ class MockElement {
     }
     return false;
   }
+  showPopover() { assert(this.parentNode && this.popover === "manual"); }
   getBoundingClientRect() { return { width: 640, height: 432, top: 0, left: 0, right: 640, bottom: 432 }; }
   focus() {
     if (this.ownerDocument?.body.contains(this)) this.ownerDocument.activeElement = this;
@@ -152,7 +159,7 @@ class MockElement {
 function createMockDocument() {
   const docListeners = new Map();
   const doc = {
-    defaultView: null,
+    defaultView: Object.assign(new EventTarget(),{innerHeight: 720}),
     createElement(tag) { return new MockElement(tag, doc); },
     createElementNS(_ns, tag) { return new MockElement(tag, doc); },
     createDocumentFragment() { return new MockFragment(); },

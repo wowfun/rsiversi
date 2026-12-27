@@ -769,6 +769,37 @@ async function checkPreviewRace(browser, origin, locale) {
     assert.equal(await heading.getAttribute("title"),"docs/notes.txt");
     assert.match(await header.locator('[data-action="open-in-app"]').getAttribute("title"),/\ndocs\/notes\.txt$/);
     const controls = header.locator('button:visible');
+    async function checkFileMenu() {
+      const chooser = header.locator('[data-action="open-in-app-menu"]');
+      await chooser.press("ArrowDown");
+      const menu = header.getByRole("menu");
+      await menu.waitFor();
+      assert(await menu.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.x >= 0 && box.right <= innerWidth && box.y >= 0 && box.bottom <= innerHeight &&
+          [...el.children].every(item => {
+            const r = item.getBoundingClientRect();
+            return item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          });
+      }), "every app is reachable outside the file pane clip");
+      await frame.dispatchEvent("scroll");
+      assert(await menu.isVisible(), "scrolling a sibling must not dismiss the launcher");
+      await page.keyboard.press("End");
+      assert(await menu.locator("button").last().evaluate(focused));
+      if (page.viewportSize().width === 252) {
+        await page.setViewportSize({width:252,height:240});
+        await page.waitForFunction(() => {
+          const el = document.activeElement, box = el.getBoundingClientRect();
+          return el.matches(".rsi-open-in-menu > button:last-child") &&
+            el.contains(document.elementFromPoint(box.x + box.width / 2,box.y + box.height / 2));
+        });
+        await page.setViewportSize({width:252,height:844});
+      }
+      await page.keyboard.press("Home");
+      assert(await menu.locator("button").first().evaluate(focused));
+      await page.keyboard.press("Escape");
+      assert(await chooser.evaluate(focused));
+    }
     for (const width of [390,320,252]) {
       await page.setViewportSize({width,height:844});
       await touchTargets(controls,5);
@@ -777,6 +808,19 @@ async function checkPreviewRace(browser, origin, locale) {
         return name.left >= title.left - 1 && name.right <= title.right + 1;
       }), "filename stays visible when the directory is clipped");
     }
+    await checkFileMenu();
+    await page.setViewportSize({width:1280,height:880});
+    await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    await page.evaluate(()=>{
+      const {dock} = window.__E2E__.app, tab = dock.store.getSnapshot().rightTab;
+      dock.floatTab(tab);
+      dock.setFloatRect(tab,{x:245,y:520,width:460,height:360});
+    });
+    await checkFileMenu();
+    await page.evaluate(()=>{
+      const {dock} = window.__E2E__.app;
+      dock.dockTab(dock.store.getSnapshot().floating[0].tab);
+    });
     await page.setViewportSize({width:390,height:844});
     assert.match(await status.innerText(),locale==="en" ? /keeps changing/ : /持续变更/);
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),3);

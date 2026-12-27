@@ -1877,6 +1877,11 @@ in their tooltips. Keep native absolute target paths out of these controls
 and saved application preferences. Directory and terminal commands live
 in the workspace and Session menus.
 The controls share one catalog, application menu and pending launch.
+A file chooser menu stays attached to its button group in the DOM and
+opens in the top layer within the viewport, including in narrow and
+floating file panes. It fits the application labels when space permits,
+keeps the focused choice visible across resizes, ignores scrolling in
+other panes, supports arrow keys, Home and End, and returns focus on Escape.
 Keep an application submenu inside the popover that opened it so a
 pointer selection reaches the command before the parent can dismiss. Updating
 the same target keeps its open menu and keyboard focus. Leaving that target

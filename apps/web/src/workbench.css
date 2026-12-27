@@ -1868,6 +1868,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   .rsi-file-preview .rsi-open-in-split > button { min-width: 44px; min-height: 44px; }
 }
 .rsi-context-menu:popover-open,
+.rsi-open-in-menu:popover-open,
 .rsi-search-settings:popover-open {
   position: fixed;
   inset: 0 auto auto 0;
@@ -6567,28 +6568,17 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   border-end-start-radius: 0;
   border-inline-start: 0;
 }
-.rsi-open-in-menu {
-  position: absolute;
-  inset-block-start: calc(100% + 4px);
-  inset-inline-end: 0;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  min-width: 160px;
-  padding: 4px;
-  border-radius: 8px;
-  border: 1px solid var(--rsi-border);
-  background: var(--rsi-surface);
-  box-shadow: var(--rsi-shadow-md, 0 8px 24px rgba(0, 0, 0, 0.25));
+.rsi-open-in-menu:popover-open {
+  width: max-content;
+  max-height: 40dvh;
 }
-.rsi-open-in-menu[data-above="true"] { inset-block: auto calc(100% + 4px); }
-.rsi-open-in-menu { max-height: 40dvh; overflow-y: auto; }
 .rsi-open-in-menu > button {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
+.rsi-open-in-menu > button > span { overflow-wrap: anywhere; text-align: start; }
 .rsi-open-in-menu small {
   margin-inline-start: auto;
   padding: 1px 5px;
