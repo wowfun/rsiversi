@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { startService, reviewedToolReply } from '../web-product/service.mjs';
+import { previewFloor } from './preview-floor.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { png } from '../web-product/png.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
@@ -13,11 +14,7 @@ import {
   chooseConversationAction,
   connectWithLocalLaunch,
   launchBrowserOptions,
-  protocols,
   fixtureDefaultWorkspace,
-  readCallerIdentity,
-  rsiApi,
-  waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 import { sendReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
@@ -610,733 +607,23 @@ function previewMeasurements() {
     first_view_ms: { unified_diff: [], split_diff: [] },
     diff_rows: {},
     diff_pages: {},
+    degraded_diff: {},
     samples_ms: Object.fromEntries(modes.map(mode => [mode, []])),
     floor_samples_ms: Object.fromEntries(modes.map(mode => [mode, []])),
     work_equivalent: Object.fromEntries(modes.map(mode => [mode, true])),
   };
 }
 
-async function setupNativeLiveFloors(page) {
-  const { deviceId, host_epoch } = await readCallerIdentity(page);
-  const sessionId = await page.locator('.rsi-session-item[data-session-id]').first().getAttribute('data-session-id');
-  assert(sessionId, 'active native session id must exist for live floor');
-  const filesProto = `${protocols.files.name}/${protocols.files.version}`;
-  await page.evaluate(async ({ subprotocol, sessionId, filesProto }) => {
-    const panelEl = document.querySelector('.rsi-file-preview');
-    const toolbarEl = panelEl.querySelector('header');
-    const layoutEl = panelEl.querySelector('.rsi-file-layout');
-    const navigatorEl = document.getElementById('rsi-file-navigator');
-    const viewerEl = panelEl.querySelector('.rsi-file-viewer');
-    const listEl = navigatorEl.querySelector('ul.rsi-file-list') || navigatorEl;
-    const li = document.createElement('li');
-    li.hidden = true;
-    const row = document.createElement('div');
-    row.className = 'rsi-file-row';
-    const btn = document.createElement('button');
-    btn.id = '__rsi-live-floor-open';
-    btn.type = 'button';
-    btn.className = 'rsi-btn-ghost rsi-file-entry-btn';
-    btn.textContent = 'z-floor-target';
-    row.append(btn);
-    li.append(row);
-    listEl.append(li);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.id = '__rsi-live-floor-close';
-    closeBtn.type = 'button';
-    closeBtn.className = 'rsi-btn-ghost';
-    closeBtn.textContent = '×';
-    closeBtn.hidden = true;
-    toolbarEl.append(closeBtn);
-
-    const boxEl = document.createElement('div');
-    boxEl.id = '__rsi-live-floor-box';
-    boxEl.hidden = true;
-    const frameEl = document.createElement('iframe');
-    frameEl.id = '__rsi-live-floor-frame';
-    frameEl.setAttribute('sandbox', 'allow-scripts');
-    frameEl.hidden = true;
-    frameEl.style.cssText = 'width:100%;height:100%;border:0';
-    const frameLoaded = new Promise(resolve => frameEl.addEventListener('load', resolve, { once: true }));
-    frameEl.src = '/preview-local.html';
-    viewerEl.append(boxEl, frameEl);
-    await frameLoaded;
-
-    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${wsProto}//${location.host}/api/v2/mux`, [subprotocol]);
-    ws.binaryType = 'arraybuffer';
-    let nextId = 1;
-    const calls = new Map();
-    const streams = new Map();
-    const pendingBin = new Map();
-    ws.onmessage = ev => {
-      if (typeof ev.data === 'string') {
-        const nl = ev.data.indexOf('\n');
-        if (nl < 4) return;
-        const head = ev.data.slice(0, nl);
-        const body = ev.data.slice(nl + 1);
-        const kind = Number.parseInt(head.slice(0, 2), 16);
-        const rest = head.slice(3);
-        const colon = rest.indexOf(':');
-        const muxId = Number(colon === -1 ? rest : rest.slice(0, colon));
-        const binLen = colon === -1 ? 0 : Number(rest.slice(colon + 1));
-        if (kind === 0x85) {
-          const st = streams.get(muxId);
-          if (st) {
-            const parsed = JSON.parse(body);
-            if (parsed.type === 'ready') st.resolve(parsed.version);
-          }
-          return;
-        }
-        if (kind === 0x81) {
-          if (binLen > 0) pendingBin.set(muxId, { jsonText: body, chunks: [], remaining: binLen });
-          else {
-            const c = calls.get(muxId);
-            if (c) { calls.delete(muxId); c.resolve(new Uint8Array(0)); }
-          }
-        }
-      } else if (ev.data instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(ev.data);
-        if (bytes.byteLength >= 5 && bytes[0] === 0x8a) {
-          const muxId = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1, false);
-          const entry = pendingBin.get(muxId);
-          if (!entry) return;
-          const slice = bytes.slice(5);
-          entry.chunks.push(slice);
-          entry.remaining -= slice.byteLength;
-          if (entry.remaining <= 0) {
-            pendingBin.delete(muxId);
-            const total = entry.chunks.reduce((acc, c) => acc + c.byteLength, 0);
-            const merged = new Uint8Array(total);
-            let off = 0;
-            for (const c of entry.chunks) { merged.set(c, off); off += c.byteLength; }
-            const done = calls.get(muxId);
-            if (done) { calls.delete(muxId); done.resolve(merged); }
-          }
-        }
-      }
-    };
-    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-
-    const toHex = str => Array.from(new TextEncoder().encode(str), b => b.toString(16).padStart(2, '0')).join('');
-    const openWatch = relPath => {
-      const id = nextId++;
-      let resolveReady;
-      const ready = new Promise(r => { resolveReady = r; });
-      streams.set(id, { resolve: resolveReady });
-      ws.send(`01:${id}:/api/v2/${filesProto}/files/watch/2/stream\n${JSON.stringify({ target: sessionId, input: { path: relPath, scope: 'entry' } })}`);
-      return {
-        ready,
-        stop() {
-          if (streams.delete(id)) ws.send(`07:${id}\n`);
-        },
-      };
-    };
-    const callRead = (endpoint, relPath) => new Promise(resolve => {
-      const id = nextId++;
-      calls.set(id, { resolve });
-      ws.send(`01:${id}:/api/v2/${filesProto}/files/${endpoint}/read\n${JSON.stringify({ target: sessionId, input: toHex(relPath) })}`);
-    });
-
-    let activeWatch = null;
-    let activeActionsRow = null;
-    closeBtn.addEventListener('click', () => {
-      activeWatch?.stop();
-      activeWatch = null;
-      activeActionsRow?.remove();
-      activeActionsRow = null;
-      boxEl.replaceChildren();
-      boxEl.className = '';
-      boxEl.hidden = true;
-      frameEl.hidden = true;
-      frameEl.contentWindow?.postMessage({ type: 'reset' }, '*');
-      viewerEl.hidden = true;
-      toolbarEl.hidden = true;
-      closeBtn.hidden = true;
-      li.hidden = true;
-      navigatorEl.hidden = false;
-      layoutEl?.classList.toggle('is-browsing', true);
-    });
-
-    window.__armNativeLiveFloor = (kind, fileIdx, roundTag) => {
-      li.hidden = false;
-      closeBtn.hidden = false;
-      window.__nativeLiveFloorMs = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`live floor timeout: ${kind}`)), 15_000);
-        btn.addEventListener('click', e => {
-          e.stopPropagation();
-          const t0 = window.__previewClick;
-          const toggleBtn = toolbarEl.querySelector('button[aria-controls="rsi-file-navigator"]');
-          const actionsRow = document.createElement('div');
-          actionsRow.className = 'rsi-file-actions';
-          for (let s = 0; s < 3; s++) actionsRow.append(document.createElement('div'));
-          toolbarEl.after(actionsRow);
-          activeActionsRow = actionsRow;
-          if (kind === 'html') {
-            const fname = `summary-${fileIdx}.html`;
-            const tokenName = `floor-${roundTag}-${fname}`;
-            const watch = openWatch(fname);
-            activeWatch = watch;
-            navigatorEl.hidden = true;
-            layoutEl?.classList.toggle('is-browsing', false);
-            toolbarEl.hidden = false;
-            viewerEl.hidden = false;
-            frameEl.hidden = false;
-            toggleBtn?.focus({ preventScroll: true });
-            const onFrame = ev => {
-              if (ev.data?.__rsiPreviewFrameAt && ev.data?.name === tokenName) {
-                window.removeEventListener('message', onFrame);
-                clearTimeout(timer);
-                resolve(ev.data.__rsiPreviewFrameAt - t0);
-              }
-            };
-            window.addEventListener('message', onFrame);
-            void Promise.all([watch.ready, callRead('document/3', fname)])
-              .then(([, bytes]) => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
-              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
-              .then(bytes => {
-                frameEl.contentWindow.postMessage(
-                  { name: tokenName, mime: 'text/html', bytes, locale: 'en', theme: document.documentElement.dataset.theme },
-                  '*',
-                );
-              }, reject);
-          } else {
-            const fname = `tile-${fileIdx}.png`;
-            const watch = openWatch(fname);
-            activeWatch = watch;
-            navigatorEl.hidden = true;
-            layoutEl?.classList.toggle('is-browsing', false);
-            toolbarEl.hidden = false;
-            viewerEl.hidden = false;
-            boxEl.className = 'rsi-inline-preview';
-            boxEl.hidden = false;
-            toggleBtn?.focus({ preventScroll: true });
-            void watch.ready
-              .then(() => callRead('workspace-image/1', fname))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', fname).then(() => bytes))
-              .then(bytes => callRead('workspace-body/2', 'card.txt').then(() => bytes))
-              .then(bytes => new Promise(r => setTimeout(() => setTimeout(() => r(bytes), 0), 0)))
-              .then(bytes => {
-              const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-              const img = document.createElement('img');
-              img.className = 'preview-image';
-              img.decoding = 'sync';
-              let ro;
-              const done = () => {
-                const rect = img.getBoundingClientRect();
-                if (img.complete && img.naturalWidth > 0 && rect.width > 0 && rect.height > 0) {
-                  clearTimeout(timer);
-                  ro?.disconnect();
-                  URL.revokeObjectURL(url);
-                  resolve(performance.timeOrigin + performance.now() - t0);
-                } else {
-                  requestAnimationFrame(done);
-                }
-              };
-              img.addEventListener('load', done, { once: true });
-              img.src = url;
-              const shell = document.createElement('div');
-              shell.className = 'preview-shell';
-              const bar = document.createElement('div');
-              bar.className = 'preview-bar';
-              for (const l of ['Fit', '−', '100%', '+', '1:1']) {
-                const b = document.createElement('button');
-                b.type = 'button';
-                b.textContent = l;
-                bar.append(b);
-              }
-              const stage = document.createElement('div');
-              stage.className = 'img-stage';
-              ro = new ResizeObserver(() => {});
-              ro.observe(stage);
-              stage.append(img);
-              shell.append(bar, stage);
-              boxEl.append(shell);
-            }, reject);
-          }
-        }, { once: true });
-      });
-    };
-
-    window.__cleanupNativeLiveFloor = () => {
-      activeWatch?.stop();
-      activeActionsRow?.remove();
-      ws.close();
-      li.remove();
-      closeBtn.remove();
-      boxEl.remove();
-      frameEl.remove();
-      viewerEl.hidden = true;
-      toolbarEl.hidden = true;
-      navigatorEl.hidden = false;
-      delete window.__armNativeLiveFloor;
-      delete window.__cleanupNativeLiveFloor;
-      delete window.__nativeLiveFloorMs;
-    };
-  }, {
-    subprotocol: `rsi-mux-v2.${deviceId}.${host_epoch}`,
-    sessionId,
-    filesProto,
-  });
-
-  const openFloorBtn = page.locator('#__rsi-live-floor-open');
-  const closeFloorBtn = page.locator('#__rsi-live-floor-close');
-  const buckets = { html: [], png: [] };
-  let seq = 0;
+async function interleavedFloors(page, workspace, measurements) {
+  const floor = await previewFloor(page.context(),name=>readFile(join(workspace,name)));
   return {
-    async sampleRound(kind, roundIdx) {
-      const count = roundIdx >= WARMUP ? 11 : 1;
-      const subSamples = [];
-      for (let sub = 0; sub < count; sub++) {
-        const tag = seq++;
-        await page.evaluate(
-          ({ kind, fileIdx, tag }) => window.__armNativeLiveFloor(kind, fileIdx, tag),
-          { kind, fileIdx: roundIdx, tag },
-        );
-        await openFloorBtn.click();
-        const ms = await page.evaluate(() => window.__nativeLiveFloorMs);
-        subSamples.push(ms);
-        await closeFloorBtn.click();
-        await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-        await page.evaluate(
-          delayMs => new Promise(resolve => requestAnimationFrame(() => (delayMs ? setTimeout(resolve, delayMs) : resolve()))),
-          (sub % 3) * 5,
-        );
-      }
-      if (roundIdx >= WARMUP) {
-        subSamples.sort((a, b) => a - b);
-        const trimmed = subSamples.length >= 7 ? subSamples.slice(2, -2) : subSamples;
-        buckets[kind].push(trimmed.reduce((acc, v) => acc + v, 0) / trimmed.length);
-      }
+    async sample(mode, round, name = 'a-diff-target.ts') {
+      const elapsed = await floor.sample(mode,name);
+      if (round >= WARMUP) measurements.floor_samples_ms[mode].push(elapsed);
     },
-    async finish() {
-      await page.evaluate(() => window.__cleanupNativeLiveFloor?.());
-      return { html: buckets.html.slice(), png: buckets.png.slice() };
-    },
-    async cleanup() {
-      await page.evaluate(() => window.__cleanupNativeLiveFloor?.()).catch(() => {});
-    },
+    close:floor.close,
   };
 }
-
-async function collectPreviewFloorSamples(page, measurements, workspace, liveOverrides = null) {
-  const { spawn } = await import('node:child_process');
-  const { createHash } = await import('node:crypto');
-  const { createServer } = await import('node:http');
-  const { connect: connectNet } = await import('node:net');
-  const { once } = await import('node:events');
-  const { createInterface } = await import('node:readline');
-  const { stat, unlink } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const [workbenchCssBase, font300, font400, font500, iconsSvg] = await Promise.all([
-    readFile(join(assets, 'assets/workbench.css')).catch(() => Buffer.from('')),
-    readFile(join(assets, 'assets/montserrat-light.woff2')).catch(() => Buffer.from('')),
-    readFile(join(assets, 'assets/montserrat-regular.woff2')).catch(() => Buffer.from('')),
-    readFile(join(assets, 'assets/montserrat-medium.woff2')).catch(() => Buffer.from('')),
-    readFile(join(assets, 'assets/icons.svg')).catch(() => Buffer.from('')),
-  ]);
-  const fontCss = Buffer.from(
-    '\n@font-face{font-family:"FloorSans";src:url("/f300.woff2") format("woff2");font-weight:300}' +
-    '@font-face{font-family:"FloorSans";src:url("/f400.woff2") format("woff2");font-weight:400}' +
-    '@font-face{font-family:"FloorSans";src:url("/f500.woff2") format("woff2");font-weight:500}\n',
-  );
-  const workbenchCss = Buffer.concat([workbenchCssBase, fontCss]);
-  const diffLines = Array.from({ length: 957 }, (_, i) => `+ diff floor line ${i}: verified patch body`).join('\n');
-  const frameHtml =
-    '<!doctype html><meta charset="utf-8"><body style="margin:0"><script>' +
-    'addEventListener("message",ev=>{if(ev.data?.floorPing){parent.postMessage({floorPong:1},"*");return;}' +
-    'if(!ev.data||!ev.data.token)return;' +
-    'const {token,bytes}=ev.data;const html=typeof bytes==="string"?bytes:new TextDecoder().decode(bytes);' +
-    'const parsed=new DOMParser().parseFromString(html,"text/html");' +
-    'for(const el of parsed.querySelectorAll("script,iframe,object,embed,link"))el.remove();' +
-    'for(const a of parsed.querySelectorAll("[href]:not([href^=\'#\'])"))a.removeAttribute("href");' +
-    'const bar=document.createElement("div");for(const l of["Static safe","Preview","Source"]){const b=document.createElement("button");b.type="button";b.textContent=l;bar.append(b);}' +
-    'const host=document.createElement("div");const sr=host.attachShadow({mode:"open"});sr.append(...parsed.body.childNodes);' +
-    'document.body.replaceChildren(bar,host);' +
-    'const h=sr.querySelector("h1");let done=false;' +
-    'const check=()=>{if(done)return;if(h&&h.getBoundingClientRect().width>0){done=true;parent.postMessage({floorHtmlDone:token},"*");}else{requestAnimationFrame(check);setTimeout(check,4);}};' +
-    'queueMicrotask(check);});' +
-    '</script></body>';
-  const navRows = Array.from(
-    { length: 56 },
-    (_, i) => `<li class="rsi-file-row" style="display:flex;align-items:center;gap:6px"><button type="button" class="rsi-btn-ghost"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 2h8l4 4v8H2z"/></svg><span>entry-${i}.txt</span></button><button type="button" class="rsi-btn-ghost">⋯</button></li>`,
-  ).join('');
-  const txRows = Array.from(
-    { length: 16 },
-    (_, i) => `<article class="rsi-entry" style="padding:8px"><strong style="font-weight:500">Turn ${i}</strong><p style="font-weight:300">Preview floor transcript line ${i}</p></article>`,
-  ).join('');
-  const hostHtml =
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="/workbench.css"></head>' +
-    '<body style="margin:0;font:400 14px FloorSans,system-ui"><div class="rsi-shell" style="display:grid;grid-template-columns:260px 1fr 420px;height:100dvh">' +
-    `<aside class="rsi-sidebar"><ul style="margin:0;padding:8px;list-style:none">${navRows}</ul></aside>` +
-    `<main class="rsi-main"><div class="rsi-transcript" style="padding:16px">${txRows}</div></main>` +
-    '<aside id="rsi-floor-inspector" class="rsi-inspector" style="display:flex;flex-direction:column;min-height:0">' +
-    '<header id="rsi-floor-toolbar" style="display:flex;gap:6px;padding:6px"><strong id="rsi-floor-title">Preview</strong><button id="rsi-floor-preview-btn" type="button" class="rsi-btn">Open</button><button id="rsi-floor-toggle" type="button" class="rsi-btn-ghost">Files</button></header>' +
-    `<nav id="rsi-floor-nav"><ul style="margin:0;padding:8px;list-style:none">${navRows}</ul></nav>` +
-    '<div id="rsi-floor-viewer" hidden style="flex:1;min-height:0;overflow:auto">' +
-    '<div id="rsi-floor-preview-box" style="width:100%;min-height:180px"></div>' +
-    '<iframe id="rsi-floor-preview-iframe" sandbox="allow-scripts" src="/frame.html" style="width:100%;height:260px;border:0"></iframe>' +
-    '</div></aside></div><div id="rsi-floor-svg" hidden></div></body></html>';
-
-  const udsPath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\rsi-fp-floor-${process.pid}-${Date.now()}`
-    : join(tmpdir(), `rsi-fp-floor-${process.pid}-${Date.now()}.sock`);
-  const daemonCode = [
-    'const fs=require("node:fs"),net=require("node:net"),path=require("node:path");',
-    `const ws=${JSON.stringify(workspace)},sockPath=${JSON.stringify(udsPath)};`,
-    'const srv=net.createServer(conn=>{',
-    '  let buf="";',
-    '  conn.on("data",chunk=>{',
-    '    buf+=chunk.toString("utf8");',
-    '    const nl=buf.indexOf("\\n");',
-    '    if(nl<0)return;',
-    '    const req=JSON.parse(buf.slice(0,nl));buf="";',
-    '    const fname=req.f||"card.txt";',
-    '    const p=path.join(ws,fname);',
-    '    if(req.op==="watch"){',
-    '      let w;try{w=fs.watch(p,()=>{});}catch{}',
-    '      const st=fs.statSync(p);',
-    '      if(w)w.close();',
-    '      conn.end(Buffer.from(JSON.stringify({size:st.size,mtimeMs:st.mtimeMs,ino:st.ino})));',
-    '      return;',
-    '    }',
-    '    conn.end(fs.readFileSync(p));',
-    '  });',
-    '});',
-    'srv.listen(sockPath,()=>process.stdout.write("ready\\n"));',
-    'setInterval(()=>{},60000);',
-  ].join('');
-  const floorDaemon = spawn(process.execPath, ['-e', daemonCode], { stdio: ['ignore', 'pipe', 'ignore'] });
-  await once(createInterface({ input: floorDaemon.stdout }), 'line');
-
-  const callUds = payload => new Promise((resolve, reject) => {
-    const c = connectNet(udsPath);
-    const chunks = [];
-    c.on('connect', () => c.write(JSON.stringify(payload) + '\n'));
-    c.on('data', d => chunks.push(d));
-    c.on('end', () => resolve(Buffer.concat(chunks)));
-    c.on('error', reject);
-  });
-
-  const wsSendFrame = (socket, buf, opcode = 2) => {
-    const len = buf.length;
-    let hdr;
-    if (len < 126) {
-      hdr = Buffer.from([0x80 | opcode, len]);
-    } else if (len < 65536) {
-      hdr = Buffer.alloc(4);
-      hdr[0] = 0x80 | opcode;
-      hdr[1] = 126;
-      hdr.writeUInt16BE(len, 2);
-    } else {
-      hdr = Buffer.alloc(10);
-      hdr[0] = 0x80 | opcode;
-      hdr[1] = 127;
-      hdr.writeBigUInt64BE(BigInt(len), 2);
-    }
-    socket.write(Buffer.concat([hdr, buf]));
-  };
-
-  const floorSockets = new Set();
-  const floorServer = createServer(async (req, res) => {
-    if (req.url === '/workbench.css') {
-      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' }).end(workbenchCss);
-      return;
-    }
-    if (req.url === '/f300.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font300); return; }
-    if (req.url === '/f400.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font400); return; }
-    if (req.url === '/f500.woff2') { res.writeHead(200, { 'content-type': 'font/woff2' }).end(font500); return; }
-    if (req.url === '/icons.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml' }).end(iconsSvg); return; }
-    if (req.url === '/ping') { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end('1'); return; }
-    if (req.url === '/frame.html') {
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'content-security-policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
-        'cache-control': 'no-store',
-      }).end(frameHtml);
-      return;
-    }
-    if (req.url?.startsWith('/watch')) {
-      const u = new URL(req.url, 'http://127.0.0.1');
-      const f = u.searchParams.get('f') || 'card.txt';
-      await stat(join(workspace, f)).catch(() => null);
-      const body = await callUds({ op: 'watch', f });
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(body);
-      return;
-    }
-    if (req.url?.startsWith('/read')) {
-      const u = new URL(req.url, 'http://127.0.0.1');
-      const f = u.searchParams.get('f') || 'card.txt';
-      const body = await callUds({ op: 'read', f });
-      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }).end(body);
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(hostHtml);
-  });
-  floorServer.on('connection', sock => {
-    sock.setNoDelay(true);
-    floorSockets.add(sock);
-    sock.on('close', () => floorSockets.delete(sock));
-  });
-  floorServer.on('upgrade', (req, socket) => {
-    socket.setNoDelay(true);
-    floorSockets.add(socket);
-    socket.on('close', () => floorSockets.delete(socket));
-    const key = req.headers['sec-websocket-key'] ?? '';
-    const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-    socket.write(
-      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
-      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
-    );
-    let rx = Buffer.alloc(0);
-    socket.on('data', chunk => {
-      rx = Buffer.concat([rx, chunk]);
-      while (rx.length >= 2) {
-        const op = rx[0] & 0x0f;
-        const masked = (rx[1] & 0x80) !== 0;
-        let len = rx[1] & 0x7f;
-        let off = 2;
-        if (len === 126) { if (rx.length < 4) return; len = rx.readUInt16BE(2); off = 4; }
-        else if (len === 127) { if (rx.length < 10) return; len = Number(rx.readBigUInt64BE(2)); off = 10; }
-        const maskLen = masked ? 4 : 0;
-        if (rx.length < off + maskLen + len) return;
-        const payload = Buffer.from(rx.subarray(off + maskLen, off + maskLen + len));
-        if (masked) {
-          const mask = rx.subarray(off, off + 4);
-          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
-        }
-        rx = rx.subarray(off + maskLen + len);
-        if (op === 8) { socket.end(); return; }
-        if (op !== 1) continue;
-        const msg = JSON.parse(payload.toString('utf8'));
-        void callUds({ op: msg.op, f: msg.f }).then(body => {
-          if (msg.twoFrame) {
-            wsSendFrame(socket, Buffer.from(JSON.stringify({ id: msg.id, meta: 'image/png', len: body.length })), 1);
-          }
-          const head = Buffer.alloc(4);
-          head.writeUInt32BE(msg.id, 0);
-          wsSendFrame(socket, Buffer.concat([head, body]), 2);
-        });
-      }
-    });
-  });
-  floorServer.listen(0, '127.0.0.1');
-  await once(floorServer, 'listening');
-  const floorOrigin = `http://127.0.0.1:${floorServer.address().port}`;
-
-  try {
-    await page.goto(`${floorOrigin}/`, { waitUntil: 'load' });
-    await page.evaluate(async lines => {
-      window.__floorDiffLines = lines;
-      const svgText = await fetch('/icons.svg').then(r => r.text());
-      document.getElementById('rsi-floor-svg').innerHTML = svgText;
-      await document.fonts.ready;
-      const ws = new WebSocket(`ws://${location.host}/ws`);
-      ws.binaryType = 'arraybuffer';
-      const pending = new Map();
-      const metas = new Map();
-      let nextId = 1;
-      ws.onmessage = ev => {
-        if (typeof ev.data === 'string') {
-          const m = JSON.parse(ev.data);
-          metas.set(m.id, m);
-          return;
-        }
-        const view = new DataView(ev.data);
-        const id = view.getUint32(0, false);
-        const bytes = new Uint8Array(ev.data, 4);
-        metas.delete(id);
-        const done = pending.get(id);
-        if (done) { pending.delete(id); done(bytes); }
-      };
-      await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-      window.__floorMuxCall = (op, f, twoFrame = false) => new Promise(resolve => {
-        const id = nextId++;
-        pending.set(id, resolve);
-        ws.send(JSON.stringify({ id, op, f, twoFrame }));
-      });
-      const frame = document.getElementById('rsi-floor-preview-iframe');
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('floor iframe handshake timed out')), 5000);
-        const onPong = ev => {
-          if (!ev.data?.floorPong) return;
-          clearTimeout(timer);
-          clearInterval(retry);
-          window.removeEventListener('message', onPong);
-          resolve(true);
-        };
-        window.addEventListener('message', onPong);
-        const retry = setInterval(() => frame.contentWindow?.postMessage({ floorPing: 1 }, '*'), 10);
-        frame.contentWindow?.postMessage({ floorPing: 1 }, '*');
-      });
-    }, diffLines);
-
-    const buckets = { diff: [], inline: [], html: [], png: [] };
-    for (let round = 0; round < WARMUP + SAMPLES * 2; round++) {
-      for (const kind of ['diff', 'inline', 'html', 'png']) {
-        await page.evaluate(async ({ kind, round, fileIdx }) => {
-          const btn = document.getElementById('rsi-floor-preview-btn');
-          const toggle = document.getElementById('rsi-floor-toggle');
-          const title = document.getElementById('rsi-floor-title');
-          const nav = document.getElementById('rsi-floor-nav');
-          const viewer = document.getElementById('rsi-floor-viewer');
-          const box = document.getElementById('rsi-floor-preview-box');
-          const frame = document.getElementById('rsi-floor-preview-iframe');
-          box.replaceChildren();
-          nav.hidden = false;
-          viewer.hidden = true;
-          frame.hidden = true;
-          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-          window.__floorPreviewMs = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error(`preview floor timed out: ${kind}`)), 15_000);
-            btn.addEventListener('click', () => {
-              const start = performance.now();
-              const finish = () => {
-                clearTimeout(timer);
-                resolve(performance.now() - start);
-              };
-              const reveal = name => {
-                title.textContent = name;
-                nav.hidden = true;
-                viewer.hidden = false;
-                toggle.focus({ preventScroll: true });
-              };
-              if (kind === 'diff') {
-                void Promise.all([
-                  window.__floorMuxCall('read', 'a-diff-target.ts'),
-                  window.__floorMuxCall('watch', 'a-diff-target.ts'),
-                ]).then(() => {
-                  reveal('a-diff-target.ts');
-                  const wrap = document.createElement('div');
-                  for (const line of window.__floorDiffLines.split('\n')) {
-                    const row = document.createElement('div');
-                    row.textContent = line;
-                    wrap.append(row);
-                  }
-                  box.append(wrap);
-                  requestAnimationFrame(() => {
-                    if (wrap.getBoundingClientRect().width > 0) finish();
-                    else requestAnimationFrame(finish);
-                  });
-                }, reject);
-              } else if (kind === 'inline') {
-                const obs = new MutationObserver(() => {
-                  const target = box.querySelector('pre');
-                  if (target && target.getBoundingClientRect().width > 0) {
-                    obs.disconnect();
-                    finish();
-                  }
-                });
-                obs.observe(box, { childList: true, subtree: true });
-                const p = Promise.all([
-                  window.__floorMuxCall('read', `region-${fileIdx}.csv`),
-                  window.__floorMuxCall('watch', `region-${fileIdx}.csv`),
-                ]);
-                reveal(`region-${fileIdx}.csv`);
-                void p.then(([bytes]) => {
-                  const pre = document.createElement('pre');
-                  pre.textContent = new TextDecoder().decode(bytes);
-                  box.append(pre);
-                }, reject);
-              } else if (kind === 'html') {
-                const token = `HTML_FLOOR_${round}`;
-                const onMsg = ev => {
-                  if (ev.data?.floorHtmlDone !== token) return;
-                  window.removeEventListener('message', onMsg);
-                  finish();
-                };
-                window.addEventListener('message', onMsg);
-                const p = Promise.all([
-                  window.__floorMuxCall('read', `summary-${fileIdx}.html`),
-                  window.__floorMuxCall('watch', `summary-${fileIdx}.html`),
-                ]);
-                reveal(`summary-${fileIdx}.html`);
-                frame.hidden = false;
-                void p.then(([bytes]) => {
-                  frame.contentWindow.postMessage({ token, bytes }, '*');
-                }, reject);
-              } else if (kind === 'png') {
-                const p = Promise.all([
-                  window.__floorMuxCall('read', `tile-${fileIdx}.png`, true),
-                  window.__floorMuxCall('watch', `tile-${fileIdx}.png`, true),
-                ]);
-                reveal(`tile-${fileIdx}.png`);
-                void p.then(([bytes]) => {
-                  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-                  const img = document.createElement('img');
-                  img.decoding = 'sync';
-                  img.style.boxShadow = '0 2px 12px #0002';
-                  let settled = false;
-                  let ro;
-                  const check = () => {
-                    if (settled) return;
-                    if (img.complete && img.naturalWidth > 0 && img.getBoundingClientRect().width > 0) {
-                      settled = true;
-                      ro?.disconnect();
-                      URL.revokeObjectURL(url);
-                      finish();
-                    } else {
-                      requestAnimationFrame(check);
-                    }
-                  };
-                  img.addEventListener('load', check, { once: true });
-                  img.onerror = err => {
-                    ro?.disconnect();
-                    URL.revokeObjectURL(url);
-                    reject(err);
-                  };
-                  const bar = document.createElement('div');
-                  for (const l of ['Fit', '−', '100%', '+', '1:1']) {
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.textContent = l;
-                    bar.append(b);
-                  }
-                  const stage = document.createElement('div');
-                  stage.style.padding = '16px';
-                  ro = new ResizeObserver(() => {});
-                  ro.observe(stage);
-                  stage.append(img);
-                  box.append(bar, stage);
-                  img.src = url;
-                  queueMicrotask(check);
-                }, reject);
-              }
-            }, { once: true });
-          });
-        }, { kind, round, fileIdx: round % ROUNDS });
-        await page.locator('#rsi-floor-preview-btn').click();
-        const ms = await page.evaluate(() => window.__floorPreviewMs);
-        if (round >= WARMUP) buckets[kind].push(ms);
-      }
-    }
-
-    const pairAvg = arr => Array.from({ length: SAMPLES }, (_, i) => (arr[i * 2] + arr[i * 2 + 1]) / 2);
-    const diffFloor = pairAvg(buckets.diff);
-    const inlineFloor = pairAvg(buckets.inline);
-    const htmlFloor = pairAvg(buckets.html);
-    const pngFloor = pairAvg(buckets.png);
-    measurements.floor_samples_ms.unified_diff = diffFloor.slice();
-    measurements.floor_samples_ms.split_diff = diffFloor.slice();
-    for (const mode of ['pdf', 'xlsx', 'csv', 'docx', 'pptx', 'markdown', 'code']) {
-      measurements.floor_samples_ms[mode] = inlineFloor.slice();
-    }
-    measurements.floor_samples_ms.html = liveOverrides?.html ?? htmlFloor;
-    measurements.floor_samples_ms.png = liveOverrides?.png ?? pngFloor;
-  } finally {
-    try { floorDaemon.kill('SIGTERM'); } catch {}
-    for (const s of floorSockets) s.destroy();
-    floorServer.closeAllConnections?.();
-    floorServer.close();
-    await unlink(udsPath).catch(() => {});
-  }
-}
-
 
 async function stageWorkspaceFixtures(workspace) {
   await mkdir(workspace, { recursive: true });
@@ -1367,7 +654,7 @@ function installNativePreviewClock() {
     if (canvas) return canvas.width > 0 && canvas.getBoundingClientRect().width > 0;
     const target =
       root.querySelector('.ooxml-page, [role="gridcell"], article.md-body pre code, pre.code-pre[data-highlighted]') ||
-      root.querySelector('.html-sandbox-host')?.shadowRoot?.querySelector('h1');
+      root.querySelector('iframe.html-sandbox-host[data-loaded]');
     if (target) return target.getBoundingClientRect().width > 0;
     return Boolean(image && image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0);
   }
@@ -1384,7 +671,8 @@ function installNativePreviewClock() {
       window.__previewClick = performance.timeOrigin + performance.now();
     }, true);
     addEventListener('message', event => {
-      if (event.data?.__rsiPreviewFrameAt && typeof event.data.name === 'string') {
+      if (event.data?.__rsiPreviewFrameAt && typeof event.data.name === 'string' &&
+          document.querySelector('.rsi-dock-host:not([hidden]) .rsi-file-viewer > iframe:not([hidden])')?.contentWindow === event.source) {
         window.__previewFrame = { name: event.data.name, at: event.data.__rsiPreviewFrameAt };
         settleWait(event.data.name, event.data.__rsiPreviewFrameAt);
       }
@@ -1393,7 +681,7 @@ function installNativePreviewClock() {
     let inlineObs = null;
     const checkInline = () => {
       inlineRaf = 0;
-      const host = document.querySelector('.rsi-file-viewer:not([hidden]) .rsi-inline-preview:not([hidden])');
+      const host = document.querySelector('.rsi-dock-host:not([hidden]) .rsi-file-viewer:not([hidden]) .rsi-inline-preview:not([hidden])');
       const name = host?.dataset?.previewName;
       if (!name || window.__previewInline?.name === name) return;
       if (isPreviewNodeReady(host)) {
@@ -1408,7 +696,7 @@ function installNativePreviewClock() {
       if (window.__previewInline?.name === name) window.__previewInline = null;
       if (window.__previewFrame?.name === name) window.__previewFrame = null;
       if (!isFrame && !inlineObs) {
-        const target = document.querySelector('.rsi-file-preview') || document.documentElement;
+        const target = document.getElementById('rsi-inspector');
         inlineObs = new MutationObserver(checkInline);
         inlineObs.observe(target, {
           subtree: true,
@@ -1448,7 +736,6 @@ function installNativePreviewClock() {
         parent.postMessage({ __rsiPreviewFrameAt: at, name }, '*');
       } else {
         requestAnimationFrame(check);
-        setTimeout(check, 4);
       }
     };
     queueMicrotask(check);
@@ -1505,12 +792,12 @@ async function verifySheet(container, mode, round) {
   const read = native ? () => nativeCells(container.getByRole('grid')) : () => referenceCells(container);
   if (mode === 'csv') return await read() === `CSV_ROUND_${round}, North\tAmount\nSummary\t${420 + round}\n\t`;
   if (!native && await container.locator('[data-excel-formula-warning]').count() !== 1) return false;
-  const tabs = container.locator(native ? 'select option' : '.luckysheet-sheets-item-name');
+  const tabs = container.locator(native ? '.sheet-tabs [role="tab"]' : '.luckysheet-sheets-item-name');
   if ((await tabs.allTextContents()).join('|') !== 'Metrics|Archive') return false;
   const [first, second] = workbook(round);
   const tsv = rows => rows.map(row => row.join('\t')).join('\n');
   if (await read() !== tsv(first)) return false;
-  if (native) await container.getByRole('combobox').selectOption({label: 'Archive'});
+  if (native) await container.getByRole('tab',{name:'Archive',exact:true}).click();
   else {
     await tabs.last().click();
     await container.locator('.fortune-fx-input').filter({hasText: 'Archive'}).waitFor();
@@ -1550,10 +837,17 @@ async function verifyPages(root, mode, round) {
     const normalize = text => text.replace(/[\s•]+/gu, '');
     const reference = doc.hasAttribute('data-pdf-preview');
     const pdf = mode === 'pdf';
-    const pages = doc.querySelectorAll(reference ? '[data-pdf-page]' : '.ooxml-page');
+    if (reference) {
+      const deadline = performance.now() + 15_000;
+      while (!doc.querySelector('.page[data-page-number="1"] .textLayer')?.textContent) {
+        if (performance.now() >= deadline) return false;
+        await new Promise(requestAnimationFrame);
+      }
+    }
+    const pages = doc.querySelectorAll(reference ? '.page[data-page-number]' : '.ooxml-page');
     const count = reference || !pdf ? pages.length : Number(doc.dataset.totalPages);
     if (count !== expected.length) return false;
-    const nextPage = document.querySelector('[aria-label="Next page"]');
+    const nextPage = doc.parentElement.querySelector('[aria-label="Next page"]');
     for (let i = 0; i < count; i++) {
       let text;
       if (reference) {
@@ -1561,16 +855,22 @@ async function verifyPages(root, mode, round) {
         const page = pages[i];
         page.scrollIntoView({block: 'center', behavior: 'instant'});
         const deadline = performance.now() + 15_000;
-        while (!page.querySelector('[data-document-zoom-surface]:not([hidden]) canvas')?.width) {
+        while (!page.querySelector('.canvasWrapper canvas')?.width || !page.querySelector('.textLayer')?.textContent) {
           if (performance.now() >= deadline) return false;
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
-        text = page.querySelector('[data-pdf-text]').textContent;
+        text = page.querySelector('.textLayer').textContent;
       } else if (pdf) {
         // The native viewer recycles off-screen page shells.
         if (i) nextPage.click();
-        const page = doc.querySelector(`[data-page-index="${i + 1}"][data-rendered="1"]`);
-        if (!page?.querySelector('canvas')?.width) return false;
+        const selector = `[data-page-index="${i + 1}"][data-rendered="1"]`;
+        const deadline = performance.now() + 15_000;
+        let page = doc.querySelector(selector);
+        while (!page?.querySelector("canvas")?.width) {
+          if (performance.now() >= deadline) return false;
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          page = doc.querySelector(selector);
+        }
         text = page.querySelector('.pdf-text-layer').textContent;
       } else {
         text = pages[i].textContent;
@@ -1636,32 +936,16 @@ async function armInBrowserTimer(page, kind, arg) {
                 if (splitTool) splitTool.click();
                 const el = document.querySelector('[data-changes-review] [data-review-view="unified"]');
                 ready = Boolean(el && el.querySelector('[data-diff-line="add"]') && (el.textContent || '').includes(arg));
-              } else if (kind === 'ref-pdf') {
-                const el = document.querySelector('[data-pdf-preview]');
-                const modeEl = el?.closest('[data-document-zoom-mode]');
-                const zoom = Number(modeEl?.style.getPropertyValue('--document-zoom') || '0');
-                const c1 = el?.querySelector('[data-pdf-page="1"] [data-document-zoom-surface]:not([hidden]) canvas');
-                const pageW = parseFloat(c1?.style.getPropertyValue('--pdf-page-width') || '0');
-                const scrollport = modeEl?.firstElementChild;
-                const vpW = scrollport?.clientWidth || modeEl?.clientWidth || 0;
-                const dpr = window.devicePixelRatio || 1;
-                const needsShrink = vpW > 24 && pageW > 0 && vpW - 24 < pageW - 1;
-                const zoomSettled = zoom > 0 && (!needsShrink || zoom < 0.999);
-                const expectedW = pageW > 0 && zoom > 0 ? Math.max(1, Math.floor(pageW * dpr * zoom)) : 0;
-                ready = Boolean(
-                  c1 &&
-                    zoomSettled &&
-                    expectedW > 0 &&
-                    Math.abs(c1.width - expectedW) <= 2 &&
-                    (el.textContent || '').includes(arg),
-                );
+              } else if (kind === 'ref-pdf' || kind === 'ref-docx' || kind === 'ref-pptx') {
+                if (document.querySelector('[data-textpreview-failed]')) throw new Error(kind + ' conversion failed');
+                const first = document.querySelector('[data-pdf-preview] .page[data-page-number="1"]');
+                const canvas = first?.querySelector('.canvasWrapper canvas');
+                const width = canvas?.getBoundingClientRect().width;
+                ready = width > 0 && Math.abs(canvas.width - width * devicePixelRatio) <= 2 &&
+                  first.querySelector('.textLayer')?.textContent.includes(arg);
               } else if (kind === 'ref-xlsx' || kind === 'ref-csv') {
                 const el = document.querySelector('[data-excel-preview]');
                 ready = el?.querySelector('canvas')?.width > 0 && el.querySelector('.fortune-fx-input')?.textContent === arg;
-              } else if (kind === 'ref-docx' || kind === 'ref-pptx') {
-                if (document.querySelector('[data-textpreview-failed]')) throw new Error(`${kind} conversion failed`);
-                const first = document.querySelector('[data-pdf-page="1"] [data-document-zoom-surface]:not([hidden])');
-                ready = first?.querySelector('canvas')?.width > 0 && first.querySelector('[data-pdf-text]')?.textContent.includes(arg);
               } else if (kind === 'ref-html') {
                 ready = htmlLoaded;
               } else if (kind === 'ref-png') {
@@ -1679,8 +963,8 @@ async function armInBrowserTimer(page, kind, arg) {
                     (el.textContent || '').includes(arg),
                 );
               } else if (kind === 'ref-code') {
-                const el = document.querySelector('[data-code-preview]');
-                ready = Boolean(el && el.querySelector('pre.shiki') && (el.textContent || '').includes(arg));
+                const el = document.querySelector('[data-textpreview-content] [data-code-viewer] .cm-content');
+                ready = Boolean(el && el.querySelector('.cm-line span') && (el.textContent || '').includes(arg));
               }
               if (ready) {
                 const first = performance.now() - start;
@@ -1746,7 +1030,7 @@ function matchesDiffSource(mode, rows) {
 }
 
 async function recordDiff(page, mode, round, measurements) {
-  const { first, elapsed, pages, rows } = await page.evaluate(async ({ mode, product }) => {
+  const { first, elapsed, pages, rows, degraded } = await page.evaluate(async ({ mode, product }) => {
     const timing = await window.__previewSampleMs;
     const target = document.querySelector(product === 'native' ? '#rsi-inspector' : '[data-changes-review]');
     const field = target.querySelector('.rsi-diff-pager:not([hidden]) input');
@@ -1798,7 +1082,9 @@ async function recordDiff(page, mode, round, measurements) {
       }
     }
     reset();
-    return { ...timing, rows };
+    const degraded = target.querySelector('[data-diff-coarse]') ? 'coarse' :
+      target.querySelector('[data-diff-truncated]') ? 'truncated' : null;
+    return { ...timing, rows, degraded };
   }, { mode, product });
 
   const key = mode + '_diff';
@@ -1809,6 +1095,10 @@ async function recordDiff(page, mode, round, measurements) {
     work_equivalent[key] = matchesDiffSource(mode, rows);
   } else {
     work_equivalent[key] &&= pages === diff_pages[key] && isDeepStrictEqual(rows, diff_rows[key]);
+  }
+  if (degraded) {
+    measurements.degraded_diff[key] = degraded;
+    work_equivalent[key] = false;
   }
   if (round >= WARMUP) {
     measurements.samples_ms[key].push(elapsed);
@@ -1823,8 +1113,8 @@ async function recordDiff(page, mode, round, measurements) {
 
 async function waitNativeFormatReady(page, mode, roundIdx) {
   const root = mode === 'html'
-    ? page.locator('.rsi-file-preview').frameLocator('iframe')
-    : page.locator('.rsi-file-preview .rsi-inline-preview');
+    ? page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview').frameLocator('iframe')
+    : page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview .rsi-inline-preview');
   if (mode === 'pdf') {
     await root.locator('[data-preview-format="pdf"][data-total-pages="900"]').waitFor({ state: 'attached' });
     await root.locator('[data-preview-format="pdf"] [data-page-index="1"][data-rendered="1"] canvas').waitFor({ state: 'visible' });
@@ -1844,7 +1134,7 @@ async function waitNativeFormatReady(page, mode, roundIdx) {
   if (mode === 'pptx' || mode === 'docx') {
     return verifyPages(root.locator(`[data-preview-format="${mode}"]`), mode, roundIdx);
   }
-  if (mode === 'html') return validHtml(root.locator('.html-sandbox-host'), roundIdx);
+  if (mode === 'html') return validHtml(root.frameLocator('iframe.html-sandbox-host'), roundIdx);
   if (mode === 'png') return validPixels(root.locator('img.preview-image'), roundIdx);
   if (mode === 'markdown') {
     await root.locator('article.md-body .md-frontmatter table').waitFor({ state: 'visible' });
@@ -1880,7 +1170,7 @@ async function runNative(page) {
       if (completedTool && prompt === nativePatchPrompt) mutateDiffTargetSync(service.workspace);
     },
   });
-  let failure;
+  let failure, floor;
   try {
     await stageWorkspaceFixtures(service.workspace);
     if (!ceremonyOnly) await page.addInitScript(installNativePreviewClock);
@@ -1897,7 +1187,7 @@ async function runNative(page) {
     if (ceremonyOnly) {
       await collector.sample(page, service);
       await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-      const panel = page.locator('.rsi-file-preview');
+      const panel = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
       const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
       await panel.getByRole('button', { name: 'engine-0.ts', exact: true }).click();
       assert(await waitNativeFormatReady(page, 'code', 0), 'native ceremony code preview must render');
@@ -1925,6 +1215,7 @@ async function runNative(page) {
     await page.locator('#rsi-inspector').waitFor({ state: 'hidden' });
 
     const measurements = previewMeasurements();
+    floor = await interleavedFloors(page,service.workspace,measurements);
     const { samples_ms: samples, work_equivalent: workEquivalent } = measurements;
 
     const inspector = page.locator('#rsi-inspector');
@@ -1961,6 +1252,7 @@ async function runNative(page) {
       await armInBrowserTimer(page, 'native-unified-diff', DIFF_SENTINEL);
       await reviewTabBtn.click();
       await recordDiff(page, 'unified', i, measurements);
+      await floor.sample('unified_diff',i);
       await closeReviewInspector();
     }
 
@@ -1977,61 +1269,37 @@ async function runNative(page) {
       await armInBrowserTimer(page, 'native-split-diff', DIFF_SENTINEL);
       await reviewTabBtn.click();
       await recordDiff(page, 'split', i, measurements);
+      await floor.sample('split_diff',i);
       await closeReviewInspector();
     }
 
     // Interleave formats with a distinct file per round in both products.
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-    const panel = page.locator('.rsi-file-preview');
+    const panel = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
     const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
     await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
 
-    const liveFloor = !ceremonyOnly ? await setupNativeLiveFloors(page) : null;
-    let liveFloors = null;
-    try {
-      for (let i = 0; i < ROUNDS; i++) {
-        for (const spec of formatSpecs) {
-          const filename = spec.file(i);
-          const subCount = !ceremonyOnly && i >= WARMUP && (spec.mode === 'html' || spec.mode === 'png') ? 11 : 1;
-          const subSamples = [];
-          let ok = true;
-          for (let sub = 0; sub < subCount; sub++) {
-            const btn = panel.getByRole('button', { name: filename, exact: true });
-            await btn.waitFor({ state: 'visible' });
-            await page.evaluate(({ name, isFrame }) => window.__armNativePreview(name, isFrame), {
-              name: filename,
-              isFrame: spec.mode === 'html',
-            });
-            await btn.click();
-            const elapsed = await nativePreviewElapsed(page);
-            subSamples.push(elapsed);
-            if (sub === subCount - 1) {
-              if (captureScreenshots && i === ROUNDS - 1) {
-                await page.screenshot({ path: join(report, `${spec.mode}.png`) });
-              }
-              ok = spec.mode === 'html' ? true : await waitNativeFormatReady(page, spec.mode, i);
-            }
-            await closePreview.click();
-            await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-            await page.evaluate(
-              delayMs => new Promise(resolve => requestAnimationFrame(() => (delayMs ? setTimeout(resolve, delayMs) : resolve()))),
-              subCount > 1 ? (sub % 3) * 5 : 0,
-            );
-          }
-          if (i >= WARMUP) {
-            subSamples.sort((a, b) => a - b);
-            const trimmed = subSamples.length >= 7 ? subSamples.slice(2, -2) : subSamples;
-            samples[spec.mode].push(trimmed.reduce((acc, v) => acc + v, 0) / trimmed.length);
-            workEquivalent[spec.mode] &&= ok;
-          }
-          if (liveFloor && (spec.mode === 'html' || spec.mode === 'png')) {
-            await liveFloor.sampleRound(spec.mode, i);
-          }
+    for (let i = 0; i < ROUNDS; i++) {
+      for (const spec of formatSpecs) {
+        const filename = spec.file(i);
+        const btn = panel.getByRole('button', { name:filename,exact:true });
+        await btn.waitFor({ state:'visible' });
+        await page.evaluate(({name,isFrame}) => window.__armNativePreview(name,isFrame),
+          {name:filename,isFrame:spec.mode === 'html'});
+        await btn.click();
+        const elapsed = await nativePreviewElapsed(page);
+        const ok = await waitNativeFormatReady(page,spec.mode,i);
+        if (captureScreenshots && i === ROUNDS-1) {
+          await page.screenshot({path:join(report,spec.mode+'.png')});
         }
+        if (i >= WARMUP) {
+          samples[spec.mode].push(elapsed);
+          workEquivalent[spec.mode] &&= ok;
+        }
+        await closePreview.click();
+        await page.locator('#rsi-file-navigator').waitFor({state:'visible'});
+        await floor.sample(spec.mode,i,filename);
       }
-      if (liveFloor) liveFloors = await liveFloor.finish();
-    } finally {
-      if (liveFloor && !liveFloors) await liveFloor.cleanup();
     }
 
     for (let i = WARMUP; i < ROUNDS; i++) {
@@ -2044,9 +1312,6 @@ async function runNative(page) {
       await closePreview.click();
     }
 
-    if (!ceremonyOnly) {
-      await collectPreviewFloorSamples(page, measurements, service.workspace, liveFloors);
-    }
     return measurements;
   } catch (error) {
     failure = error;
@@ -2055,6 +1320,7 @@ async function runNative(page) {
     }
     throw error;
   } finally {
+    await floor?.close();
     await finishFixture(failure, () => service.close());
   }
 }
@@ -2085,30 +1351,8 @@ async function ensureReferenceFilesTree(page) {
 
 async function waitReferenceFormatReady(page, mode, roundIdx) {
   if (mode === 'pdf') {
-    const root = page.locator('[data-pdf-preview]').first();
-    await root.waitFor({ state: 'visible', timeout: 45_000 });
-    await page.waitForFunction(
-      expected => {
-        const el = document.querySelector('[data-pdf-preview]');
-        if (!el) return false;
-        const modeEl = el.closest('[data-document-zoom-mode]');
-        const zoom = Number(modeEl?.style.getPropertyValue('--document-zoom') || '0');
-        const c1 = el.querySelector('[data-pdf-page="1"] [data-document-zoom-surface]:not([hidden]) canvas');
-        if (!c1 || c1.width <= 0) return false;
-        const pageW = parseFloat(c1.style.getPropertyValue('--pdf-page-width') || '0');
-        const scrollport = modeEl?.firstElementChild;
-        const vpW = scrollport?.clientWidth || modeEl?.clientWidth || 0;
-        const dpr = window.devicePixelRatio || 1;
-        const needsShrink = vpW > 24 && pageW > 0 && vpW - 24 < pageW - 1;
-        const zoomSettled = zoom > 0 && (!needsShrink || zoom < 0.999);
-        const expectedW = pageW > 0 && zoom > 0 ? Math.max(1, Math.floor(pageW * dpr * zoom)) : 0;
-        if (!zoomSettled || expectedW <= 0 || Math.abs(c1.width - expectedW) > 2) return false;
-        return (el.textContent || '').includes(expected);
-      },
-      `PDF_BENCH_ROUND_${roundIdx}_PAGE_1`,
-      { timeout: 45_000 },
-    );
-    return true;
+    return page.locator('[data-pdf-preview] .page[data-page-number="1"] .textLayer')
+      .evaluate((el,expected) => el.textContent.includes(expected), `PDF_BENCH_ROUND_${roundIdx}_PAGE_1`);
   }
   if (mode === 'xlsx' || mode === 'csv') return verifySheet(page.locator('[data-excel-preview]'), mode, roundIdx);
   if (mode === 'docx' || mode === 'pptx') {
@@ -2134,13 +1378,13 @@ async function waitReferenceFormatReady(page, mode, roundIdx) {
     return true;
   }
   if (mode === 'code') {
-    const root = page.locator('[data-code-preview]').first();
+    const root = page.locator('[data-textpreview-content] [data-code-viewer] .cm-content').first();
     await root.waitFor({ state: 'visible', timeout: 30_000 });
     await page.waitForFunction(
       expected => {
-        const el = document.querySelector('[data-code-preview]');
+        const el = document.querySelector('[data-textpreview-content] [data-code-viewer] .cm-content');
         if (!el) return false;
-        return Boolean(el.querySelector('pre.shiki') && (el.textContent || '').includes(expected));
+        return Boolean(el.querySelector('.cm-line span') && (el.textContent || '').includes(expected));
       },
       `CODE_ROUND_${roundIdx}`,
       { timeout: 30_000 },
@@ -2162,7 +1406,7 @@ async function runReference(page) {
       writeFileSync(card, CARD_AFTER);
     },
   });
-  let shell;
+  let shell, floor;
   try {
     shell = launchShell({
     collector,
@@ -2221,6 +1465,7 @@ async function runReference(page) {
     await changedCardBtn.waitFor({ state: 'visible', timeout: 30_000 });
 
     const measurements = previewMeasurements();
+    floor = await interleavedFloors(page,workspace,measurements);
     const { samples_ms: samples, work_equivalent: workEquivalent } = measurements;
 
     // 1. Unified & Split Diff (in-browser click-to-paint timing)
@@ -2229,6 +1474,7 @@ async function runReference(page) {
       await armInBrowserTimer(page, 'ref-unified-diff', DIFF_SENTINEL);
       await changedCardBtn.click();
       await recordDiff(page, 'unified', i, measurements);
+      await floor.sample('unified_diff',i);
       await closeReferenceActiveTab(page);
       await page.locator('[data-changes-review]').waitFor({ state: 'detached' });
 
@@ -2236,6 +1482,7 @@ async function runReference(page) {
       await armInBrowserTimer(page, 'ref-split-diff', DIFF_SENTINEL);
       await changedCardBtn.click();
       await recordDiff(page, 'split', i, measurements);
+      await floor.sample('split_diff',i);
       await closeReferenceActiveTab(page);
       await page.locator('[data-changes-review]').waitFor({ state: 'detached' });
     }
@@ -2258,6 +1505,7 @@ async function runReference(page) {
           workEquivalent[spec.mode] &&= ok;
         }
         await closeReferenceActiveTab(page);
+        await floor.sample(spec.mode,i,filename);
         await page.locator('[data-textpreview-path]').waitFor({ state: 'detached' }).catch(() => {});
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       }
@@ -2274,7 +1522,6 @@ async function runReference(page) {
       await closeReferenceActiveTab(page);
     }
 
-    if (!ceremonyOnly) await collectPreviewFloorSamples(page, measurements, workspace);
     return measurements;
   } catch (error) {
     if (!page.isClosed()) {
@@ -2282,6 +1529,7 @@ async function runReference(page) {
     }
     throw new Error(`Reference file-preview benchmark failed. ${shell?.diagnostic?.() ?? ''}`, { cause: error });
   } finally {
+    await floor?.close();
     await shell?.close().catch(() => {});
     await provider.close();
   }
