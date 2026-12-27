@@ -11,6 +11,7 @@ import {
   BROWSER_CHECKPOINT_STORAGE_KEY,
   BrowserNavigation,
   loadBrowserCheckpoints,
+  MAX_BROWSER_CHECKPOINTS,
   MAX_BROWSER_HISTORY,
   saveBrowserCheckpoints,
 } from "../src/features/sidebar-browser/navigation.ts";
@@ -126,17 +127,28 @@ test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoi
   assert.equal(SIDEBAR_BROWSER_SHORTCUT_DEFAULTS["web:windows"], "Mod+Alt+KeyT");
   assert.equal(SIDEBAR_BROWSER_SHORTCUT_DEFAULTS["web:linux"], "");
 
-  const target = { kind:"https", title:"Example Docs", url:"https://example.com/docs" };
+  const target = parseBrowserAddress("https://example.com/docs").target;
   const blank = {id:"blank"};
   saveBrowserCheckpoints([{id:"first", target}, blank], storage);
-  const checkpoint = {title:target.title, url:target.url};
-  assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), [checkpoint]);
+  assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), [target.url]);
   storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify([
-    checkpoint, {url:"file:///etc/passwd"}, {url:"http://127.0.0.1:8787/"}, null, {url:44},
+    target.url, "file:///etc/passwd", "http://127.0.0.1:8787/", null, {url:target.url,title:"Unverified label"},
   ]));
   assert.deepEqual(loadBrowserCheckpoints("http://127.0.0.1:8787", storage), [target]);
   saveBrowserCheckpoints([blank], storage);
   assert.equal(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY), null);
+});
+
+test("browser checkpoints retain only the latest 24 saved addresses, in tab order", () => {
+  const storage = memoryStorage();
+  const tabs = Array.from({length: MAX_BROWSER_CHECKPOINTS + 3}, (_, i) => ({
+    id: String(i), target: parseBrowserAddress(`https://example.com/${i}`).target,
+  }));
+  const latest = tabs.slice(-MAX_BROWSER_CHECKPOINTS).map(tab => tab.target);
+  saveBrowserCheckpoints([...tabs, {id:"blank"}], storage);
+  assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), latest.map(tab => tab.url));
+  storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(tabs.map(tab => tab.target.url)));
+  assert.deepEqual(loadBrowserCheckpoints(undefined, storage), latest);
 });
 
 test("blocked Web storage leaves the optional browser usable without persistence", () => {

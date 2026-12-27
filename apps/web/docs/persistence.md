@@ -135,8 +135,10 @@ Device layout and Files search choices live in browser-local
   via `removeItem` when restored to defaults.
 - `rsi.web.sidebarBrowserEnabled` stores only explicit Web opt-out (`0`).
   Returning to the default removes that key. Only enabled profiles
-  read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 local
-  `{ title, url }` checkpoints. Restoring assigns fresh window-local tab IDs.
+  read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 address
+  strings. Restoring checks each address against the current application
+  origin, derives its tab label from the hostname and assigns a fresh
+  window-local tab ID.
   Address changes and closing a saved tab update the list. Closing the last
   saved tab clears it. Reload, explicit restore, sandbox changes and blank
   tabs cause no checkpoint writes. Disabling the feature releases all its

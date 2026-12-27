@@ -1,6 +1,6 @@
 /** Application-known iframe navigation state machine and restart checkpoints. */
 import type { BrowserDockTab, BrowserTarget } from "../../kernel/dockkit.ts";
-import { MAX_BROWSER_URL_LENGTH, parseBrowserAddress } from "./url.ts";
+import { parseBrowserAddress } from "./url.ts";
 
 export const MAX_BROWSER_HISTORY = 100;
 export const MAX_BROWSER_CHECKPOINTS = 24;
@@ -62,13 +62,11 @@ export function loadBrowserCheckpoints(
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const valid: BrowserTarget[] = [];
-    for (const item of parsed.slice(-MAX_BROWSER_CHECKPOINTS)) {
-      if (typeof item?.url !== "string") continue;
-      const checked = parseBrowserAddress(item.url, applicationOrigin);
-      if (!checked.ok) continue;
-      const title = typeof item.title === "string" && item.title.length <= MAX_BROWSER_URL_LENGTH
-        ? item.title.trim() : "";
-      valid.push(title ? { ...checked.target, title } : checked.target);
+    for (let i = Math.max(0, parsed.length - MAX_BROWSER_CHECKPOINTS); i < parsed.length; i++) {
+      const address = parsed[i];
+      if (typeof address !== "string") continue;
+      const checked = parseBrowserAddress(address, applicationOrigin);
+      if (checked.ok) valid.push(checked.target);
     }
     return valid;
   } catch {
@@ -86,7 +84,7 @@ export function saveBrowserCheckpoints(
     const saved = [];
     for (let i = tabs.length - 1; i >= 0 && saved.length < MAX_BROWSER_CHECKPOINTS; i--) {
       const target = tabs[i]!.target;
-      if (target) saved.push({ title: target.title, url: target.url });
+      if (target) saved.push(target.url);
     }
     if (saved.length) storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(saved.reverse()));
     else storage.removeItem(BROWSER_CHECKPOINT_STORAGE_KEY);
