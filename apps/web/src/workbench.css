@@ -338,7 +338,7 @@ html[data-input-modality="keyboard"] :is(
   display: none !important;
 }
 
-::placeholder { color: var(--rsi-text-muted); opacity: 1; }
+::placeholder { color: light-dark(#64686f, #adb2b8); opacity: 1; }
 .rsi-composer-input::after,
 .rsi-child-composer textarea::placeholder {
   color: light-dark(rgb(100, 108, 119), rgb(162, 167, 174));
@@ -7314,7 +7314,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   width: 100%; min-width: 0; min-height: 36px; margin-top: 6px; padding-inline: 12px; font: inherit; color: inherit;
   background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
 }
-.rsi-font-family-row input::placeholder { color: var(--rsi-text-muted); }
 .rsi-font-toggle { width: 32px; height: 36px; color: var(--rsi-text-muted); background: transparent; border: 0; cursor: pointer; }
 .rsi-font-toggle::before { content: ""; display: inline-block; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
 .rsi-font-toggle[aria-expanded=true]::before { transform: rotate(225deg); }
@@ -8720,10 +8719,6 @@ select.rsi-models-input {
 
 .rsi-models-input[aria-invalid="true"] {
   border-color: var(--rsi-danger);
-}
-
-.rsi-models-input::placeholder {
-  color: var(--rsi-text-muted);
 }
 
 .rsi-models-input:disabled {
@@ -11141,9 +11136,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   line-height: 22px;
   color: var(--rsi-text);
 }
-.rsi-dir-create-input::placeholder {
-  color: var(--rsi-text-muted);
-}
 .rsi-dir-create-actions {
   display: flex;
   align-items: center;
@@ -12194,9 +12186,6 @@ button.rsi-history-notice { cursor: pointer; }
   color: var(--rsi-text);
   font: inherit;
   font-size: 13px;
-}
-.rsi-mine-search input::placeholder {
-  color: var(--rsi-text-tertiary);
 }
 .rsi-mine-groups {
   flex: 1 1 auto;

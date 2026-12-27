@@ -48,8 +48,9 @@ or #41c977 and #fa423e. Menus tint their underlying surface with
 70% #fcfdfe or 64% #303136. Keep text contrast at least 4.5 to 1.
 Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
 and a separate selection fill. The plugin directory groups settings
-and contributions with one heading per group and clear current state. Disabled action buttons appear muted. Placeholder
-text uses the muted text color at full opacity across the workbench.
+and contributions with one heading per group and clear current state. Disabled action buttons appear muted.
+Placeholder text uses #64686f or #adb2b8 at full opacity. Composer hints
+use #646c77 or #a2a7ae against the composer surface.
 Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
 Keep the paler caption color for decorative marks.
 The workspace section heading uses the muted text color with at least 4.5 to 1

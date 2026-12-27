@@ -20107,6 +20107,15 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     };
     await action("open-schedules").click();
     await action("select-reminder").waitFor();
+    const query = page.locator(".rsi-schedule-search-tools input[type=search]");
+    for (const scheme of ["dark", "light"]) {
+      await emulateTheme(page, scheme);
+      const colors = await query.evaluate(input => [
+        getComputedStyle(input, "::placeholder").color,
+        getComputedStyle(input.closest(".rsi-schedules")).backgroundColor,
+      ]);
+      assert(colorContrast(...colors) >= 4.5, colors.join(" on "));
+    }
     await page.evaluate(()=>{
       Date.now = () => new Date(2030,0,14,23,25,49).getTime();
       const env=window.__E2E__;
