@@ -44,7 +44,9 @@ The Runtime validates and
 accounts the captured identity for the Fiber lifetime but never asks executable
 plugin code to report it. The Runtime validates each desired
 configuration at its owning input boundary, then retains that bounded value as
-the proof reused by later attempts. Configuration numbers use the workspace's
+the proof reused by later attempts. A JSON null, boolean or empty container
+has a known compact size and one node. Charge its exact byte count without
+allocating a traversal stack or serializing it. Configuration numbers use the workspace's
 exact JSON representation, including decimal text that binary floating point
 cannot reproduce. Every preparation borrows that unchanged
 desired value without repeating boundary validation; it never receives a
