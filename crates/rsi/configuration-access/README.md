@@ -36,7 +36,11 @@ the Local grant snapshot; callers never automatically replay mutations.
 The Settings API holds a grant lease throughout each mutation.
 Granted remote callers may edit `rsi.agent`, select an existing default
 through `rsi.agent-presets` while preserving its roots, and edit
-`rsi.client`, `rsi.mcp` and `rsi.retrieval`. They may change the `rsi.agent-loop`,
+`rsi.client`, `rsi.retrieval` and `rsi.auxiliary-models`. Auxiliary task settings
+select existing models and control generated titles. They do not change provider
+credentials, the approval mode or the [protected deployment boundary](../auxiliary-models/README.md).
+MCP servers require the separate configuration review and save operations.
+Granted devices may change the `rsi.agent-loop`,
 `rsi.shell` and `rsi.subagent` limits. These limits confer no authority to run a
 command, approve a Tool or change the Host executable or environment.
 Clearing preset settings is Local-only because it can
@@ -86,9 +90,10 @@ mutation dispatcher, which treats an ordinary `Backend` error as uncertain.
 
 `retained` keeps a granted operation's admission and capacity until its owned work
 finishes, including after reply loss. Credential writes and MCP connection refresh
-use this seam. The `rsi.mcp` Settings namespace admits HTTP configuration only in
-its owning validator; Local stdio is kept in the Host Profile and is absent from
-remotely readable Settings values.
+use this seam. [Connector management](../configuration-api/README.md#connector-management)
+retains the same authority while staging credentials, committing private Settings
+and converging connections. Device grants permit HTTP management only. No caller
+can access `rsi.mcp` through the generic Settings API.
 
 Directory listing and creation hold the same admission lease through their actual
 filesystem worker, including after a caller timeout. This stronger grant is needed

@@ -358,7 +358,13 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
         .unwrap();
     let registry = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let mut scopes = Vec::new();
-    for namespace in ["rsi.agent", "rsi.agent-presets", "rsi.other"] {
+    for namespace in [
+        "rsi.agent",
+        "rsi.agent-presets",
+        "rsi.auxiliary-models",
+        "rsi.mcp",
+        "rsi.other",
+    ] {
         scopes.push(
             registry
                 .register(SettingsSpec {
@@ -401,6 +407,19 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
         for (namespace, name, value, expected_allowed) in [
             ("rsi.agent", "replace", json!({"enabled":true}), granted),
             ("rsi.agent", "clear", Value::Null, granted),
+            ("rsi.mcp", "replace", json!({}), false),
+            (
+                "rsi.auxiliary-models",
+                "set_fields",
+                json!({"generate_titles":false, "auto_review":{"model":"primary"}}),
+                granted,
+            ),
+            (
+                "rsi.auxiliary-models",
+                "reset_field",
+                json!("generate_titles"),
+                granted,
+            ),
             (
                 "rsi.agent-presets",
                 "replace",
@@ -439,6 +458,8 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
             let mut input = json!({"namespace":namespace,"expected":before.version()});
             if name == "replace" {
                 input["value"] = value;
+            } else if name == "reset_field" {
+                input["field"] = value;
             } else if name == "set_fields" {
                 input["fields"] = value;
             } else if name == "grouped_fields" {
@@ -453,6 +474,7 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
                     &match name {
                         "replace" => rsi_settings_api::Operation::Replace,
                         "clear" => rsi_settings_api::Operation::Clear,
+                        "reset_field" => rsi_settings_api::Operation::ResetField,
                         "set_fields" | "grouped_fields" => rsi_settings_api::Operation::SetFields,
                         _ => unreachable!(),
                     }
@@ -800,7 +822,7 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
     assert_eq!(source.reads.load(Ordering::SeqCst), 1);
     // This observer always returns a Host page, including for a valid preset request.
     assert!(matches!(
-        call(page_input(json!({"kind":"preset","id":"workflow"}), 32)).await,
+        call(page_input(json!({"kind":"preset","id":"ptc"}), 32)).await,
         Err(ApiError::Unavailable)
     ));
     assert_eq!(source.reads.load(Ordering::SeqCst), 2);
