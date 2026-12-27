@@ -148,7 +148,11 @@ itself negotiates the service connection.
   Check direct Add, draft continuity across tabs and keyboard focus
   after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
   the accepted settings are visible. Exercise the full-height credential
-  disclosure with the keyboard. An unsaved toggle survives opening and
+  disclosure with the keyboard. Check Shell artwork at both list and
+  detail size, that the credential hit area leaves the search
+  explanation readable, and that Back is visible and clear of the detail
+  header at tablet width. Disabling search retains the saved key.
+  An unsaved toggle survives opening and
   closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested

@@ -137,6 +137,9 @@ async function exercise(locale) {
   await input('diagnostics').check();
   await back();
   await open('shell');
+  const terminalArtwork = '[data-icon="plugin-artwork-terminal"]';
+  assert.equal(await page.locator('.rsi-mine-entry-icon ' + terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 22);
+  assert.equal(await detail.locator(terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 36);
   const shell = await read('rsi.shell');
   const outputHint = await input('output_bytes').evaluate(el =>
     document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
@@ -212,15 +215,36 @@ async function exercise(locale) {
   const providers = detail.locator('[data-section="retrieval-providers"]');
   await providers.locator('[data-retrieval-provider="exa"]').waitFor();
   await providers.locator('[data-retrieval-provider="local"]').waitFor();
+  await page.setViewportSize({width:960,height:780});
+  await page.mouse.move(0,0);
+  assert(await detail.evaluate(section => {
+    const back = section.querySelector('.rsi-plugin-back');
+    const hero = section.querySelector('.rsi-plugin-hero');
+    const rect = back.getBoundingClientRect();
+    return back.checkVisibility({opacityProperty:true}) && rect.height >= 44 && rect.bottom <= hero.getBoundingClientRect().top;
+  }), 'Back must be visible and clear of plugin artwork on tablets');
+  await page.setViewportSize(phone);
   await input('web_fetch').selectOption(String(!zh));
   await input('web_search').selectOption(String(!zh));
   await save();
   assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:!zh,web_search:!zh});
   const disclosure = detail.locator('summary');
+  await page.setViewportSize({width:390,height:510});
+  await detail.evaluate(section => {
+    const pane = section.closest('.rsi-mine-detail-pane');
+    pane.scrollTop = pane.scrollHeight;
+  });
+  assert(await detail.evaluate(section => {
+    const pane = section.closest('.rsi-mine-detail-pane');
+    const back = section.querySelector('.rsi-plugin-back').getBoundingClientRect();
+    return pane.scrollTop > 0 && Math.abs(back.top - pane.getBoundingClientRect().top) < 1;
+  }), 'Back stays reachable while scrolling a compact settings page');
+  await page.setViewportSize(phone);
   await disclosure.scrollIntoViewIfNeeded();
   assert(await disclosure.evaluate(control => {
     const {left, right, top, bottom, height} = control.getBoundingClientRect();
-    return height >= 44 && [top + 1, bottom - 1].every(y =>
+    const hint = document.querySelector('[data-retrieval-provider="exa"]');
+    return top >= hint.getBoundingClientRect().bottom && height >= 44 && [top + 1, bottom - 1].every(y =>
       control.contains(document.elementFromPoint((left + right) / 2, y)));
   }), 'The whole Exa key disclosure is a touch target');
   await disclosure.press('Enter');
@@ -263,6 +287,12 @@ async function exercise(locale) {
   assert.equal(await input('secret').inputValue(),'');
   const status = async () => (await api('exa-credential','status','read',{})).body.availability.kind;
   assert.equal(await status(),'configured');
+  if (!zh) {
+    await input('web_search').selectOption('false');
+    await save();
+    assert.equal((await read('rsi.retrieval')).value.web_search,false);
+    assert.equal(await status(),'configured');
+  }
   const replaced = await unsaved();
   await button(zh ? '断开连接':'Disconnect').click();
   await erased(replaced);

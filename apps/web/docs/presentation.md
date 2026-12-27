@@ -2713,9 +2713,12 @@ title with version/status tags, description, `36px` action controls, `Settings |
 Overview` underline tabs, flat hairline-divided settings fields with `34px`
 controls, and an optional `260px`
 metadata/facts rail on wide containers) while keeping the left rail visible on
-desktop (`Back` sits quietly in the top margin on desktop and expands to a
-full-bleed top navigation bar below 768px to return to the rail list). Reselecting the
-current row focuses the detail heading without discarding edits. Host plugin status
+desktop. Use the full artwork canvas for plugin illustrations, including
+Shell. Plain action glyphs use a smaller canvas to keep their visible
+size consistent with the illustrations. Back remains visible in the top
+margin without covering the detail header. Below 768px it stays at the top
+of the scrolling detail pane. Reselecting the current row focuses the detail
+heading without discarding edits. Host plugin status
 is an on-demand disclosure, visible without hover when no detail is selected.
 Below 768px the list and disclosure scroll together under the search field.
 The disclosure follows the last group without covering its actions. Opening
@@ -2811,8 +2814,11 @@ Web search and fetch presents two provider sections (`Web search provider` and
 and Fetch provider descriptions. The available choices follow the
 [retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
 selects its published provider or Disabled. Direct fetching is limited to
-public URLs. Search explains who receives queries and the separate key
-requirement. The native Exa key disclosure has a 44 pixel target and stays
+public URLs. Each provider section and selector share a heading.
+The search hint follows the selection, explaining how to enable search
+when off and where queries and credentials are used when on. Disabling
+search preserves the saved key until it is explicitly removed. The native
+Exa key disclosure has a 44 pixel target clear of the hint and stays
 usable if provider discovery fails. A retry refreshes the available choices
 without discarding edits or reading a credential. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm

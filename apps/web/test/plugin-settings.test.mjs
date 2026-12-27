@@ -397,14 +397,18 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   assert(host.find(el => el.tagName === "SUMMARY") === account);
   const hint = host.find(el => el.dataset.retrievalProvider === "exa");
   assert.equal(search.getAttribute("aria-describedby"), hint.id);
+  const explanation = hint.textContent;
+  assert.match(explanation, /choose Exa Search/);
   assert.equal(enable.disabled, false);
   assert.ok(host.find(el => el.dataset.retrievalProvider === "local"));
   search.value = "true";
   search.dispatchEvent({ type: "change" });
+  assert.match(hint.textContent, /send search queries to Exa using the API key/);
   const discard = host.find(el => el.dataset.action === "discard-plugin-settings");
   assert.equal(discard.hidden, false);
   discard.click();
   assert.equal(search.value, "false");
+  assert.equal(hint.textContent, explanation);
   assert.equal(fetch.value, "true");
   assert.equal(discard.hidden, true);
   assert.equal(providerCalls, 2);

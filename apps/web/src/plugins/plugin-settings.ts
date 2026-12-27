@@ -58,7 +58,7 @@ export function mountPluginSettings(
   const body = element("div", "", "rsi-plugin-detail-body");
   panel.dataset.pluginSettings = page;
   const hero = element("div", "", "rsi-plugin-hero");
-  const iconBox = element("span", "", "rsi-plugin-hero-icon" + (page === "diagnostics" ? " is-mono" : ""));
+  const iconBox = element("span", "", "rsi-plugin-hero-icon");
   iconBox.setAttribute("aria-hidden", "true");
   iconBox.append(icon(doc, pageArtwork[page]));
   const heading = element("div", "", "rsi-plugin-heading");
@@ -183,6 +183,7 @@ function options(
       const head = element("div", "", "rsi-plugin-field-head");
       const heading = element("h3", label, "rsi-plugin-section-title");
       heading.id = id + "-section";
+      section.setAttribute("aria-labelledby", heading.id);
       head.append(heading, makeOverrideMeta(name, label));
       const box = element("div", "", "rsi-web-provider-field");
       const input = element("select", "", "rsi-select");
@@ -212,13 +213,19 @@ function options(
         const builtIn = info.id === (kind === "search" ? "exa" : "local");
         on.textContent = builtIn ? t("pluginSettings.search.provider." + info.id) : info.title;
         hint.dataset.retrievalProvider = info.id;
-        hint.textContent = builtIn ? t("pluginSettings.search." + kind + "DefaultHint") : info.description;
+        if (!builtIn) hint.textContent = info.description;
+        else if (kind === "fetch") hint.textContent = t("pluginSettings.search.fetchDefaultHint");
       }
-      return {box, input, show};
+      return {box, input, hint, show};
     }
 
     const search = provider("search");
     const fetch = provider("fetch");
+    function describeSearch() {
+      if (search.hint.dataset.retrievalProvider !== "exa") return;
+      const text = t(search.input.value === "true" ? "pluginSettings.search.searchEnabledHint" : "pluginSettings.search.searchDefaultHint");
+      if (search.hint.textContent !== text) search.hint.textContent = text;
+    }
     const status = element("div", "", "rsi-plugin-status-slot");
     search.box.append(status);
     const dismiss = mountAccount(search.box, slots, "exa", t("pluginSettings.exa"), (host, signal) => credentialEditor(host, mux, signal));
@@ -230,6 +237,7 @@ function options(
         const providers = await readRetrievalProviders(mux, signal);
         if (signal.aborted) return;
         search.show(providers.search[0]);
+        describeSearch();
         fetch.show(providers.fetch[0]);
         status.replaceChildren();
       } catch {
@@ -248,7 +256,7 @@ function options(
       }
     }
     void discover();
-    return {inputs:[search.input, fetch.input], dismiss};
+    return {inputs:[search.input, fetch.input], describeSearch, dismiss};
   }
 
   const retrieval = isRetrieval ? retrievalControls() : undefined;
@@ -566,6 +574,7 @@ function options(
   }
 
   function syncSaveState() {
+    retrieval?.describeSearch();
     if (!accepted) {
       save.disabled = true;
       return;

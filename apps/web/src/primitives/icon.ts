@@ -883,7 +883,7 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     viewBox: "0 0 36 36",
     fillOnly: true,
     gradients: [
-      { suffix: "a", x1: "11", y1: "11", x2: "22.5", y2: "22.5", stops: [["#41E1AC"], ["#41E1AC", "0.62"], ["#658EFF", "1"]] },
+      { suffix: "a", x1: "21", y1: "11", x2: "13", y2: "22", stops: [["#41E1AC"], ["#658EFF", "1"]] },
     ],
     nodes: [
       ["path", "M26.5362 26.9865L22.3813 22.8317", { fill: "none", stroke: "#658EFF", "stroke-width": "3" }],
