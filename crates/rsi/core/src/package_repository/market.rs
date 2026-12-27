@@ -71,7 +71,7 @@ fn admission(error: Error) -> Failure {
             dependency,
         },
         Error::Trust(_) | Error::Digest => Failure::Untrusted,
-        Error::Invalid(_) => Failure::Invalid,
+        Error::Invalid(_) | Error::MissingInterface { .. } => Failure::Invalid,
         Error::MaintenanceIncomplete { .. } | Error::Io(_) => Failure::Failed,
     }
 }

@@ -276,9 +276,7 @@ impl LaunchConfiguration {
         if let Some(repository) = &self.repository {
             crate::package_repository::validate(repository)?;
         }
-        if self.applications.len() > 256
-            || self.sources.len() > 64
-        {
+        if self.applications.len() > 256 || self.sources.len() > 64 {
             return Err(invalid("too many launch applications or sources"));
         }
         validate_reference(&self.service, true)?;
@@ -293,17 +291,19 @@ impl LaunchConfiguration {
                     || frontend.command.is_empty()
                     || frontend.command.len() > 128
                     || frontend.command[0].is_empty()
-                    || frontend.command.iter().any(|arg| {
-                        arg.len() > 16 * 1024 || arg.contains('\0')
-                    }))
+                    || frontend
+                        .command
+                        .iter()
+                        .any(|arg| arg.len() > 16 * 1024 || arg.contains('\0')))
             {
                 return Err(invalid("invalid Web frontend recipe"));
             }
             if source.command.is_empty()
                 || source.command.len() > 128
-                || source.command.iter().any(|arg| {
-                    arg.len() > 16 * 1024 || arg.contains('\0')
-                })
+                || source
+                    .command
+                    .iter()
+                    .any(|arg| arg.len() > 16 * 1024 || arg.contains('\0'))
                 || source.command[0].is_empty()
                 || source.inputs.is_empty()
                 || source.inputs.len() > 256
@@ -344,11 +344,11 @@ fn package_profile(
 ) -> crate::Result<(std::sync::Arc<rsi_packages::PackageLease>, PathBuf, Vec<u8>)> {
     let store = rsi_packages::PackageStore::open(&catalog.paths().data().join("packages"))
         .map_err(invalid)?;
-    let lease = std::sync::Arc::new(store.acquire(package).map_err(invalid)?);
-    lease
-        .manifest()
-        .admit_interfaces(&catalog.protocols())
-        .map_err(invalid)?;
+    let lease = std::sync::Arc::new(
+        store
+            .acquire_compatible(package, &catalog.protocols())
+            .map_err(invalid)?,
+    );
     let path = lease.export(export, kind).map_err(invalid)?;
     let contents = crate::profiles::read_regular_file(&path, crate::MAXIMUM_PROFILE_DOCUMENT_BYTES)
         .map_err(invalid)?;

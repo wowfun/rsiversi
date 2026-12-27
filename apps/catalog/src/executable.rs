@@ -40,22 +40,22 @@ impl PluginFactory for Factory {
         let _owner = plan.local::<RemoteServiceContract>()?;
         let config = plan.take_state::<Config>()?;
         let packages = self.paths.data().join("packages");
-        let package = config.package.clone();
+        let package = config.package;
         let lease = tokio::task::spawn_blocking(move || {
-            rsi_packages::PackageStore::open(&packages)?.acquire(&package)
+            rsi_packages::PackageStore::open(&packages)?
+                .acquire_compatible(&package, &rsi_serve::supported_protocols())
         })
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?
-        .map_err(|error| MetaError::Activation(error.to_string()))?;
-        lease
-            .manifest()
-            .admit_interfaces(&rsi_serve::supported_protocols())
-            .map_err(invalid)?;
+        .map_err(|error| match error {
+            rsi_packages::Error::MissingInterface { .. } => invalid(error),
+            _ => MetaError::Activation(error.to_string()),
+        })?;
         let executable = lease
             .export(&config.export, rsi_packages::ExportKind::Executable)
             .map_err(invalid)?;
         let frontend = match &self.frontend {
-            Some(recipe) if config.package == "desktop" => {
+            Some(recipe) if lease.manifest().name == "desktop" => {
                 Some(rsi_serve::FrontendRuntime::prepare(plan.context(), recipe.clone()).await?)
             }
             _ => None,

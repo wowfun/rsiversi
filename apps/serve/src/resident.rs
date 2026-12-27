@@ -111,6 +111,25 @@ fn failure(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }
 
+pub(crate) async fn web_package(
+    path: PathBuf,
+    name: &str,
+) -> Result<rsi_packages::PackageLease, String> {
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        rsi_packages::PackageStore::open(&path)?
+            .acquire_compatible(&name, &supported_protocols())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| match error {
+        rsi_packages::Error::MissingInterface { .. } => format!(
+            "Web package requires an unsupported wire interface ({error}); reinstall the web package with `rsi plugin install web`"
+        ),
+        _ => error.to_string(),
+    })
+}
+
 #[derive(Debug)]
 struct ManagerFactory(HostPaths);
 #[async_trait]
@@ -311,16 +330,10 @@ impl Manager {
         &self,
         name: &str,
     ) -> rsi_meta::Result<Arc<rsi_packages::PackageLease>> {
-        let path = self.paths.data().join("packages");
-        let name = name.to_owned();
-        tokio::task::spawn_blocking(move || {
-            rsi_packages::PackageStore::open(&path)?
-                .acquire(&name)
-                .map(Arc::new)
-        })
-        .await
-        .map_err(failure)?
-        .map_err(failure)
+        web_package(self.paths.data().join("packages"), name)
+            .await
+            .map(Arc::new)
+            .map_err(failure)
     }
     async fn ticket(&self, listener: &Listener) -> rsi_meta::Result<String> {
         let device = self.administration.launch().await.map_err(failure)?;
@@ -471,9 +484,10 @@ impl Manager {
             {
                 let mut retained = active.package.lock().await;
                 let lease = self.acquire_package(name).await?;
-                if retained.as_ref().is_some_and(|old| {
-                    old.digest() == lease.digest()
-                }) {
+                if retained
+                    .as_ref()
+                    .is_some_and(|old| old.digest() == lease.digest())
+                {
                     if let Some(workbench) = &active.workbench
                         && workbench.refresh(None).await.map_err(failure)?
                     {
@@ -481,10 +495,6 @@ impl Manager {
                     }
                     continue;
                 }
-                lease
-                    .manifest()
-                    .admit_interfaces(&supported_protocols())
-                    .map_err(failure)?;
                 let directory = lease
                     .export(export, rsi_packages::ExportKind::WebAssets)
                     .map_err(failure)?;
@@ -517,11 +527,9 @@ impl Manager {
             }
             if let Some(workbench) = &active.workbench
                 && workbench.references_module_package(package)
+                && workbench.refresh(None).await.map_err(failure)?
             {
-                let _ = self.acquire_package(package).await?;
-                if workbench.refresh(None).await.map_err(failure)? {
-                    restart_required = true;
-                }
+                restart_required = true;
             }
         }
         Ok(Reply::Refreshed { restart_required })
@@ -540,8 +548,7 @@ impl Manager {
         crate::workbench::wait_for_plugin_host_if_loading(&self.context).await;
         let (directory, package) = match &source {
             Some(Assets::Directory { path })
-                if path.is_absolute()
-                    && path.as_os_str().len() <= 16 * 1024 =>
+                if path.is_absolute() && path.as_os_str().len() <= 16 * 1024 =>
             {
                 (Some(path.clone()), None)
             }
@@ -550,14 +557,6 @@ impl Manager {
             }
             Some(Assets::Package { package, export }) => {
                 let lease = self.acquire_package(package).await?;
-                lease
-                    .manifest()
-                    .admit_interfaces(&supported_protocols())
-                    .map_err(|err| {
-                        failure(format!(
-                            "Web package requires an unsupported wire interface ({err}); reinstall the web package with `rsi plugin install web`"
-                        ))
-                    })?;
                 (
                     Some(
                         lease

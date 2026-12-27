@@ -203,8 +203,8 @@ fn write_web_bundle_dir(dir: &Path, bridge_version: u32) {
     std::fs::write(dir.join("rsi-build.json"), receipt).unwrap();
 }
 
-fn install_legacy_v4_web_package(paths: &HostPaths, scratch: &Path) {
-    let pkg_src = scratch.join("legacy-v4-web");
+fn install_old_web_package(paths: &HostPaths, scratch: &Path, required: Interface) {
+    let pkg_src = scratch.join(format!("legacy-{}", required.name));
     let assets_dir = pkg_src.join("assets");
     write_web_bundle_dir(&assets_dir, 7);
     #[cfg(unix)]
@@ -243,10 +243,7 @@ fn install_legacy_v4_web_package(paths: &HostPaths, scratch: &Path) {
         dependencies: vec![],
         files,
         exports,
-        requires: vec![Interface {
-            name: "rsi-web-assets-api".into(),
-            version: 4,
-        }],
+        requires: vec![required.clone()],
     };
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     let store = PackageStore::open(&paths.data().join("packages")).unwrap();
@@ -258,10 +255,7 @@ fn install_legacy_v4_web_package(paths: &HostPaths, scratch: &Path) {
                 provenance: Provenance::Local,
             }],
             &[],
-            &[Interface {
-                name: "rsi-web-assets-api".into(),
-                version: 4,
-            }],
+            &[required],
             "portable",
         )
         .unwrap();
@@ -283,7 +277,6 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         rsi_files_native_fs::create_absolute_directory_no_follow(d).unwrap();
     }
     let paths = HostPaths::new(config, data, state, cache, scratch).unwrap();
-    install_legacy_v4_web_package(&paths, temp.path());
 
     let sh_paths = ServiceHostPaths::from_host_paths(&paths).unwrap();
     #[cfg(unix)]
@@ -372,23 +365,47 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         .unwrap()
         .expect("active host owner");
 
-    // 1. Pre-upgrade `rsi-web-assets-api` v4 package is rejected BEFORE HTTP Listener Ready with reinstall diagnostic!
-    let msg1 = rsi_serve::request_listener(
-        &owner,
-        Command::Launch {
-            port: Some(0),
-            assets: Some(Assets::Package {
-                package: "web".into(),
-                export: "web".into(),
-            }),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        msg1.contains("reinstall the web package"),
-        "expected reinstall diagnostic for legacy v4 web package, got: {msg1}"
-    );
+    let package_bytes = || {
+        let mut folders = vec![paths.data().join("packages")];
+        let mut bytes = BTreeMap::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    bytes.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        bytes
+    };
+    for (name, version) in [("rsi-web-assets-api", 4), ("rsi-session-api", 81)] {
+        install_old_web_package(
+            &paths,
+            temp.path(),
+            Interface {
+                name: name.into(),
+                version,
+            },
+        );
+        let before = package_bytes();
+        let error = rsi_serve::request_listener(
+            &owner,
+            Command::Launch {
+                port: Some(0),
+                assets: Some(Assets::Package {
+                    package: "web".into(),
+                    export: "web".into(),
+                }),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("reinstall the web package"), "{error}");
+        assert!(error.contains(&format!("{name} v{version}")), "{error}");
+        assert_eq!(package_bytes(), before);
+    }
 
     // 2. Legacy `rsi.web.control` v4 client is rejected BEFORE starting any listener!
     let mut raw_stream = connect_local_service(&owner, "web").await.unwrap();

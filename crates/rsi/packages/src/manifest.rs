@@ -324,10 +324,10 @@ impl Manifest {
     pub fn admit_interfaces(&self, offered: &[Interface]) -> Result<()> {
         for required in &self.requires {
             if !offered.contains(required) {
-                return Err(invalid(format!(
-                    "required interface {} v{} is unavailable",
-                    required.name, required.version
-                )));
+                return Err(crate::Error::MissingInterface {
+                    name: required.name.clone(),
+                    version: required.version,
+                });
             }
         }
         Ok(())

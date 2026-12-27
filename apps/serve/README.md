@@ -150,8 +150,10 @@ does not build or retain another JSON tree.
 The default Web source is the installed `web` package's `web` export. An explicit
 `--assets` directory (relative paths are resolved and canonicalized from the current
 working directory) is local operator authority. Both sources verify
-the internal bootstrap receipt; installed packages additionally retain their
-immutable package closure and check required interfaces. Core executable identity
+the internal bootstrap receipt. Installed Web packages must satisfy the
+[interface check](../../crates/rsi/packages/README.md) before taking their
+first generation lease. A mismatch leaves all package bytes untouched and
+reports how to reinstall before a listener can be published. Core executable identity
 is not a Web bundle family. The embedded local Web adapter applies the same
 internal bundle verification. Its merged operation catalog uses the same
 Application-local precedence as dispatch. A later Service generation publishing
@@ -163,7 +165,9 @@ connection-owned listener. Its exact frontend Origin is validated before HTTP
 activation; forwarded headers never select that authority.
 
 After a source package is admitted, `Refresh` re-resolves that package for all
-live listeners using its export. Each listener stages a verified candidate and
+live listeners using its export. For a module change, staging leases the
+currently enabled modules once, including any newly selected generations.
+Each listener stages a verified candidate and
 publishes renderer changes, retaining the new package lease, and refreshes its
 listener-local `WebModuleGraph` (`rsi-web-assets-api` v5
 `web-assets/observe-modules/1` and `web-assets/commit-modules/1`). Staging runs

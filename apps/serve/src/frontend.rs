@@ -113,18 +113,8 @@ impl FrontendRuntime {
         let (directory, package) = match assets {
             rsi_web_control::Assets::Directory { path } => (path.clone(), None),
             rsi_web_control::Assets::Package { package, export } => {
-                let packages = self.recipe.packages.clone();
-                let name = package.clone();
-                let lease = tokio::task::spawn_blocking(move || {
-                    rsi_packages::PackageStore::open(&packages)?.acquire(&name)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                lease
-                    .manifest()
-                    .admit_interfaces(&crate::supported_protocols())
-                    .map_err(|e| e.to_string())?;
+                let lease =
+                    crate::resident::web_package(self.recipe.packages.clone(), package).await?;
                 (
                     lease
                         .export(export, rsi_packages::ExportKind::WebAssets)

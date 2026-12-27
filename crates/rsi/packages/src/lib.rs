@@ -37,6 +37,14 @@ pub enum Error {
     /// Invalid external document or path.
     #[error("invalid package: {0}")]
     Invalid(String),
+    /// A declared interface is absent or has a different version.
+    #[error("required interface {name} v{version} is unavailable")]
+    MissingInterface {
+        /// Required interface name.
+        name: String,
+        /// Exact required version.
+        version: u32,
+    },
     /// Another package writer holds the store.
     #[error("package store is busy")]
     Busy,

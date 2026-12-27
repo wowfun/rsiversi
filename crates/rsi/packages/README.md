@@ -39,7 +39,11 @@ Ordinary acquisition parses the bounded resolution lock and validates each
 reachable closure package's manifest metadata and admitted `payloads/<export>`
 directory roots (scaling with selection lock size and reachable transitive
 closure rather than payload file count) without repeating installation's
-full-tree SHA-256 disk walk. Installation and candidate object reuse verify every
+full-tree SHA-256 disk walk. Consumers with a protocol catalog use
+`PackageStore::acquire_compatible`. It checks the selected manifest's
+required interfaces under the selection lock before creating any generation
+lease, so a rejected package and the lease directory stay unchanged.
+Installation and candidate object reuse verify every
 file's exact length and SHA-256 against the manifest and payload index before
 publishing the immutable object. Windows excludes the filesystem-owned `.rsi-namespace-pin` guard
 of each pinned directory.

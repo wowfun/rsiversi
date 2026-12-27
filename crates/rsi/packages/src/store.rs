@@ -733,22 +733,29 @@ impl PackageStore {
             .rename(&name, digest, EntryKind::Directory, false)
     }
     /// Pins a selected package and every dependency before returning any exported path.
-    /// Integrity is verified at installation time; runtime acquisition validates metadata in O(1).
+    /// Runtime acquisition checks manifest metadata for each reachable generation.
     pub fn acquire(&self, name: &str) -> Result<PackageLease> {
+        self.acquire_selected(name, None)
+    }
+    /// Rejects an incompatible selected manifest before creating any generation lease.
+    pub fn acquire_compatible(&self, name: &str, offered: &[Interface]) -> Result<PackageLease> {
+        self.acquire_selected(name, Some(offered))
+    }
+    fn acquire_selected(&self, name: &str, offered: Option<&[Interface]>) -> Result<PackageLease> {
         let _writer = self.root.lock("writer.lock", true)?;
         let resolution = self.resolution_unlocked()?;
         let selected = resolution
             .packages
             .get(name)
             .ok_or_else(|| invalid("package is not installed"))?;
-        self.acquire_unlocked(name, &selected.digest)
+        self.acquire_unlocked(name, &selected.digest, offered)
     }
     /// Pins an exact admitted generation, even after its name selects a newer one.
     pub fn acquire_exact(&self, name: &str, digest: &str) -> Result<PackageLease> {
         crate::identifier(name)?;
         crate::hash(digest)?;
         let _writer = self.root.lock("writer.lock", true)?;
-        self.acquire_unlocked(name, digest)
+        self.acquire_unlocked(name, digest, None)
     }
     /// Pins an installed process closure after authenticating its metadata and
     /// admitting payload roots. Content is verified at installation; use ordinary
@@ -787,7 +794,7 @@ impl PackageStore {
             return Ok(lease);
         }
         let mut timing = Timing::start();
-        let lease = Arc::new(self.acquire_unlocked(name, digest)?);
+        let lease = Arc::new(self.acquire_unlocked(name, digest, None)?);
         timing.mark(digest, "closure");
         let mut active = self
             .processes
@@ -945,7 +952,12 @@ impl PackageStore {
             .collect::<Result<Vec<_>>>()?;
         Ok((cwd, arguments))
     }
-    fn acquire_unlocked(&self, name: &str, digest: &str) -> Result<PackageLease> {
+    fn acquire_unlocked(
+        &self,
+        name: &str,
+        digest: &str,
+        offered: Option<&[Interface]>,
+    ) -> Result<PackageLease> {
         let mut pending = vec![(name.to_owned(), digest.to_owned())];
         let mut seen = BTreeSet::new();
         let mut files = Vec::new();
@@ -960,19 +972,23 @@ impl PackageStore {
                 return Err(invalid("package closure capacity"));
             }
             let (directory, manifest) = self.read_object(&current_digest)?;
+            if manifest.name != name {
+                return Err(invalid("package identity differs from manifest"));
+            }
+            let is_root = current_digest == digest;
+            if is_root && let Some(interfaces) = offered {
+                manifest.admit_interfaces(interfaces)?;
+            }
             for (export_name, export) in &manifest.exports {
                 if export.kind == ExportKind::PayloadTree {
                     directory.child(&Path::new("payloads").join(export_name), false)?;
                 }
             }
-            if manifest.name != name {
-                return Err(invalid("package identity differs from manifest"));
-            }
             files.push(self.leases.lock(&current_digest, true)?);
             for dependency in &manifest.dependencies {
                 pending.push((dependency.name.clone(), dependency.digest.clone()));
             }
-            if current_digest == digest {
+            if is_root {
                 selected_manifest = Some(manifest);
             } else if selected_manifest.as_ref().is_some_and(|selected| {
                 selected

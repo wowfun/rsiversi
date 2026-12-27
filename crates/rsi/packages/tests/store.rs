@@ -515,6 +515,37 @@ fn debug_executable_lengths_are_admitted_with_a_finite_disk_bound() {
 }
 
 #[test]
+fn incompatible_selection_never_creates_a_generation_lease() {
+    let root = temporary_root();
+    let path = root.path().join("packages");
+    let store = PackageStore::open(&path).unwrap();
+    let mut input = source(root.path(), "web", b"first");
+    let mut manifest: Manifest = serde_json::from_slice(&input.manifest).unwrap();
+    let mut interfaces = [Interface {
+        name: "session".into(),
+        version: 81,
+    }];
+    manifest.requires = interfaces.to_vec();
+    input.manifest = serde_json::to_vec(&manifest).unwrap();
+    let resolution = store
+        .install(&[input], &[], &interfaces, "portable")
+        .unwrap();
+    let digest = &resolution.packages["web"].digest;
+    let lease = path.join("leases").join(digest);
+    assert!(!lease.try_exists().unwrap());
+    interfaces[0].version += 1;
+    assert!(matches!(
+        store.acquire_compatible("web", &interfaces),
+        Err(Error::MissingInterface { version: 81, .. })
+    ));
+    assert!(!lease.try_exists().unwrap());
+    interfaces[0].version -= 1;
+    let admitted = store.acquire_compatible("web", &interfaces).unwrap();
+    assert_eq!(admitted.digest(), digest);
+    assert!(lease.try_exists().unwrap());
+}
+
+#[test]
 fn update_keeps_leased_bytes_and_failed_install_keeps_resolution() {
     let root = temporary_root();
     let store = PackageStore::open(&root.path().join("packages")).unwrap();
