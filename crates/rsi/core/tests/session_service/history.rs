@@ -26,6 +26,41 @@ async fn call_as(
     Ok(reply)
 }
 
+async fn check_assistant_original(running: &RunningRsi, scope: &Scope) {
+    let Reply::Matches { matches, .. } = call(
+        running,
+        Request::Query {
+            scope: QueryScope::Conversation {
+                source: scope.clone(),
+            },
+            query: "hello".into(),
+            after: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("assistant FTS matches")
+    };
+    let hit = matches.into_iter().next().expect("assistant response").hit;
+    assert_eq!(
+        hit.original.record.kind,
+        rsi_agent_session_protocol::ReferenceContentKind::Assistant
+    );
+    let Reply::Original { text, .. } = call(
+        running,
+        Request::Read {
+            scope: scope.clone(),
+            hit,
+            offset: 0,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("assistant original")
+    };
+    assert_eq!(text, "hello");
+}
+
 async fn check_discovery_continuation(running: &RunningRsi, range: QueryScope) {
     let Reply::Progress { progress, .. } = call(
         running,
@@ -162,6 +197,10 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     };
     assert!(!hits.is_empty());
     let hit = hits[0].hit.clone();
+    assert_eq!(
+        hit.original.record.kind,
+        rsi_agent_session_protocol::ReferenceContentKind::Human
+    );
     let Reply::Original { text, .. } = call(
         &running,
         Request::Read {
@@ -175,6 +214,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         panic!("original")
     };
     assert_eq!(text, "inspect workspace context");
+    check_assistant_original(&running, &scope).await;
     let target_id = target.header().await.unwrap().session_id().clone();
     let freeze = || Request::Freeze {
         scope: scope.clone(),
@@ -494,6 +534,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         },
     )
     .await;
+    check_assistant_original(&running, &scope).await;
     assert_eq!(version(), before);
     drop(probe);
     assert!(running.shutdown().await.is_clean());
