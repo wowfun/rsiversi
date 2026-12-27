@@ -581,6 +581,9 @@ entries keep their supplied text. With Coding Tools off, new choices exclude
 When an accepted change hides the selected default, a configuration
 editor waits for any pending default write, then switches to the available
 Standard preset against the current revision if Coding Tools remains off.
+An editor or chooser opened during the correction shares that roster and
+uses the accepted default and revision. A failed correction leaves the
+current Host choices available for manual selection.
 Loading the initial preference does not read or edit the roster.
 A missing Standard preset or conflicting edit stays visible. Existing Sessions
 keep their fixed preset. The default choice lets the Host resolve its current

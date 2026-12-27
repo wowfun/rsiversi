@@ -173,6 +173,7 @@ export interface SettingsVersionWire {
 }
 
 type PresetSettings = SettingsVersionWire & { value: { default: string } };
+type PresetRoster = {presets: AgentPresetRow[]; default: string; version: SettingsVersionWire};
 
 type SetupMessage = string | [string, Record<string, string | number>?];
 
@@ -429,6 +430,7 @@ export class SetupController {
 
   #modelRead?: AbortController;
   #presetSave?: Promise<PresetSettings>;
+  #presetCorrection?: Promise<PresetRoster | undefined>;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
@@ -618,7 +620,15 @@ export class SetupController {
   }
 
   async readAgentPresets(signal?: AbortSignal) {
-    const roster = await this.mux.call<{presets: AgentPresetRow[]; default: string; version: SettingsVersionWire}>(
+    if (this.#presetCorrection) {
+      const roster = await this.#presetCorrection.catch(() => undefined);
+      if (roster) return roster;
+    }
+    return this.#readRoster(signal);
+  }
+
+  async #readRoster(signal?: AbortSignal) {
+    const roster = await this.mux.call<PresetRoster>(
       `/api/v2/${CONFIG_API}/agent-presets/list/2/read`, {}, signal,
     );
     for (const row of roster.presets) {
@@ -660,16 +670,25 @@ export class SetupController {
     }
   }
 
-  async reconcileCodingTools(stillOff: () => boolean) {
+  reconcileCodingTools(stillOff: () => boolean) {
+    return this.#presetCorrection ??= this.#correctDefault(stillOff).finally(() => {
+      this.#presetCorrection = undefined;
+    });
+  }
+
+  async #correctDefault(stillOff: () => boolean) {
     if (this.#presetSave) await this.#presetSave.catch(() => {});
     if (!stillOff()) return;
-    const {presets, default: id, version} = await this.readAgentPresets();
-    const selected = presets.find(row => row.id === id);
-    if (!stillOff() || !selected || !requiresCodingTools(selected)) return;
-    if (!presets.some(row => row.id === "standard" && !row.broken)) {
+    const roster = await this.#readRoster();
+    const selected = roster.presets.find(row => row.id === roster.default);
+    if (!stillOff() || !selected || !requiresCodingTools(selected)) return roster;
+    if (!roster.presets.some(row => row.id === "standard" && !row.broken)) {
       throw new Error(t("preset.standardUnavailable"));
     }
-    await this.setDefaultPreset("standard", version);
+    const {scope_id, revision, value} = await this.setDefaultPreset("standard", roster.version);
+    roster.version = {scope_id, revision};
+    roster.default = value.default;
+    return roster;
   }
 
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {

@@ -76,3 +76,48 @@ test("an obsolete preference change, a custom default or a broken Standard canno
   await assert.rejects(setup.reconcileCodingTools(() => true), /Standard/);
   assert.equal(reads, 3);
 });
+
+test("a roster opened during Coding Tools correction uses the acknowledged choice and revision", async () => {
+  const write = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  let reads = 0;
+  const setup = new SetupController({
+    async call(path, request) {
+      if (path.endsWith("/agent-presets/list/2/read")) {
+        reads++;
+        return {presets:[system("standard"), system("ptc")], default:"ptc", version:revision(3)};
+      }
+      assert.deepEqual(request.fields, {default:"standard"});
+      sent.resolve();
+      return write.promise;
+    },
+  });
+  const correction = setup.reconcileCodingTools(() => true);
+  await sent.promise;
+  const opening = setup.readAgentPresets();
+  write.resolve({...revision(4), value:{default:"standard"}});
+  await correction;
+  const visible = await opening;
+  assert.equal(visible.default, "standard");
+  assert.deepEqual(visible.version, revision(4));
+  assert.equal(reads, 1);
+  await setup.readAgentPresets();
+  assert.equal(reads, 2, "the result is shared only while the correction is in flight");
+});
+
+test("a failed correction leaves the current Host choices available", async () => {
+  let reads = 0;
+  const setup = new SetupController({
+    async call(path) {
+      if (path.endsWith("/agent-presets/list/2/read")) {
+        return {presets:[system("standard"), system("ptc"), system("chat")],
+          default:++reads === 1 ? "ptc" : "chat", version:revision(reads)};
+      }
+      throw new Error("conflicting edit");
+    },
+  });
+  const correction = setup.reconcileCodingTools(() => true);
+  const opening = setup.readAgentPresets();
+  await assert.rejects(correction, /conflicting edit/);
+  assert.equal((await opening).default, "chat");
+});
