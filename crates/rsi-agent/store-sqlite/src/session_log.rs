@@ -538,10 +538,7 @@ fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> 
             "session tail raw_len outside the open tail bound".into(),
         ));
     }
-    if frame.is_empty()
-        || rsi_counters::observe!(Budgets, frame.len() > MAXIMUM_TAIL_FRAME_BLOB_BYTES)
-        || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(raw_len))
-    {
+    if rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(raw_len)) {
         return Err(StoreError::Corrupt(
             "session tail_frame compressed size out of bounds".into(),
         ));
@@ -895,9 +892,7 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Ar
         return Ok(Arc::default());
     }
     rsi_counters::observe!(Verification);
-    if blob.len() < 5
-        || rsi_counters::observe!(Budgets, blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES)
-    {
+    if blob.len() < 5 {
         return Err(StoreError::Corrupt(
             "session_index blob size out of bounds".into(),
         ));
@@ -3900,6 +3895,34 @@ mod frame_tests {
             assert_eq!(hot[..4], u32::try_from(index).unwrap().to_le_bytes());
             assert_eq!(hot[4..], compress_frame(&json).unwrap());
         }
+    }
+
+    #[test]
+    fn catalog_split_admits_exact_limits_and_rejects_overflow_in_either_component() {
+        use crate::catalog_records::{MAXIMUM_LOG_BLOB_BYTES, decode_log_blob};
+
+        let mut log = vec![0; MAXIMUM_LOG_BLOB_BYTES];
+        let size = u32::try_from(MAXIMUM_TAIL_FRAME_BLOB_BYTES).unwrap();
+        log[..4].copy_from_slice(&size.to_le_bytes());
+        let (tail, index) = decode_log_blob(&log).unwrap();
+        assert_eq!(tail.unwrap().len(), MAXIMUM_TAIL_FRAME_BLOB_BYTES);
+        assert_eq!(index.len(), MAXIMUM_SESSION_INDEX_BLOB_BYTES);
+        for length in [size + 1, size - 1, u32::MAX] {
+            log[..4].copy_from_slice(&length.to_le_bytes());
+            assert!(matches!(decode_log_blob(&log), Err(StoreError::Corrupt(_))));
+        }
+        log[..4].copy_from_slice(&size.to_le_bytes());
+        for truncated in [
+            &log[..3],
+            &log[..4],
+            &log[..4 + MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1],
+        ] {
+            assert!(matches!(
+                decode_log_blob(truncated),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+        assert_eq!(decode_log_blob(&[]).unwrap(), (None, &[][..]));
     }
 
     #[test]

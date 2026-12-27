@@ -338,6 +338,10 @@ frame-offset directories live in the bounded compressed `session_index` inside
 `sessions.log_blob` (`16 MiB` raw / `2 MiB` compressed symmetric admission),
 spilling immutable historical prefixes above `128 KiB` raw into
 `session_index_pages` so conversation length is not bounded by a single row.
+SQLite caps the complete log value before projecting it. The four-byte
+tail length separates a compressed tail of at most 512 KiB from the
+compressed index. The splitter admits each component once. The frame
+decoders then check the declared raw sizes, expansion bounds and contents.
 The current activation is projected once in `store_records`. Index spills do
 not need a second activation history or lookup. Header and execution-owner JSON
 projections check the stored byte length in SQLite before returning the text
