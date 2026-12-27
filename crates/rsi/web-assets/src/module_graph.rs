@@ -3,6 +3,7 @@
 use crate::{AssetError, AssetResult, SharedAssetPool, StoredAsset, kind};
 use rsi_api_http::{AssetType, HttpAsset};
 use rsi_api_protocol::{ApiError, ByteBudget, ProtocolDescriptor};
+use rsi_counters::Mutex;
 use rsi_packages::{ExportKind, PackageLease, PackageStore};
 pub use rsi_ui_protocol::{WebBootManifest, WebBootModuleEntry, WebModuleAbi};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -283,9 +284,7 @@ fn parse_tree_index(cursor: &mut &fs::File) -> AssetResult<(TreeHeader, u64)> {
     rsi_counters::observe!(Serialization);
     let header: TreeHeader = serde_json::from_slice(&bytes)
         .map_err(|_| AssetError::Invalid("malformed workbench.tree JSON header".into()))?;
-    if header.format != 1
-        || header.files.is_empty()
-        || header.files.len() > MAXIMUM_WORKBENCH_FILES
+    if header.format != 1 || header.files.is_empty() || header.files.len() > MAXIMUM_WORKBENCH_FILES
     {
         return Err(AssetError::Invalid(
             "workbench.tree file count or format out of bounds".into(),

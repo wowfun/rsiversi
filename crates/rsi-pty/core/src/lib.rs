@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 use async_trait::async_trait;
+use rsi_counters::Mutex;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_process::{PtyProcess, PtyProcessContract, PtyProcessSpec};
 use rsi_pty_protocol::{
@@ -14,7 +15,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,

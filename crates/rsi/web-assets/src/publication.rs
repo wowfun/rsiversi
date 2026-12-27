@@ -1,6 +1,7 @@
 use super::{Config, SharedAssetPool, StoredAsset, load};
 use rsi_api_http::{HttpAsset, HttpAssets};
 use rsi_api_protocol::ApiError;
+use rsi_counters::Mutex;
 use rsi_meta::{Execution, LocalContract};
 use rsi_ui_protocol::RendererCatalog;
 use sha2::{Digest as _, Sha256};
@@ -8,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -631,15 +632,13 @@ impl WebAssetControl {
                         .wait()
                         .await?
                         .publish(&expected)?;
-                    *(owner.diagnostic.lock())
-                        .expect("Web diagnostic poisoned") = None;
+                    *(owner.diagnostic.lock()).expect("Web diagnostic poisoned") = None;
                     Ok::<(), AssetError>(())
                 }
                 .await;
                 if let Err(error) = result {
                     let message: String = error.to_string().chars().take(1024).collect();
-                    *(owner.diagnostic.lock())
-                        .expect("Web diagnostic poisoned") = Some(message);
+                    *(owner.diagnostic.lock()).expect("Web diagnostic poisoned") = Some(message);
                 }
             }
         });

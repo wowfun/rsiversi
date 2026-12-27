@@ -1,12 +1,13 @@
 use super::{LocalSessionHandle, LocalSessionService};
 use futures_util::FutureExt as _;
 use rsi_agent_session_protocol::{CommandRevision, SessionId};
+use rsi_counters::Mutex;
 use rsi_meta::{Deadline, Execution};
 use rsi_session_protocol::{CreateSession, DraftClaim, Result, SessionError};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -211,11 +212,12 @@ impl Drafts {
     pub(super) async fn stop(&self) {
         self.stopped.cancel();
         let entries = std::mem::take(
-            &mut *(self.entries.lock())
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            &mut *(self.entries.lock()).unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for entry in entries.values() {
-            entry.state.lock()
+            entry
+                .state
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retired = true;
         }
@@ -277,7 +279,9 @@ impl Drafts {
     }
 
     fn remove(&self, entry: &Arc<Entry>) {
-        entry.state.lock()
+        entry
+            .state
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retired = true;
         let removed = {

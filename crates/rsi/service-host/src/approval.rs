@@ -3,9 +3,10 @@ use rsi_agent_session_protocol::SessionId;
 use rsi_approval_protocol::{
     ApprovalAnswerer, ApprovalDecision, ApprovalError, ApprovalOutcome, ApprovalRequest,
 };
+use rsi_counters::Mutex;
 use rsi_session_protocol::{Result as SessionResult, SessionApprovalControl, SessionError};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -305,7 +306,9 @@ impl SessionApprovalControl for ApprovalBroker {
             .iter()
             .map(SessionId::as_str)
             .collect::<std::collections::BTreeSet<_>>();
-        Ok(self.inner.lock()
+        Ok(self
+            .inner
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pending
             .iter()
@@ -316,7 +319,9 @@ impl SessionApprovalControl for ApprovalBroker {
 
     async fn hold(&self, owner: &SessionId, id: &str) -> SessionResult<bool> {
         let key = approval_key(owner, id)?;
-        let mut inner = self.inner.lock()
+        let mut inner = self
+            .inner
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);

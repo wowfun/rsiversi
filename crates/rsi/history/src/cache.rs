@@ -465,6 +465,7 @@ fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) ->
     loop {
         check(stop)?;
         budget(&mut db.connection, stop.clone())?;
+        rsi_counters::observe!(Locking);
         let tx = db.connection.transaction().map_err(sql)?;
         let deleted = tx.execute(
             "DELETE FROM documents WHERE rowid IN (SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 128)",
@@ -638,6 +639,7 @@ fn publish_index(
     baseline: Baseline,
     stop: &CancellationToken,
 ) -> Result<()> {
+    rsi_counters::observe!(Locking);
     let mut tx = db.connection.transaction().map_err(sql)?;
     let mut changes = Vec::new();
     let mut starts = Vec::new();
@@ -698,6 +700,7 @@ fn publish_index(
             return Ok(());
         }
         budget(&mut db.connection, stop.clone())?;
+        rsi_counters::observe!(Locking);
         tx = (db.connection.transaction()).map_err(sql)?;
     }
     {
@@ -841,6 +844,7 @@ impl Cache {
             return Ok(());
         }
         self.run(stop.clone(), move |db| {
+            rsi_counters::observe!(Locking);
             let tx = db.connection.transaction().map_err(sql)?;
             {
                 let mut delete = tx

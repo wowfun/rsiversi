@@ -1,7 +1,8 @@
 use futures_util::future::BoxFuture;
 use rsi_api_protocol::{ApiError, Result};
+use rsi_counters::Mutex;
 use rsi_meta::Execution;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 

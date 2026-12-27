@@ -24,6 +24,9 @@ macro_rules! observe {
     }};
 }
 
+#[cfg(not(feature = "enabled"))]
+pub use std::sync::{Mutex, RwLock};
+
 #[cfg(feature = "enabled")]
 pub use active::*;
 
@@ -45,6 +48,47 @@ mod active {
         Counting,
         Budgets,
     }
+
+    // The probe observes attempted acquisitions, including poisoned or busy locks.
+    // Return the standard library guard directly. Drop and wake policy stay native.
+    macro_rules! observed_lock {
+        ($name:ident, $($method:ident -> $guard:ty),+) => {
+            #[derive(Debug, Default)]
+            #[repr(transparent)]
+            pub struct $name<T>(std::sync::$name<T>);
+            impl<T> $name<T> {
+                /// Wraps the standard lock without recording an acquisition.
+                pub const fn new(value: T) -> Self {
+                    Self(std::sync::$name::new(value))
+                }
+                /// # Errors
+                /// Returns the protected value in a poison error if the lock was poisoned.
+                pub fn into_inner(self) -> std::sync::LockResult<T> {
+                    self.0.into_inner()
+                }
+                /// # Errors
+                /// Returns the mutable reference in a poison error if the lock was poisoned.
+                pub fn get_mut(&mut self) -> std::sync::LockResult<&mut T> {
+                    self.0.get_mut()
+                }
+                $(
+                /// # Errors
+                /// Preserves the standard lock's poison and any nonblocking acquisition errors.
+                pub fn $method(&self) -> $guard {
+                    record(Category::Locking);
+                    self.0.$method()
+                })+
+            }
+        };
+    }
+    observed_lock!(Mutex,
+        lock -> std::sync::LockResult<std::sync::MutexGuard<'_, T>>,
+        try_lock -> std::sync::TryLockResult<std::sync::MutexGuard<'_, T>>
+    );
+    observed_lock!(RwLock,
+        read -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, T>>,
+        write -> std::sync::LockResult<std::sync::RwLockWriteGuard<'_, T>>
+    );
 
     static TOTALS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
     thread_local! { static SUPPRESSED: Cell<bool> = const { Cell::new(false) }; }
@@ -106,6 +150,13 @@ mod tests {
             });
             assert_eq!(crate::snapshot(false), [1; 8]);
             assert_eq!(crate::snapshot(true), [1; 8]);
+            let mutex = crate::Mutex::new(7);
+            let active = mutex.lock().unwrap();
+            assert!(mutex.try_lock().is_err());
+            let shared = crate::RwLock::new(0);
+            *shared.write().unwrap() = *active;
+            assert_eq!(*shared.read().unwrap(), 7);
+            assert_eq!(crate::snapshot(true), [4, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(crate::snapshot(true), [0; 8]);
         }
     }

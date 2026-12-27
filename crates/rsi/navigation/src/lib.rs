@@ -9,6 +9,7 @@ use rsi_agent_store_protocol::{SessionStore, SessionStoreContract, StoreActivity
 use rsi_api_protocol::{
     ApiError, ApiRegistrarContract, CallOrigin, ConnectionDescriptionContract, HostEpoch, Result,
 };
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
@@ -23,10 +24,7 @@ use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceRegistry, WorkspaceRegistryContract,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Semaphore;
 mod admission;
 mod archive;

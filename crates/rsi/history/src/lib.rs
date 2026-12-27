@@ -17,13 +17,11 @@ use rsi_acp_protocol::service::ObservationHistory;
 use rsi_agent_references::References;
 use rsi_agent_store_protocol::SessionStore;
 use rsi_api_protocol::{ApiError, Result};
+use rsi_counters::Mutex;
 use rsi_history_api::{Coverage, Hit, Reply, Request, Scope};
 use rsi_meta::Execution;
 use rsi_workspace_protocol::WorkspaceRegistry;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub use tools::HistoryToolsFactory;

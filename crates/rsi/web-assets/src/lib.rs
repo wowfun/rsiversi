@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset, HttpAssetsContract};
 use rsi_api_protocol::{ByteBudget, MAXIMUM_API_BYTES, RetainedBytes};
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
@@ -16,7 +17,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -625,9 +626,7 @@ fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetRes
 }
 fn asset_metadata(file: &File) -> AssetResult<(usize, Option<FileStamp>)> {
     let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_file()
-        || metadata.len() > MAXIMUM_API_BYTES as u64
-    {
+    if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
         return Err(AssetError::Invalid(
             "Web asset must be a regular file within 64 MiB".into(),
         ));

@@ -1,11 +1,12 @@
 use async_trait::async_trait;
+use rsi_counters::Mutex;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_user_questions_protocol::{
     QuestionAnswer, QuestionError, QuestionRequest, Result, UserQuestions, UserQuestionsContract,
     validate_identity,
 };
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -64,8 +65,7 @@ impl QuestionBroker {
     /// Cancels pending waiters and rejects new operations.
     pub fn stop(&self) {
         self.stopped.cancel();
-        *(self.inner.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = State::default();
+        *(self.inner.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = State::default();
         self.changes.notify_all();
     }
 }
@@ -175,7 +175,9 @@ impl UserQuestions for QuestionBroker {
         validate_identity(session_id)?;
         validate_identity(request_id)?;
         let key = (session_id.to_owned(), request_id.to_owned());
-        let mut state = self.inner.lock()
+        let mut state = self
+            .inner
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stopped.is_cancelled() {
             return Err(QuestionError::Cancelled);
