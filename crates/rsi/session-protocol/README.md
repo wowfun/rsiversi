@@ -119,7 +119,12 @@ local Facts remain. Filtering every row still advances that cursor.
 A System row names a specific fact in that same window. Prepared system
 sections, authored input context and non-human deliveries expose a disclosure,
 with content read only on demand. A context notice names its input source
-kind or the authored step inputs. It carries neither a second copy of the
+kind or the authored step inputs. Schedule commands and reservations, Goal
+continuations, application metadata (schedule, Tool job, team, plugin, webhook
+or GitHub webhook), and successful, failed or cancelled child activations
+have distinct display kinds. Only recorded metadata contributes to this
+classification. Unknown applications and continuations stay generic. Display
+labels never confer authority. A notice carries neither a second copy of the
 message nor paths, checksums or sender identities. An installed automatic compaction names
 the settlement containing its summary. Plugin checkpoints and explicit
 compaction settlements name their own fact. A manual command is independent

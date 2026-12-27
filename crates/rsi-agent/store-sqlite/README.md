@@ -14,8 +14,9 @@ Conversation and reference windows both retain imported exchanges.
 The shared selector reads the body type directly from the canonical frame.
 Backward conversation windows retain model and tool intents, starts and
 settlements for the same request and activity projection as live sessions.
-They skip
-unrelated internal records, including prompt-free Step preparations, without
+They include Step input decisions with an authored message and Step ends that
+report the output token limit. They skip unrelated internal records, including
+claim-only input decisions and prompt-free Step preparations, without
 changing page cursors. Request evidence references stay unresolved during
 projection. Opening an individual section resolves its original source.
 

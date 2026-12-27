@@ -2690,6 +2690,16 @@ impl FactReadMode {
             | b"context_compaction_installed"
             | b"plugin_context_compacted"
             | b"manual_compaction" => self == Self::ConversationOnly,
+            b"step_inputs_prepared" => {
+                self == Self::ConversationOnly
+                    && memchr::memmem::find(body, br#""message":"#).is_some()
+            }
+            b"step_ended" => {
+                self == Self::ConversationOnly
+                    && body
+                        .trim_ascii_end()
+                        .ends_with(br#""outcome":{"status":"max_tokens"}}"#)
+            }
             b"step_prepared" => {
                 self == Self::ConversationOnly
                     && !body.trim_ascii_end().ends_with(br#""prompt":null}"#)
@@ -3622,6 +3632,26 @@ pub(super) fn drain_null_operation_reclamations(
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn conversation_keeps_authored_step_inputs_and_token_limits() {
+        let conversation = FactReadMode::ConversationOnly;
+        assert!(conversation.includes(br#"{"type":"step_inputs_prepared","decision":{"messages":[{"kind":"added","message":{}}]}}"#));
+        assert!(!conversation.includes(br#"{"type":"step_inputs_prepared","decision":{"messages":[{"kind":"claimed","claim":{}}]}}"#));
+        let step = |outcome| {
+            serde_json::to_vec(&SessionFactBody::StepEnded {
+                turn_id: TurnId::new("turn").unwrap(),
+                step_id: StepId::new("step").unwrap(),
+                outcome,
+            })
+            .unwrap()
+        };
+        use rsi_agent_session_protocol::StepOutcome;
+        let limit = step(StepOutcome::MaxTokens);
+        assert!(conversation.includes(&limit));
+        assert!(!conversation.includes(&step(StepOutcome::Completed)));
+        assert!(!FactReadMode::HistoryReferenceOnly.includes(&limit));
+    }
 
     #[test]
     fn active_tail_cache_charges_capacity_across_both_buffers() {

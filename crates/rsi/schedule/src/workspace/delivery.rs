@@ -2,7 +2,8 @@
 use super::{Ceiling, Suspension, Task};
 use crate::{
     DomainRequestId, ScheduleController, ScheduleService, SessionId, StoreError,
-    delivery::matches_delivery, display,
+    delivery::{matches_delivery, schedule_attribution},
+    display,
 };
 use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, MessageDelivery, SessionHeader, SessionPermission,
@@ -162,7 +163,7 @@ impl ScheduleService {
         target
             .submit(SubmitInput {
                 origin: SubmissionOrigin::Application,
-                attribution: None,
+                attribution: Some(schedule_attribution(message_id)),
                 message_id: message_id.clone(),
                 delivery: MessageDelivery::NextTurn,
                 content: vec![SessionInput::Text { text }]

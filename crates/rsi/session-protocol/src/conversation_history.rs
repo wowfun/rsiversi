@@ -1,8 +1,8 @@
 //! Server-derived conversation transcript projection for fast Chat and Trajectory open.
 
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EffectId, ImportedReply, InputMessageSource, ManualCompactionEvent,
-    ModelEventPurpose, SessionFactBody, StepOutcome, ToolOrigin, TurnId,
+    ActivationOutcome, AgentMessageContent, EffectId, ImportedReply, InputMessageSource,
+    ManualCompactionEvent, ModelEventPurpose, SessionFactBody, StepOutcome, ToolOrigin, TurnId,
 };
 use rsi_ai_protocol::TokenUsage;
 use rsi_media_protocol::FileRef;
@@ -35,8 +35,26 @@ pub enum ContextSource {
     Continuation,
     /// Another Agent.
     Agent,
-    /// Child settlement.
+    /// Child completed successfully.
     Completion,
+    /// Child failed.
+    CompletionFailed,
+    /// Child cancelled.
+    CompletionCancelled,
+    /// Scheduled delivery or explicit schedule run.
+    Schedule,
+    /// Automatic goal continuation.
+    Goal,
+    /// Background job update.
+    Job,
+    /// Message from an application team.
+    Team,
+    /// Plugin-authored request.
+    Plugin,
+    /// Webhook delivery.
+    Webhook,
+    /// GitHub webhook delivery.
+    Github,
     /// Workspace instructions.
     AgentInstructions,
     /// Available skills.
@@ -49,6 +67,20 @@ pub enum ContextSource {
     PluginContext,
     /// Additional messages authored during step preparation.
     StepInputs,
+}
+
+impl ContextSource {
+    fn application(source: &serde_json::Value) -> Self {
+        match source["kind"].as_str() {
+            Some("tool-jobs") => Self::Job,
+            Some("schedule") => Self::Schedule,
+            Some("team-message") => Self::Team,
+            Some("plugin") => Self::Plugin,
+            Some("webhook") if source["provider"] == "github" => Self::Github,
+            Some("webhook") => Self::Webhook,
+            _ => Self::Application,
+        }
+    }
 }
 
 /// Small display coordinates. Read the corresponding Fact only on disclosure.
@@ -583,11 +615,30 @@ impl ConversationEntryView {
         };
         let message_id = match source {
             Source::Human { message_id, .. } => message_id,
+            Source::Command { source, .. } if source.command.as_str() == "rsi.schedule.run" => {
+                return source_notice(ContextSource::Schedule);
+            }
             Source::Command { .. } => return source_notice(ContextSource::Command),
-            Source::Application { .. } => return source_notice(ContextSource::Application),
-            Source::Continuation { .. } => return source_notice(ContextSource::Continuation),
+            Source::Application { attribution, .. } => {
+                return source_notice(attribution.map_or(ContextSource::Application, |origin| {
+                    ContextSource::application(&origin.source)
+                }));
+            }
+            Source::Continuation { source, .. } => {
+                return source_notice(match source.domain.id() {
+                    "rsi.schedule" => ContextSource::Schedule,
+                    "rsi.goal" => ContextSource::Goal,
+                    _ => ContextSource::Continuation,
+                });
+            }
             Source::Agent { .. } => return source_notice(ContextSource::Agent),
-            Source::Completion { .. } => return source_notice(ContextSource::Completion),
+            Source::Completion { outcome, .. } => {
+                return source_notice(match outcome {
+                    ActivationOutcome::Completed { .. } => ContextSource::Completion,
+                    ActivationOutcome::Failed { .. } => ContextSource::CompletionFailed,
+                    ActivationOutcome::Cancelled => ContextSource::CompletionCancelled,
+                });
+            }
             Source::AgentInstructions { .. } => {
                 return source_notice(ContextSource::AgentInstructions);
             }
@@ -976,6 +1027,78 @@ mod tests {
     use rsi_agent_session_protocol::{ModelAttemptLog, SessionFact, TurnOutcome};
     use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
     use serde_json::json;
+
+    #[test]
+    fn turn_triggers_preserve_recorded_sources_without_exposing_the_message() {
+        use rsi_agent_session_protocol::{ActivationId, MessageAttribution, MessageId, SessionId};
+        let check = |source, expected| {
+            let row = ConversationEntryView::claimed(
+                &TurnId::new("turn").unwrap(),
+                1,
+                2,
+                source,
+                vec![AgentMessageContent::Text {
+                    text: "cancelled due to error in a background job".into(),
+                }],
+            )
+            .unwrap();
+            assert_eq!(
+                row.notice,
+                Some(ConversationNotice::Context { source: expected })
+            );
+            assert!(row.text.is_empty());
+        };
+        for (source, expected) in [
+            (json!({"kind":"tool-jobs"}), ContextSource::Job),
+            (json!({"kind":"schedule"}), ContextSource::Schedule),
+            (json!({"kind":"team-message"}), ContextSource::Team),
+            (json!({"kind":"plugin"}), ContextSource::Plugin),
+            (json!({"kind":"webhook"}), ContextSource::Webhook),
+            (
+                json!({"kind":"webhook","provider":"github"}),
+                ContextSource::Github,
+            ),
+            (json!({"kind":"unknown"}), ContextSource::Application),
+        ] {
+            check(
+                InputMessageSource::Application {
+                    message_id: MessageId::new("message").unwrap(),
+                    attribution: Some(MessageAttribution {
+                        id: "id".into(),
+                        source,
+                    }),
+                },
+                expected,
+            );
+        }
+        for (outcome, expected) in [
+            (
+                ActivationOutcome::Completed { result: None },
+                ContextSource::Completion,
+            ),
+            (
+                ActivationOutcome::Failed {
+                    code: "failure".into(),
+                    message: "details".into(),
+                },
+                ContextSource::CompletionFailed,
+            ),
+            (
+                ActivationOutcome::Cancelled,
+                ContextSource::CompletionCancelled,
+            ),
+        ] {
+            check(
+                InputMessageSource::Completion {
+                    message_id: MessageId::new("message").unwrap(),
+                    child_session_id: SessionId::new("child").unwrap(),
+                    activation_id: ActivationId::new("run").unwrap(),
+                    outcome,
+                },
+                expected,
+            );
+        }
+    }
 
     #[test]
     fn imported_rows_share_a_fact_but_never_a_model_effect_or_usage() {

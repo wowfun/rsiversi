@@ -5,7 +5,8 @@ use super::{
 };
 use rsi_agent_schedule::PendingDelivery;
 use rsi_agent_session_protocol::{
-    AgentMessageContent, AgentMessageSource, MessageDelivery, SessionPermission,
+    AgentMessageContent, AgentMessageSource, MessageAttribution, MessageDelivery, MessageId,
+    SessionPermission,
 };
 use rsi_session_protocol::{
     CreateSession, SessionContract, SessionInput, SubmissionOrigin, SubmitInput,
@@ -16,6 +17,13 @@ use rsi_workspace_protocol::{WorkspaceKey, WorkspaceRegistryContract};
 #[cfg(feature = "test-support")]
 pub static DELIVERY_PHASE: std::sync::OnceLock<fn(&str, &SessionId)> = std::sync::OnceLock::new();
 
+pub(super) fn schedule_attribution(message_id: &MessageId) -> MessageAttribution {
+    MessageAttribution {
+        id: message_id.as_str().into(),
+        source: serde_json::json!({"kind":"schedule"}),
+    }
+}
+
 pub(super) fn matches_delivery(
     accepted: &rsi_agent_store_protocol::StoreAgentMessage,
     target_session_id: &SessionId,
@@ -24,8 +32,9 @@ pub(super) fn matches_delivery(
     accepted.root_session_id == *target_session_id
         && accepted.delivery == MessageDelivery::NextTurn
         && matches!(
-            accepted.message.source,
-            AgentMessageSource::Application { attribution: None }
+            &accepted.message.source,
+            AgentMessageSource::Application { attribution: Some(origin) }
+                if origin.id == accepted.message.message_id.as_str() && origin.source["kind"] == "schedule"
         )
         && matches!(&accepted.message.content[..], [AgentMessageContent::Text { text: original }] if original == text)
 }
@@ -78,7 +87,7 @@ impl ScheduleService {
         &self,
         source: &SessionId,
         target_session_id: &SessionId,
-        message_id: &rsi_agent_session_protocol::MessageId,
+        message_id: &MessageId,
         text: String,
     ) -> Result<(), String> {
         let store = &self.inner.store;
@@ -136,7 +145,7 @@ impl ScheduleService {
         target
             .submit(SubmitInput {
                 origin: SubmissionOrigin::Application,
-                attribution: None,
+                attribution: Some(schedule_attribution(message_id)),
                 message_id: message_id.clone(),
                 delivery: MessageDelivery::NextTurn,
                 content: vec![SessionInput::Text { text }]

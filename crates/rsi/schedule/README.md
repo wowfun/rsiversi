@@ -17,8 +17,10 @@ Kernel admission. Its Agent-side Local interface and durable semantics belong to
 
 A fresh-Session dispatch uses the same source idle and lifetime admission.
 Before creating a destination and on recovery, the driver checks the reserved
-Session and message. A matching accepted application message is sufficient
-to confirm delivery. Only a known absent destination permits creation at
+Session and message. A matching accepted application message confirms
+delivery for either scheduler. The application attribution repeats the assigned
+message ID and names the source kind `schedule` so the recipient can identify
+the trigger without retaining a second copy of the prompt. Only a known absent destination permits creation at
 that same ID. An occupied ID with different input or an unknown outcome
 leaves the attempt pending. The driver uses the source workspace and preset
 and restricts execution to the source and target permissions. The private

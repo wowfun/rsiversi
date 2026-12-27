@@ -1498,7 +1498,8 @@ async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() 
         .unwrap();
     assert!(matches!(
         actual.source,
-        rsi_agent_session_protocol::AgentMessageSource::Application { .. }
+        rsi_agent_session_protocol::AgentMessageSource::Application { attribution: Some(origin) }
+            if origin.id == delivery.message_id.as_str() && origin.source == json!({"kind":"schedule"})
     ));
     assert_eq!(
         actual.content,
