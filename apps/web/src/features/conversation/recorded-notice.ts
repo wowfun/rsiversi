@@ -9,15 +9,10 @@ type Reader = Pick<SessionViewController, "recordedFact"> & {
   store:{getSnapshot():Pick<WorkbenchModelState,"modelRequests">};
 };
 
-function contextSourceSlug(source: string): string {
-  if (source === "agent_instructions") return "AGENTS.md";
-  return source.replaceAll("_", "-");
-}
-
 export function noticeLabel({notice, isError}:ConversationEntry) {
   if (!notice) return "";
   switch (notice.kind) {
-    case "context": return `${t("history.contextInjection")} · ${contextSourceSlug(notice.source)}`;
+    case "context": return t(triggers[notice.source]?.[1] ?? "history.source." + notice.source);
     case "retry": return t("history.retry", {number:notice.number, delay:notice.delay_ms / 1000});
     case "compact_command": if (isError) return t("history.compactFailed");
   }
@@ -76,10 +71,6 @@ const triggers:Partial<Record<ContextSource, [WorkbenchIcon,string]>> = {
   webhook:["globe","trigger.webhook"],
   plugin:["plugins","trigger.plugin"],
 };
-
-export function contextSourceLabel(source:ContextSource) {
-  return t(triggers[source]?.[1] ?? "history.source." + source);
-}
 
 export function turnTrigger(entry:ConversationEntry) {
   return entry.notice?.kind === "context" ? triggers[entry.notice.source] : undefined;
@@ -173,7 +164,7 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
     sep.setAttribute("aria-hidden","true");
     const source = doc.createElement("span");
     source.className = "rsi-process-source";
-    source.textContent = contextSourceSlug(notice.source);
+    source.textContent = noticeLabel(entry);
     node.append(sep,source);
   }
   container.append(node);

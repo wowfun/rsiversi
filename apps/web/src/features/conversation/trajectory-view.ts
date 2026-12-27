@@ -1,4 +1,4 @@
-import { contextSourceLabel, noticeLabel } from "./recorded-notice.ts";
+import { noticeLabel } from "./recorded-notice.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, ModelRequest, WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -35,10 +35,7 @@ export function matchesTrajectory(entry: Entry, query: RegExp): boolean {
   if (entry.role === "request") return query.test(entry.text) || query.test(roleLabel(entry));
   if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
     || (entry.toolName && query.test(entry.toolName))) return true;
-  if (entry.notice) {
-    if (query.test(noticeLabel(entry))) return true;
-    if (entry.notice.kind === "context" && query.test(contextSourceLabel(entry.notice.source))) return true;
-  }
+  if (entry.notice && query.test(noticeLabel(entry))) return true;
   const content = entry.toolResult?.content;
   return Array.isArray(content) && content.some(block => block?.type === "text"
     && typeof block.text === "string" && query.test(block.text));

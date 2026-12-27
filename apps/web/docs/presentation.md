@@ -308,7 +308,7 @@ the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing Turn and step open when either would hide that focus.
 Context injection and system prompt rows render as compact 24px disclosures
-with leading icons (`Context injection · <source>` and `System prompt`, without
+with leading icons (`Context injection · <localized source>` and `System prompt`, without
 trailing angle brackets or button hover frames). Opening a disclosure reads
 only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
@@ -925,7 +925,8 @@ from generation time. Never extrapolate missing timings or read a parent's
 intent through a child Session.
 The compact table includes the role, Turn boundary,
 elapsed time when known and a short preview. Label System records by their
-source, including the kind of context added. Keep the same credential masks as Chat. Inspect in Trajectory
+source. For added context, show and search the same localized source or
+trigger as Chat. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
 The timeline separates input, model and tool activity. A click or the arrow
 keys select a recorded row. Drag to select a range, drag with Shift to pan,

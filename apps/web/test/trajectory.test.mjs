@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {jsonFields} from "../src/primitives/json-tree.ts";
 import {changedLines, mergeRequests, throughput} from "../src/features/conversation/trajectory-request.ts";
+import {noticeLabel} from "../src/features/conversation/recorded-notice.ts";
 import {matchesTrajectory, trajectoryRows, trajectoryPreview} from "../src/features/conversation/trajectory-view.ts";
 
 test("a turn can span many settlements, with no elapsed times across a missing or reversed clock", () => {
@@ -22,8 +23,16 @@ test("a turn can span many settlements, with no elapsed times across a missing o
 });
 
 test("search includes source labels without visiting structured tool results", () => {
-  const entry = {role:"system",text:"",notice:{kind:"context",source:"skill_catalog"}};
-  assert(matchesTrajectory(entry,/available skills/i));
+  for (const [source, label] of [
+    ["skill_catalog", "Available skills"],
+    ["plugin_context", "Plugin context"],
+    ["runtime_context", "Runtime environment"],
+    ["completion", "Subagent run completed"],
+  ]) {
+    const entry = {role:"system",text:"",notice:{kind:"context",source}};
+    assert.equal(noticeLabel(entry),label);
+    assert(matchesTrajectory(entry,new RegExp(label,"i")));
+  }
   assert(!matchesTrajectory({role:"tool",text:"",toolResult:{get value(){throw Error("untouched");}}},/nothing/));
 });
 
