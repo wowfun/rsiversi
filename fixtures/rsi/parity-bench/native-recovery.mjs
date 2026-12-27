@@ -52,7 +52,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
     const recent = await rsiApi(page, protocols.session, 'session', 'recent', 11, 'read', {after:null,limit:1});
     assert.equal(recent.status, 200);
     assert.equal(recent.body.sessions.length, 0);
-    const again = await rsiApi(page, protocols.workspaceDefault, 'workspace-default', 'initialize', 3, 'mutation', {});
+    const again = await rsiApi(page, protocols.workspaceDefault, 'workspace-default', 'initialize', 4, 'mutation', {});
     assert.equal(again.status, 200);
     assert.equal(again.body, null);
     const list = await rsiApi(page, protocols.workspace, 'workspace', 'list', 7, 'read', {after:null,limit:1});
@@ -86,7 +86,10 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
       const row = group.locator('.rsi-session-item[data-session-id="' + id + '"]');
       if (await row.count()) await row.click();
-      else await group.locator('[data-action="new-workspace-session"]').click();
+      else {
+        await toggle.hover();
+        await group.locator('[data-action="new-workspace-session"]').click();
+      }
       await row.and(page.locator('[aria-current="page"]')).waitFor();
       const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 15, 'read',
         {target:id, input:{before:null, limit:1, include_inherited:false}});
