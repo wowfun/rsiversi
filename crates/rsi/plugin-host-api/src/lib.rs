@@ -195,6 +195,24 @@ struct StreamUnregisterGuard {
     notify_close: bool,
 }
 
+fn observation_snapshot(reply: Value) -> Result<(bool, Vec<Value>)> {
+    let invalid = || ApiError::Backend("invalid plugin-host observation reply".into());
+    let Value::Object(mut fields) = reply else {
+        return Err(invalid());
+    };
+    let done = match fields.remove("done") {
+        Some(Value::Bool(done)) => done,
+        None => false,
+        _ => return Err(invalid()),
+    };
+    let events = match fields.remove("initial_events") {
+        Some(Value::Array(events)) => events,
+        None => Vec::new(),
+        _ => return Err(invalid()),
+    };
+    Ok((done, events))
+}
+
 impl Drop for StreamUnregisterGuard {
     fn drop(&mut self) {
         self.runtime
@@ -401,11 +419,12 @@ impl PluginHostOpHandler {
         let mut unregister = StreamUnregisterGuard {
             runtime: Arc::clone(&runtime),
             stream_id: stream_id.clone(),
-            notify_close: false,
+            // The peer can start producing before its open reply reaches us.
+            notify_close: true,
         };
         let host_generation = runtime.generation.id().to_owned();
         let draining = runtime.generation.draining_token();
-        let mut open_reply = tokio::time::timeout(
+        let open_reply = tokio::time::timeout(
             OBSERVE_OPEN_TIMEOUT,
             runtime.generation.peer().request(
                 "plugin_host.api_observe_open",
@@ -424,16 +443,8 @@ impl PluginHostOpHandler {
         .map_err(|_| ApiError::Unavailable)?
         .map_err(|err| ApiError::Backend(err.to_string()))?;
 
-        let closed_on_open = open_reply
-            .get("done")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (closed_on_open, initial_events) = observation_snapshot(open_reply)?;
         unregister.notify_close = !closed_on_open;
-        let initial_events = open_reply
-            .get_mut("initial_events")
-            .and_then(Value::as_array_mut)
-            .map(std::mem::take)
-            .unwrap_or_default();
         let stream = async_stream::try_stream! {
             let _drain = drain_guard;
             let _unreg = unregister;
@@ -610,6 +621,7 @@ mod tests {
     #[derive(Debug)]
     struct CountingPeer {
         calls: AtomicUsize,
+        opening: tokio::sync::Notify,
         closed: tokio::sync::Notify,
         router: Arc<HostReverseRouter>,
     }
@@ -640,6 +652,19 @@ mod tests {
                     }))
                 }
                 "plugin_host.api_observe_open" => {
+                    match payload["topic"].as_str() {
+                        Some("pluginManager/opening") => {
+                            self.opening.notify_one();
+                            return std::future::pending().await;
+                        }
+                        Some("pluginManager/badDone") => {
+                            return Ok(json!({"done":"true", "initial_events":[1]}));
+                        }
+                        Some("pluginManager/badSnapshot") => {
+                            return Ok(json!({"initial_events":null}));
+                        }
+                        _ => {}
+                    }
                     let sid = payload["stream_id"].as_str().unwrap().to_owned();
                     if payload["topic"] == "pluginManager/holdOpen" {
                         return Ok(json!({
@@ -746,6 +771,7 @@ mod tests {
         ));
         let peer = Arc::new(CountingPeer {
             calls: AtomicUsize::new(0),
+            opening: tokio::sync::Notify::new(),
             closed: tokio::sync::Notify::new(),
             router: Arc::clone(&router),
         });
@@ -944,9 +970,41 @@ mod tests {
             serde_json::from_slice(first_msg.json.as_bytes()).unwrap();
         assert_eq!(first_ev.event, json!({ "seq": 1, "kind": "snapshot" }));
         drop(early_stream);
+        assert_observation_closed(&host).await;
+    }
+
+    async fn assert_observation_closed(host: &Fixture) {
         tokio::time::timeout(Duration::from_secs(3), host.peer.closed.notified())
             .await
             .expect("notify plugin_host.api_observe_close");
+    }
+
+    #[tokio::test]
+    async fn dropping_an_open_in_progress_notifies_the_child() {
+        let host = fixture();
+        tokio::select! {
+            () = host.peer.opening.notified() => {}
+            _ = observe(&host, "pluginManager/opening") => panic!("child never replied"),
+        }
+        assert_observation_closed(&host).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_open_replies_fail_before_delivering_events_and_release_the_child() {
+        let host = fixture();
+        for topic in ["pluginManager/badDone", "pluginManager/badSnapshot"] {
+            let result = call_op(
+                &host.registry,
+                "observe",
+                CallShape::Stream,
+                device(host.owner.clone()),
+                Some(host.owner.clone()),
+                json!({ "topic":topic }),
+            )
+            .await;
+            assert!(matches!(result, Err(ApiError::Backend(_))));
+            assert_observation_closed(&host).await;
+        }
     }
 
     #[tokio::test]
