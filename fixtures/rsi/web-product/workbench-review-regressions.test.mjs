@@ -1151,6 +1151,19 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await strip.locator('[data-dock-strip-tab="guide"]').scrollIntoViewIfNeeded();
       await swipeAcrossTab();
       assert.deepEqual(await tabOrder(),["files","guide",...order.slice(2)]);
+      await page.evaluate(() => window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"review"}));
+      await page.locator(".rsi-dock-split-divider").press("End");
+      await page.locator(".rsi-inspector-divider").press("Home");
+      const secondary = page.locator(".rsi-dock-secondary-header");
+      const buttons = secondary.locator("button:visible");
+      assert(await buttons.count() >= 4);
+      assert(await buttons.evaluateAll(nodes => nodes.every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width >= 44 && rect.height >= 44 &&
+          button.contains(document.elementFromPoint(rect.x + rect.width / 2,rect.y + rect.height / 2));
+      })), "every secondary action remains tappable at the narrowest split");
+      await page.locator('[data-dock-action="split"][aria-pressed="true"]').tap();
+      await secondary.waitFor({state:"detached"});
       await page.setViewportSize({width:390,height:740});
     } finally {
       await cdp.detach();

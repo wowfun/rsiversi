@@ -135,8 +135,12 @@ non-overlapping 44 pixel targets on touch devices. At desktop widths and
 chat beside an active side chat when available, Diff Review beside other views,
 or Files beside Diff Review; tab drags to the trailing split zone and Session
 row drops onto the dock can also place any `RightDockTab` into the secondary
-split pane with its own tab strip header. The action to close
-an existing split stays available as the panel narrows. Opening or closing
+split pane with its own tab strip header. Split headers wrap their controls
+when the tab and actions cannot share one row. Below 560 pixels of
+inspector width the headers stack above the two panes. The pane widths
+continue to follow the separator position. Both the selected tab's
+close button and the action to end the split stay reachable as the panel
+narrows. The visible separator is one CSS pixel wide at rest. Opening or closing
 the secondary pane keeps the primary view mounted. Resizing to a phone
 viewport keeps an open Tasks view and expanded job output visible. The
 running job shortcut, job heading, Stop and finished group disclosure have
@@ -1766,7 +1770,8 @@ can remain visible in a split or floating pane. When a shell reports only
 its executable path, use the short shell name and tab number. A custom
 OSC title replaces that default. An explicit rename takes precedence.
 The title shows Agent control
-and a restricted sandbox when applicable. Double-click the title or use
+and a restricted sandbox when applicable. In a narrow split the badge sits
+above the name so both remain visible. Double-click the title or use
 Rename in the tab menu to rename it inline (1–120 characters). The Guide
 offers a terminal action and a separate chooser. Opening the chooser reads
 `session/terminal-shells/1/read` on demand. The choice applies to new shells

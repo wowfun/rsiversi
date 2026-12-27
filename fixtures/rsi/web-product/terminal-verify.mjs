@@ -262,8 +262,19 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await firstOutput.press("Enter");
     await waitUntil(async () => (await firstOutput.textContent()).includes("isolated-first"), "first shell receives split input");
     assert(!(await otherOutput.textContent()).includes("isolated-first"));
+    const directlyClosable = () => first.locator("[data-action=close-terminal]").evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    assert(await directlyClosable(), "the selected split tab exposes its own close control");
     await page.screenshot({path:join(directory,"terminal-split.png")});
     terminal.independentSplit = true;
+    const divider = page.locator(".rsi-dock-split-divider");
+    await divider.press("End");
+    await page.locator('.rsi-dock-split-divider[aria-valuenow="80"]').waitFor();
+    assert(await directlyClosable(), "a narrow split keeps the selected tab's close control reachable");
+    assert(await first.getByText("First shell").evaluate(name => name.offsetWidth >= 24 && name.offsetHeight > 0),
+      "the narrow tab still shows its name");
     await first.hover();
     await first.locator("[data-action=close-terminal]").click();
     await first.waitFor({state:"detached"});
