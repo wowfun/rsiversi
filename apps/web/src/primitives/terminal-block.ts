@@ -86,20 +86,35 @@ function renderStream(host:HTMLElement, chunk:string, expanded:boolean, expand:(
   return true;
 }
 
-export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions): TerminalBlockHandle {
-  let state: TerminalBlockOptions = { ...initial };
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let copied = false;
-  let visibleOutput = false;
-
+function frame(doc: Document, className?: string) {
   const root = doc.createElement("div");
-  root.className = "rsi-terminal-card" + (state.className ? " " + state.className : "");
+  root.className = "rsi-terminal-card" + (className ? " " + className : "");
   root.dataset.terminal = "";
 
   const header = doc.createElement("div");
   header.className = "rsi-terminal-banner";
   header.dataset.terminalBanner = "";
 
+  root.append(header);
+  return {root,header};
+}
+
+/** A proposed command has neither output nor a run state. Preserve every line break. */
+export function createTerminalPreview(doc: Document, command: string) {
+  const {root,header} = frame(doc,"rsi-terminal-preview");
+  const literal = doc.createElement("pre");
+  literal.className = "rsi-terminal-command";
+  literal.textContent = command;
+  header.append(literal);
+  return root;
+}
+
+export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions): TerminalBlockHandle {
+  let state: TerminalBlockOptions = { ...initial };
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let copied = false;
+  let visibleOutput = false;
+  const {root,header} = frame(doc,state.className);
   const prompt = doc.createElement("div");
   prompt.className = "rsi-terminal-prompt";
 
@@ -131,8 +146,6 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   const outputBox = doc.createElement("div");
   outputBox.className = "rsi-terminal-output";
   outputBox.dataset.terminalOutput = "";
-
-  root.append(header);
 
   let prevCommand: string | undefined;
   let prevCwd: string | undefined;

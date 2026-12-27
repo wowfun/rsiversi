@@ -17,6 +17,12 @@ test("ordinary question drafts survive reload, expire with their Host and never 
     a.reconcile("a",[q]);
     a.save("a",review,0,["closed",""]);
     assert.equal(data.size,0);
+    a.save("a",q,0,["",""],[[0,2],[]]);
+    assert.deepEqual(questionDrafts(mux).restore("a",q).selected,[[0,2],[]]);
+    const forged = JSON.parse(data.get("rsi.questions.v1/a"));
+    forged.drafts[0].selected[0] = "0,1";
+    data.set("rsi.questions.v1/a",JSON.stringify(forged));
+    assert.equal(questionDrafts(mux).restore("a",q),undefined);
     a.save("a",q,1,["Teal","  Quiet · 柔和  "]);
     const b = questionDrafts(mux);
     assert.equal(b.restore("a",q).page,1);

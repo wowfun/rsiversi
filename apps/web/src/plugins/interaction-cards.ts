@@ -1,6 +1,8 @@
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
+import { createTerminalPreview } from "../primitives/terminal-block.ts";
+import { recordedCode } from "../primitives/syntax-highlight.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController, SessionViewController } from "../models/session-store.ts";
 
@@ -53,21 +55,47 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
     }
     row("approval.cwd").textContent = review.cwd;
     row("approval.sandbox").dataset.label = sandboxLabels[review.sandbox];
-    const code = (label: string, text: string) => {
+    function code(label: string, block: HTMLElement) {
+      const value = row(label);
+      value.className = "rsi-approval-code";
+      value.append(block);
+    }
+    function literal(label: string, text: string) {
       const pre = doc.createElement("pre");
       pre.textContent = text;
-      row(label).append(pre);
-    };
+      code(label,pre);
+    }
+    function extra(options: object) {
+      if (Object.keys(options).length) literal("approval.arguments",JSON.stringify(options,null,2));
+    }
     const args = review.arguments;
     if ((tool === "bash" || tool === "pwsh") && args && typeof args === "object" &&
-        "command" in args && typeof args.command === "string" && args.command) {
-      const {command, ...options} = args;
-      code("approval.command", command);
-      if (Object.keys(options).length) code("approval.arguments", JSON.stringify(options, null, 2));
-    } else {
-      code("approval.arguments", JSON.stringify(args, null, 2));
-    }
+        "command" in args && typeof args.command === "string") {
+      const {command,...options} = args;
+      code("approval.command",createTerminalPreview(doc,command));
+      extra(options);
+    } else if (tool === "apply_patch" && args && typeof args === "object" &&
+        "patch" in args && typeof args.patch === "string") {
+      const {patch,...options} = args;
+      code("approval.patch",recordedCode(doc,patch,"diff"));
+      extra(options);
+    } else if (tool === "edit" && args && typeof args === "object" &&
+        "old_string" in args && typeof args.old_string === "string" &&
+        "new_string" in args && typeof args.new_string === "string") {
+      const {old_string,new_string,...options} = args;
+      extra(options);
+      literal("approval.remove",old_string);
+      literal("approval.insert",new_string);
+    } else literal("approval.arguments",JSON.stringify(args,null,2));
     card.append(details);
+    if (review.sandbox === "danger-full-access") {
+      const warning = doc.createElement("aside");
+      warning.className = "rsi-approval-warning";
+      const notice = doc.createElement("span");
+      notice.dataset.label = "approval.unrestricted";
+      warning.append(icon(doc,"shield-alert"),notice);
+      card.append(warning);
+    }
   }
   const bar = doc.createElement("fieldset");
   bar.className = "rsi-approval-actions rsi-composer-group";
@@ -95,6 +123,19 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
   }
   const approve = decision(true);
   const deny = decision(false);
+  approve.setAttribute("aria-keyshortcuts","Enter");
+  deny.setAttribute("aria-keyshortcuts","Escape");
+  card.onkeydown = event => {
+    if ((event.key !== "Enter" && event.key !== "Escape") || event.defaultPrevented ||
+        event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !card.contains(doc.activeElement)) return;
+    const target = event.target as Element;
+    if (target.closest("input, textarea, select, [contenteditable], [role=menu], [role=dialog]")) return;
+    const guarded = event.repeat || event.isComposing || event.keyCode === 229;
+    if (!guarded && event.key === "Enter" && target.closest("button,a[href],[role=button]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!guarded) (event.key === "Enter" ? approve : deny).click();
+  };
   function label() {
     if (remember) {
       const owner = controller.hostOwner.getSnapshot() === true;
@@ -113,263 +154,191 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   const form = doc.createElement("form");
   form.className = "rsi-interaction-card";
   form.dataset.questionId = question.id;
-
   const controls = doc.createElement("fieldset");
   controls.className = "rsi-review-controls";
   form.append(controls);
-
   const header = doc.createElement("header");
   header.className = "rsi-question-header";
-  const headingBlock = doc.createElement("div");
-  headingBlock.className = "rsi-question-heading-block";
-  const minimizedTitle = doc.createElement("strong");
-  minimizedTitle.className = "rsi-question-minimized-title";
-  minimizedTitle.hidden = true;
-  headingBlock.append(minimizedTitle);
-
-  const headerActions = doc.createElement("div");
-  headerActions.className = "rsi-question-header-actions";
-  const minimizeBtn = doc.createElement("button");
-  minimizeBtn.type = "button";
-  minimizeBtn.className = "rsi-question-icon-btn";
-  minimizeBtn.setAttribute("aria-expanded", "true");
-  minimizeBtn.append(icon(doc, "chevron-down"));
-  const closeBtn = doc.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "rsi-question-icon-btn";
-  closeBtn.append(icon(doc, "close"));
-  headerActions.append(minimizeBtn, closeBtn);
-  header.append(headingBlock, headerActions);
-
+  const title = doc.createElement("strong");
+  const toggle = doc.createElement("button");
+  toggle.type = "button";
+  toggle.className = "rsi-question-icon-btn";
+  toggle.append(icon(doc,"chevron-down"));
+  toggle.setAttribute("aria-expanded","true");
+  header.append(title,toggle);
   const body = doc.createElement("div");
   body.className = "rsi-question-body";
-  controls.append(header, body);
+  controls.append(header,body);
 
-  const draft = controller.questionDrafts.restore(session, question);
+  const draft = controller.questionDrafts.restore(session,question);
   let page = draft?.page ?? 0;
   let dirty = false;
-  let minimized = false;
-  const values = () => inputs.map(input => input.value);
-  function save() {
-    if (!dirty) return;
-    dirty = false;
-    controller.questionDrafts.save(session, question, page, values());
-  }
-
-  const badgeNodes: HTMLElement[] = [];
-  const inputs = question.questions.map((item, i) => {
+  const badges: HTMLElement[] = [];
+  const fields = question.questions.map((item, index) => {
     const field = doc.createElement("div");
     field.className = "rsi-field";
     const prompt = doc.createElement("p");
     prompt.className = "rsi-question-prompt";
     prompt.textContent = item.prompt;
-    field.append(prompt);
-
     const input = doc.createElement("input");
     input.type = "text";
     input.className = "rsi-input";
-    input.setAttribute("aria-label", item.prompt);
-    const firstOption = item.options[0];
-    const defaultRecommended = !draft && firstOption !== undefined && parseRecommendedOption(firstOption).recommended
-      ? parseRecommendedOption(firstOption).label
-      : "";
-    input.value = draft?.answers[i] ?? defaultRecommended;
-
+    input.setAttribute("aria-label",item.prompt);
+    const options = doc.createElement("div");
+    options.className = "rsi-question-choices";
+    const custom = doc.createElement("div");
+    custom.className = item.options.length ? "rsi-question-custom-row" : "rsi-question-custom-block";
     if (item.options.length) {
-      const options = doc.createElement("div");
-      options.className = "rsi-question-choices";
-      const choiceEntries: { button: HTMLButtonElement; raw: string; clean: string }[] = [];
-      const customRow = doc.createElement("div");
-      customRow.className = "rsi-question-custom-row";
-      const customBadge = doc.createElement("span");
-      customBadge.className = "rsi-question-custom-icon";
-      customBadge.setAttribute("aria-hidden", "true");
-      customBadge.append(icon(doc, "edit-outline"));
-      customRow.append(customBadge, input);
-
-      const showChoice = () => {
-        let anyMatched = false;
-        for (const entry of choiceEntries) {
-          const matched = input.value !== "" && (input.value === entry.raw || input.value === entry.clean);
-          if (matched) anyMatched = true;
-          const pressed = String(matched);
-          if (entry.button.ariaPressed !== pressed) entry.button.ariaPressed = pressed;
-        }
-        customRow.classList.toggle("is-active", input.value !== "" && !anyMatched);
-        customRow.classList.toggle("is-yielded", anyMatched);
-      };
-      input.addEventListener("input", showChoice);
-      for (const text of item.options) {
-        const parsed = parseRecommendedOption(text);
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.className = "rsi-question-choice";
-        if (parsed.recommended) {
-          button.setAttribute("aria-label", parsed.label);
-          const labelSpan = doc.createElement("span");
-          labelSpan.className = "rsi-question-choice-label";
-          labelSpan.textContent = parsed.label;
-          const badge = doc.createElement("span");
-          badge.className = "rsi-question-badge";
-          badgeNodes.push(badge);
-          button.append(labelSpan, badge);
-        } else {
-          button.textContent = text;
-        }
-        const valueToSet = parsed.recommended ? parsed.label : text;
-        button.addEventListener("click", () => {
-          input.value = valueToSet;
-          showChoice();
-          dirty = true;
-          save();
-        });
-        choiceEntries.push({ button, raw: text, clean: parsed.label });
-        options.append(button);
-      }
-      options.append(customRow);
-      showChoice();
-      field.append(options);
-    } else {
-      const block = doc.createElement("div");
-      block.className = "rsi-question-custom-block";
-      block.append(input);
-      field.append(block);
+      const marker = doc.createElement("span");
+      marker.className = "rsi-question-custom-icon";
+      marker.setAttribute("aria-hidden","true");
+      marker.append(icon(doc,"edit-outline"));
+      custom.append(marker);
     }
+    custom.append(input);
+    const choices = item.options.map((raw,i) => {
+      const {label,recommended} = parseRecommendedOption(raw);
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-question-choice";
+      const text = doc.createElement("span");
+      text.textContent = label;
+      button.append(text);
+      if (recommended) {
+        const badge = doc.createElement("span");
+        badge.className = "rsi-question-badge";
+        button.append(badge);
+        badges.push(badge);
+      }
+      const value = recommended && !item.options.includes(label) ? label : raw;
+      if (item.multi_select) {
+        button.setAttribute("role","checkbox");
+        button.ariaChecked = String(draft ? draft.selected?.[index]?.includes(i) ?? false : recommended);
+      } else if (!draft && recommended && !input.value) input.value = value;
+      button.onclick = () => {
+        dirty = true;
+        if (item.multi_select) button.ariaChecked = String(button.ariaChecked !== "true");
+        else {
+          input.value = value;
+          highlight();
+          if (index < fields.length - 1) return show(index + 1);
+        }
+        syncSubmit();
+        save();
+      };
+      options.append(button);
+      return {button,value};
+    });
+    if (draft) input.value = draft.answers[index]!;
+    function highlight() {
+      const match = !item.multi_select && input.value ? choices.find(c => c.value === input.value) : undefined;
+      if (!item.multi_select) for (const choice of choices) choice.button.ariaPressed = String(choice === match);
+      custom.classList.toggle("is-active", !!input.value && !match);
+    }
+    input.oninput = () => {
+      dirty = true;
+      highlight();
+      syncSubmit();
+    };
+    highlight();
+    if (choices.length) options.append(custom);
+    field.append(prompt, choices.length ? options : custom);
     body.append(field);
-    return input;
+    const selected = () => choices.flatMap(({button},i) => button.ariaChecked === "true" ? [i] : []);
+    const complete = () => !!input.value.trim() || choices.some(({button}) => button.ariaChecked === "true");
+    function answer() {
+      if (!item.multi_select) return input.value;
+      const values = selected().map(i => choices[i]!.value);
+      if (input.value.trim()) values.push(input.value);
+      return values.join("\n");
+    }
+    return {field,input,selected,complete,answer};
   });
 
   const footer = doc.createElement("div");
   footer.className = "rsi-composer-group rsi-question-navigation";
   const pager = doc.createElement("div");
   pager.className = "rsi-question-pager";
+  pager.hidden = fields.length < 2;
   const back = doc.createElement("button");
   back.type = "button";
   back.className = "rsi-question-icon-btn";
-  back.append(icon(doc, "back"));
+  back.append(icon(doc,"back"));
   const progress = doc.createElement("span");
   progress.className = "rsi-question-progress";
   const forward = doc.createElement("button");
   forward.type = "button";
   forward.className = "rsi-question-icon-btn";
-  forward.append(icon(doc, "chevron-right"));
-  pager.append(back, progress, forward);
-
-  const footerActions = doc.createElement("div");
-  footerActions.className = "rsi-question-footer-actions";
-  const skip = doc.createElement("button");
-  skip.type = "button";
-  skip.className = "rsi-btn rsi-question-skip";
+  forward.append(icon(doc,"chevron-right"));
+  pager.append(back,progress,forward);
   const submit = doc.createElement("button");
   submit.type = "submit";
   submit.className = "rsi-btn rsi-btn-primary";
-  footerActions.append(skip, submit);
-  footer.append(pager, footerActions);
+  footer.append(pager,submit);
   controls.append(footer);
 
-  function syncMinimize() {
-    form.classList.toggle("is-minimized", minimized);
-    minimizedTitle.hidden = !minimized;
-    minimizedTitle.textContent = minimized ? (question.questions[page]?.prompt ?? t("question.title")) : "";
-    body.hidden = minimized;
-    footer.hidden = minimized;
-    minimizeBtn.setAttribute("aria-expanded", String(!minimized));
-    minimizeBtn.replaceChildren(icon(doc, minimized ? "chevron-up" : "chevron-down"));
-    const minLabel = t(minimized ? "question.maximize" : "question.minimize");
-    minimizeBtn.setAttribute("aria-label", minLabel);
-    minimizeBtn.title = minLabel;
+  function save() {
+    if (!dirty) return;
+    dirty = false;
+    const selected = question.questions.some(item => item.multi_select) ? fields.map(f => f.selected()) : undefined;
+    controller.questionDrafts.save(session,question,page,fields.map(f => f.input.value),selected);
   }
-
-  minimizeBtn.addEventListener("click", () => {
-    minimized = !minimized;
-    syncMinimize();
-  });
-  closeBtn.addEventListener("click", () => {
-    if (!minimized) {
-      minimized = true;
-      syncMinimize();
-    }
-  });
-
+  function syncSubmit() {
+    const answered = fields[page]!.complete();
+    const skip = !answered && fields.some((field,i) => i !== page && !field.complete());
+    submit.disabled = !answered && !skip;
+    submit.textContent = t(skip ? "question.skip" : page === fields.length - 1 ? "question.submit" : "question.next");
+  }
   function label() {
-    if (minimized) minimizedTitle.textContent = question.questions[page]?.prompt ?? t("question.title");
-    progress.textContent = `${page + 1} / ${inputs.length}`;
-    submit.textContent = t(page === inputs.length - 1 ? "question.submit" : "question.next");
-    skip.textContent = t("question.skip");
-    const backLabel = t("question.back");
-    back.setAttribute("aria-label", backLabel);
-    back.title = backLabel;
-    const nextPageLabel = t("page.next");
-    forward.setAttribute("aria-label", nextPageLabel);
-    forward.title = nextPageLabel;
-    const cancelLabel = t("question.cancel");
-    closeBtn.setAttribute("aria-label", cancelLabel);
-    closeBtn.title = cancelLabel;
-    const minLabel = t(minimized ? "question.maximize" : "question.minimize");
-    minimizeBtn.setAttribute("aria-label", minLabel);
-    minimizeBtn.title = minLabel;
-    const recText = t("question.recommended");
-    for (const b of badgeNodes) b.textContent = recText;
-    for (const input of inputs) input.placeholder = t("question.placeholder");
+    const item = question.questions[page]!;
+    title.textContent = body.hidden ? item.prompt : t(item.multi_select && item.options.length ? "question.multiple" : "question.title");
+    for (const [button,key] of [[toggle,body.hidden ? "question.maximize" : "question.minimize"],
+      [back,"question.back"],[forward,"page.next"]] as const) {
+      button.title = t(key);
+      button.setAttribute("aria-label",button.title);
+    }
+    for (const badge of badges) badge.textContent = t("question.recommended");
+    for (const {input} of fields) input.placeholder = t("question.placeholder");
+    syncSubmit();
   }
-  const syncSubmitState = () => {
-    submit.classList.toggle("is-incomplete", !(inputs[page]?.value.trim()));
-  };
   function show(index: number) {
     page = index;
-    label();
-    syncSubmitState();
+    progress.textContent = String(page + 1) + " / " + fields.length;
     back.disabled = page === 0;
-    forward.disabled = page === inputs.length - 1;
-    inputs.forEach((input, i) => {
-      doc.defaultView;
-      const field = input.closest(".rsi-field") as HTMLElement | null;
-      if (field) field.hidden = i !== page;
-    });
-    if (form.isConnected && !minimized) {
+    forward.disabled = page === fields.length - 1;
+    fields.forEach(({field},i) => { field.hidden = i !== page; });
+    label();
+    if (form.isConnected) {
       dirty = true;
       save();
-      inputs[page]!.focus();
+      fields[page]!.input.focus();
     }
   }
   show(page);
-  back.addEventListener("click", () => { if (page > 0) show(page - 1); });
-  forward.addEventListener("click", () => { if (page < inputs.length - 1) show(page + 1); });
-  skip.addEventListener("click", () => {
-    inputs[page]!.value = "";
-    inputs[page]!.dispatchEvent(new Event("input", { bubbles: true }));
-    dirty = true;
-    if (page < inputs.length - 1) show(page + 1);
-    else {
-      save();
-      void sendDecision(form, controls, () => controller.answerQuestion(question.id, { answers: values() }));
-    }
-  });
-  form.addEventListener("input", () => { dirty = true; syncSubmitState(); });
-  form.addEventListener("click", () => { syncSubmitState(); });
-  form.addEventListener("change", save);
-  doc.defaultView?.addEventListener("pagehide", save);
-  form.addEventListener("submit", event => {
+  toggle.onclick = () => {
+    body.hidden = footer.hidden = !body.hidden;
+    form.classList.toggle("is-minimized",body.hidden);
+    toggle.setAttribute("aria-expanded",String(!body.hidden));
+    label();
+  };
+  back.onclick = () => show(page - 1);
+  forward.onclick = () => show(page + 1);
+  form.onchange = save;
+  doc.defaultView?.addEventListener("pagehide",save);
+  form.onsubmit = event => {
     event.preventDefault();
-    if (controls.disabled) return;
-    const missing = inputs.findIndex((input, i) => i <= page && !input.value.trim());
-    if (missing >= 0) {
-      show(missing);
-      inputs[missing]!.setCustomValidity(t("question.incomplete"));
-      inputs[missing]!.reportValidity();
-      inputs[missing]!.setCustomValidity("");
-    } else if (page < inputs.length - 1) {
-      show(page + 1);
-    } else {
-      save();
-      void sendDecision(form, controls, () => controller.answerQuestion(question.id, { answers: values() }));
-    }
-  });
+    if (controls.disabled || submit.disabled) return;
+    if (!fields[page]!.complete()) return show(fields.findIndex((f,i) => i !== page && !f.complete()));
+    if (page < fields.length - 1) return show(page + 1);
+    const missing = fields.findIndex(f => !f.complete());
+    if (missing >= 0) return show(missing);
+    save();
+    void sendDecision(form,controls,() => controller.answerQuestion(question.id,{answers:fields.map(f => f.answer())}));
+  };
   return {
-    element: form,
-    label,
+    element:form, label,
     release() {
-      doc.defaultView?.removeEventListener("pagehide", save);
+      doc.defaultView?.removeEventListener("pagehide",save);
       if (controller.store.getSnapshot().activeSessionId !== session) save();
     },
   };
@@ -453,8 +422,8 @@ export function createInteractionCards(
         button.disabled = false;
       });
       bar.append(remaining,button);
-      const headerActions = card.element.querySelector(".rsi-question-header-actions");
-      if (headerActions) headerActions.insertBefore(bar, headerActions.firstChild);
+      const header = card.element.querySelector(".rsi-question-header");
+      if (header) header.insertBefore(bar, header.lastElementChild);
       else card.element.insertBefore(bar, card.element.lastElementChild);
       card.wait = {deadline,bar,remaining,hold:button};
     }
@@ -549,7 +518,7 @@ export function createInteractionCards(
       if (reason.textContent !== explanation) reason.textContent = explanation;
       if (card !== existing || localeChanged) {
         card.label?.();
-        for (const label of el.querySelectorAll<HTMLElement>(":scope > dl [data-label], :scope > fieldset [data-label]")) {
+        for (const label of el.querySelectorAll<HTMLElement>(":scope > :is(dl, fieldset, aside) [data-label]")) {
           label.textContent = t(label.dataset.label!);
         }
       }

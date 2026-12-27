@@ -2,7 +2,7 @@ import type { MuxClient } from "../kernel/mux-client.ts";
 import type { PendingQuestionItem } from "./session-store.ts";
 
 const prefix = "rsi.questions.v1/";
-type Draft = {turn:string; id:string; page:number; answers:string[]};
+type Draft = {turn:string; id:string; page:number; answers:string[]; selected?:number[][]};
 
 function matches(d:Draft, question:PendingQuestionItem) {
   return !question.review && d.turn === question.turn_id && d.id === question.id &&
@@ -25,6 +25,9 @@ export function questionDrafts(mux: MuxClient) {
         return drafts.filter(d => d && typeof d.turn === "string" && typeof d.id === "string" &&
           Array.isArray(d.answers) && d.answers.length <= 3 &&
           d.answers.every((a:unknown) => typeof a === "string" && a.length <= 65536) &&
+          (d.selected === undefined || (Array.isArray(d.selected) && d.selected.length === d.answers.length &&
+            d.selected.every((row:unknown) => Array.isArray(row) && row.length <= 8 &&
+              row.every(i => Number.isInteger(i) && i >= 0 && i < 8)))) &&
           Number.isInteger(d.page) && d.page >= 0 && d.page < d.answers.length);
       }
     } catch { /* The browser can deny storage. */ }
@@ -60,10 +63,12 @@ export function questionDrafts(mux: MuxClient) {
     restore(session:string, question:PendingQuestionItem) {
       if (!question.review) return read(session).find(d => matches(d,question));
     },
-    save(session:string, question:PendingQuestionItem, page:number, answers:string[]) {
+    save(session:string, question:PendingQuestionItem, page:number, answers:string[], selected?:number[][]) {
       if (question.review) return;
       const drafts = read(session).filter(d => !matches(d,question));
-      if (answers.some(Boolean)) drafts.push({turn:question.turn_id, id:question.id, page, answers});
+      if (answers.some(Boolean) || selected?.some(row => row.length)) {
+        drafts.push({turn:question.turn_id, id:question.id, page, answers, ...(selected && {selected})});
+      }
       write(session, drafts);
     },
     reconcile(session:string, live:PendingQuestionItem[]) {
