@@ -4,52 +4,69 @@ use super::{
     Serialize, call_json,
 };
 use rsi_credentials_protocol::{CredentialAvailability, CredentialStoreFailure, SecretValue};
-/// Exact fixed Exa credential operations, each held by a Configuration grant.
+pub use rsi_retrieval_protocol::RetrievalCredential;
+
+/// Provider discovery and the redacted credential operations require a Configuration grant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExaOperation {
-    /// Redacted credential availability.
+pub enum RetrievalOperation {
+    /// List available Search and Fetch choices without reading credentials.
+    Providers,
+    /// Inspect one key's availability and edit permission.
     Status,
-    /// One explicit secret write.
+    /// Save one key independently of provider selection.
     Set,
-    /// One explicit secret removal.
+    /// Remove a stored key without changing other credentials.
     Unset,
 }
-impl ExaOperation {
-    /// Finite negotiated wire contract with no caller-selected credential target.
+impl RetrievalOperation {
+    /// Finite negotiated wire contract. Only a Set request contains a secret.
     #[expect(
         clippy::missing_panics_doc,
-        reason = "Only fixed validated constants and infallible JSON flag serialization are unwrapped."
+        reason = "Operation IDs use fixed validated constants."
     )]
     pub fn spec(self) -> OperationSpec {
+        let (family, name, version, effect) = match self {
+            Self::Providers => ("retrieval", "providers", 2, OperationEffect::Read),
+            Self::Status => ("retrieval-credential", "status", 1, OperationEffect::Read),
+            Self::Set => ("retrieval-credential", "set", 1, OperationEffect::Mutation),
+            Self::Unset => (
+                "retrieval-credential",
+                "unset",
+                1,
+                OperationEffect::Mutation,
+            ),
+        };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new(
-                "exa-credential",
-                match self {
-                    Self::Status => "status",
-                    Self::Set => "set",
-                    Self::Unset => "unset",
-                },
-                1,
-            )
-            .expect("static Exa operation"),
+            id: OperationId::new(family, name, version).expect("static Retrieval operation"),
             access: OperationAccess::Credential,
             class: OperationClass::Data,
-            effect: if self == Self::Status {
-                OperationEffect::Read
-            } else {
-                OperationEffect::Mutation
-            },
+            effect,
             encoding: RequestEncoding::Json,
             maximum_request_bytes: if self == Self::Set { 512 * 1024 } else { 1024 },
-            maximum_response_bytes: 8192,
+            maximum_response_bytes: if self == Self::Providers {
+                32 * 1024
+            } else {
+                8192
+            },
         }
     }
 }
-/// Exa availability without any secret or local store path.
+
+/// Only Retrieval-owned bindings can be read or removed.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetrievalCredentialTarget {
+    /// The Retrieval binding to inspect or remove.
+    pub provider: RetrievalCredential,
+}
+
+/// Provider availability without any secret or local store path.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExaCredentialStatus {
+pub struct RetrievalCredentialStatus {
+    /// The binding observed by the owner.
+    pub provider: RetrievalCredential,
     /// Actual credential source availability.
     pub availability: CredentialAvailability,
     /// Whether the current store permits explicit mutation.
@@ -58,34 +75,9 @@ pub struct ExaCredentialStatus {
 /// Independent credential receipt; no request or settings mutation follows.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExaCredentialReceipt {
+pub struct RetrievalCredentialReceipt {
     /// Present only for removal, indicating whether a value was removed.
     pub removed: Option<bool>,
-}
-/// Configuration-authorized discovery of active retrieval providers on the Host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RetrievalOperation {
-    /// Lists active Search and Fetch provider descriptors without external network I/O.
-    Providers,
-}
-impl RetrievalOperation {
-    /// Finite negotiated wire contract for dynamic retrieval provider discovery.
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "Only fixed validated constants are unwrapped."
-    )]
-    pub fn spec(self) -> OperationSpec {
-        OperationSpec {
-            protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("retrieval", "providers", 1).expect("static retrieval operation"),
-            access: OperationAccess::Credential,
-            class: OperationClass::Data,
-            effect: OperationEffect::Read,
-            encoding: RequestEncoding::Json,
-            maximum_request_bytes: 1024,
-            maximum_response_bytes: 32 * 1024,
-        }
-    }
 }
 /// One retrieval provider advertised by the Host's active retrieval owner.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -97,8 +89,8 @@ pub struct RetrievalProviderInfo {
     pub title: String,
     /// Short non-executable description of the provider's behavior.
     pub description: String,
-    /// Whether this provider needs an independent Host credential.
-    pub requires_credential: bool,
+    /// Independent Retrieval credential used by this provider, if any.
+    pub credential: Option<RetrievalCredential>,
 }
 impl RetrievalProviderInfo {
     /// Validates bounded provider metadata before client exposure.
@@ -143,19 +135,19 @@ impl RetrievalProviders {
         Ok(())
     }
 }
-/// Typed access to the fixed Exa credential, without secret resolution.
+/// Typed provider and credential management without secret resolution.
 #[derive(Clone, Debug)]
-pub struct ExaClient {
+pub struct RetrievalClient {
     api: Arc<dyn ApiClient>,
 }
-impl ExaClient {
+impl RetrievalClient {
     /// Creates a typed proxy; availability is resolved when each operation is called.
     pub fn new(api: Arc<dyn ApiClient>) -> Self {
         Self { api }
     }
     async fn call<I: Serialize + Sync, O: DeserializeOwned>(
         &self,
-        operation: ExaOperation,
+        operation: RetrievalOperation,
         input: &I,
     ) -> Result<O> {
         match call_json::<_, _, CredentialStoreFailure>(self.api.as_ref(), &operation.spec(), input)
@@ -165,20 +157,35 @@ impl ExaClient {
             Err(error) => Err(ApiError::Backend(error.to_string())),
         }
     }
-    /// Reads the fixed Exa credential's redacted status.
-    pub async fn status(&self) -> Result<ExaCredentialStatus> {
-        self.call(ExaOperation::Status, &Empty {}).await
+    /// Reads one provider's redacted status.
+    pub async fn status(&self, provider: RetrievalCredential) -> Result<RetrievalCredentialStatus> {
+        let status: RetrievalCredentialStatus = self
+            .call(
+                RetrievalOperation::Status,
+                &RetrievalCredentialTarget { provider },
+            )
+            .await?;
+        if status.provider != provider {
+            return Err(ApiError::Invalid("mismatched retrieval credential".into()));
+        }
+        Ok(status)
     }
     /// Sends one zeroizing secret and validates the independent write receipt.
-    pub async fn set(&self, secret: SecretValue) -> Result<ExaCredentialReceipt> {
+    pub async fn set(
+        &self,
+        provider: RetrievalCredential,
+        secret: SecretValue,
+    ) -> Result<RetrievalCredentialReceipt> {
         #[derive(Serialize)]
         struct Set<'a> {
+            provider: RetrievalCredential,
             secret: &'a str,
         }
-        let result: ExaCredentialReceipt = self
+        let result: RetrievalCredentialReceipt = self
             .call(
-                ExaOperation::Set,
+                RetrievalOperation::Set,
                 &Set {
+                    provider,
                     secret: secret.expose_secret(),
                 },
             )
@@ -188,9 +195,14 @@ impl ExaClient {
         }
         Ok(result)
     }
-    /// Removes the fixed credential without replay or any follow-up request.
-    pub async fn unset(&self) -> Result<ExaCredentialReceipt> {
-        let result: ExaCredentialReceipt = self.call(ExaOperation::Unset, &Empty {}).await?;
+    /// Removes one credential without replay or any follow-up request.
+    pub async fn unset(&self, provider: RetrievalCredential) -> Result<RetrievalCredentialReceipt> {
+        let result: RetrievalCredentialReceipt = self
+            .call(
+                RetrievalOperation::Unset,
+                &RetrievalCredentialTarget { provider },
+            )
+            .await?;
         if result.removed.is_none() {
             return Err(ApiError::OutcomeUnknown);
         }

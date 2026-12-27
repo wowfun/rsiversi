@@ -213,8 +213,9 @@ async function exercise(locale) {
   await open('search');
   await input('web_fetch').waitFor();
   const providers = detail.locator('[data-section="retrieval-providers"]');
-  await providers.locator('[data-retrieval-provider="exa"]').waitFor();
-  await providers.locator('[data-retrieval-provider="local"]').waitFor();
+  for (const id of ['exa','local','deepseek-search-api','deepseek-fetch-api']) {
+    await providers.locator(`option[value="${id}"]`).waitFor({state:'attached'});
+  }
   await page.setViewportSize({width:960,height:780});
   await page.mouse.move(0,0);
   assert(await detail.evaluate(section => {
@@ -224,11 +225,47 @@ async function exercise(locale) {
     return back.checkVisibility({opacityProperty:true}) && rect.height >= 44 && rect.bottom <= hero.getBoundingClientRect().top;
   }), 'Back must be visible and clear of plugin artwork on tablets');
   await page.setViewportSize(phone);
-  await input('web_fetch').selectOption(String(!zh));
-  await input('web_search').selectOption(String(!zh));
+  const status = async (provider = 'exa') => {
+    const response = await api('retrieval-credential','status','read',{provider});
+    assert.equal(response.status,200);
+    assert.equal(response.body.provider,provider);
+    return response.body.availability.kind;
+  };
+  const deepseek = detail.locator('summary').filter({hasText:'DeepSeek'});
+  const disclosure = detail.locator('summary').filter({hasText:'Exa'});
+  assert.equal(await status('deepseek'),'missing');
+  const selected = {web_fetch:'deepseek-fetch-api', web_search:'deepseek-search-api'};
+  for (const [name,id] of Object.entries(selected)) {
+    await input(name).selectOption(id);
+    assert.match(await detail.locator(`[data-retrieval-provider="${id}"]`).innerText(),zh ? /按调用计费/ : /paid DeepSeek/);
+  }
   await save();
-  assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:!zh,web_search:!zh});
-  const disclosure = detail.locator('summary');
+  assert.deepEqual((await read('rsi.retrieval')).value,selected);
+  await back();
+  await open('search');
+  for (const [name,id] of Object.entries(selected)) {
+    await input(name).waitFor();
+    await waitUntil(async () => await input(name).inputValue() === id,'stored provider');
+  }
+  await capture('deepseek-providers');
+  await input('web_search').selectOption('disabled');
+  await deepseek.click();
+  await input('secret').fill('fixture-deepseek-key');
+  await input('secret').press('Enter');
+  await detail.getByText(zh ? '凭据已保存':'Credential saved',{exact:true}).waitFor();
+  assert.deepEqual((await read('rsi.retrieval')).value,selected);
+  assert.equal(await input('web_search').inputValue(),'disabled');
+  await deepseek.click();
+  await input('secret').waitFor({state:'detached'});
+  assert.equal(await status('deepseek'),'configured');
+  assert.equal(await status(),'missing');
+  const fetchId = zh ? 'disabled' : 'local';
+  const draft = zh ? 'local' : 'disabled';
+  const searchId = zh ? 'disabled' : 'exa';
+  await input('web_fetch').selectOption(fetchId);
+  await input('web_search').selectOption(searchId);
+  await save();
+  assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:fetchId,web_search:searchId});
   await page.setViewportSize({width:390,height:510});
   await detail.evaluate(section => {
     const pane = section.closest('.rsi-mine-detail-pane');
@@ -240,13 +277,15 @@ async function exercise(locale) {
     return pane.scrollTop > 0 && Math.abs(back.top - pane.getBoundingClientRect().top) < 1;
   }), 'Back stays reachable while scrolling a compact settings page');
   await page.setViewportSize(phone);
-  await disclosure.scrollIntoViewIfNeeded();
-  assert(await disclosure.evaluate(control => {
-    const {left, right, top, bottom, height} = control.getBoundingClientRect();
-    const hint = document.querySelector('[data-retrieval-provider="exa"]');
-    return top >= hint.getBoundingClientRect().bottom && height >= 44 && [top + 1, bottom - 1].every(y =>
-      control.contains(document.elementFromPoint((left + right) / 2, y)));
-  }), 'The whole Exa key disclosure is a touch target');
+  for (const key of [disclosure,deepseek]) {
+    await key.scrollIntoViewIfNeeded();
+    assert(await key.evaluate(control => {
+      const {left, right, top, bottom, height} = control.getBoundingClientRect();
+      const hint = document.querySelector('#plugin-config-web-search-provider-hint');
+      return top >= hint.getBoundingClientRect().bottom && height >= 44 && [top + 1, bottom - 1].every(y =>
+        control.contains(document.elementFromPoint((left + right) / 2, y)));
+    }), 'Each key disclosure is a touch target');
+  }
   await disclosure.press('Enter');
   await input('secret').waitFor();
   await capture('search-phone');
@@ -266,31 +305,30 @@ async function exercise(locale) {
   await disclosure.click();
   const hidden = await unsaved();
   phase = locale + ' switching tabs with unsaved settings';
-  await input('web_fetch').selectOption(String(zh));
+  await input('web_fetch').selectOption(draft);
   const toggle = page.locator('.rsi-plugins [data-action="toggle-navigation"]');
   await toggle.click();
   await page.locator('#rsi-navigation [data-action="toggle-navigation"]').click();
   assert(await toggle.evaluate(btn => document.activeElement === btn));
-  assert.equal(await input('web_fetch').inputValue(), String(zh));
+  assert.equal(await input('web_fetch').inputValue(), draft);
   const installed = page.locator('[data-plugin-tab=installed]');
   await installed.press('ArrowRight');
   assert(await input('secret').evaluate(el => el.value.length > 0));
   await page.locator('[data-plugin-tab=discover]').press('Space');
   await erased(hidden);
   await installed.click();
-  assert.equal(await input('web_fetch').inputValue(), String(zh));
-  await input('web_fetch').selectOption(String(!zh));
+  assert.equal(await input('web_fetch').inputValue(), draft);
+  await input('web_fetch').selectOption(fetchId);
   await disclosure.click();
   await input('secret').fill('fixture-key');
   await button(zh ? '保存密钥':'Save Key').click();
   await detail.getByText(zh ? '凭据已保存':'Credential saved',{exact:true}).waitFor();
   assert.equal(await input('secret').inputValue(),'');
-  const status = async () => (await api('exa-credential','status','read',{})).body.availability.kind;
   assert.equal(await status(),'configured');
   if (!zh) {
-    await input('web_search').selectOption('false');
+    await input('web_search').selectOption('disabled');
     await save();
-    assert.equal((await read('rsi.retrieval')).value.web_search,false);
+    assert.equal((await read('rsi.retrieval')).value.web_search,'disabled');
     assert.equal(await status(),'configured');
   }
   const replaced = await unsaved();
@@ -308,6 +346,12 @@ async function exercise(locale) {
   await button(zh ? '断开连接':'Disconnect').click();
   await remove.click();
   await waitUntil(async () => await status() === 'missing','remove Exa key');
+  assert.equal(await status('deepseek'),'configured');
+  await disclosure.click();
+  await deepseek.click();
+  await button(zh ? '断开连接':'Disconnect').click();
+  await remove.click();
+  await waitUntil(async () => await status('deepseek') === 'missing','remove DeepSeek key');
   phase = locale + ' leaving the credential editor';
   const gone = await unsaved();
   await back();

@@ -1503,9 +1503,11 @@ const mockMux = {
     if (path.endsWith("/session/team-tasks/2/read")) {
       return {target:req.target, body:req.input.map(({id,revision}) => "Read proposal " + id + "/" + revision)};
     }
-    if (path.endsWith("/retrieval/providers/1/read")) return {
-      search:[{id:"exa",title:"Exa",description:"Search the web",requires_credential:true}],
-      fetch:[{id:"local",title:"Local",description:"Read web pages",requires_credential:false}],
+    if (path.endsWith("/retrieval/providers/2/read")) return {
+      search:[{id:"exa",title:"Exa",description:"Search the web",credential:"exa"},
+        {id:"deepseek-search-api",title:"DeepSeek Search",description:"Search",credential:"deepseek"}],
+      fetch:[{id:"local",title:"Local",description:"Read web pages",credential:null},
+        {id:"deepseek-fetch-api",title:"DeepSeek Fetch",description:"Fetch",credential:"deepseek"}],
     };
     if (path.endsWith("/mcp-configuration/status/1/read")) return mcp.status;
     if (path.endsWith("/mcp-configuration/read/1/read")) return structuredClone(mcp);
@@ -7999,9 +8001,9 @@ async function checkAccountSection(context,origin,locale) {
       const env=window.__E2E__,mux=env.controller.mux,call=mux.call.bind(mux);
       env.credentialReads=0;
       mux.call=(path,...args)=>{
-        if(!path.includes("/exa-credential/status/")) return call(path,...args);
+        if(!path.includes("/retrieval-credential/status/")) return call(path,...args);
         ++env.credentialReads;
-        return Promise.resolve({availability:{kind:"missing"},editable:true});
+        return Promise.resolve({provider:args[0].provider,availability:{kind:"missing"},editable:true});
       };
       env.accountContexts=[];
       env.cover=()=>env.slots.forGeneration("account@1","account").registerFactory("connector.account",{
@@ -8013,7 +8015,7 @@ async function checkAccountSection(context,origin,locale) {
       env.uncover=env.cover();
     });
     await page.locator('[data-settings-page="search"]').click();
-    const account=page.locator("details.rsi-connector");
+    const account=page.locator("details.rsi-connector").filter({hasText:/Exa/});
     const summary=account.locator("summary");
     const reads=()=>page.evaluate(()=>window.__E2E__.credentialReads);
     assert.equal(await reads(),0);

@@ -1,0 +1,71 @@
+{
+  "payload": {
+    "version": 2,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "web_fetch": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/0"
+              }
+            ]
+          },
+          "web_search": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/1"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "web_fetch",
+          "web_search"
+        ]
+      },
+      "definitions": [
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "disabled"
+              ]
+            },
+            {
+              "type": "string",
+              "const": "local"
+            },
+            {
+              "type": "string",
+              "const": "deepseek-fetch-api"
+            }
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "disabled",
+            "exa",
+            "deepseek-search-api"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "{\"web_fetch\":\"disabled\",\"web_search\":\"disabled\"}",
+      "{\"web_fetch\":\"disabled\",\"web_search\":\"exa\"}",
+      "{\"web_fetch\":\"disabled\",\"web_search\":\"deepseek-search-api\"}",
+      "{\"web_fetch\":\"local\",\"web_search\":\"disabled\"}",
+      "{\"web_fetch\":\"local\",\"web_search\":\"exa\"}",
+      "{\"web_fetch\":\"local\",\"web_search\":\"deepseek-search-api\"}",
+      "{\"web_fetch\":\"deepseek-fetch-api\",\"web_search\":\"disabled\"}",
+      "{\"web_fetch\":\"deepseek-fetch-api\",\"web_search\":\"exa\"}",
+      "{\"web_fetch\":\"deepseek-fetch-api\",\"web_search\":\"deepseek-search-api\"}"
+    ]
+  },
+  "sha256": "a0c83e74f316eed9b8b528715b521ab955f9a508b7c8981235d74415b23fad07"
+}

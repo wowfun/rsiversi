@@ -1,49 +1,62 @@
 use crate::{
-    RetrievalConfig, RetrievalError, RetrievalOperation, RetrievalResult, RetrievedSource, decode,
-    exa_credential, network, safe_url,
+    FetchProvider, MAX_TEXT, RetrievalConfig, RetrievalCredential, RetrievalError,
+    RetrievalOperation, RetrievalResult, RetrievedSource, SearchProvider, decode, network,
+    source_url,
 };
 use rsi_credentials_protocol::CredentialsResolve;
 use rsi_settings_protocol::SettingsScope;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use url::Url;
 type Result<T> = std::result::Result<T, RetrievalError>;
 
 /// Per-operation work whose admission remains held by real blocking work.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Work {
     pub(crate) dns: Arc<crate::PublicDestinationResolver>,
     stop: CancellationToken,
     tasks: TaskTracker,
-    _permit: Arc<OwnedSemaphorePermit>,
+    permit: OwnedSemaphorePermit,
 }
 impl Work {
-    pub(crate) async fn blocking<T: Send + 'static>(
-        &self,
+    async fn blocking<T: Send + 'static>(
+        self,
         f: impl FnOnce(CancellationToken) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let retained = self.clone();
-        self.tasks
+        let Self {
+            stop,
+            tasks,
+            permit,
+            ..
+        } = self;
+        tasks
             .spawn_blocking(move || {
-                // Capture the whole owner so admission survives caller cancellation.
-                let work = retained;
-                if work.stop.is_cancelled() {
+                // An abandoned receiver cannot release admission while decoding continues.
+                let _admitted = permit;
+                if stop.is_cancelled() {
                     return Err(RetrievalError::Cancelled);
                 }
-                f(work.stop.clone())
+                f(stop)
             })
             .await
             .map_err(|_| RetrievalError::WorkerFailed)?
     }
 }
+
 #[derive(Debug)]
-struct Cancel(CancellationToken);
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
+enum Request {
+    Local(Url),
+    Api(Api),
 }
+
+#[derive(Debug)]
+enum Api {
+    Search(RetrievalCredential, u8),
+    DeepSeekFetch(Url),
+}
+
 /// Settings-aware service. No request is made by configuration or history reads.
 #[derive(Debug)]
 pub struct RetrievalService {
@@ -63,8 +76,8 @@ pub struct RetrievalProviderDescriptor {
     pub title: &'static str,
     /// Concise provider behavior summary.
     pub description: &'static str,
-    /// Whether this provider requires a separately configured Host credential.
-    pub requires_credential: bool,
+    /// Independent Retrieval credential used by this provider, if any.
+    pub credential: Option<RetrievalCredential>,
 }
 
 impl RetrievalService {
@@ -76,22 +89,38 @@ impl RetrievalService {
         &'static [RetrievalProviderDescriptor],
         &'static [RetrievalProviderDescriptor],
     ) {
-        let search = &[RetrievalProviderDescriptor {
-            id: "exa",
-            title: "Exa Search",
-            description: "Searches the public web via the Exa API using an independent Host credential.",
-            requires_credential: true,
-        }];
-        let fetch = &[RetrievalProviderDescriptor {
-            id: "local",
-            title: "Local HTTP/S Fetch",
-            description: "Fetches public HTTP/S pages directly from the Host with private-network filtering.",
-            requires_credential: false,
-        }];
+        let search = &[
+            RetrievalProviderDescriptor {
+                id: "exa",
+                title: "Exa Search",
+                description: "Searches the public web via the Exa API using an independent Host credential.",
+                credential: Some(RetrievalCredential::Exa),
+            },
+            RetrievalProviderDescriptor {
+                id: "deepseek-search-api",
+                title: "DeepSeek Search API",
+                description: "Sends the Tool query to DeepSeek. Uses the paid API with a separate Retrieval key shared with DeepSeek Fetch.",
+                credential: Some(RetrievalCredential::DeepSeek),
+            },
+        ];
+        let fetch = &[
+            RetrievalProviderDescriptor {
+                id: "local",
+                title: "Local HTTP/S Fetch",
+                description: "Fetches public HTTP/S pages directly from the Host with private-network filtering.",
+                credential: None,
+            },
+            RetrievalProviderDescriptor {
+                id: "deepseek-fetch-api",
+                title: "DeepSeek Fetch API",
+                description: "Sends the public URL including its query to DeepSeek. Uses the paid API with a separate Retrieval key shared with DeepSeek Search.",
+                credential: Some(RetrievalCredential::DeepSeek),
+            },
+        ];
         (search, fetch)
     }
 
-    /// Synchronous flags for pre-seal composition capture and current authorization.
+    /// Synchronous provider choices for pre-seal composition capture and current authorization.
     ///
     /// # Errors
     /// Returns a closed failure when current Settings cannot be decoded.
@@ -102,56 +131,56 @@ impl RetrievalService {
             .map_err(|_| RetrievalError::Configuration)?;
         serde::Deserialize::deserialize(&*snapshot.value).map_err(|_| RetrievalError::Configuration)
     }
-    /// Fetches public HTTP/S text under the current enabled flag and fixed bounds.
+    /// Fetches one public page with the provider authorized by both the Session and Settings.
     ///
     /// # Errors
-    /// Rejects disabled access, invalid or nonpublic URLs, cancellation, timeouts and bounded network/decoding failures.
+    /// Rejects changed or disabled providers, private destinations and bounded transport failures.
     pub async fn fetch(
         self: &Arc<Self>,
+        provider: FetchProvider,
         url: String,
         cancellation: CancellationToken,
     ) -> Result<RetrievalResult> {
-        self.run(RetrievalOperation::Fetch, url, 1, cancellation)
-            .await
+        let target = match self.config()?.web_fetch {
+            FetchProvider::Disabled => return Err(RetrievalError::Disabled),
+            current if current != provider => return Err(RetrievalError::ProviderChanged),
+            FetchProvider::Local => Request::Local(network::parse_url(&url)?),
+            FetchProvider::DeepSeek => Request::Api(Api::DeepSeekFetch(network::parse_url(&url)?)),
+        };
+        self.run(target, url, cancellation).await
     }
-    /// Searches Exa directly. `None` means five results; requests above ten fail.
+
+    /// Searches with the provider authorized by both the Session and Settings.
     ///
     /// # Errors
-    /// Rejects disabled access, invalid queries, unavailable credentials, cancellation and bounded provider failures.
+    /// Rejects changed or disabled providers, invalid queries and bounded provider failures.
     pub async fn search(
         self: &Arc<Self>,
+        provider: SearchProvider,
         query: String,
         maximum: Option<u8>,
         cancellation: CancellationToken,
     ) -> Result<RetrievalResult> {
-        self.run(
-            RetrievalOperation::Search,
-            query,
-            maximum.unwrap_or(5),
-            cancellation,
-        )
-        .await
-    }
-    async fn run(
-        self: &Arc<Self>,
-        operation: RetrievalOperation,
-        request: String,
-        maximum: u8,
-        cancellation: CancellationToken,
-    ) -> Result<RetrievalResult> {
-        let config = self.config()?;
-        if !(match operation {
-            RetrievalOperation::Fetch => config.web_fetch,
-            RetrievalOperation::Search => config.web_search,
-        }) {
-            return Err(RetrievalError::Disabled);
-        }
-        if request.trim().is_empty() || request.len() > 8192 || !(1..=10).contains(&maximum) {
+        let (key, default_count) = match self.config()?.web_search {
+            SearchProvider::Disabled => return Err(RetrievalError::Disabled),
+            current if current != provider => return Err(RetrievalError::ProviderChanged),
+            SearchProvider::Exa => (RetrievalCredential::Exa, 5),
+            SearchProvider::DeepSeek => (RetrievalCredential::DeepSeek, 10),
+        };
+        let count = maximum.unwrap_or(default_count);
+        if query.trim().is_empty() || query.len() > 8192 || !(1..=10).contains(&count) {
             return Err(RetrievalError::InvalidInput);
         }
-        if operation == RetrievalOperation::Fetch {
-            network::parse_url(&request)?;
-        }
+        self.run(Request::Api(Api::Search(key, count)), query, cancellation)
+            .await
+    }
+
+    async fn run(
+        self: &Arc<Self>,
+        target: Request,
+        request: String,
+        cancellation: CancellationToken,
+    ) -> Result<RetrievalResult> {
         if cancellation.is_cancelled() || self.stop.is_cancelled() {
             return Err(RetrievalError::Cancelled);
         }
@@ -161,87 +190,70 @@ impl RetrievalService {
             .try_acquire_owned()
             .map_err(|_| RetrievalError::Busy)?;
         let stop = self.stop.child_token();
-        let guard = Cancel(stop.clone());
+        let _cancel_on_drop = stop.clone().drop_guard();
         let work = Work {
             dns: self.dns.clone(),
             stop: stop.clone(),
             tasks: self.tasks.clone(),
-            _permit: Arc::new(permit),
+            permit,
         };
         let active = self.clone();
-        let (send, receive) = oneshot::channel();
         self.tasks.spawn(async move {
-            let timeout = tokio::time::sleep(std::time::Duration::from_secs(30));
-            let result = tokio::select! {
+            tokio::select! {
                 biased;
                 () = stop.cancelled() => Err(RetrievalError::Cancelled),
                 () = cancellation.cancelled() => Err(RetrievalError::Cancelled),
-                () = timeout => Err(RetrievalError::Timeout),
-                result = active.execute(operation,request,maximum,&work) => result,
-            };
-            stop.cancel();
-            let _ = send.send(result);
-        });
-        let result = receive.await.map_err(|_| RetrievalError::WorkerFailed)?;
-        drop(guard);
-        result
+                () = tokio::time::sleep(std::time::Duration::from_secs(30)) => Err(RetrievalError::Timeout),
+                result = active.execute(target,request,work) => result,
+            }
+        }).await.map_err(|_| RetrievalError::WorkerFailed)?
     }
+
     async fn execute(
         &self,
-        operation: RetrievalOperation,
+        target: Request,
         request: String,
-        maximum: u8,
-        work: &Work,
+        work: Work,
     ) -> Result<RetrievalResult> {
-        let result = match operation {
-            RetrievalOperation::Fetch => {
-                let body = network::fetch(&request, work).await?;
+        let api = match target {
+            Request::Local(target) => {
+                let body = network::fetch(target, &work).await?;
                 let url = body.url.to_string();
-                let text = work
+                let page = work
                     .blocking(move |stop| decode::extract(&body, &stop))
                     .await?;
-                RetrievalResult {
-                    version: 1,
-                    operation,
-                    request,
-                    omitted: 0,
-                    truncated: text.truncated,
-                    sources: vec![RetrievedSource {
-                        url,
-                        title: text.title,
-                        text: text.text,
-                        published_at: None,
-                        truncated: text.truncated,
-                    }],
-                }
+                return Ok(fetched(request, url, page.title, page.text, page.truncated));
             }
-            RetrievalOperation::Search => {
-                let key = self
-                    .credentials
-                    .resolve(&exa_credential())
-                    .await
-                    .map_err(|_| RetrievalError::MissingCredential)?;
-                let mut header = reqwest::header::HeaderValue::from_str(&format!(
-                    "Bearer {}",
-                    key.secret.expose_secret()
-                ))
-                .map_err(|_| RetrievalError::MissingCredential)?;
-                header.set_sensitive(true);
-                let body = network::exa(header, search_request(&request, maximum), work).await?;
-                work.blocking(move |stop| {
-                    let media = body.media.split(';').next().unwrap_or_default().trim();
-                    if media != "application/json" && !media.ends_with("+json") {
-                        return Err(RetrievalError::Protocol);
-                    }
-                    let text = decode::decode(&body, &stop)?;
-                    normalize_search(request, maximum, &text)
-                })
-                .await?
-            }
+            Request::Api(api) => api,
         };
-        result.validate()?;
-        Ok(result)
+        let (provider, endpoint, bytes) = api.prepare(&request);
+        let key = self
+            .credentials
+            .resolve(&provider.reference())
+            .await
+            .map_err(|_| RetrievalError::MissingCredential)?;
+        if let Api::DeepSeekFetch(target) = &api {
+            // Validate the requested page before sending its URL to the retrieval API.
+            work.dns.resolve_url(target).await?;
+        }
+        let mut header = reqwest::header::HeaderValue::from_str(&format!(
+            "Bearer {}",
+            key.secret.expose_secret()
+        ))
+        .map_err(|_| RetrievalError::MissingCredential)?;
+        header.set_sensitive(true);
+        let body = network::post(endpoint, header, bytes, &work).await?;
+        let media = body.media.split(';').next().unwrap_or_default().trim();
+        if media != "application/json" && !media.ends_with("+json") {
+            return Err(RetrievalError::Protocol);
+        }
+        work.blocking(move |stop| {
+            let text = decode::decode(&body, &stop)?;
+            api.normalize(request, &text)
+        })
+        .await
     }
+
     /// Stops callers and joins all actual asynchronous and blocking work.
     pub async fn shutdown(&self) {
         self.stop.cancel();
@@ -249,15 +261,96 @@ impl RetrievalService {
         self.tasks.wait().await;
     }
 }
-fn search_request(query: &str, maximum: u8) -> Vec<u8> {
-    serde_json::to_vec(&json!({"query":query,"type":"auto","numResults":maximum,"contents":{"highlights":{"highlightsPerUrl":1}}})).expect("bounded search request")
+fn fetched(
+    request: String,
+    url: String,
+    title: String,
+    text: String,
+    truncated: bool,
+) -> RetrievalResult {
+    RetrievalResult {
+        version: 1,
+        operation: RetrievalOperation::Fetch,
+        request,
+        omitted: 0,
+        truncated,
+        sources: vec![RetrievedSource {
+            url,
+            title,
+            text,
+            published_at: None,
+            truncated,
+        }],
+    }
 }
+
+impl Api {
+    fn prepare(&self, query: &str) -> (RetrievalCredential, &'static str, Vec<u8>) {
+        let (provider, endpoint, payload) = match self {
+            Self::Search(RetrievalCredential::Exa, maximum) => (
+                RetrievalCredential::Exa,
+                "https://api.exa.ai/search",
+                json!({"query":query,"type":"auto","numResults":maximum,"contents":{"highlights":{"highlightsPerUrl":1}}}),
+            ),
+            Self::Search(RetrievalCredential::DeepSeek, maximum) => (
+                RetrievalCredential::DeepSeek,
+                "https://api.deepseek.com/v1/tools/search",
+                json!({"query":query,"count":maximum,"need_content":false}),
+            ),
+            Self::DeepSeekFetch(url) => (
+                RetrievalCredential::DeepSeek,
+                "https://api.deepseek.com/v1/tools/fetch",
+                json!({"url":url.as_str()}),
+            ),
+        };
+        (
+            provider,
+            endpoint,
+            serde_json::to_vec(&payload).expect("finite retrieval request"),
+        )
+    }
+
+    fn normalize(self, request: String, text: &str) -> Result<RetrievalResult> {
+        match self {
+            Self::Search(provider, maximum) => normalize_search(provider, request, maximum, text),
+            Self::DeepSeekFetch(url) => {
+                #[derive(serde::Deserialize)]
+                struct Page {
+                    content: String,
+                }
+                let Page { mut content } =
+                    serde_json::from_str(text).map_err(|_| RetrievalError::Protocol)?;
+                if content.trim().is_empty() {
+                    return Err(RetrievalError::Protocol);
+                }
+                let truncated = content.len() > MAX_TEXT;
+                if truncated {
+                    content.truncate(content.floor_char_boundary(MAX_TEXT));
+                    content.shrink_to_fit();
+                }
+                Ok(fetched(
+                    request,
+                    url.into(),
+                    String::new(),
+                    content,
+                    truncated,
+                ))
+            }
+        }
+    }
+}
+
 fn clipped(value: &str, maximum: usize, truncated: &mut bool) -> String {
     let end = value.floor_char_boundary(maximum.min(value.len()));
     *truncated |= end < value.len();
     value[..end].to_owned()
 }
-fn normalize_search(request: String, maximum: u8, text: &str) -> Result<RetrievalResult> {
+fn normalize_search(
+    provider: RetrievalCredential,
+    request: String,
+    maximum: u8,
+    text: &str,
+) -> Result<RetrievalResult> {
     let value: Value = serde_json::from_str(text).map_err(|_| RetrievalError::Protocol)?;
     let results = value
         .get("results")
@@ -276,18 +369,44 @@ fn normalize_search(request: String, maximum: u8, text: &str) -> Result<Retrieva
         let Some(url) = entry
             .get("url")
             .and_then(Value::as_str)
-            .filter(|url| safe_url(url))
+            .filter(|url| source_url(url).is_some())
         else {
             result.omitted += 1;
             continue;
         };
-        let highlights = match entry.get("highlights") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(list)) if list.iter().all(Value::is_string) => list
-                .iter()
-                .filter_map(Value::as_str)
-                .find(|text| !text.trim().is_empty()),
-            _ => return Err(RetrievalError::Protocol),
+        let (highlights, date) = match provider {
+            RetrievalCredential::Exa => {
+                let highlights = match entry.get("highlights") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(list)) if list.iter().all(Value::is_string) => list
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .find(|text| !text.trim().is_empty()),
+                    _ => return Err(RetrievalError::Protocol),
+                };
+                (highlights, "publishedDate")
+            }
+            RetrievalCredential::DeepSeek => {
+                let snippet = entry
+                    .get("snippet")
+                    .and_then(Value::as_str)
+                    .ok_or(RetrievalError::Protocol)?;
+                if entry.get("title").and_then(Value::as_str).is_none()
+                    || entry.get("date").is_none()
+                {
+                    return Err(RetrievalError::Protocol);
+                }
+                let summary = entry
+                    .get("summary")
+                    .map(|v| v.as_str().ok_or(RetrievalError::Protocol))
+                    .transpose()?;
+                (
+                    summary
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| (!snippet.trim().is_empty()).then_some(snippet)),
+                    "date",
+                )
+            }
         };
         let Some(highlight) = highlights else {
             result.omitted += 1;
@@ -306,7 +425,7 @@ fn normalize_search(request: String, maximum: u8, text: &str) -> Result<Retrieva
             }
         };
         let title = field("title", 1024)?.unwrap_or_default();
-        let published_at = field("publishedDate", 128)?;
+        let published_at = field(date, 128)?.filter(|date| !date.is_empty());
         let text = clipped(highlight, 8 * 1024, &mut truncated);
         result.truncated |= truncated;
         result.sources.push(RetrievedSource {

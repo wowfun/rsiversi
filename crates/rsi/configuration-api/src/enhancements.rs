@@ -605,7 +605,7 @@ mod tests {
     fn operation_spec_uses_configuration_protocol_and_read_effect() {
         let spec = Operation::Catalog.spec();
         assert_eq!(spec.protocol.name, "rsi-configuration-api");
-        assert_eq!(spec.protocol.version, 17);
+        assert_eq!(spec.protocol.version, 18);
         assert_eq!(spec.id.domain(), "enhancements");
         assert_eq!(spec.id.name(), "catalog");
         assert_eq!(spec.id.version(), 1);

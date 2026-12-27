@@ -279,6 +279,8 @@ while save receipts remain independent. Discovery offers retry, key/connection
 repair and manual entry. Changing connection inputs retires prior reads.
 
 Integration credentials opened from Plugins are independent of model login.
+The [retrieval providers](../../crates/rsi-retrieval/README.md) use separate
+Exa and DeepSeek entries. Each status, save and removal names its target.
 Escape returns directly to Plugins; an admitted write remains owned until its
 result arrives, and reopening never replays it.
 

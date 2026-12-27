@@ -88,7 +88,7 @@ test("verifyWebWireContracts rejects stale version and comment-only declarations
     dir => {
       assert.throws(
         () => verifyWebWireContracts(dir, webRequirements()),
-        /CONFIG_API expected rsi-configuration-api\/17, found rsi-configuration-api\/15/,
+        /CONFIG_API expected rsi-configuration-api\/18, found rsi-configuration-api\/15/,
       );
     },
   );
@@ -99,7 +99,7 @@ test("verifyWebWireContracts ignores comments outside registry but catches stray
     dir => {
       writeFileSync(
         join(dir, "kernel", "comment-only.ts"),
-        `// Documentation mention of rsi-configuration-api/17 and rsi.ssh.helper/1\nexport const ok = true;\n`,
+        `// Documentation mention of rsi-configuration-api/18 and rsi.ssh.helper/1\nexport const ok = true;\n`,
       );
     },
     dir => {

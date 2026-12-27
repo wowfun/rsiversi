@@ -1007,7 +1007,7 @@ Product composition sources merge its exact configuration Domain with other
 pre-seal inputs. Native Loader and generic Agent code do not own web policy.
 
 The integration composition source reuses its merged generation seed while the
-base seed, current MCP seed and retrieval flags are unchanged. Every snapshot
+base seed, current MCP seed and retrieval providers are unchanged. Every snapshot
 still checks those owners before reuse, so cached bytes never substitute for
 current readiness or current executable authority.
 

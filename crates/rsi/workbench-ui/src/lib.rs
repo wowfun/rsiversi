@@ -19,7 +19,8 @@ pub use navigation::{
 };
 pub use plugins::{
     LeafCommand, LeafView, McpSshCommand, McpSshView, PluginsCommand, PluginsFeature,
-    PluginsFeatureContract, PluginsFeatureFactory, PluginsView, SshCommand, SshView,
+    PluginsFeatureContract, PluginsFeatureFactory, PluginsView, RetrievalCommand, SshCommand,
+    SshView,
 };
 pub use presentation_state::{PresentationGuard, PresentationState};
 pub use setup::{

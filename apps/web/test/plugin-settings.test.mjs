@@ -4,6 +4,7 @@ import { SetupController } from "../src/models/setup-store.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { mountPluginSettings } from "../src/plugins/plugin-settings.ts";
+import { credentialEditor } from "../src/plugins/plugin-configuration.ts";
 
 class FakeElement {
   constructor(tag, doc) {
@@ -125,6 +126,9 @@ class FakeElement {
   find(pred) {
     return this.findAll(pred)[0] ?? null;
   }
+  querySelector(tag) {
+    return this.find(node => node.tagName === tag.toUpperCase());
+  }
 }
 
 function makeDoc() {
@@ -142,6 +146,41 @@ function makeDoc() {
 }
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 10));
+
+test("retrieval key status binds to the selected owner and a successful save needs no follow-up read", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const calls = [];
+  const controller = new AbortController();
+  const mux = {
+    async call(path, input) {
+      calls.push([path.split("/").at(-3), input]);
+      assert.match(path, /\/retrieval-credential\//);
+      if (input.secret) return {removed: null};
+      return {provider: calls.length === 1 ? "exa" : "deepseek", availability: {kind: "missing"}, editable: true};
+    },
+  };
+  credentialEditor(doc.body, mux, controller.signal, "deepseek");
+  await flush();
+  assert.equal(doc.body.querySelector("input"), null, "mismatched status cannot expose controls");
+  doc.body.querySelector("button").click();
+  await flush();
+  const secret = doc.body.querySelector("input");
+  secret.value = "fixture";
+  secret.dispatchEvent({type:"input"});
+  secret.dispatchEvent({type:"keydown", key:"Enter", isComposing:true});
+  assert.equal(calls.length, 2);
+  secret.dispatchEvent({type:"keydown", key:"Enter"});
+  assert.equal(secret.value, "");
+  await flush();
+  assert.equal(doc.body.querySelector("p").textContent, "Credential saved");
+  assert.deepEqual(calls, [
+    ["status", {provider: "deepseek"}],
+    ["status", {provider: "deepseek"}],
+    ["set", {provider: "deepseek", secret: "fixture"}],
+  ]);
+  controller.abort();
+});
 
 test("closing a Shell form retires its pending save and keeps the controls locked", async () => {
   setLocale("en");
@@ -336,23 +375,32 @@ test("subagent settings saves default_model and allowed_models and resets them c
   view.dispose();
 });
 
-test("web search settings loads retrieval/providers/1 dynamically, retries after error, and resets toggles", async () => {
+test("web search settings preserve saved providers and drafts through failed discovery, retry, and individual resets", async () => {
   setLocale("en");
   const doc = makeDoc();
   const host = doc.createElement("div");
   doc.body.append(host);
   let providerCalls = 0;
   let rev = "2";
-  const state = { web_fetch: true, web_search: false };
+  const state = { web_fetch: "local", web_search: "disabled" };
+  const writes = [];
+  const reads = [];
   let overridden = ["web_fetch"];
   const mux = {
     async call(path, input) {
-      if (path.endsWith("/retrieval/providers/1/read")) {
+      if (path.includes("/retrieval-credential/")) reads.push(input.provider);
+      if (path.endsWith("/retrieval/providers/2/read")) {
         providerCalls++;
         if (providerCalls === 1) throw new Error("temporary");
         return {
-          search: [{ id: "exa", title: "Exa Search", description: "Exa API search", requires_credential: true }],
-          fetch: [{ id: "local", title: "Local HTTP/S Fetch", description: "Direct fetch", requires_credential: false }],
+          search: [
+            { id: "exa", title: "Exa Search", description: "Exa API search", credential: "exa" },
+            { id: "deepseek-search-api", title: "DeepSeek", description: "Search", credential: "deepseek" },
+          ],
+          fetch: [
+            { id: "local", title: "Local HTTP/S Fetch", description: "Direct fetch", credential: null },
+            { id: "deepseek-fetch-api", title: "DeepSeek", description: "Fetch", credential: "deepseek" },
+          ],
         };
       }
       if (path.endsWith("/settings/describe/3/read")) {
@@ -364,9 +412,15 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
           writable: true,
         };
       }
+      if (path.endsWith("/settings/set_fields/2/mutation")) {
+        writes.push(input.fields);
+        Object.assign(state, input.fields);
+        rev = String(Number(rev) + 1);
+        return { scope_id: "r1", revision: rev, value: { ...state } };
+      }
       if (path.endsWith("/settings/reset_field/1/mutation")) {
         rev = String(Number(rev) + 1);
-        state[input.field] = false;
+        state[input.field] = "disabled";
         overridden = overridden.filter(k => k !== input.field);
         return { scope_id: "r1", revision: rev, value: { ...state } };
       }
@@ -380,36 +434,38 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   const retryBtn = host.find(el => el.dataset.action === "retry-retrieval-providers");
   assert.ok(retryBtn, "must render retry button when provider discovery fails");
   const search = host.find(el => el.name === "web_search");
-  const enable = search.find(el => el.value === "true");
-  assert.equal(enable.disabled, true, "a failed read cannot offer a provider");
+  assert.deepEqual(search.children.map(el => el.value), ["disabled"]);
   const account = host.find(el => el.tagName === "SUMMARY");
   assert.equal(account.textContent, "Exa API key");
   const fetch = host.find(el => el.name === "web_fetch");
-  fetch.value = "false";
+  assert.equal(fetch.value, "local");
+  assert.equal(fetch.children.find(el => el.value === "local").disabled, true);
+  fetch.value = "disabled";
   fetch.dispatchEvent({type:"change"});
+  assert(host.find(el => el.textContent?.includes("Saving stops existing conversations")));
   retryBtn.focus();
   retryBtn.click();
   await flush();
 
   assert.equal(providerCalls, 2);
   assert(doc.activeElement === search, "the retiring Retry button must not leave focus behind");
-  assert.equal(fetch.value, "false", "discovery must not reset the draft");
+  assert.equal(fetch.value, "disabled", "discovery must not reset the draft");
   assert(host.find(el => el.tagName === "SUMMARY") === account);
-  const hint = host.find(el => el.dataset.retrievalProvider === "exa");
-  assert.equal(search.getAttribute("aria-describedby"), hint.id);
+  assert.deepEqual(host.findAll(el => el.tagName === "SUMMARY").map(el => el.textContent), ["Exa API key", "DeepSeek web API key"]);
+  assert.deepEqual(search.children.map(el => el.value), ["disabled", "exa", "deepseek-search-api"]);
+  assert.deepEqual(fetch.children.map(el => el.value), ["disabled", "local", "deepseek-fetch-api"]);
+  const hint = host.find(el => el.id === search.getAttribute("aria-describedby"));
   const explanation = hint.textContent;
-  assert.match(explanation, /If this Host has no Exa API key.*send search queries to Exa.*choose Exa Search/);
-  assert.equal(enable.disabled, false);
-  assert.ok(host.find(el => el.dataset.retrievalProvider === "local"));
-  search.value = "true";
+  assert.match(explanation, /Choose Exa Search or DeepSeek/);
+  search.value = "exa";
   search.dispatchEvent({ type: "change" });
-  assert.match(hint.textContent, /send search queries to Exa using the API key/);
+  assert.match(hint.textContent, /send queries to Exa/);
   const discard = host.find(el => el.dataset.action === "discard-plugin-settings");
   assert.equal(discard.hidden, false);
   discard.click();
-  assert.equal(search.value, "false");
+  assert.equal(search.value, "disabled");
   assert.equal(hint.textContent, explanation);
-  assert.equal(fetch.value, "true");
+  assert.equal(fetch.value, "local");
   assert.equal(discard.hidden, true);
   assert.equal(providerCalls, 2);
 
@@ -417,7 +473,19 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   assert.equal(resetFetch.hidden, false);
   resetFetch.click();
   await flush();
-  assert.equal(host.find(el => el.name === "web_fetch").value, "false");
+  assert.equal(fetch.value, "disabled");
   assert.equal(resetFetch.hidden, true);
+
+  search.value = "deepseek-search-api";
+  fetch.value = "deepseek-fetch-api";
+  search.dispatchEvent({ type: "change" });
+  fetch.dispatchEvent({ type: "change" });
+  assert.match(hint.textContent, /paid DeepSeek Search API/);
+  assert.match(host.find(el => el.id === fetch.getAttribute("aria-describedby")).textContent, /URL, including its query/);
+  assert.deepEqual(writes, []);
+  host.find(el => el.tagName === "FORM").dispatchEvent({ type: "submit" });
+  await flush();
+  assert.deepEqual(writes, [{web_search:"deepseek-search-api", web_fetch:"deepseek-fetch-api"}]);
+  assert.deepEqual(reads, [], "collapsed credential editors stay lazy");
   view.dispose();
 });

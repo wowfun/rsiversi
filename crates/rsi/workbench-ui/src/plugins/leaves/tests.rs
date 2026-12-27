@@ -107,7 +107,6 @@ fn fixture() -> (Arc<PluginsFeature>, Arc<Remote>) {
         client: rsi_configuration_api::ConfigurationClient::new(remote.clone()),
         mcp: None,
         mcp_ssh: None,
-        exa: None,
         leaves: Some(wire::Client::new(remote.clone())),
         ssh: None,
         api: remote.clone(),

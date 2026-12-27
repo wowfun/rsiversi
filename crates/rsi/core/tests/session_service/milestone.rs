@@ -332,7 +332,7 @@ async fn actual_durable_session_restores_mcp_and_retrieval_catalogs_offline() {
     let mut settings: Value =
         serde_json::from_slice(&std::fs::read(&settings_file).unwrap()).unwrap();
     settings["rsi.mcp"] = serde_json::to_value(mcp.config()).unwrap();
-    settings["rsi.retrieval"] = json!({"web_fetch":true,"web_search":true});
+    settings["rsi.retrieval"] = json!({"web_fetch":"local","web_search":"exa"});
     std::fs::write(&settings_file, serde_json::to_vec(&settings).unwrap()).unwrap();
     let daemon = DaemonFixture::new(&fixture).await;
     let handle = create(&daemon, &fixture, "frozen-integrations").await;
@@ -349,7 +349,7 @@ async fn actual_durable_session_restores_mcp_and_retrieval_catalogs_offline() {
     daemon.shutdown().await;
     mcp.shutdown().await;
     settings["rsi.mcp"] = json!({"servers":[]});
-    settings["rsi.retrieval"] = json!({"web_fetch":false,"web_search":false});
+    settings["rsi.retrieval"] = json!({"web_fetch":"disabled","web_search":"disabled"});
     std::fs::write(&settings_file, serde_json::to_vec(&settings).unwrap()).unwrap();
     let daemon = DaemonFixture::new(&fixture).await;
     let handle = daemon

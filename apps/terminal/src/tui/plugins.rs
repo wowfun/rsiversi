@@ -1,6 +1,7 @@
 //! Native projection of the shared configuration-granted plugin workbench.
 use super::*;
-use rsi_workbench_ui::{PluginsCommand, PluginsView};
+use rsi_configuration_api::RetrievalCredential;
+use rsi_workbench_ui::{PluginsCommand, PluginsView, RetrievalCommand};
 impl Client {
     pub(super) fn plugins(&mut self, command: PluginsCommand) {
         let Some(feature) = self.plugins.clone() else {
@@ -66,24 +67,41 @@ impl State {
         for guidance in &view.guidance {
             let _ = writeln!(text, "{guidance}");
         }
-        if view.exa_available {
-            text.push_str("\nWeb retrieval · settings: rsi.retrieval\nweb_fetch and web_search start disabled. Enable them for new Sessions.\nHistory displays recorded sources without fetching them again.\n");
-            actions.push((
-                "Read Exa credential status".into(),
-                Action::Plugins(PluginsCommand::ExaStatus),
-            ));
-            actions.push((
-                "Set Exa credential…".into(),
-                Action::IntegrationCredential(setup::IntegrationCredential::Exa),
-            ));
-            actions.push((
-                "Remove Exa credential".into(),
-                Action::Plugins(PluginsCommand::ExaUnset),
-            ));
-            if let Some(status) = &view.exa_credential {
+        if view.retrieval_available {
+            text.push_str("\nWeb retrieval · settings: rsi.retrieval\nSelect web_fetch and web_search for new Sessions. Both start disabled.\nThe paid DeepSeek APIs share a Retrieval key. Search sends Tool queries and Fetch sends public URLs including their queries.\nHistory uses recorded sources.\n");
+            let can_set = view.actions.iter().any(|name| name == "retrieval_set");
+            let can_unset = view.actions.iter().any(|name| name == "retrieval_unset");
+            for provider in [RetrievalCredential::Exa, RetrievalCredential::DeepSeek] {
+                actions.push((
+                    format!("Read {provider} credential status"),
+                    Action::Plugins(PluginsCommand::Retrieval {
+                        provider,
+                        command: RetrievalCommand::Status,
+                    }),
+                ));
+                if can_set {
+                    actions.push((
+                        format!("Set {provider} credential…"),
+                        Action::IntegrationCredential(setup::IntegrationCredential::Retrieval(
+                            provider,
+                        )),
+                    ));
+                }
+                if can_unset {
+                    actions.push((
+                        format!("Remove {provider} credential"),
+                        Action::Plugins(PluginsCommand::Retrieval {
+                            provider,
+                            command: RetrievalCommand::Unset,
+                        }),
+                    ));
+                }
+            }
+            if let Some(status) = &view.retrieval_credential {
                 let _ = writeln!(
                     text,
-                    "Exa credential · {:?} · {}",
+                    "{} credential · {:?} · {}",
+                    status.provider,
                     status.availability,
                     if status.editable {
                         "editable"
@@ -92,7 +110,7 @@ impl State {
                     }
                 );
             }
-            if let Some(notice) = &view.exa_notice {
+            if let Some(notice) = &view.retrieval_notice {
                 let _ = writeln!(text, "{notice}");
             }
         }

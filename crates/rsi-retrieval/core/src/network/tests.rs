@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -16,14 +17,26 @@ use hickory_resolver::{
     },
 };
 
+impl PublicDestinationResolver {
+    async fn resolve_with(
+        &self,
+        host: &str,
+        port: u16,
+        initialize: impl FnOnce() -> Result<TokioResolver, Error>,
+    ) -> Result<Vec<SocketAddr>, Error> {
+        self.resolve_url_with(&destination_url(host, port)?, initialize)
+            .await
+    }
+}
+
 struct DnsFixture {
-    resolver: Arc<TokioResolver>,
+    resolver: TokioResolver,
     discovery: Arc<std::sync::atomic::AtomicUsize>,
     deny_discovery: Arc<std::sync::atomic::AtomicBool>,
     server: tokio::task::JoinHandle<()>,
 }
 
-fn static_resolver() -> Arc<TokioResolver> {
+fn static_resolver() -> TokioResolver {
     let mut hosts = hickory_resolver::Hosts::default();
     let records = concat!(
         "8.8.8.8 public.example\n",
@@ -40,7 +53,7 @@ fn static_resolver() -> Arc<TokioResolver> {
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     let mut resolver = builder.build().unwrap();
     resolver.set_hosts(Arc::new(hosts));
-    Arc::new(resolver)
+    resolver
 }
 async fn dns_fixture() -> DnsFixture {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -53,7 +66,7 @@ async fn dns_fixture() -> DnsFixture {
     let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     builder.options_mut().attempts = 1;
-    let resolver = Arc::new(builder.build().unwrap());
+    let resolver = builder.build().unwrap();
     let discovery = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let deny_discovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = discovery.clone();
@@ -203,20 +216,22 @@ async fn real_dns_answers_are_checked_and_dns64_discovery_is_cached_without_fall
         deny_discovery,
         server,
     } = dns_fixture().await;
-    let dns = Ok(resolver.clone());
+    let dns = PublicDestinationResolver {
+        dns: tokio::sync::OnceCell::new_with(Some(resolver)),
+    };
     let url = |host| parse_url(&format!("https://{host}/")).unwrap();
     assert_eq!(
-        resolve(&url("mixed.example"), &dns).await,
+        dns.resolve_url(&url("mixed.example")).await,
         Err(Error::BlockedUrl)
     );
     let discovered = discovery.load(std::sync::atomic::Ordering::SeqCst);
     assert!(discovered >= 2, "both address families must be queried");
     assert_eq!(
-        resolve(&url("translated.example"), &dns).await,
+        dns.resolve_url(&url("translated.example")).await,
         Err(Error::BlockedUrl)
     );
     assert_eq!(
-        resolve(&url("public.example"), &dns).await.unwrap().len(),
+        dns.resolve_url(&url("public.example")).await.unwrap().len(),
         2
     );
     assert_eq!(
@@ -225,9 +240,9 @@ async fn real_dns_answers_are_checked_and_dns64_discovery_is_cached_without_fall
         "subsequent hosts must reuse TTL-cached DNS64 discovery"
     );
     deny_discovery.store(true, std::sync::atomic::Ordering::SeqCst);
-    resolver.clear_cache();
+    dns.dns.get().unwrap().clear_cache();
     assert_eq!(
-        resolve(&url("public.example"), &dns).await,
+        dns.resolve_url(&url("public.example")).await,
         Err(Error::Resolution),
         "failed discovery must not silently permit unknown translation prefixes"
     );
@@ -350,29 +365,30 @@ async fn redirect_walk_rechecks_each_hop_and_refuses_cross_origin_or_sixth_redir
         "http://example.com/",
         "https://example.com:444/",
         "https://127.0.0.1/",
+        "https://user:secret@example.com/",
     ] {
         let mut calls = 0;
-        let result = walk("https://example.com/start", |_| {
+        let result = walk(parse_url("https://example.com/start").unwrap(), |url| {
             calls += 1;
-            std::future::ready(Ok(Hop::Redirect(location.into())))
+            std::future::ready(Ok(Hop::Redirect(url, location.into())))
         })
         .await;
         assert!(matches!(result, Err(Error::Redirect | Error::BlockedUrl)));
         assert_eq!(calls, 1);
     }
     let mut calls = 0;
-    let result = walk("https://example.com/start", |_| {
+    let result = walk(parse_url("https://example.com/start").unwrap(), |url| {
         calls += 1;
-        std::future::ready(Ok(Hop::Redirect("/again".into())))
+        std::future::ready(Ok(Hop::Redirect(url, "/again".into())))
     })
     .await;
     assert!(matches!(result, Err(Error::Redirect)));
     assert_eq!(calls, 6);
     let mut visited = vec![];
-    let result = walk("https://example.com/start", |url| {
+    let result = walk(parse_url("https://example.com/start").unwrap(), |url| {
         visited.push(url.to_string());
         std::future::ready(if visited.len() == 1 {
-            Ok(Hop::Redirect("/next".into()))
+            Ok(Hop::Redirect(url, "/next#private".into()))
         } else {
             Err(Error::BlockedUrl)
         })

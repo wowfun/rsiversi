@@ -151,13 +151,16 @@ itself negotiates the service connection.
   retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves
   and the saved HTTP fields without triggering server discovery.
   Check direct Add, draft continuity across tabs and keyboard focus
-  after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
-  the accepted settings are visible. Exercise the full-height credential
-  disclosure with the keyboard. Check Shell artwork at both list and
+  after save, cancel, refresh and removal in both locales. Select the
+  DeepSeek Search and Fetch APIs, check the disclosures about cost and data,
+  then reopen the saved choices without sending a provider request. Save
+  distinct synthetic keys and verify that removing Exa leaves DeepSeek intact.
+  Exercise each full-height credential disclosure and keyboard access.
+  Check Shell artwork at both list and
   detail size, that the credential hit area leaves the search
   explanation readable, and that Back is visible and clear of the detail
   header at tablet width. Disabling search retains the saved key.
-  An unsaved toggle survives opening and
+  An unsaved selection survives opening and
   closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested

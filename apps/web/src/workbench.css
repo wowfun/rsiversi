@@ -12949,6 +12949,16 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-btn.rsi-plugin-save:disabled {
   opacity: 0.4;
 }
+.rsi-retrieval-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 20px;
+}
+.rsi-retrieval-keys > details[open] {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+}
 .rsi-web-provider-field .rsi-connector {
   margin: 0;
   border: 0;

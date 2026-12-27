@@ -2,46 +2,58 @@ use super::*;
 use rsi_credentials_local::SecretStore as _;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn plugins_exa_credential_is_masked_independent_and_preserves_the_composer() {
+async fn plugins_retrieval_credentials_are_masked_independent_and_preserve_the_composer() {
     let fixture = CliFixture::new("http://127.0.0.1:1");
     let mut terminal = TerminalClient::start(&fixture, &[]);
-    terminal.capture_name = "plugins-exa".into();
+    terminal.capture_name = "plugins-retrieval".into();
     terminal.until("Ctrl+J adds a line").await;
     terminal.send(b"DRAFT_KEEP_PLUGIN\x10");
     terminal.select_menu("Plugins").await;
     terminal.until("Web retrieval").await;
     terminal.capture();
-    terminal.send(b"\r");
-    terminal.select_menu("Set Exa credential…").await;
-    terminal.until("Exa search credential").await;
-    terminal.until("Credential missing").await;
-    let key = "isolated-exa-credential-must-never-render";
-    terminal.send(key.as_bytes());
-    terminal.until("••••••••").await;
-    terminal.capture();
-    terminal
-        .output
-        .lock()
-        .unwrap()
-        .assert_absent(key.as_bytes());
-    terminal.send(b"\r");
-    terminal.until("Exa credential saved").await;
-    terminal.send(b"\x1b");
-    terminal.until("Web retrieval").await;
-    terminal.send(b"\r");
-    terminal.select_menu("Read Exa credential status").await;
-    terminal.until("Configured").await;
     let path = fixture
         .temporary
         .path()
         .join("data/rsiversi/credentials/credentials.json");
     let store = rsi_credentials_local::FileSecretStore::new(path);
-    let reference = rsi_credentials_protocol::CredentialRef::new("rsi.retrieval", "exa").unwrap();
-    assert_eq!(store.get(&reference).unwrap().unwrap().expose_secret(), key);
-    terminal.send(b"\r");
-    terminal.select_menu("Remove Exa credential").await;
-    terminal.until("Exa credential removed").await;
-    assert!(store.get(&reference).unwrap().is_none());
+    let targets = [("Exa", "exa"), ("DeepSeek", "deepseek")];
+    for (name, slot) in targets {
+        terminal.send(b"\r");
+        terminal
+            .select_menu(&format!("Set {name} credential…"))
+            .await;
+        terminal
+            .until(&format!("{name} retrieval credential"))
+            .await;
+        terminal.until("Credential missing").await;
+        let key = format!("test-only-{slot}-must-never-render");
+        terminal.send(key.as_bytes());
+        terminal.until("••••••••").await;
+        terminal.capture();
+        terminal
+            .output
+            .lock()
+            .unwrap()
+            .assert_absent(key.as_bytes());
+        terminal.send(b"\r");
+        terminal.until(&format!("{name} credential saved")).await;
+        terminal.send(b"\x1b");
+        terminal.until("Web retrieval").await;
+        terminal.send(b"\r");
+        terminal
+            .select_menu(&format!("Read {name} credential status"))
+            .await;
+        terminal.until("Configured").await;
+        let reference =
+            rsi_credentials_protocol::CredentialRef::new("rsi.retrieval", slot).unwrap();
+        assert_eq!(store.get(&reference).unwrap().unwrap().expose_secret(), key);
+        terminal.send(b"\r");
+        terminal
+            .select_menu(&format!("Remove {name} credential"))
+            .await;
+        terminal.until(&format!("{name} credential removed")).await;
+        assert!(store.get(&reference).unwrap().is_none());
+    }
     terminal.send(b"\x1b");
     terminal.absent("Esc returns to draft").await;
     terminal.until("DRAFT_KEEP_PLUGIN").await;
@@ -49,11 +61,13 @@ async fn plugins_exa_credential_is_masked_independent_and_preserves_the_composer
     terminal.absent("DRAFT_KEEP_PLUGIN").await;
     terminal.send(b"\x04");
     terminal.finish().await;
-    terminal
-        .output
-        .lock()
-        .unwrap()
-        .assert_absent(key.as_bytes());
+    for (_, slot) in targets {
+        terminal
+            .output
+            .lock()
+            .unwrap()
+            .assert_absent(format!("test-only-{slot}-must-never-render").as_bytes());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

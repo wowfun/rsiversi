@@ -22,12 +22,23 @@ no generated answer). DSH's proxy route delegates DNS to the proxy; RSI's
 public-only contract instead disables proxies. Local composition seeds and
 Domain restoration already preserve MCP definitions without network discovery.
 
+DSH's `packages/web/web-deepseek-api/src/{search,fetch}.ts` demonstrates
+direct Search and Fetch requests. A choice here grants permission to send
+specific Tool input to a provider that may charge for it. Freeze each
+destination independently with the Session. Check it against the current
+choice at invocation so an older Session cannot silently send data to
+a different provider. An explicit Retrieval key also separates Web charges
+from model selection and account sign-in.
+
 ## Alternatives considered
 
 - Provider-hosted search couples availability and response semantics to the
   model backend; it cannot establish this ordinary Tool contract.
 - Reusing MCP transport would conflate administrator-selected endpoints with
   arbitrary model-selected URLs and permit private-network access.
+- Storing an enabled flag loses the authorized destination. Adding the
+  original conversation as context would disclose material outside the
+  requested query.
 - Rendering HTML or refetching history adds executable content or changes the
   evidence after the recorded turn.
 
@@ -36,12 +47,17 @@ Domain restoration already preserve MCP definitions without network discovery.
 Deterministic tests cover complete public DNS validation, pinning, redirects,
 compressed and extracted size limits, and cancellation with retained admission.
 A local HTTP fixture checks credential POST bytes and redirect refusal; source
-normalization retains only actual provider highlights. TUI and GUI use the
+normalization keeps attributed provider text. TUI and GUI use the
 recorded source DTO without network work on history reads. Production public
 fetch and real-model product runs remain opt-in and distinct from controlled
-HTTP fixtures. Authenticated Exa verification requires its separate credential.
+HTTP fixtures. Authenticated Exa and DeepSeek Web verification each require
+their own credential.
 
 ### Trade-offs
+
+Local Fetch can pin the public destination socket. In remote Fetch the
+provider controls the onward page connection and receives the public URL
+including any query. Selecting remote Fetch explicitly accepts this boundary.
 
 Retrieval uses Hickory's asynchronous DNS client to keep resolver latency inside
 operation cancellation and shutdown. This adds a resolver dependency and follows

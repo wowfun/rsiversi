@@ -73,7 +73,6 @@ fn feature() -> (Arc<PluginsFeature>, Arc<Remote>) {
         client: rsi_configuration_api::ConfigurationClient::new(remote.clone()),
         mcp: None,
         mcp_ssh: Some(wire::Client::new(remote.clone())),
-        exa: None,
         leaves: None,
         ssh: None,
         api: remote.clone(),

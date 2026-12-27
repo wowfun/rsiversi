@@ -1,7 +1,7 @@
 # rsi-configuration-api
 
-Interface version 17 includes managed Anthropic and Gemini deployments alongside
-the enhancements catalog, reviewed installations and retrieval discovery.
+Interface version 18 includes managed Anthropic and Gemini deployments alongside
+the enhancements catalog, reviewed installations and retrieval providers.
 
 ## Enhancements catalog
 
@@ -60,11 +60,12 @@ authorization logic or retaining a secondary lifecycle cache:
    descriptions grant zero authority, and lost mutation replies require a fresh
    read rather than automatic replay.
 
-`retrieval/providers/1` is an explicit configuration-authorized read. It takes an
+`retrieval/providers/2` is an explicit configuration-authorized read. It takes an
 empty JSON object and returns bounded `search` and `fetch` provider descriptors
-(`id`, `title`, `description`, `requires_credential`) advertised by the active
+(`id`, `title`, `description`, `credential`) advertised by the active
 Host retrieval owner without contacting any external network service or
-disclosing credentials.
+disclosing credentials. The credential is the fixed `exa` or `deepseek`
+target, or `null` for direct HTTP/S.
 
 Browser configuration calls use the authenticated cookie device for grant,
 owner and revocation checks. This includes status and credential reads. A
@@ -373,10 +374,13 @@ URLs, commands, environment values or server instructions. A remote caller can
 refresh HTTP endpoints. Local stdio refresh requires the [owner tier](#connector-management).
 Credential actions bind both server identity and the exact current owner-local
 reference. Secret writes have independent receipts and are never replayed.
-Exa credential operations are a fixed owner-scoped status/set/unset contract.
+`retrieval-credential/{status,set,unset}/1` accepts a finite `provider` target.
+Only Set accepts a `secret`. The
+[retrieval owner](../../rsi-retrieval/README.md) supplies the exact binding.
 Every Host handler retains the actual Configuration grant through completion.
-Receipts contain no secret or local store path, and never enable Tools or submit
-a search. The fixed `rsi.retrieval/exa` binding is not an AI provider slot.
+Status identifies the target and reports redacted availability and editability.
+Receipts contain no secret or local store path, and never enable Tools or
+submit a search or fetch.
 
 The Plugins wire contract is v3. It includes an explicit target, asynchronous
 resident-generation lookup, health/watcher evidence and the typed last update

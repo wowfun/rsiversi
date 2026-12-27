@@ -192,6 +192,10 @@ only when the Local-only operation was negotiated. Authentication paths are ephe
 commands and never retained in views. An uncertain mutation blocks further writes
 until an explicit catalog read; no reconnect or trust mutation is retried.
 
+Web retrieval credential commands identify the Exa or DeepSeek target.
+Only the last explicitly requested, redacted status is kept. A different
+target cannot reuse that status to authorize editing.
+
 SSH MCP administration selects one exact target/server and reads its current
 configuration revision before any change. The workbench retains one authorized
 configuration observation, with explicit save, remove and connect actions. It

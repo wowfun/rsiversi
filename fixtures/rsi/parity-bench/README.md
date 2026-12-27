@@ -141,6 +141,9 @@ and `remote-pairing`. `models-settings` opens Settings and switches to the Model
 section before capturing the provider overview. The four `settings-*` plugin
 surfaces open the installed plugin inventory, select the corresponding built-in
 settings entry, and wait for its initial loading indicator to clear before capture.
+Web search requires a visible provider selector. On the native side,
+Exa and DeepSeek Search must both be available in that selector. Leave
+the initial selection unchanged and keep both credential fields closed.
 `narrow-rail-1024` captures the
 idle workbench across `1024×768` and `1023×768` at both densities, locales and
 themes to compare both sides of the sidebar rail breakpoint. `diff-review`

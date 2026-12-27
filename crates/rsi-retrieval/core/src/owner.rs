@@ -36,9 +36,29 @@ impl PluginFactory for RetrievalFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registration = plan.local::<SettingsContract>()?.register(SettingsSpec {
-            namespace: SETTINGS_NAMESPACE.into(),defaults:json!({"web_fetch":false,"web_search":false}),base:json!({}),
-            metadata: SettingsMetadata { applies:SettingsApply::Live,description:"Enable public web Tools for new conversations. Existing conversations keep their saved definitions; disabling stops future calls immediately. Exa uses a separately stored credential. Saving settings does not submit any request.".into(),schema:json!({"type":"object","properties":{"web_fetch":{"type":"boolean","description":"Fetch public HTTP/S pages"},"web_search":{"type":"boolean","description":"Search Exa; requires its separate credential"}},"required":["web_fetch","web_search"],"additionalProperties":false}),sensitive_fields:vec![] },
-            validator:Arc::new(ValidateWith(|value: &Value| serde_json::from_value::<RetrievalConfig>(value.clone()).map(|_|()).map_err(|_| SettingsError::InvalidInput("Retrieval settings require only web_fetch and web_search boolean flags".into())))),
+            namespace: SETTINGS_NAMESPACE.into(),
+            defaults: json!(RetrievalConfig::default()),
+            base:json!({}),
+            metadata: SettingsMetadata {
+                applies:SettingsApply::Live,
+                description:"Select web providers for new Sessions. Changing a provider stops that Tool in existing Sessions.".into(),
+                schema:json!({
+                    "type":"object",
+                    "properties":{
+                        "web_fetch":{"type":"string","enum":["disabled","local","deepseek-fetch-api"],
+                            "description":"Fetch public pages locally, or send the public URL including its query to the paid DeepSeek Fetch API."},
+                        "web_search":{"type":"string","enum":["disabled","exa","deepseek-search-api"],
+                            "description":"Send Tool queries to Exa or the paid DeepSeek Search API. Retrieval keys are separate from model login."}
+                    },
+                    "required":["web_fetch","web_search"],"additionalProperties":false
+                }),
+                sensitive_fields:vec![],
+            },
+            validator:Arc::new(ValidateWith(|value: &Value| {
+                <RetrievalConfig as serde::Deserialize>::deserialize(value)
+                    .map(|_| ())
+                    .map_err(|_| SettingsError::InvalidInput("Choose a supported web_fetch and web_search provider".into()))
+            })),
         }).map_err(|error| MetaError::Activation(error.to_string()))?;
         let service = Arc::new(RetrievalService {
             dns: Arc::new(crate::PublicDestinationResolver::new()),

@@ -55,11 +55,19 @@ async fn corrupt_or_unreadable_configuration_is_distinct_from_disabled_access() 
     for (value, expected) in [
         (None, RetrievalError::Configuration),
         (
+            Some(json!({"web_fetch":false,"web_search":false})),
+            RetrievalError::Configuration,
+        ),
+        (
+            Some(json!({"web_fetch":"deepseek-fetch-api","web_search":"disabled"})),
+            RetrievalError::ProviderChanged,
+        ),
+        (
             Some(json!({"web_fetch":"invalid"})),
             RetrievalError::Configuration,
         ),
         (
-            Some(json!({"web_fetch":false,"web_search":false})),
+            Some(json!({"web_fetch":"disabled","web_search":"disabled"})),
             RetrievalError::Disabled,
         ),
     ] {
@@ -74,7 +82,11 @@ async fn corrupt_or_unreadable_configuration_is_distinct_from_disabled_access() 
         });
         assert_eq!(
             service
-                .fetch("https://example.com/".into(), CancellationToken::new())
+                .fetch(
+                    FetchProvider::Local,
+                    "https://example.com/".into(),
+                    CancellationToken::new()
+                )
                 .await,
             Err(expected)
         );
@@ -87,17 +99,19 @@ async fn corrupt_or_unreadable_configuration_is_distinct_from_disabled_access() 
 }
 #[tokio::test]
 async fn worker_panics_are_not_content_decode_or_cancellation_errors() {
-    let work = Work {
+    let new_work = || Work {
         dns: Arc::new(crate::PublicDestinationResolver::new()),
         stop: CancellationToken::new(),
         tasks: TaskTracker::new(),
-        _permit: Arc::new(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
+        permit: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
     };
     assert_eq!(
-        work.blocking::<()>(|_| panic!("injected worker failure"))
+        new_work()
+            .blocking::<()>(|_| panic!("injected worker failure"))
             .await,
         Err(RetrievalError::WorkerFailed)
     );
+    let work = new_work();
     work.stop.cancel();
     assert_eq!(
         work.blocking(|_| Ok(())).await,
@@ -106,13 +120,22 @@ async fn worker_panics_are_not_content_decode_or_cancellation_errors() {
 }
 #[test]
 fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() {
-    let request: Value = serde_json::from_slice(&search_request("rust ownership", 5)).unwrap();
+    let (key, endpoint, body) = Api::Search(RetrievalCredential::Exa, 5).prepare("rust ownership");
+    assert_eq!(key, RetrievalCredential::Exa);
+    assert_eq!(endpoint, "https://api.exa.ai/search");
+    let request: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         request,
         json!({"query":"rust ownership","type":"auto","numResults":5,"contents":{"highlights":{"highlightsPerUrl":1}}})
     );
     let response = json!({"results":[{"url":"https://example.com/a","title":"Source A","highlights":[" ","Exact provider highlight","ignored"],"publishedDate":"2026-09-16"},{"url":"https://example.com/b","highlights":[]},{"url":"https://example.com/c"}]});
-    let result = normalize_search("rust ownership".into(), 5, &response.to_string()).unwrap();
+    let result = normalize_search(
+        RetrievalCredential::Exa,
+        "rust ownership".into(),
+        5,
+        &response.to_string(),
+    )
+    .unwrap();
     result.validate().unwrap();
     assert_eq!(result.sources.len(), 1);
     assert_eq!(result.omitted, 2);
@@ -131,8 +154,13 @@ fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() 
         json!({"url":"https://example.com/a","highlights":["界".repeat(9000)],"title":"x".repeat(2000)}),
     ];
     entries.extend((0..10).map(|_| json!({"url":"https://example.com/b","highlights":["useful"]})));
-    let result =
-        normalize_search("query".into(), 5, &json!({"results":entries}).to_string()).unwrap();
+    let result = normalize_search(
+        RetrievalCredential::Exa,
+        "query".into(),
+        5,
+        &json!({"results":entries}).to_string(),
+    )
+    .unwrap();
     result.validate().unwrap();
     assert_eq!(result.sources.len(), 5);
     assert!(result.truncated);
@@ -144,7 +172,12 @@ fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() 
         json!({"results":[{"url":"https://example.com","highlights":[42]}]}),
     ] {
         assert_eq!(
-            normalize_search("x".into(), 5, &response.to_string()),
+            normalize_search(
+                RetrievalCredential::Exa,
+                "x".into(),
+                5,
+                &response.to_string()
+            ),
             Err(RetrievalError::Protocol)
         );
     }
@@ -157,25 +190,24 @@ async fn abandoned_blocking_work_retains_admission_and_owner_shutdown_until_actu
         dns: Arc::new(crate::PublicDestinationResolver::new()),
         stop: CancellationToken::new(),
         tasks: tasks.clone(),
-        _permit: Arc::new(permits.clone().try_acquire_owned().unwrap()),
+        permit: permits.clone().try_acquire_owned().unwrap(),
     };
-    let (started, started_wait) = oneshot::channel();
+    let (started, started_wait) = tokio::sync::oneshot::channel();
     let (release, release_wait) = std::sync::mpsc::channel();
-    let running = work.clone();
+    let stop = work.stop.clone();
     let waiter = tokio::spawn(async move {
-        running
-            .blocking(move |_| {
-                let _ = started.send(());
-                release_wait.recv().unwrap();
-                Ok(())
-            })
-            .await
+        work.blocking(move |_| {
+            let _ = started.send(());
+            release_wait.recv().unwrap();
+            Ok(())
+        })
+        .await
     });
     started_wait.await.unwrap();
-    work.stop.cancel();
+    stop.cancel();
     waiter.abort();
     let _ = waiter.await;
-    drop(work);
+
     assert!(permits.clone().try_acquire_owned().is_err());
     tasks.close();
     assert!(
@@ -196,7 +228,13 @@ fn unusable_search_urls_do_not_hide_other_provider_sources() {
         {"highlights":["no URL"]},
         {"url":"https://example.com/b", "highlights":["valid last"]}
     ]});
-    let result = normalize_search("fixture".into(), 10, &response.to_string()).unwrap();
+    let result = normalize_search(
+        RetrievalCredential::Exa,
+        "fixture".into(),
+        10,
+        &response.to_string(),
+    )
+    .unwrap();
     assert_eq!(
         result
             .sources
@@ -229,11 +267,11 @@ async fn dns_deadlines_release_all_operation_slots_and_do_not_hold_shutdown() {
     builder.options_mut().timeout = std::time::Duration::from_mins(1);
     builder.options_mut().attempts = 1;
     let fixture = Arc::new(SettingsFixture(Some(
-        json!({"web_fetch":true,"web_search":false}),
+        json!({"web_fetch":"local","web_search":"disabled"}),
     )));
     let service = Arc::new(RetrievalService {
         dns: Arc::new(crate::PublicDestinationResolver {
-            dns: tokio::sync::OnceCell::new_with(Some(Arc::new(builder.build().unwrap()))),
+            dns: tokio::sync::OnceCell::new_with(Some(builder.build().unwrap())),
         }),
         settings: fixture.clone(),
         credentials: fixture,
@@ -247,6 +285,7 @@ async fn dns_deadlines_release_all_operation_slots_and_do_not_hold_shutdown() {
         requests.push(tokio::spawn(async move {
             service
                 .fetch(
+                    FetchProvider::Local,
                     format!("https://pending-{index}.example/"),
                     CancellationToken::new(),
                 )
@@ -272,7 +311,11 @@ async fn dns_deadlines_release_all_operation_slots_and_do_not_hold_shutdown() {
     assert_eq!(service.permits.available_permits(), 0);
     assert_eq!(
         service
-            .fetch("https://busy.example/".into(), CancellationToken::new())
+            .fetch(
+                FetchProvider::Local,
+                "https://busy.example/".into(),
+                CancellationToken::new()
+            )
             .await,
         Err(RetrievalError::Busy)
     );
@@ -289,4 +332,148 @@ async fn dns_deadlines_release_all_operation_slots_and_do_not_hold_shutdown() {
         .await
         .unwrap();
     assert!(service.tasks.is_empty());
+}
+
+#[test]
+fn deepseek_search_sends_only_the_tool_query_and_normalizes_attributed_results() {
+    let api = Api::Search(RetrievalCredential::DeepSeek, 3);
+    let (key, endpoint, body) = api.prepare("garden notes");
+    assert_eq!(key.reference().owner().as_str(), crate::SETTINGS_NAMESPACE);
+    assert_eq!(key.reference().slot(), "deepseek");
+    assert_eq!(endpoint, "https://api.deepseek.com/v1/tools/search");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"query":"garden notes","count":3,"need_content":false})
+    );
+    let results = json!({"results":[
+        {"url":"https://example.org/first","snippet":"brief","summary":"longer","title":"Seedlings","date":"2026-07-01"},
+        {"url":"https://example.org/second","snippet":"useful","summary":" ","title":"Notes","date":null},
+        {"url":"javascript:alert(1)","snippet":"unsafe","title":"","date":null},
+        {"url":"https://example.org/empty","snippet":"","title":"","date":null},
+        {"url":"https://example.org/third","snippet":"x".repeat(8200),"title":"","date":null},
+        {"url":"https://example.org/fourth","snippet":"excess","title":"","date":null}
+    ]});
+    let result = api
+        .normalize("garden notes".into(), &results.to_string())
+        .unwrap();
+    result.validate().unwrap();
+    assert_eq!(result.omitted, 2);
+    assert_eq!(result.sources.len(), 3);
+    assert_eq!(result.sources[0].title, "Seedlings");
+    assert_eq!(result.sources[0].text, "longer");
+    assert_eq!(
+        result.sources[0].published_at.as_deref(),
+        Some("2026-07-01")
+    );
+    assert_eq!(result.sources[1].text, "useful");
+    assert_eq!(result.sources[1].published_at, None);
+    assert_eq!(result.sources[2].text.len(), 8192);
+    assert!(result.truncated && result.sources[2].truncated);
+}
+
+#[test]
+fn deepseek_fetch_strips_fragments_and_preserves_markdown_with_utf8_truncation() {
+    let requested = "https://public.example/page?lang=en#local";
+    let api = Api::DeepSeekFetch(network::parse_url(requested).unwrap());
+    let (key, endpoint, body) = api.prepare(requested);
+    assert_eq!(key, RetrievalCredential::DeepSeek);
+    assert_eq!(endpoint, "https://api.deepseek.com/v1/tools/fetch");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"url":"https://public.example/page?lang=en"})
+    );
+    let response = json!({"content":format!("# Garden\n\n{}", "界".repeat(MAX_TEXT/3))});
+    let result = api
+        .normalize(requested.into(), &response.to_string())
+        .unwrap();
+    result.validate().unwrap();
+    assert_eq!(result.request, requested);
+    assert_eq!(result.sources[0].url, "https://public.example/page?lang=en");
+    assert!(result.sources[0].text.starts_with("# Garden\n\n界"));
+    assert!((MAX_TEXT - 2..=MAX_TEXT).contains(&result.sources[0].text.len()));
+    assert!(result.truncated && result.sources[0].truncated);
+}
+
+#[test]
+fn malformed_provider_payloads_are_rejected_without_returning_raw_data() {
+    for invalid in [
+        json!({}),
+        json!({"content":"   "}),
+        json!({"content":false}),
+    ] {
+        let url = "https://example.org";
+        let api = Api::DeepSeekFetch(network::parse_url(url).unwrap());
+        assert_eq!(
+            api.normalize(url.into(), &invalid.to_string()),
+            Err(RetrievalError::Protocol)
+        );
+    }
+    for invalid in [
+        json!({"results":false}),
+        json!({"results":[{"url":"https://example.org","title":"A","snippet":3,"date":null}]}),
+        json!({"results":[{"url":"https://example.org","title":"A","snippet":"X","date":true}]}),
+        json!({"results":[{"url":"https://example.org","title":"A","snippet":"X","date":null,"summary":false}]}),
+    ] {
+        let api = Api::Search(RetrievalCredential::DeepSeek, 10);
+        assert_eq!(
+            api.normalize("test".into(), &invalid.to_string()),
+            Err(RetrievalError::Protocol)
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_replacement_and_invalid_urls_cannot_trigger_network_or_key_resolution() {
+    let fixture = Arc::new(SettingsFixture(Some(json!({
+        "web_fetch":"deepseek-fetch-api","web_search":"deepseek-search-api",
+    }))));
+    let service = Arc::new(RetrievalService {
+        dns: Arc::new(crate::PublicDestinationResolver::new()),
+        settings: fixture.clone(),
+        credentials: fixture,
+        permits: Arc::new(Semaphore::new(1)),
+        stop: CancellationToken::new(),
+        tasks: TaskTracker::new(),
+    });
+    let stop = CancellationToken::new();
+    for url in [
+        "http://localhost/",
+        "http://10.10.0.1/",
+        "http://[::1]/",
+        "http://user:secret@example.org/",
+        "https://example.org:9000/",
+    ] {
+        assert_eq!(
+            service
+                .fetch(FetchProvider::DeepSeek, url.into(), stop.clone())
+                .await,
+            Err(RetrievalError::BlockedUrl)
+        );
+    }
+    assert_eq!(
+        service
+            .search(SearchProvider::Exa, "test".into(), None, stop.clone())
+            .await,
+        Err(RetrievalError::ProviderChanged)
+    );
+    assert_eq!(
+        service
+            .search(
+                SearchProvider::DeepSeek,
+                "test".into(),
+                Some(11),
+                stop.clone()
+            )
+            .await,
+        Err(RetrievalError::InvalidInput)
+    );
+    stop.cancel();
+    assert_eq!(
+        service
+            .fetch(FetchProvider::DeepSeek, "https://example.org/".into(), stop)
+            .await,
+        Err(RetrievalError::Cancelled)
+    );
+    assert!(service.dns.dns.get().is_none());
+    service.shutdown().await;
 }

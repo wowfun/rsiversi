@@ -29,11 +29,12 @@ export function resetSettingField<T>(mux: MuxClient, namespace: string,
     {namespace, expected: {scope_id, revision}, field}, signal);
 }
 
+type RetrievalCredential = "exa" | "deepseek";
 export interface RetrievalProviderInfo {
   id: string;
   title: string;
   description: string;
-  requires_credential: boolean;
+  credential: RetrievalCredential | null;
 }
 
 export interface RetrievalProviders {
@@ -42,7 +43,7 @@ export interface RetrievalProviders {
 }
 
 export function readRetrievalProviders(mux: MuxClient, signal: AbortSignal) {
-  return mux.call<RetrievalProviders>(`/api/v2/${CONFIG_API}/retrieval/providers/1/read`, {}, signal);
+  return mux.call<RetrievalProviders>(`/api/v2/${CONFIG_API}/retrieval/providers/2/read`, {}, signal);
 }
 
 export function settingsError(error: unknown) {
@@ -148,7 +149,7 @@ export function mountAccount(
   return dismiss;
 }
 
-export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal) {
+export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal, provider: RetrievalCredential) {
   const {element, field, button} = pluginControls(section.ownerDocument);
   const state = element("p");
   state.setAttribute("role", "status");
@@ -158,8 +159,8 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
 
   function call<T>(operation: "set" | "unset" | "status", secret?: string) {
     const effect = operation === "status" ? "read" : "mutation";
-    return mux.call<T>('/api/v2/' + CONFIG_API + '/exa-credential/' + operation + '/1/' + effect,
-      secret ? {secret} : {}, signal);
+    return mux.call<T>(`/api/v2/${CONFIG_API}/retrieval-credential/${operation}/1/${effect}`,
+      secret ? {provider, secret} : {provider}, signal);
   }
 
   function controls(info: CredentialStatus) {
@@ -167,7 +168,7 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     state.textContent = t(configured ? "connector.saved"
       : info.availability.kind === "missing" ? "connector.missing" : "connector.unavailable");
     if (!info.editable) return;
-    const secret = field("secret", t("pluginSettings.exa"), "password");
+    const secret = field("secret", t("pluginSettings." + provider), "password");
     secret.input.autocomplete = "new-password";
     const put = button(t("settings.models.saveKey"), () => {
       const value = secret.input.value;
@@ -175,10 +176,15 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     });
     put.disabled = true;
     secret.input.addEventListener("input", () => { put.disabled = !secret.input.value; });
+    secret.input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      put.click();
+    });
     actions.append(secret.row, put);
     if (configured) actions.append(button(t("connector.disconnect"), () => {
       secret.input.value = "";
-      state.textContent = t("connector.remove", {name: "Exa"});
+      state.textContent = t("connector.remove", {name: provider === "exa" ? "Exa" : "DeepSeek Web"});
       const cancel = button(t("common.cancel"), () => {
         actions.replaceChildren();
         controls(info);
@@ -193,9 +199,15 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     clearCredential(actions);
     state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
     try {
-      if (operation) await call(operation, value);
+      if (operation === "set") {
+        await call("set", value);
+        if (!signal.aborted) controls({availability: {kind: "configured"}, editable: true});
+        return;
+      }
+      if (operation === "unset") await call("unset");
       if (signal.aborted) return;
-      const info = await call<CredentialStatus>("status");
+      const info = await call<CredentialStatus & {provider: RetrievalCredential}>("status");
+      if (info.provider !== provider) throw new Error("Unexpected retrieval credential");
       if (!signal.aborted) controls(info);
     } catch (error) {
       if (signal.aborted) return;

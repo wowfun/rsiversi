@@ -598,7 +598,7 @@ and enforce the complete client composition contract:
   square size in CSS pixels and the accessible state. The icon has no action.
   The button keeps its label, focus and popover when the glyph changes.
 - The root `connector.account` factory is mounted only inside an expanded
-  account. It receives the account key (`exa` or `mcp:<server>`),
+  account. It receives the account key (`exa`, `deepseek` or `mcp:<server>`),
   `presentation: "section"` and `placeContent(host)`. Calling the latter
   mounts the owner controls once and starts the status request. A
   replacement can show its own presentation without any default request.

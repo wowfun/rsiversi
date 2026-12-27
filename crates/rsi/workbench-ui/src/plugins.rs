@@ -6,9 +6,9 @@ use super::{
 use crate::PresentationState;
 use async_trait::async_trait;
 use rsi_configuration_api::{
-    ConfigurationClient, ExaClient, ExaCredentialStatus, McpClient, McpCredentialStatus,
-    McpCredentialTarget, McpRefreshRequest, McpStatus, PluginAvailability, PluginStatusPage,
-    PluginStatusRequest, PluginStatusTarget,
+    ConfigurationClient, McpClient, McpCredentialStatus, McpCredentialTarget, McpRefreshRequest,
+    McpStatus, PluginAvailability, PluginStatusPage, PluginStatusRequest, PluginStatusTarget,
+    RetrievalClient, RetrievalCredential, RetrievalCredentialStatus,
 };
 use serde::{Deserialize, Serialize};
 mod leaves;
@@ -17,6 +17,22 @@ pub use mcp_ssh::{McpSshCommand, McpSshView};
 mod ssh;
 pub use leaves::{LeafCommand, LeafView};
 pub use ssh::{SshCommand, SshView};
+
+/// Explicit one-shot commands for a fixed Retrieval binding.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RetrievalCommand {
+    /// Refresh availability without exposing the key.
+    Status,
+    /// Save the supplied key once.
+    Set {
+        /// Ephemeral zeroizing secret, never retained by a view.
+        #[serde(deserialize_with = "secret")]
+        secret: rsi_credentials_protocol::SecretValue,
+    },
+    /// Delete only the stored override.
+    Unset,
+}
 
 /// Explicit read/refresh and version-bound page navigation.
 #[derive(Clone, Debug, Deserialize)]
@@ -44,16 +60,13 @@ pub enum PluginsCommand {
         /// Validated source identity.
         target: PluginStatusTarget,
     },
-    /// Read the fixed Exa credential's redacted availability.
-    ExaStatus,
-    /// Save a credential without enabling Tools or submitting a search.
-    ExaSet {
-        /// Ephemeral zeroizing secret, never retained by a view.
-        #[serde(deserialize_with = "secret")]
-        secret: rsi_credentials_protocol::SecretValue,
+    /// Credential management is independent of provider selection.
+    Retrieval {
+        /// Selects the credential store binding.
+        provider: RetrievalCredential,
+        /// Operation to apply to that binding.
+        command: RetrievalCommand,
     },
-    /// Remove the fixed Exa credential independently of settings.
-    ExaUnset,
     /// Read actual MCP connection observations.
     McpStatus,
     /// Apply saved HTTP settings and verify the selected connection; None selects all HTTP endpoints.
@@ -98,12 +111,12 @@ pub struct PluginsView {
     pub leaves: LeafView,
     /// Redacted SSH targets and exact selected connection state.
     pub ssh: SshView,
-    /// Whether this connection negotiated Exa credential management.
-    pub exa_available: bool,
+    /// Whether this connection negotiated Retrieval credential management.
+    pub retrieval_available: bool,
     /// Explicit redacted credential observation.
-    pub exa_credential: Option<ExaCredentialStatus>,
-    /// Independent safe Exa credential outcome.
-    pub exa_notice: Option<String>,
+    pub retrieval_credential: Option<RetrievalCredentialStatus>,
+    /// Independent safe Retrieval credential outcome.
+    pub retrieval_notice: Option<String>,
     /// Fresh view identity; not an authorization token.
     pub ticket: String,
     /// Selected source, retained even when unavailable.
@@ -132,7 +145,7 @@ struct PluginCapabilities {
     actions: Vec<String>,
     mcp: bool,
     mcp_ssh: bool,
-    exa: bool,
+    retrieval: bool,
     leaves: bool,
     ssh: bool,
     can_trust: bool,
@@ -141,7 +154,7 @@ struct PluginCapabilities {
 impl PluginCapabilities {
     fn new(catalog: &rsi_api_protocol::OperationCatalog) -> Self {
         use rsi_configuration_api::{
-            ExaOperation as Exa, McpOperation as Mcp, mcp_ssh::Operation as McpSsh,
+            McpOperation as Mcp, RetrievalOperation as Retrieval, mcp_ssh::Operation as McpSsh,
             ssh::Operation as Ssh,
         };
         let available = |specs: &[rsi_api_protocol::OperationSpec]| {
@@ -152,8 +165,8 @@ impl PluginCapabilities {
             ("mcp_credential_status", Mcp::CredentialStatus.spec()),
             ("mcp_credential_set", Mcp::CredentialSet.spec()),
             ("mcp_credential_unset", Mcp::CredentialUnset.spec()),
-            ("exa_set", Exa::Set.spec()),
-            ("exa_unset", Exa::Unset.spec()),
+            ("retrieval_set", Retrieval::Set.spec()),
+            ("retrieval_unset", Retrieval::Unset.spec()),
             ("mcp_ssh.put", McpSsh::Put.spec()),
             ("mcp_ssh.remove", McpSsh::Remove.spec()),
             ("mcp_ssh.refresh", McpSsh::Refresh.spec()),
@@ -170,7 +183,7 @@ impl PluginCapabilities {
             actions,
             mcp: available(&[rsi_configuration_api::McpOperation::Status.spec()]),
             mcp_ssh: available(&[rsi_configuration_api::mcp_ssh::Operation::Get.spec()]),
-            exa: available(&[rsi_configuration_api::ExaOperation::Status.spec()]),
+            retrieval: available(&[Retrieval::Status.spec()]),
             leaves: available(&[rsi_configuration_api::leaf::Operation::Catalog.spec()]),
             ssh: available(&[rsi_configuration_api::ssh::Operation::Catalog.spec()]),
             can_trust: available(&[rsi_configuration_api::ssh::Operation::ConfirmTrust.spec()]),
@@ -186,7 +199,6 @@ pub struct PluginsFeature {
     client: ConfigurationClient,
     mcp: Option<McpClient>,
     mcp_ssh: Option<rsi_configuration_api::mcp_ssh::Client>,
-    exa: Option<ExaClient>,
     leaves: Option<rsi_configuration_api::leaf::Client>,
     ssh: Option<rsi_configuration_api::ssh::Client>,
     state: PresentationState<PluginsView>,
@@ -237,7 +249,7 @@ impl PluginsFeature {
         view.actions.clone_from(&capabilities.actions);
         view.mcp_available = capabilities.mcp;
         view.mcp_ssh.available = capabilities.mcp_ssh;
-        view.exa_available = capabilities.exa;
+        view.retrieval_available = capabilities.retrieval;
         view.leaves.available = capabilities.leaves;
         view.ssh.available = capabilities.ssh;
         view.ssh.can_trust = capabilities.can_trust;
@@ -302,13 +314,8 @@ impl PluginsFeature {
             if let PluginsCommand::Leaves { command } = command {
                 return owner.leaf_command(command).await;
             }
-            if matches!(
-                command,
-                PluginsCommand::ExaStatus
-                    | PluginsCommand::ExaSet { .. }
-                    | PluginsCommand::ExaUnset
-            ) {
-                return owner.exa_command(command).await;
+            if let PluginsCommand::Retrieval { provider, command } = command {
+                return owner.retrieval_command(provider, command).await;
             }
             if !matches!(
                 command,
@@ -484,31 +491,43 @@ impl PluginsFeature {
         });
         result.map(|_| ())
     }
-    async fn exa_command(&self, command: PluginsCommand) -> Result<()> {
-        let client = self
-            .exa
-            .as_ref()
-            .ok_or("Exa credential management is unavailable")?;
+    async fn retrieval_command(
+        &self,
+        provider: RetrievalCredential,
+        command: RetrievalCommand,
+    ) -> Result<()> {
+        let client = RetrievalClient::new(self.api.clone());
         self.state
             .lock()
             .expect("plugin view poisoned")
-            .exa_credential = None;
-        let result = match command {
-            PluginsCommand::ExaStatus => {
-                let result = client.status().await.map_err(error);
-                self.state.lock().expect("plugin view poisoned").exa_credential = result.as_ref().ok().cloned();
-                result.map(|_| "Exa credential status refreshed".to_owned())
+            .retrieval_credential = None;
+        let (result, notice) = match command {
+            RetrievalCommand::Status => {
+                (client.status(provider).await.map(Some), "status refreshed")
             }
-            PluginsCommand::ExaSet { secret } => client.set(secret).await.map_err(error).map(|_| "Exa credential saved. No search was submitted; enable web_search separately for new conversations".to_owned()),
-            PluginsCommand::ExaUnset => client.unset().await.map_err(error).map(|_| "Exa credential removed. Tool settings are unchanged".to_owned()),
-            _ => return Err("Invalid Exa credential command".into()),
+            RetrievalCommand::Set { secret } => (
+                client.set(provider, secret).await.map(|_| None),
+                "saved. Tool settings are unchanged.",
+            ),
+            RetrievalCommand::Unset => (
+                client.unset(provider).await.map(|_| None),
+                "removed. Tool settings are unchanged.",
+            ),
         };
         let mut state = self.state.lock().expect("plugin view poisoned");
         state.ticket = rsi_ui::fresh_identity("plugins")?;
-        state.exa_notice = Some(match &result {
-            Ok(text) | Err(text) => text.clone(),
-        });
-        result.map(|_| ())
+        match result {
+            Ok(status) => {
+                state.retrieval_credential = status;
+                state.retrieval_notice = Some(format!("{provider} credential {notice}"));
+                Ok(())
+            }
+            Err(failure) => {
+                let notice = error(failure);
+                state.retrieval_notice = Some(notice.clone());
+                Err(notice)
+            }
+        }
     }
 }
 /// Ordinary workbench plugin state over the grant-gated Configuration API.
@@ -543,9 +562,6 @@ impl PluginFactory for PluginsFeatureFactory {
             client: ConfigurationClient::new(plan.local::<rsi_api_protocol::ApiClientContract>()?),
             mcp_ssh: Some(rsi_configuration_api::mcp_ssh::Client::new(api.clone())),
             mcp: Some(McpClient::new(
-                plan.local::<rsi_api_protocol::ApiClientContract>()?,
-            )),
-            exa: Some(ExaClient::new(
                 plan.local::<rsi_api_protocol::ApiClientContract>()?,
             )),
             leaves: Some(rsi_configuration_api::leaf::Client::new(

@@ -2877,19 +2877,22 @@ can be removed. Clearing either
 choice resets its field so unused optional keys stay absent from settings.
 Web search and fetch presents two provider sections (`Web search provider` and
 `Web fetch provider`) whose `34px` provider selectors map onto `rsi.retrieval`
-(`web_search` and `web_fetch`) and read `retrieval/providers/1` dynamically
+(`web_search` and `web_fetch`) and read `retrieval/providers/2` dynamically
 (with an explicit Retry control on failure) to display the Host's active Search
 and Fetch provider descriptions. The available choices follow the
 [retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
-selects its published provider or Disabled. Direct fetching is limited to
-public URLs. Each provider section and selector share a heading.
-The search hint follows the selection, explaining how to enable search
-when off and where queries and credentials are used when on. The setup
-step is conditional because disabling search preserves the saved key
-until it is explicitly removed. The native
-Exa key disclosure has a 44 pixel target clear of the hint and stays
-usable if provider discovery fails. A retry refreshes the available choices
-without discarding edits or reading a credential. Credential controls read availability on demand, erase the
+selects one of its published providers or Disabled. Each section and
+selector share a heading. The hint follows the selection and explains what
+leaves the Host. Selecting DeepSeek discloses the paid API, the query or
+public URL it receives and the dedicated key shared by Search and Fetch.
+Changing providers applies to new Sessions and stops the affected Tool
+in Sessions pinned to a different provider. Disabling a Tool preserves
+the saved key until it is explicitly removed.
+The Exa and DeepSeek key disclosures have 44 pixel targets clear of the
+hints and stay usable if provider discovery fails. A retry refreshes the available choices
+without discarding edits or reading a credential. Enter in a key field saves
+only that credential, leaving provider drafts untouched.
+Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Collapsing a
 server account, leaving its list or switching tabs ends the account

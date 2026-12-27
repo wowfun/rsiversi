@@ -1,10 +1,10 @@
-//! Fixed Exa credential operations through the actual Configuration grant owner.
+//! Retrieval provider and credential operations through the actual Configuration grant owner.
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, Result, json_handler};
 use rsi_configuration_access::ConfigurationAccessContract;
 use rsi_configuration_api::{
-    ExaCredentialReceipt, ExaCredentialStatus, ExaOperation, RetrievalOperation,
-    RetrievalProviderInfo, RetrievalProviders,
+    RetrievalCredential, RetrievalCredentialReceipt, RetrievalCredentialStatus,
+    RetrievalCredentialTarget, RetrievalOperation, RetrievalProviderInfo, RetrievalProviders,
 };
 use rsi_credentials_protocol::{
     CredentialStoreFailure, CredentialsAdminContract, CredentialsError, CredentialsStatusContract,
@@ -20,6 +20,7 @@ struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Set {
+    provider: RetrievalCredential,
     #[serde(deserialize_with = "secret")]
     secret: SecretValue,
 }
@@ -38,7 +39,7 @@ fn mutation<T>(
         }
         Err(CredentialsError::Store(error)) => Ok(Err(error)),
         Err(CredentialsError::InvalidInput(_)) => {
-            Err(ApiError::Invalid("Invalid Exa credential".into()))
+            Err(ApiError::Invalid("Invalid retrieval credential".into()))
         }
         Err(_) => Err(ApiError::OutcomeUnknown),
     }
@@ -51,7 +52,7 @@ fn providers(service: &rsi_retrieval::RetrievalService) -> RetrievalProviders {
                 id: item.id.into(),
                 title: item.title.into(),
                 description: item.description.into(),
-                requires_credential: item.requires_credential,
+                credential: item.credential,
             })
             .collect()
     };
@@ -70,7 +71,7 @@ pub(crate) struct RetrievalApiFactory;
 impl PluginFactory for RetrievalApiFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         if !config.is_null() {
-            return Err(meta("Exa credential API configuration must be null"));
+            return Err(meta("Retrieval API configuration must be null"));
         }
         Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiRegistrarContract>()
@@ -104,15 +105,16 @@ impl PluginFactory for RetrievalApiFactory {
                 .map_err(meta)?,
             registrar
                 .register(
-                    ExaOperation::Status.spec(),
-                    json_handler(move |context, _: Empty| {
+                    RetrievalOperation::Status.spec(),
+                    json_handler(move |context, input: RetrievalCredentialTarget| {
                         let status = status.clone();
                         let result = reader.retained(&context.origin, async move {
                             let status = status
-                                .status(&rsi_retrieval::exa_credential())
+                                .status(&input.provider.reference())
                                 .await
                                 .map_err(|_| ApiError::Unavailable)?;
-                            Ok(Ok::<_, Never>(ExaCredentialStatus {
+                            Ok(Ok::<_, Never>(RetrievalCredentialStatus {
+                                provider: input.provider,
                                 availability: status.availability,
                                 editable: status.editable,
                             }))
@@ -123,15 +125,15 @@ impl PluginFactory for RetrievalApiFactory {
                 .map_err(meta)?,
             registrar
                 .register(
-                    ExaOperation::Set.spec(),
+                    RetrievalOperation::Set.spec(),
                     json_handler(move |context, input: Set| {
                         let admin = writer.clone();
                         let result = editor.retained(&context.origin, async move {
                             mutation(
                                 admin
-                                    .set(&rsi_retrieval::exa_credential(), input.secret)
+                                    .set(&input.provider.reference(), input.secret)
                                     .await
-                                    .map(|()| ExaCredentialReceipt { removed: None }),
+                                    .map(|()| RetrievalCredentialReceipt { removed: None }),
                             )
                         });
                         async move { result?.await }
@@ -140,12 +142,12 @@ impl PluginFactory for RetrievalApiFactory {
                 .map_err(meta)?,
             registrar
                 .register(
-                    ExaOperation::Unset.spec(),
-                    json_handler(move |context, _: Empty| {
+                    RetrievalOperation::Unset.spec(),
+                    json_handler(move |context, input: RetrievalCredentialTarget| {
                         let admin = admin.clone();
                         let result = grant.retained(&context.origin, async move {
-                            mutation(admin.unset(&rsi_retrieval::exa_credential()).await.map(
-                                |removed| ExaCredentialReceipt {
+                            mutation(admin.unset(&input.provider.reference()).await.map(
+                                |removed| RetrievalCredentialReceipt {
                                     removed: Some(removed),
                                 },
                             ))
@@ -156,7 +158,7 @@ impl PluginFactory for RetrievalApiFactory {
                 .map_err(meta)?,
         ];
         plan.defer(
-            "close Exa credential API",
+            "close Retrieval API",
             Box::new(move || {
                 Box::pin(async move {
                     for registration in registrations {

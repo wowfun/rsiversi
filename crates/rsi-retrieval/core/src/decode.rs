@@ -58,7 +58,7 @@ fn decoded_bytes<'a>(body: &'a Body, stop: &CancellationToken) -> Result<Cow<'a,
         _ => return Err(Error::UnsupportedContent),
     })
 }
-pub(crate) fn decode(body: &Body, stop: &CancellationToken) -> Result<String, Error> {
+pub(crate) fn decode<'a>(body: &'a Body, stop: &CancellationToken) -> Result<Cow<'a, str>, Error> {
     let decoded = decoded_bytes(body, stop)?;
     let charset = body.media.split(';').skip(1).find_map(|part| {
         let (name, value) = part.trim().split_once('=')?;
@@ -70,6 +70,21 @@ pub(crate) fn decode(body: &Body, stop: &CancellationToken) -> Result<String, Er
         .map(|label| Encoding::for_label(label.as_bytes()).ok_or(Error::UnsupportedContent))
         .transpose()?;
     let (encoding, skip) = Encoding::for_bom(&decoded).unwrap_or((declared.unwrap_or(UTF_8), 0));
+    if encoding == UTF_8 {
+        return match decoded {
+            Cow::Borrowed(bytes) => std::str::from_utf8(&bytes[skip..])
+                .map(Cow::Borrowed)
+                .map_err(|_| Error::Decode),
+            Cow::Owned(mut bytes) => {
+                if skip != 0 {
+                    bytes.drain(..skip);
+                }
+                String::from_utf8(bytes)
+                    .map(Cow::Owned)
+                    .map_err(|_| Error::Decode)
+            }
+        };
+    }
     let mut transcoder = encoding.new_decoder_without_bom_handling();
     let mut remaining = &decoded[skip..];
     let mut text = String::new();
@@ -92,7 +107,7 @@ pub(crate) fn decode(body: &Body, stop: &CancellationToken) -> Result<String, Er
             break;
         }
     }
-    Ok(text)
+    Ok(Cow::Owned(text))
 }
 fn prefix(text: &str, maximum: usize) -> &str {
     &text[..text.floor_char_boundary(maximum.min(text.len()))]
@@ -228,10 +243,15 @@ pub(crate) fn extract(body: &Body, stop: &CancellationToken) -> Result<DecodedPa
     }
     let decoded = decode(body, stop)?;
     if !html {
+        let truncated = decoded.len() > MAX_TEXT;
         return Ok(DecodedPage {
             title: String::new(),
-            text: prefix(&decoded, MAX_TEXT).to_owned(),
-            truncated: decoded.len() > MAX_TEXT,
+            text: if truncated {
+                prefix(&decoded, MAX_TEXT).to_owned()
+            } else {
+                decoded.into_owned()
+            },
+            truncated,
         });
     }
     let sink = Sink::default();

@@ -12,15 +12,15 @@ use std::sync::Arc;
 pub mod agent_presets;
 /// Read-only official enhancements catalog aggregating Host, package, profile, and runtime authority.
 pub mod enhancements;
-mod exa;
 /// Reviewed Host Profile leaf management, separate from Settings grants.
 pub mod leaf;
 pub mod market;
 /// Exact target/server MCP stdio configuration, separate from HTTP configuration.
 pub mod mcp_ssh;
+mod retrieval;
 /// Candidate and Local-trusted SSH target management.
 pub mod ssh;
-pub use exa::*;
+pub use retrieval::*;
 
 /// Closed grant operation identities and their exact admission policy.
 #[derive(Clone, Copy, Debug)]

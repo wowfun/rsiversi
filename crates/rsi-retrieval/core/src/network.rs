@@ -6,18 +6,13 @@ use reqwest::{
     Client, Response,
     header::{HeaderMap, HeaderValue},
 };
-use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
-};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use url::{Host, Url};
 
 pub(crate) fn parse_url(value: &str) -> Result<Url, Error> {
-    if !crate::safe_url(value) {
-        return Err(Error::BlockedUrl);
-    }
-    let mut url = Url::parse(value).map_err(|_| Error::BlockedUrl)?;
-    if !matches!(url.port_or_known_default(), Some(80 | 443)) {
+    let mut url = crate::source_url(value).ok_or(Error::BlockedUrl)?;
+    url.set_fragment(None);
+    if url.as_str().len() > MAX_URL || !matches!(url.port_or_known_default(), Some(80 | 443)) {
         return Err(Error::BlockedUrl);
     }
     match url.host().ok_or(Error::BlockedUrl)? {
@@ -34,7 +29,6 @@ pub(crate) fn parse_url(value: &str) -> Result<Url, Error> {
         }
         _ => {}
     }
-    url.set_fragment(None);
     Ok(url)
 }
 fn v4_public(ip: Ipv4Addr) -> bool {
@@ -130,14 +124,14 @@ fn checked(addresses: Vec<SocketAddr>, discovery: &[SocketAddr]) -> Result<Vec<S
     }
     Ok(addresses)
 }
-pub(crate) fn system_resolver() -> Result<Arc<TokioResolver>, Error> {
+fn system_resolver() -> Result<TokioResolver, Error> {
     let mut builder = TokioResolver::builder_tokio().map_err(|_| Error::Resolution)?;
     let options = builder.options_mut();
     options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     options.timeout = std::time::Duration::from_secs(2);
     options.attempts = 2;
     options.cache_size = 64;
-    builder.build().map(Arc::new).map_err(|_| Error::Resolution)
+    builder.build().map_err(|_| Error::Resolution)
 }
 async fn lookup(resolver: &TokioResolver, host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
     // Absolute URL authorities never acquire a resolver search-domain suffix.
@@ -156,29 +150,51 @@ async fn lookup(resolver: &TokioResolver, host: &str, port: u16) -> Result<Vec<S
     }
     Ok(addresses)
 }
-pub(super) async fn resolve(
-    url: &Url,
-    dns: &Result<Arc<TokioResolver>, Error>,
-) -> Result<Vec<SocketAddr>, Error> {
-    let host = url
-        .host_str()
-        .ok_or(Error::BlockedUrl)?
-        .trim_matches(['[', ']']);
-    let port = url.port_or_known_default().ok_or(Error::BlockedUrl)?;
-    let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
-        vec![SocketAddr::new(ip, port)]
-    } else {
-        lookup(dns.as_ref().map_err(|error| *error)?, host, port).await?
-    };
-    let discovery = if addresses.iter().any(SocketAddr::is_ipv6) {
-        lookup(dns.as_ref().map_err(|error| *error)?, "ipv4only.arpa", port).await?
-    } else {
-        vec![]
-    };
-    checked(addresses, &discovery)
+/// Generation-owned public-web destination resolver. Construction performs no I/O.
+#[derive(Debug, Default)]
+pub struct PublicDestinationResolver {
+    pub(super) dns: tokio::sync::OnceCell<TokioResolver>,
+}
+impl PublicDestinationResolver {
+    /// Creates an uninitialized resolver with the owning policy's bounded cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Checks every answer and returns addresses that must be pinned to the connection.
+    /// # Errors
+    /// Rejects disallowed destinations, failed resolution, or non-public answers.
+    pub async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
+        self.resolve_url(&destination_url(host, port)?).await
+    }
+    pub(super) async fn resolve_url(&self, url: &Url) -> Result<Vec<SocketAddr>, Error> {
+        self.resolve_url_with(url, system_resolver).await
+    }
+    async fn resolve_url_with(
+        &self,
+        url: &Url,
+        initialize: impl FnOnce() -> Result<TokioResolver, Error>,
+    ) -> Result<Vec<SocketAddr>, Error> {
+        let port = url.port_or_known_default().ok_or(Error::BlockedUrl)?;
+        let host = url.host().ok_or(Error::BlockedUrl)?;
+        let dns = self.dns.get_or_try_init(|| async { initialize() });
+        let (addresses, dns) = match host {
+            Host::Ipv4(ip) => return checked(vec![SocketAddr::new(ip.into(), port)], &[]),
+            Host::Ipv6(ip) => (vec![SocketAddr::new(ip.into(), port)], dns.await?),
+            Host::Domain(name) => {
+                let resolver = dns.await?;
+                (lookup(resolver, name, port).await?, resolver)
+            }
+        };
+        let discovery = if addresses.iter().any(SocketAddr::is_ipv6) {
+            lookup(dns, "ipv4only.arpa", port).await?
+        } else {
+            vec![]
+        };
+        checked(addresses, &discovery)
+    }
 }
 
-pub(super) fn destination_url(host: &str, port: u16) -> Result<Url, Error> {
+fn destination_url(host: &str, port: u16) -> Result<Url, Error> {
     if host.len() > 253 || host.is_empty() || !matches!(port, 80 | 443) {
         return Err(Error::BlockedUrl);
     }
@@ -213,6 +229,7 @@ fn client(url: &Url, addresses: &[SocketAddr]) -> Result<Client, Error> {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .no_gzip()
         .no_brotli()
         .no_deflate()
@@ -249,18 +266,20 @@ async fn send(
         .map_err(|_| Error::Network)
 }
 fn header(headers: &HeaderMap, name: &'static str, maximum: usize) -> Result<String, Error> {
-    if headers.get_all(name).iter().count() > 1 {
+    let mut values = headers.get_all(name).into_iter();
+    let Some(value) = values.next() else {
+        return Ok(String::new());
+    };
+    if values.next().is_some() {
         return Err(Error::Protocol);
     }
-    headers.get(name).map_or(Ok(String::new()), |value| {
-        if value.as_bytes().len() > maximum {
-            return Err(Error::Capacity);
-        }
-        value
-            .to_str()
-            .map(str::to_owned)
-            .map_err(|_| Error::Protocol)
-    })
+    if value.as_bytes().len() > maximum {
+        return Err(Error::Capacity);
+    }
+    value
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|_| Error::Protocol)
 }
 #[derive(Debug)]
 pub(crate) struct Body {
@@ -298,34 +317,37 @@ async fn body(url: Url, response: Response) -> Result<Body, Error> {
     })
 }
 enum Hop {
-    Redirect(String),
+    Redirect(Url, String),
     Complete(Body),
 }
-async fn walk<F, Fut>(value: &str, mut request: F) -> Result<Body, Error>
+async fn walk<F, Fut>(mut url: Url, mut request: F) -> Result<Body, Error>
 where
     F: FnMut(Url) -> Fut,
     Fut: std::future::Future<Output = Result<Hop, Error>>,
 {
-    let mut url = parse_url(value)?;
-    let origin = url.origin();
     for hop in 0..=5 {
-        match request(url.clone()).await? {
+        match request(url).await? {
             Hop::Complete(body) => return Ok(body),
-            Hop::Redirect(location) => {
+            Hop::Redirect(previous, location) => {
                 if hop == 5 || location.is_empty() || location.len() > MAX_URL {
                     return Err(Error::Redirect);
                 }
-                let next = url.join(&location).map_err(|_| Error::Redirect)?;
-                url = parse_url(next.as_str())?;
-                if url.origin() != origin {
+                url = previous.join(&location).map_err(|_| Error::Redirect)?;
+                // Preserve the admitted scheme, host and port. Recheck DNS on the next hop.
+                if url.origin() != previous.origin()
+                    || url.as_str().len() > MAX_URL
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                {
                     return Err(Error::Redirect);
                 }
+                url.set_fragment(None);
             }
         }
     }
     Err(Error::Redirect)
 }
-pub(crate) async fn fetch(value: &str, work: &Work) -> Result<Body, Error> {
+pub(crate) async fn fetch(value: Url, work: &Work) -> Result<Body, Error> {
     walk(value, |url| async move {
         // Every admitted hop resolves, checks all answers, and pins the actual connection.
         let addresses = work.dns.resolve_url(&url).await?;
@@ -334,22 +356,26 @@ pub(crate) async fn fetch(value: &str, work: &Work) -> Result<Body, Error> {
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Err(Error::Redirect);
             }
-            Ok(Hop::Redirect(header(
-                response.headers(),
-                "location",
-                MAX_URL,
-            )?))
+            Ok(Hop::Redirect(
+                url,
+                header(response.headers(), "location", MAX_URL)?,
+            ))
         } else {
             body(url, response).await.map(Hop::Complete)
         }
     })
     .await
 }
-pub(crate) async fn exa(key: HeaderValue, bytes: Vec<u8>, work: &Work) -> Result<Body, Error> {
-    let url = parse_url("https://api.exa.ai/search")?;
+pub(crate) async fn post(
+    endpoint: &'static str,
+    key: HeaderValue,
+    bytes: Vec<u8>,
+    work: &Work,
+) -> Result<Body, Error> {
+    let url = parse_url(endpoint)?;
     let addresses = work.dns.resolve_url(&url).await?;
     let response = send(&url, &addresses, Some((key, bytes))).await?;
-    // Exa is an exact credential target; redirects never receive the key.
+    // A provider key belongs to a fixed endpoint. Redirects never receive it.
     body(url, response).await
 }
 

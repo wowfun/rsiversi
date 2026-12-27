@@ -664,11 +664,13 @@ async fn remote_mcp_credentials_bind_current_http_reference_and_stdio_remains_ob
 }
 
 #[tokio::test]
-async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_querying() {
-    use rsi_configuration_api::ExaClient;
-    use rsi_credentials_protocol::{
-        CredentialAvailability, CredentialsResolveContract, SecretValue,
+async fn retrieval_keys_are_isolated_grant_bound_and_independent_of_selection() {
+    use rsi_configuration_api::{
+        RetrievalClient,
+        RetrievalCredential::{DeepSeek, Exa},
+        RetrievalOperation,
     };
+    use rsi_credentials_protocol::SecretValue;
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     let host = composition(&root)
@@ -681,7 +683,7 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
     let registered = host
         .lookup_local::<DeviceAdministrationContract>()
         .unwrap()
-        .register("exa-credentials")
+        .register("retrieval-credentials")
         .await
         .unwrap();
     let dispatch = host.lookup_local::<ApiDispatchContract>().unwrap();
@@ -697,11 +699,11 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
             CancellationToken::new(),
         )),
     });
-    let api = ExaClient::new(raw);
-    assert!(matches!(api.status().await, Err(ApiError::Unauthorized)));
+    let api = RetrievalClient::new(raw.clone());
+    assert!(matches!(api.status(Exa).await, Err(ApiError::Unauthorized)));
     assert!(matches!(api.providers().await, Err(ApiError::Unauthorized)));
     assert!(matches!(
-        api.set(SecretValue::new("rejected-fixture-key").unwrap())
+        api.set(DeepSeek, SecretValue::new("rejected-fixture-key").unwrap())
             .await,
         Err(ApiError::Unauthorized)
     ));
@@ -713,39 +715,90 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
         .unwrap()
         .await
         .unwrap();
-    let providers = api.providers().await.unwrap();
-    assert_eq!(providers.search.len(), 1);
-    assert_eq!(providers.search[0].id, "exa");
-    assert!(providers.search[0].requires_credential);
-    assert_eq!(providers.fetch.len(), 1);
-    assert_eq!(providers.fetch[0].id, "local");
-    assert!(!providers.fetch[0].requires_credential);
-    let status = api.status().await.unwrap();
-    assert_eq!(status.availability, CredentialAvailability::Missing);
-    assert!(status.editable);
-    assert!(
-        api.set(SecretValue::new("exa-fixture-secret").unwrap())
-            .await
-            .unwrap()
-            .removed
-            .is_none()
-    );
-    let status = api.status().await.unwrap();
-    assert!(matches!(
-        status.availability,
-        CredentialAvailability::Configured { .. }
-    ));
-    let encoded = serde_json::to_string(&status).unwrap();
-    assert!(!encoded.contains("exa-fixture-secret"));
-    assert!(!encoded.contains("store_path"));
-    let resolved = host
-        .lookup_local::<CredentialsResolveContract>()
+    let operation = RetrievalOperation::Set.spec();
+    for input in [
+        json!({"provider":"deepseek","owner":"rsi.ai","secret":"wrong-owner"}),
+        json!({"provider":"rsi.mcp/source","secret":"wrong-target"}),
+        json!({"secret":"missing-provider"}),
+    ] {
+        let payload = raw
+            .input_budget(operation.class)
+            .encode(&input, operation.maximum_request_bytes)
+            .unwrap();
+        assert!(matches!(
+            raw.call(&operation, payload).await,
+            Err(ApiError::Invalid(_))
+        ));
+    }
+    check_retrieval_targets(&host, &api).await;
+    grant
+        .set_grant(&CallOrigin::Local, registered.record.id, "1", false)
         .unwrap()
-        .resolve(&rsi_retrieval::exa_credential())
         .await
         .unwrap();
-    assert_eq!(resolved.secret.expose_secret(), "exa-fixture-secret");
-    drop(resolved);
+    assert!(matches!(api.providers().await, Err(ApiError::Unauthorized)));
+    assert!(matches!(
+        api.unset(DeepSeek).await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(matches!(
+        api.status(DeepSeek).await,
+        Err(ApiError::Unauthorized)
+    ));
+    drop((api, grant, raw));
+    assert!(host.shutdown().await.is_clean());
+}
+
+async fn check_retrieval_targets(
+    host: &rsi_host::RunningHost,
+    api: &rsi_configuration_api::RetrievalClient,
+) {
+    use rsi_configuration_api::RetrievalCredential::{DeepSeek, Exa};
+    use rsi_credentials_protocol::{
+        CredentialAvailability, CredentialsResolveContract, SecretValue,
+    };
+    let providers = api.providers().await.unwrap();
+    assert_eq!(
+        providers
+            .search
+            .iter()
+            .map(|p| (p.id.as_str(), p.credential))
+            .collect::<Vec<_>>(),
+        [("exa", Some(Exa)), ("deepseek-search-api", Some(DeepSeek))]
+    );
+    assert_eq!(
+        providers
+            .fetch
+            .iter()
+            .map(|p| (p.id.as_str(), p.credential))
+            .collect::<Vec<_>>(),
+        [("local", None), ("deepseek-fetch-api", Some(DeepSeek))]
+    );
+    let resolver = host.lookup_local::<CredentialsResolveContract>().unwrap();
+    for (provider, key) in [
+        (Exa, "exa-fixture-secret"),
+        (DeepSeek, "deepseek-fixture-secret"),
+    ] {
+        let status = api.status(provider).await.unwrap();
+        assert_eq!(status.provider, provider);
+        assert_eq!(status.availability, CredentialAvailability::Missing);
+        assert!(status.editable);
+        let receipt = api
+            .set(provider, SecretValue::new(key).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(receipt.removed, None);
+        let status = api.status(provider).await.unwrap();
+        assert!(matches!(
+            status.availability,
+            CredentialAvailability::Configured { .. }
+        ));
+        let encoded = serde_json::to_string(&status).unwrap();
+        assert!(!encoded.contains(key));
+        assert!(!encoded.contains("store_path"));
+        let resolved = resolver.resolve(&provider.reference()).await.unwrap();
+        assert_eq!(resolved.secret.expose_secret(), key);
+    }
     assert_eq!(
         host.lookup_local::<rsi_retrieval::RetrievalContract>()
             .unwrap()
@@ -753,17 +806,17 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
             .unwrap(),
         rsi_retrieval::RetrievalConfig::default()
     );
-    assert_eq!(api.unset().await.unwrap().removed, Some(true));
-    assert_eq!(api.unset().await.unwrap().removed, Some(false));
-    grant
-        .set_grant(&CallOrigin::Local, registered.record.id, "1", false)
-        .unwrap()
-        .await
-        .unwrap();
-    assert!(matches!(api.providers().await, Err(ApiError::Unauthorized)));
-    assert!(matches!(api.unset().await, Err(ApiError::Unauthorized)));
-    drop((api, grant));
-    assert!(host.shutdown().await.is_clean());
+    assert_eq!(api.unset(Exa).await.unwrap().removed, Some(true));
+    assert_eq!(api.unset(Exa).await.unwrap().removed, Some(false));
+    assert_eq!(
+        resolver
+            .resolve(&DeepSeek.reference())
+            .await
+            .unwrap()
+            .secret
+            .expose_secret(),
+        "deepseek-fixture-secret"
+    );
 }
 
 #[tokio::test]

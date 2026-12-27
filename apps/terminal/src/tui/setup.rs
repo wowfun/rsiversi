@@ -182,7 +182,7 @@ enum Stage {
 #[derive(Clone, Debug)]
 pub(super) enum IntegrationCredential {
     Mcp(rsi_configuration_api::McpCredentialTarget),
-    Exa,
+    Retrieval(rsi_configuration_api::RetrievalCredential),
 }
 impl IntegrationCredential {
     fn title(&self) -> String {
@@ -192,7 +192,7 @@ impl IntegrationCredential {
                 target.server,
                 target.reference.slot()
             ),
-            Self::Exa => "Exa search credential".into(),
+            Self::Retrieval(provider) => format!("{provider} retrieval credential"),
         }
     }
     fn read(&self) -> rsi_workbench_ui::PluginsCommand {
@@ -200,7 +200,10 @@ impl IntegrationCredential {
             Self::Mcp(target) => rsi_workbench_ui::PluginsCommand::McpCredentialStatus {
                 target: target.clone(),
             },
-            Self::Exa => rsi_workbench_ui::PluginsCommand::ExaStatus,
+            Self::Retrieval(provider) => rsi_workbench_ui::PluginsCommand::Retrieval {
+                provider: *provider,
+                command: rsi_workbench_ui::RetrievalCommand::Status,
+            },
         }
     }
     fn write(self, secret: SecretValue) -> rsi_workbench_ui::PluginsCommand {
@@ -208,7 +211,10 @@ impl IntegrationCredential {
             Self::Mcp(target) => {
                 rsi_workbench_ui::PluginsCommand::McpCredentialSet { target, secret }
             }
-            Self::Exa => rsi_workbench_ui::PluginsCommand::ExaSet { secret },
+            Self::Retrieval(provider) => rsi_workbench_ui::PluginsCommand::Retrieval {
+                provider,
+                command: rsi_workbench_ui::RetrievalCommand::Set { secret },
+            },
         }
     }
     fn observed(&self, view: &rsi_workbench_ui::PluginsView) -> Option<CredentialStatus> {
@@ -222,20 +228,24 @@ impl IntegrationCredential {
                     editable: status.editable,
                     store_path: None,
                 }),
-            Self::Exa => view.exa_credential.as_ref().map(|status| CredentialStatus {
-                availability: status.availability.clone(),
-                editable: status.editable,
-                store_path: None,
-            }),
+            Self::Retrieval(provider) => view
+                .retrieval_credential
+                .as_ref()
+                .filter(|status| status.provider == *provider)
+                .map(|status| CredentialStatus {
+                    availability: status.availability.clone(),
+                    editable: status.editable,
+                    store_path: None,
+                }),
         }
     }
-    fn saved(&self) -> &'static str {
+    fn saved(&self) -> String {
         match self {
             Self::Mcp(_) => {
-                "Credential saved. Close this screen and refresh the MCP connection to verify access."
+                "Credential saved. Close this screen and refresh the MCP connection to verify access.".into()
             }
-            Self::Exa => {
-                "Exa credential saved. No search was submitted. Enable web_search separately for new conversations."
+            Self::Retrieval(provider) => {
+                format!("{provider} credential saved. Tool settings are unchanged.")
             }
         }
     }
@@ -460,7 +470,7 @@ impl Ui {
                 Ok(Update::IntegrationCredential(status, saved)) => {
                     self.credential = status;
                     if saved {
-                        target.saved().into()
+                        target.saved()
                     } else {
                         "Enter a key and press Enter to save. Esc returns to Plugins.".into()
                     }

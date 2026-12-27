@@ -136,7 +136,7 @@ fn gzip_brotli_expansion_is_bounded_and_cancellation_is_checked_during_decode() 
 fn identity_borrows_the_body_but_extraction_retains_only_its_bounded_prefix() {
     let body = body("text/plain", vec![b'x'; MAX_DECODED]);
     let stop = CancellationToken::new();
-    let decoded = decoded_bytes(&body, &stop).unwrap();
+    let decoded = decode(&body, &stop).unwrap();
     assert!(matches!(decoded, Cow::Borrowed(_)));
     assert_eq!(decoded.as_ptr(), body.bytes.as_ptr());
     let page = extract(&body, &stop).unwrap();
@@ -144,5 +144,24 @@ fn identity_borrows_the_body_but_extraction_retains_only_its_bounded_prefix() {
     assert_eq!(page.text.capacity(), MAX_TEXT);
     assert!(page.truncated);
     stop.cancel();
-    assert!(matches!(decoded_bytes(&body, &stop), Err(Error::Cancelled)));
+    assert!(matches!(decode(&body, &stop), Err(Error::Cancelled)));
+}
+
+#[test]
+fn utf8_bom_and_charset_precedence_apply_to_borrowed_and_compressed_bodies() {
+    use std::io::Write;
+    let mut page = body(
+        "text/plain; charset=utf-16le",
+        "\u{feff}café".as_bytes().to_vec(),
+    );
+    let stop = CancellationToken::new();
+    assert!(matches!(
+        decode(&page, &stop).unwrap(),
+        Cow::Borrowed("café")
+    ));
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(&page.bytes).unwrap();
+    page.bytes = gzip.finish().unwrap();
+    page.encoding = "gzip".into();
+    assert!(matches!(decode(&page,&stop).unwrap(),Cow::Owned(text) if text == "café"));
 }

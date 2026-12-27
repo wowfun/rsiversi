@@ -74,7 +74,6 @@ async fn unknown_ssh_mutation_requires_explicit_read_and_never_replays() {
         client: rsi_configuration_api::ConfigurationClient::new(remote.clone()),
         mcp: None,
         mcp_ssh: None,
-        exa: None,
         leaves: None,
         ssh: Some(wire::Client::new(remote.clone())),
         api: remote.clone(),

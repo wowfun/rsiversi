@@ -92,7 +92,7 @@ export function mountPluginSettings(
   };
 }
 
-type FieldValue = number | boolean | ModelRefWire | ModelRefWire[];
+type FieldValue = number | string | ModelRefWire | ModelRefWire[];
 type Fields = Record<string, FieldValue | undefined>;
 type AllowPolicy = "inherit" | "disallow" | "allowlist";
 
@@ -152,14 +152,14 @@ function options(
     return meta;
   }
 
-  function readScalar(ctrl: HTMLInputElement | HTMLSelectElement): boolean | number {
-    if (ctrl.tagName === "SELECT") return ctrl.value === "true";
+  function readScalar(ctrl: HTMLInputElement | HTMLSelectElement): string | number {
+    if (ctrl.tagName === "SELECT") return ctrl.value;
     return (ctrl as HTMLInputElement).valueAsNumber;
   }
 
   function writeScalar(ctrl: HTMLInputElement | HTMLSelectElement, value: FieldValue | undefined) {
     if (ctrl.tagName === "SELECT") {
-      ctrl.value = value === true ? "true" : "false";
+      retrieval?.write(ctrl.name, String(value));
     } else {
       ctrl.value = String(value);
     }
@@ -191,11 +191,8 @@ function options(
       input.id = id + "-provider";
       input.setAttribute("aria-labelledby", heading.id);
       const off = element("option", t("pluginSettings.search.disabled"));
-      off.value = "false";
-      const on = element("option", t("pluginSettings.search.providersLoading"));
-      on.value = "true";
-      on.disabled = true;
-      input.append(off, on);
+      off.value = "disabled";
+      input.append(off);
       const hint = element("p", "", "rsi-plugin-hint");
       hint.id = input.id + "-hint";
       input.setAttribute("aria-describedby", hint.id);
@@ -204,31 +201,52 @@ function options(
       box.append(field, hint);
       section.append(head, box);
       controls.append(section);
-      function show(info?: RetrievalProviderInfo) {
-        on.disabled = !info;
-        if (!info) {
-          on.textContent = t("pluginSettings.unsupported");
-          return;
-        }
-        const builtIn = info.id === (kind === "search" ? "exa" : "local");
-        on.textContent = builtIn ? t("pluginSettings.search.provider." + info.id) : info.title;
-        hint.dataset.retrievalProvider = info.id;
-        if (!builtIn) hint.textContent = info.description;
-        else if (kind === "fetch") hint.textContent = t("pluginSettings.search.fetchDefaultHint");
+      let choices: RetrievalProviderInfo[] = [];
+      function labelFor(id: string, fallback: string) {
+        const key = "pluginSettings.search.provider." + id;
+        const label = t(key);
+        return key === label ? fallback : label;
       }
-      return {box, input, hint, show};
+      function describe() {
+        const id = input.value;
+        hint.dataset.retrievalProvider = id;
+        const key = "pluginSettings.search." + (id === off.value ? kind + "DefaultHint" : "hint." + id);
+        const text = t(key);
+        hint.textContent = text === key ? choices.find(choice => choice.id === id)?.description ?? "" : text;
+      }
+      function write(value: string) {
+        // Settings and provider discovery arrive independently. Keep a saved choice
+        // visible until discovery succeeds, even when the operator can only turn it off.
+        if (value !== off.value && !choices.some(choice => choice.id === value)) {
+          const saved = element("option", labelFor(value, value));
+          saved.value = value;
+          saved.disabled = true;
+          input.replaceChildren(off, saved);
+        }
+        input.value = value;
+        describe();
+      }
+      function show(list: RetrievalProviderInfo[]) {
+        choices = list;
+        const current = input.value || off.value;
+        input.replaceChildren(off, ...list.map(info => {
+          const item = element("option", labelFor(info.id, info.title));
+          item.value = info.id;
+          return item;
+        }));
+        write(current);
+      }
+      input.addEventListener("change", describe);
+      return {box, input, show, write};
     }
 
     const search = provider("search");
     const fetch = provider("fetch");
-    function describeSearch() {
-      if (search.hint.dataset.retrievalProvider !== "exa") return;
-      const text = t(search.input.value === "true" ? "pluginSettings.search.searchEnabledHint" : "pluginSettings.search.searchDefaultHint");
-      if (search.hint.textContent !== text) search.hint.textContent = text;
-    }
     const status = element("div", "", "rsi-plugin-status-slot");
-    search.box.append(status);
-    const dismiss = mountAccount(search.box, slots, "exa", t("pluginSettings.exa"), (host, signal) => credentialEditor(host, mux, signal));
+    const keys = element("div", "", "rsi-retrieval-keys");
+    search.box.append(status, keys);
+    const accounts = (["exa", "deepseek"] as const).map(key =>
+      mountAccount(keys, slots, key, t("pluginSettings." + key), (host, signal) => credentialEditor(host, mux, signal, key)));
     async function discover() {
       const loading = element("p", t("pluginSettings.search.providersLoading"), "rsi-plugin-hint");
       loading.setAttribute("role", "status");
@@ -236,14 +254,11 @@ function options(
       try {
         const providers = await readRetrievalProviders(mux, signal);
         if (signal.aborted) return;
-        search.show(providers.search[0]);
-        describeSearch();
-        fetch.show(providers.fetch[0]);
+        search.show(providers.search);
+        fetch.show(providers.fetch);
         status.replaceChildren();
       } catch {
         if (signal.aborted) return;
-        search.show();
-        fetch.show();
         const row = element("div", "", "rsi-inline-row rsi-plugin-provider-error");
         row.setAttribute("role", "alert");
         const retry = button(t("pluginSettings.subagent.catalogRetry"), () => {
@@ -256,7 +271,11 @@ function options(
       }
     }
     void discover();
-    return {inputs:[search.input, fetch.input], describeSearch, dismiss};
+    return {
+      inputs: [search.input, fetch.input],
+      write(name: string, value: string) { (name === search.input.name ? search : fetch).write(value); },
+      dismiss() { for (const dismiss of accounts) dismiss(); },
+    };
   }
 
   const retrieval = isRetrieval ? retrievalControls() : undefined;
@@ -574,7 +593,6 @@ function options(
   }
 
   function syncSaveState() {
-    retrieval?.describeSearch();
     if (!accepted) {
       save.disabled = true;
       return;
@@ -688,7 +706,12 @@ function options(
 
   function changed() {
     syncSaveState();
-    if (reload.hidden && writable && notice.textContent) notice.textContent = "";
+    if (reload.hidden && writable) {
+      const saved = accepted?.value;
+      const revoked = retrieval && saved && inputs.some(input =>
+        saved[input.name] !== "disabled" && input.value !== saved[input.name]);
+      notice.textContent = revoked ? t("pluginSettings.search.switching") : "";
+    }
   }
   for (const input of inputs) input.addEventListener(input.tagName === "SELECT" ? "change" : "input", changed);
   form.addEventListener("submit", async event => {

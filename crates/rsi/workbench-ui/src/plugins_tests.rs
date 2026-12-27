@@ -53,12 +53,12 @@ async fn refresh_hides_and_restores_optional_features_in_the_existing_workbench(
     mutable.client = ConfigurationClient::new(changing.clone());
     for present in [true, false, true] {
         *changing.operations.lock().unwrap() = if present {
-            vec![ExaOperation::Status.spec()]
+            vec![RetrievalOperation::Status.spec()]
         } else {
             vec![]
         };
         owner.command(PluginsCommand::Refresh).await.unwrap();
-        assert_eq!(owner.snapshot().exa_available, present);
+        assert_eq!(owner.snapshot().retrieval_available, present);
         assert!(
             owner.snapshot().actions.is_empty(),
             "read availability does not imply writes"
@@ -72,22 +72,25 @@ async fn refresh_updates_individual_write_actions_without_hiding_read_only_statu
     let (mut owner, remote) = feature(vec![Ok(page(0, "1")), Ok(page(0, "2"))]);
     let changing = Arc::new(ChangingCatalog {
         inner: remote,
-        operations: Mutex::new(vec![ExaOperation::Status.spec(), ExaOperation::Set.spec()]),
+        operations: Mutex::new(vec![
+            RetrievalOperation::Status.spec(),
+            RetrievalOperation::Set.spec(),
+        ]),
         failed: std::sync::atomic::AtomicBool::new(false),
     });
     let mutable = Arc::get_mut(&mut owner).unwrap();
     mutable.api = changing.clone();
     mutable.client = ConfigurationClient::new(changing.clone());
     owner.command(PluginsCommand::Refresh).await.unwrap();
-    assert!(owner.snapshot().exa_available);
-    assert_eq!(owner.snapshot().actions, vec!["exa_set"]);
+    assert!(owner.snapshot().retrieval_available);
+    assert_eq!(owner.snapshot().actions, vec!["retrieval_set"]);
     changing
         .operations
         .lock()
         .unwrap()
-        .retain(|spec| spec == &ExaOperation::Status.spec());
+        .retain(|spec| spec == &RetrievalOperation::Status.spec());
     owner.command(PluginsCommand::Refresh).await.unwrap();
-    assert!(owner.snapshot().exa_available);
+    assert!(owner.snapshot().retrieval_available);
     assert!(owner.snapshot().actions.is_empty());
     owner.work.close().await;
 }
@@ -96,7 +99,7 @@ async fn discovery_failure_preserves_capabilities_and_refresh_recovers() {
     let (mut owner, remote) = feature(vec![Ok(page(0, "1")), Ok(page(0, "2")), Ok(page(0, "3"))]);
     let changing = Arc::new(ChangingCatalog {
         inner: remote,
-        operations: Mutex::new(vec![ExaOperation::Status.spec()]),
+        operations: Mutex::new(vec![RetrievalOperation::Status.spec()]),
         failed: std::sync::atomic::AtomicBool::new(false),
     });
     let mutable = Arc::get_mut(&mut owner).unwrap();
@@ -107,14 +110,14 @@ async fn discovery_failure_preserves_capabilities_and_refresh_recovers() {
         .failed
         .store(true, std::sync::atomic::Ordering::Relaxed);
     owner.command(PluginsCommand::Refresh).await.unwrap();
-    assert!(owner.snapshot().exa_available);
+    assert!(owner.snapshot().retrieval_available);
     assert!(owner.snapshot().page.is_some());
     changing
         .failed
         .store(false, std::sync::atomic::Ordering::Relaxed);
     changing.operations.lock().unwrap().clear();
     owner.command(PluginsCommand::Refresh).await.unwrap();
-    assert!(!owner.snapshot().exa_available);
+    assert!(!owner.snapshot().retrieval_available);
     owner.work.close().await;
 }
 #[derive(Debug)]
@@ -135,7 +138,7 @@ async fn factory_survives_initial_discovery_failure_and_refresh_recovers() {
     let (fixture, remote) = feature(vec![Ok(page(0, "1"))]);
     let api = Arc::new(ChangingCatalog {
         inner: remote,
-        operations: Mutex::new(vec![ExaOperation::Status.spec()]),
+        operations: Mutex::new(vec![RetrievalOperation::Status.spec()]),
         failed: std::sync::atomic::AtomicBool::new(true),
     });
     let runtime = rsi_meta::Runtime::default();
@@ -167,7 +170,7 @@ async fn factory_survives_initial_discovery_failure_and_refresh_recovers() {
     api.failed
         .store(false, std::sync::atomic::Ordering::Relaxed);
     feature.command(PluginsCommand::Refresh).await.unwrap();
-    assert!(feature.snapshot().exa_available);
+    assert!(feature.snapshot().retrieval_available);
     assert!(feature.snapshot().diagnostic.is_none());
     feature.work.close().await;
     fixture.work.close().await;
@@ -253,7 +256,6 @@ fn feature(
             client: ConfigurationClient::new(remote.clone()),
             mcp: None,
             mcp_ssh: None,
-            exa: None,
             leaves: None,
             ssh: None,
             api: remote.clone(),
@@ -336,18 +338,20 @@ impl ApiClient for CredentialRemote {
         input: RetainedBytes,
     ) -> rsi_api_protocol::Result<ApiOutput> {
         self.calls.lock().unwrap().push(operation.id.name().into());
-        if operation == &ExaOperation::Set.spec() {
+        if operation == &RetrievalOperation::Set.spec() {
             let input: serde_json::Value = serde_json::from_slice(input.as_ref()).unwrap();
+            assert_eq!(input["provider"], "exa");
             assert_eq!(input["secret"], "ephemeral-exa-test-value");
             self.entered.notify_one();
             self.release.notified().await;
             return Err(ApiError::OutcomeUnknown);
         }
-        assert_eq!(operation, &ExaOperation::Status.spec());
+        assert_eq!(operation, &RetrievalOperation::Status.spec());
         Ok(ApiOutput::Reply(ApiMessage {
             json: ByteBudget::default()
                 .encode(
-                    &ExaCredentialStatus {
+                    &RetrievalCredentialStatus {
+                        provider: RetrievalCredential::Exa,
                         availability: rsi_credentials_protocol::CredentialAvailability::Missing,
                         editable: true,
                     },
@@ -367,9 +371,13 @@ async fn abandoned_exa_write_holds_admission_clears_observation_and_is_not_repla
             endpoint_id: EndpointId::from_bytes([1; 16]),
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
-        operations: [ExaOperation::Status, ExaOperation::Set, ExaOperation::Unset]
-            .map(ExaOperation::spec)
-            .into(),
+        operations: [
+            RetrievalOperation::Status,
+            RetrievalOperation::Set,
+            RetrievalOperation::Unset,
+        ]
+        .map(RetrievalOperation::spec)
+        .into(),
         calls: Mutex::default(),
         entered: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -378,7 +386,6 @@ async fn abandoned_exa_write_holds_admission_clears_observation_and_is_not_repla
         client: configuration.client.clone(),
         mcp: None,
         mcp_ssh: None,
-        exa: Some(ExaClient::new(remote.clone())),
         leaves: None,
         ssh: None,
         api: remote.clone(),
@@ -388,29 +395,71 @@ async fn abandoned_exa_write_holds_admission_clears_observation_and_is_not_repla
         state: crate::PresentationState::default(),
         work: Work::new(Execution::native(tokio::runtime::Handle::current())),
     });
-    owner.command(PluginsCommand::ExaStatus).await.unwrap();
-    assert!(owner.snapshot().exa_credential.is_some());
-    let waiter = owner.command(PluginsCommand::ExaSet {
-        secret: rsi_credentials_protocol::SecretValue::new("ephemeral-exa-test-value").unwrap(),
+    // This peer always answers for Exa. Its status cannot authorize a DeepSeek edit.
+    assert!(
+        owner
+            .command(PluginsCommand::Retrieval {
+                provider: RetrievalCredential::DeepSeek,
+                command: RetrievalCommand::Status,
+            })
+            .await
+            .is_err()
+    );
+    assert!(owner.snapshot().retrieval_credential.is_none());
+    owner
+        .command(PluginsCommand::Retrieval {
+            provider: RetrievalCredential::Exa,
+            command: RetrievalCommand::Status,
+        })
+        .await
+        .unwrap();
+    assert!(owner.snapshot().retrieval_credential.is_some());
+    let waiter = owner.command(PluginsCommand::Retrieval {
+        provider: RetrievalCredential::Exa,
+        command: RetrievalCommand::Set {
+            secret: rsi_credentials_protocol::SecretValue::new("ephemeral-exa-test-value").unwrap(),
+        },
     });
     remote.entered.notified().await;
     drop(waiter);
-    assert!(owner.snapshot().exa_credential.is_none());
+    assert!(owner.snapshot().retrieval_credential.is_none());
     assert!(
         !serde_json::to_string(&owner.snapshot())
             .unwrap()
             .contains("ephemeral-exa-test-value")
     );
-    assert!(owner.command(PluginsCommand::ExaUnset).await.is_err());
+    assert!(
+        owner
+            .command(PluginsCommand::Retrieval {
+                provider: RetrievalCredential::Exa,
+                command: RetrievalCommand::Unset
+            })
+            .await
+            .is_err()
+    );
     let close = owner.work.close();
     tokio::pin!(close);
     assert!(futures_util::poll!(close.as_mut()).is_pending());
     remote.release.notify_one();
     close.await;
-    assert!(owner.snapshot().exa_credential.is_none());
-    assert!(owner.snapshot().exa_notice.unwrap().contains("unknown"));
-    assert!(owner.command(PluginsCommand::ExaStatus).await.is_err());
-    assert_eq!(*remote.calls.lock().unwrap(), ["status", "set"]);
+    assert!(owner.snapshot().retrieval_credential.is_none());
+    assert!(
+        owner
+            .snapshot()
+            .retrieval_notice
+            .unwrap()
+            .contains("unknown")
+    );
+    assert!(
+        owner
+            .command(PluginsCommand::Retrieval {
+                provider: RetrievalCredential::Exa,
+                command: RetrievalCommand::Status
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(*remote.calls.lock().unwrap(), ["status", "status", "set"]);
     configuration.work.close().await;
 }
 
@@ -467,10 +516,10 @@ async fn plugin_snapshot_pairs_revisions_and_skips_unchanged_projection() {
     let (second, view) = owner.snapshot_if_changed(Some(first)).unwrap();
     assert_ne!(first.0, second.0);
     assert_eq!(view.diagnostic.as_deref(), Some("changed"));
-    owner.capabilities.lock().unwrap().exa = true;
+    owner.capabilities.lock().unwrap().retrieval = true;
     let (third, view) = owner.snapshot_if_changed(Some(second)).unwrap();
     assert_ne!(second.1, third.1);
-    assert!(view.exa_available);
+    assert!(view.retrieval_available);
     assert!(owner.snapshot_if_changed(Some(third)).is_none());
     owner.work.close().await;
 }

@@ -90,7 +90,7 @@ try {
     await text.locator('strong').waitFor();
     await page.keyboard.press('ArrowRight');
     assert.match(await tab.innerText(),/How to use|如何使用/);
-    assert.match(await text.innerText(),/Exa/);
+    assert.match(await text.innerText(),/Exa.*DeepSeek/);
     assert.match(await text.getByRole('article').innerText(),/Example task|任务示例/);
     assert(await tab.evaluate(el => el.getAttribute('aria-controls')===document.querySelector('.rsi-preset-guide [role=tabpanel]:not([hidden])').id));
     await page.screenshot({path:join(report,locale+'-guide.png')});
@@ -155,7 +155,7 @@ try {
   assert.equal(read.status,200);
   const {scope_id,revision} = read.body;
   const changed = await rsiApi(reopened,protocols.settings,'settings','set_fields',2,'mutation',{
-    namespace,expected:{scope_id,revision},fields:{web_fetch:true,web_search:true},
+    namespace,expected:{scope_id,revision},fields:{web_fetch:'local',web_search:'exa'},
   });
   assert.equal(changed.status,200);
   await exercise('chat',['web_fetch','web_search']);

@@ -6470,6 +6470,7 @@ dependencies = [
  "rsi-credentials-protocol",
  "rsi-execution-protocol",
  "rsi-mcp-protocol",
+ "rsi-retrieval-protocol",
  "rsi-session-protocol",
  "rsi-settings-protocol",
  "rsi-ssh-protocol",
