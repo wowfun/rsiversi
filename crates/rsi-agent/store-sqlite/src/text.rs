@@ -59,7 +59,7 @@ pub(super) fn borrowed_text<'a>(
     decoded_text(index, borrowed_bytes(row, index, limit)?)
 }
 
-fn decoded_text(index: usize, bytes: &[u8]) -> rusqlite::Result<&str> {
+pub(super) fn decoded_text(index: usize, bytes: &[u8]) -> rusqlite::Result<&str> {
     rsi_counters::observe!(Encoding, std::str::from_utf8(bytes))
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
 }

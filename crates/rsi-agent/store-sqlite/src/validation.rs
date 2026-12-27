@@ -268,7 +268,7 @@ pub(super) fn header_projection() -> String {
 pub(super) struct HeaderRow<'a> {
     created_at_ms: i64,
     header_json: Option<&'a [u8]>,
-    coordinates_key: &'a str,
+    coordinates_key: &'a [u8],
     last_activity_ms: i64,
     meta_json: Option<&'a [u8]>,
 }
@@ -284,7 +284,7 @@ pub(super) fn read_header_projection<'a>(
             offset + 1,
             MAXIMUM_SESSION_HEADER_BYTES,
         )?,
-        coordinates_key: super::text::borrowed_text(row, offset + 2, 128 * 1024)?,
+        coordinates_key: super::text::borrowed_bytes(row, offset + 2, 128 * 1024)?,
         last_activity_ms: row.get(offset + 3)?,
         meta_json: super::text::optional_borrowed_bytes(
             row,
@@ -338,7 +338,7 @@ pub(super) fn read_selected_header(
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
     let projected = read_header_projection(row, 0).map_err(sql_error)?;
-    decode_header_projection(session_id, projected)
+    decode_header_projection(session_id.as_str().as_bytes(), projected)
 }
 
 const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
@@ -370,7 +370,7 @@ pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result
 }
 
 pub(super) fn decode_header_projection(
-    session_id: &SessionId,
+    session_key: &[u8],
     row: HeaderRow<'_>,
 ) -> Result<StoreRecentSession> {
     let HeaderRow {
@@ -387,12 +387,12 @@ pub(super) fn decode_header_projection(
         .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
     let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
     let header = decode_cached_session_header(header_json)?;
-    if header.session_id() != session_id {
+    rsi_counters::observe!(Verification);
+    if header.session_id().as_str().as_bytes() != session_key {
         return Err(StoreError::Corrupt(
             "session header identity differs from its durable row".into(),
         ));
     }
-    rsi_counters::observe!(Verification);
     if header.created_at_ms() != decode_u64("session creation timestamp", created_at_ms)? {
         return Err(StoreError::Corrupt(
             "session creation timestamp differs from its durable header".into(),

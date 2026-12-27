@@ -59,6 +59,11 @@ The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
 the full durable input limit and skip both the lookup and the retained key.
 Every projection still checks its own identity and metadata against the header.
+Recent and History pages compare the bounded SQLite text keys byte for byte
+with the admitted Header ID and canonical execution coordinates. An exact
+match establishes their syntax and encoding. History must independently
+admit a Session key before returning a row error under it or advancing the
+cursor past that row.
 The recent-session page has a single SQLite statement snapshot. It captures
 the compact blank view at the statement's first step. Explicit transactions
 are reserved for operations spanning multiple statements or staged writes. Turn ordinals

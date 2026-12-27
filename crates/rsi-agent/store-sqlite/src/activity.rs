@@ -80,30 +80,26 @@ pub(super) fn coordinates_key(coordinates: &ExecutionCoordinates) -> Result<Stri
 
 // The index uses the canonical JSON text for equality. A reordered or
 // whitespace-padded object would be missing from coordinate-filtered reads.
-pub(super) fn coordinates_match(expected: &ExecutionCoordinates, raw: &str) -> Result<bool> {
-    let Some((location, path)) = raw
-        .strip_prefix(r#"{"l":""#)
-        .and_then(|key| key.strip_suffix(r#""}"#))
-        .and_then(|key| key.split_once(r#"","p":""#))
-    else {
+pub(super) fn coordinates_match(expected: &ExecutionCoordinates, raw: &[u8]) -> Result<bool> {
+    let value = match expected.location() {
+        ExecutionLocation::Local => raw.strip_prefix(br#"{"l":"L","p":""#),
+        ExecutionLocation::Ssh { target } => raw
+            .strip_prefix(br#"{"l":"S:"#)
+            .and_then(|key| key.strip_prefix(target.as_str().as_bytes()))
+            .and_then(|key| key.strip_prefix(br#"","p":""#)),
+    };
+    let Some(path) = value.and_then(|key| key.strip_suffix(br#""}"#)) else {
         return Ok(false);
     };
-    let matches = match expected.location() {
-        ExecutionLocation::Local => location == "L",
-        ExecutionLocation::Ssh { target } => location.strip_prefix("S:") == Some(target.as_str()),
-    };
-    if !matches {
-        return Ok(false);
-    }
     let expected = expected.path();
     if expected
         .bytes()
         .any(|b| b == b'\\' || b == b'"' || b < 0x20)
     {
         let quoted = encode_json("coordinate path", &expected)?;
-        return Ok(&quoted[1..quoted.len() - 1] == path);
+        return Ok(&quoted.as_bytes()[1..quoted.len() - 1] == path);
     }
-    Ok(path == expected)
+    Ok(path == expected.as_bytes())
 }
 
 fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
@@ -634,9 +630,16 @@ mod tests {
         ] {
             let coordinates = ExecutionCoordinates::new(location, path).unwrap();
             let key = coordinates_key(&coordinates).unwrap();
-            assert!(coordinates_match(&coordinates, &key).unwrap());
-            assert!(!coordinates_match(&coordinates, &format!(" {key}")).unwrap());
-            assert!(!coordinates_match(&coordinates, &key.replace(r#""p":"#, r#""p": "#)).unwrap());
+            assert!(coordinates_match(&coordinates, key.as_bytes()).unwrap());
+            assert!(!coordinates_match(&coordinates, format!(" {key}").as_bytes()).unwrap());
+            assert!(
+                !coordinates_match(&coordinates, key.replace(r#""p":"#, r#""p": "#).as_bytes())
+                    .unwrap()
+            );
+            let mut malformed = key.as_bytes().to_vec();
+            let end = malformed.len();
+            malformed[end - 3] = 0xff;
+            assert!(!coordinates_match(&coordinates, &malformed).unwrap());
             assert_eq!(decode_coordinates_key(&key).unwrap(), coordinates);
         }
     }

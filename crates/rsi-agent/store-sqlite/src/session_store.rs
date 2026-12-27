@@ -2156,10 +2156,15 @@ impl SessionStore for SqliteStore {
                     has_more = true;
                     break;
                 }
-                let session_id = session_id_from_row(row)?;
-                last_scanned = Some(session_id.clone());
+                let key = session_key_from_row(row)?;
                 let projected = validation::read_header_projection(row, 1).map_err(sql_error)?;
-                match validation::decode_header_projection(&session_id, projected) {
+                let result = validation::decode_header_projection(key, projected);
+                let session_id = match &result {
+                    Ok(summary) => summary.header.session_id().clone(),
+                    Err(_) => session_id_from_key(key)?,
+                };
+                last_scanned = Some(session_id.clone());
+                match result {
                     Ok(summary) if !summary.is_blank() => {
                         entries.push((
                             session_id,
@@ -2315,11 +2320,8 @@ impl SessionStore for SqliteStore {
                         sql_has_more = true;
                         break;
                     }
-                    let session_id =
-                        SessionId::new(bounded_text(current, 0, 256).map_err(sql_error)?)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
                     sessions.push(crate::validation::decode_header_projection(
-                        &session_id,
+                        session_key_from_row(current)?,
                         crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
                     )?);
                     row = rows.next().map_err(sql_error)?;
@@ -3418,14 +3420,22 @@ fn indexed_session_page(mut rows: rusqlite::Rows<'_>, limit: usize) -> Result<St
     Ok(page)
 }
 
-fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
-    let id = super::text::borrowed_text(
+fn session_key_from_row<'a>(row: &'a rusqlite::Row<'_>) -> Result<&'a [u8]> {
+    super::text::borrowed_bytes(
         row,
         0,
         rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
     )
-    .map_err(sql_error)?;
+    .map_err(sql_error)
+}
+
+fn session_id_from_key(key: &[u8]) -> Result<SessionId> {
+    let id = super::text::decoded_text(0, key).map_err(sql_error)?;
     SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
+    session_id_from_key(session_key_from_row(row)?)
 }
 
 impl StoreInner {

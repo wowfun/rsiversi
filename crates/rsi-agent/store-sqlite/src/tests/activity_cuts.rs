@@ -133,6 +133,57 @@ async fn reopened_activity_keeps_inbox_pause_separate_from_header_protection() {
 }
 
 #[tokio::test]
+async fn history_and_recent_bind_catalog_keys_to_the_immutable_header() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let bad = seed_session(&store, "history-a").await;
+    let good = seed_session(&store, "history-b").await;
+    let locations = rsi_agent_store_protocol::ExecutionLocations::all();
+    store.list_history_sources(None, 2).await.unwrap();
+
+    let replace = |sql: &str| {
+        let writer = store.test_catalog().writer.lock().unwrap();
+        assert_eq!(
+            writer
+                .connection
+                .as_ref()
+                .unwrap()
+                .execute(sql, [bad.as_str()])
+                .unwrap(),
+            1
+        );
+    };
+    replace(
+        "UPDATE sessions SET header_json=(SELECT header_json FROM sessions WHERE session_id='history-b') WHERE session_id=?1",
+    );
+    let page = store.list_history_sources(None, 2).await.unwrap();
+    page.validate(None, 2).unwrap();
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].0, bad);
+    assert!(matches!(page.entries[0].1, Err(StoreError::Corrupt(_))));
+    assert_eq!(
+        page.entries[1].1.as_ref().unwrap().header.session_id(),
+        &good
+    );
+    assert_eq!(page.last_scanned.as_ref(), Some(&good));
+    assert!(matches!(
+        store.list_recent_sessions(&locations, None, 2, None).await,
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // A corrupt key cannot be used even as a cursor for a failed row.
+    replace("UPDATE sessions SET session_id=CAST(x'ff' AS TEXT) WHERE session_id=?1");
+    assert!(matches!(
+        store.list_history_sources(None, 2).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(matches!(
+        store.list_recent_sessions(&locations, None, 2, None).await,
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
 async fn access_batch_preserves_blank_and_started_slots_after_a_corrupt_header() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

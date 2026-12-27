@@ -24,15 +24,15 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 const OVERSIZED: usize = 4 * 1024 * 1024;
 const PROMPT_BYTES: usize = 262_147;
-const TURN_ID_BYTES: usize = 239;
+const LONG_ID_BYTES: usize = 239;
 static PROMPT_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TURN_ID_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static LONG_ID_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 fn observe(size: usize) {
     if size == PROMPT_BYTES {
         PROMPT_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
-    if size == TURN_ID_BYTES {
-        TURN_ID_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    if size == LONG_ID_BYTES {
+        LONG_ID_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
@@ -139,6 +139,47 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
     cached_boundary_lookup_borrows_unrelated_turns().await;
+    projected_keys_reuse_the_admitted_header().await;
+}
+
+async fn projected_keys_reuse_the_admitted_header() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header(&"s".repeat(LONG_ID_BYTES));
+    let id = header.session_id().clone();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![test_fact("one").into()],
+        })
+        .await
+        .unwrap();
+    let locations = rsi_agent_store_protocol::ExecutionLocations::all();
+    let list = || async {
+        let recent = store
+            .list_recent_sessions(&locations, None, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(recent.sessions[0].header.session_id(), &id);
+        let history = store.list_history_sources(None, 1).await.unwrap();
+        assert_eq!(history.entries[0].0, id);
+        assert_eq!(history.last_scanned.as_ref(), Some(&id));
+    };
+    list().await;
+    let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
+    let baseline = begin_peak();
+    for _ in 0..16 {
+        list().await;
+    }
+    let (_, allocated) = end_peak(baseline);
+    let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    println!("projected_keys pairs=16 allocated={allocated} exact_key_allocations={copies}");
+    assert_eq!(
+        copies, 0,
+        "a listing materialized the durable key as an owned string"
+    );
 }
 
 async fn cached_boundary_lookup_borrows_unrelated_turns() {
@@ -151,7 +192,7 @@ async fn cached_boundary_lookup_borrows_unrelated_turns() {
             session_id: id.clone(),
             expected_seq: 0,
             header: Some(header),
-            facts: vec![test_fact(&"x".repeat(TURN_ID_BYTES)).into()],
+            facts: vec![test_fact(&"x".repeat(LONG_ID_BYTES)).into()],
         })
         .await
         .unwrap();
@@ -163,13 +204,13 @@ async fn cached_boundary_lookup_borrows_unrelated_turns() {
         ));
     };
     lookup().await;
-    let before = TURN_ID_ALLOCATIONS.load(Ordering::Relaxed);
+    let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
     let baseline = begin_peak();
     for _ in 0..16 {
         lookup().await;
     }
     let (_, allocated) = end_peak(baseline);
-    let copies = TURN_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
     println!("cached_boundary lookups=16 allocated={allocated} exact_turn_id_allocations={copies}");
     assert_eq!(
         copies, 0,
