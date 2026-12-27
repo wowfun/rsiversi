@@ -4571,7 +4571,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
-.rsi-new-conversation .rsi-scroll-body { padding-block-end: 32px; }
+.rsi-new-conversation .rsi-scroll-body { padding-block-end: 32px; will-change: transform; }
 .rsi-new-conversation .rsi-transcript {
   flex: none;
   gap: 0;
@@ -4668,8 +4668,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-new-conversation .rsi-composer {
   flex: none;
   margin-bottom: auto;
-  /* Composite the overlapping translucent shadows together on the blank canvas. */
-  will-change: transform;
 }
 .rsi-new-conversation .rsi-composer-input { min-height: 52px; }
 @media (pointer: fine) {
@@ -5971,15 +5969,11 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
     margin-block-end: max(4px, env(safe-area-inset-bottom));
   }
   .rsi-pane-left:not(.is-rail, [hidden], [inert]) ~ .rsi-pane-main {
-    & .rsi-new-conversation .rsi-conversation-body {
-      will-change: transform;
-    }
     & .rsi-new-conversation .rsi-empty-state {
       --rsi-workspace-gap: 6px;
       padding-bottom: 10px;
     }
     & .rsi-new-conversation .rsi-composer {
-      will-change: auto;
       padding-top: 11px;
       padding-bottom: 1px;
       box-shadow: var(--rsi-elevation-stroke), 0 3px 10px 0 rgba(0, 0, 0, 0.03), 0 0 12px 0 rgba(0, 0, 0, 0.02);

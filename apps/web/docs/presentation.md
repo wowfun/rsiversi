@@ -508,7 +508,7 @@ screens the active area extends 8px above and below each control. The
 editor spans the card to its leading edge and insets text by 14px.
 The initial editor keeps room for two lines on desktop. An active conversation
 can use a shorter composer until the input grows.
-The blank composer paints its rounded edge, shadows and contents as one surface.
+The blank workspace picker and composer paint together in the scroll area.
 Its menus remain visible beyond that edge.
 Devices with configuration access can choose an Agent preset beside the
 workspace picker. Opening the preset picker reads the current Host catalog.
