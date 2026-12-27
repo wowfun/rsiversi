@@ -129,6 +129,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Asset and package admission stream their payloads through SHA-256.
+[profile.release.package.sha2]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 opt-level = "z"
