@@ -9,7 +9,7 @@ The [Settings contract](../protocol/README.md) owns the shared domain types and 
 
 Ordinary endpoint and client plugins expose the registered-namespace
 `SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields, reset-field and clear operations.
-They do not expose registration, validators, raw documents or unregistered
+They do not expose registration, private scopes, validators, raw documents or unregistered
 sections. Namespaces and section values retain their protocol-owned bounds.
 Finite requests and snapshots use at most 8 MiB including envelope metadata;
 snapshot decoding applies the 4 MiB section limit on both finite and streaming

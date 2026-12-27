@@ -84,7 +84,14 @@ properties present in the current raw user object, in lexical order at the
 captured revision. An explicit value equal to a default is still an override.
 No custom keys, raw values or override state accompany ordinary observations.
 
-Discovery lists only active registered names in lexical order, at most 64 per
+A namespace whose owner exposes a more restrictive protocol can register it
+privately. Its scope and lease have the same validation, persistence, recovery
+and revision semantics as ordinary registrations. Only the trusted Settings
+owner contract can acquire that scope. SettingsAccess omits private names from
+discovery and returns UnknownNamespace for description, reads, observations
+and mutations, even when the caller knows the current version.
+
+Discovery lists only active public names in lexical order, at most 64 per
 page. An exclusive namespace cursor continues enumeration; concurrent registration
 may change later pages. Describe atomically captures the registration version,
 default layer, provider writability and the owner's declaration: a bounded JSON

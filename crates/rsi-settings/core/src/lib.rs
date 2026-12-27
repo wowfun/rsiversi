@@ -147,8 +147,21 @@ fn require_reconciled(inner: &ServiceInner, namespace: &str) -> Result<()> {
     }
 }
 
+fn public_entry<'a>(state: &'a ServiceInner, namespace: &str) -> Result<&'a NamespaceState> {
+    let entry = state.namespaces.get(namespace);
+    if entry.is_some_and(|current| current.private) {
+        return Err(SettingsError::UnknownNamespace(namespace.into()));
+    }
+    // An uncertain public write still needs reconciliation after its lease retires.
+    require_reconciled(state, namespace)?;
+    entry
+        .filter(|entry| !entry.retiring)
+        .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))
+}
+
 #[derive(Debug)]
 struct NamespaceState {
+    private: bool,
     registration: u64,
     scope_id: SettingsScopeId,
     revision: u64,
@@ -222,7 +235,8 @@ impl SettingsAccess for Service {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut names = std::collections::BTreeSet::new();
         for (name, entry) in &state.namespaces {
-            if entry.retiring || after.is_some_and(|after| name.as_str() <= after) {
+            if entry.retiring || entry.private || after.is_some_and(|after| name.as_str() <= after)
+            {
                 continue;
             }
             names.insert(name.as_str());
@@ -242,12 +256,7 @@ impl SettingsAccess for Service {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        require_reconciled(&state, namespace)?;
-        let entry = state
-            .namespaces
-            .get(namespace)
-            .filter(|entry| !entry.retiring)
-            .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))?;
+        let entry = public_entry(&state, namespace)?;
         let mut overridden = Vec::new();
         if let Some(properties) = entry
             .spec
@@ -285,13 +294,8 @@ impl SettingsAccess for Service {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            require_reconciled(&inner, namespace)?;
-            inner
-                .namespaces
-                .get(namespace)
-                .filter(|entry| !entry.retiring)
-                .map(NamespaceState::snapshot)
-                .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))
+            let entry = public_entry(&inner, namespace)?;
+            Ok(entry.snapshot())
         };
         match snapshot() {
             Err(SettingsError::RecoveryRequired(_)) => {
@@ -308,11 +312,11 @@ impl SettingsAccess for Service {
         expected: &SettingsVersion,
         value: Value,
     ) -> Result<SettingsSnapshot> {
-        let scope = self.resolve_scope(namespace, Some(expected))?;
+        let scope = self.resolve_scope(namespace, Some(expected), false)?;
         scope.replace(expected.revision, value).await
     }
     async fn observe(&self, namespace: &str) -> Result<rsi_settings_protocol::SettingsObservation> {
-        let scope = self.resolve_scope(namespace, None)?;
+        let scope = self.resolve_scope(namespace, None, false)?;
         reconcile_pending(&self.state, self.provider.as_ref(), namespace).await?;
         Ok(Box::pin(futures_util::stream::try_unfold(
             (scope, None),
@@ -324,7 +328,7 @@ impl SettingsAccess for Service {
         )))
     }
     async fn clear(&self, namespace: &str, expected: &SettingsVersion) -> Result<SettingsSnapshot> {
-        let scope = self.resolve_scope(namespace, Some(expected))?;
+        let scope = self.resolve_scope(namespace, Some(expected), false)?;
         scope.clear(expected.revision).await
     }
     async fn reset_field(
@@ -333,7 +337,7 @@ impl SettingsAccess for Service {
         expected: &SettingsVersion,
         field: &str,
     ) -> Result<SettingsSnapshot> {
-        let scope = self.resolve_scope(namespace, Some(expected))?;
+        let scope = self.resolve_scope(namespace, Some(expected), false)?;
         scope
             .update(expected.revision, |raw| {
                 let Some(raw) = raw else { return Ok(None) };
@@ -356,7 +360,7 @@ impl SettingsAccess for Service {
         parent: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> Result<SettingsSnapshot> {
-        let scope = self.resolve_scope(namespace, Some(expected))?;
+        let scope = self.resolve_scope(namespace, Some(expected), false)?;
         scope
             .update(expected.revision, |raw| {
                 let mut section = match raw {
@@ -390,7 +394,12 @@ impl SettingsAccess for Service {
 }
 
 impl Service {
-    fn resolve_scope(&self, namespace: &str, expected: Option<&SettingsVersion>) -> Result<Scope> {
+    fn resolve_scope(
+        &self,
+        namespace: &str,
+        expected: Option<&SettingsVersion>,
+        allow_private: bool,
+    ) -> Result<Scope> {
         validate_namespace(namespace)?;
         let state = self
             .state
@@ -400,7 +409,7 @@ impl Service {
         let entry = state
             .namespaces
             .get(namespace)
-            .filter(|entry| !entry.retiring)
+            .filter(|entry| !entry.retiring && (allow_private || !entry.private))
             .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))?;
         if expected.is_some_and(|version| version.scope_id != entry.scope_id) {
             return Err(SettingsError::StaleRegistration(namespace.into()));
@@ -416,10 +425,22 @@ impl Service {
 
 impl Settings for Service {
     fn scope(&self, namespace: &str) -> Result<Arc<dyn SettingsScope>> {
-        Ok(Arc::new(self.resolve_scope(namespace, None)?))
+        Ok(Arc::new(self.resolve_scope(namespace, None, true)?))
     }
 
     fn register(&self, spec: SettingsSpec) -> Result<SettingsRegistration> {
+        self.register_namespace(spec, false)
+    }
+    fn register_private(&self, spec: SettingsSpec) -> Result<SettingsRegistration> {
+        self.register_namespace(spec, true)
+    }
+}
+impl Service {
+    fn register_namespace(
+        &self,
+        spec: SettingsSpec,
+        private: bool,
+    ) -> Result<SettingsRegistration> {
         validate_spec(&spec)?;
         let state = self
             .state
@@ -439,7 +460,7 @@ impl Settings for Service {
         if state.raw.get(&spec.namespace) != raw.as_ref() {
             return Err(SettingsError::StaleRegistration(spec.namespace));
         }
-        self.publish_registration(Arc::new(spec), resolved, state)
+        self.publish_registration(Arc::new(spec), resolved, private, state)
     }
 }
 
@@ -455,6 +476,7 @@ impl Service {
         &self,
         spec: Arc<SettingsSpec>,
         resolved: SettingsSection,
+        private: bool,
         mut state: std::sync::MutexGuard<'_, ServiceInner>,
     ) -> Result<SettingsRegistration> {
         state.next_registration = state
@@ -471,6 +493,7 @@ impl Service {
         state.namespaces.insert(
             namespace.clone(),
             NamespaceState {
+                private,
                 registration,
                 scope_id,
                 revision: 0,

@@ -370,6 +370,9 @@ impl Drop for SettingsLease {
 pub trait Settings: fmt::Debug + Send + Sync + 'static {
     /// Registers one exact namespace until the returned lease is dropped.
     fn register(&self, spec: SettingsSpec) -> Result<SettingsRegistration>;
+    /// Registers a scope whose owner provides dedicated read and write authority.
+    /// The scope is invisible to generic [`SettingsAccess`] callers.
+    fn register_private(&self, spec: SettingsSpec) -> Result<SettingsRegistration>;
     /// Looks up one active namespace without creating it or transferring its lease.
     /// The returned scope remains fenced to that exact registration generation.
     fn scope(&self, namespace: &str) -> Result<Arc<dyn SettingsScope>>;

@@ -705,3 +705,38 @@ async fn descriptions_report_read_only_and_hide_retiring_registrations() {
         assert!(runtime.shutdown().await.is_clean());
     }
 }
+
+#[tokio::test]
+async fn private_settings_keep_owner_cas_without_a_second_public_route() {
+    let (runtime, _provider, _settings) = memory_runtime(json!({})).await;
+    let root = runtime.root();
+    let registry = root.lookup_local::<SettingsContract>().unwrap();
+    let access = root
+        .lookup_local::<rsi_settings_protocol::SettingsAccessContract>()
+        .unwrap();
+    let registration = registry.register_private(spec()).unwrap();
+    let saved = registration
+        .scope
+        .replace(0, json!({"model":"private"}))
+        .await
+        .unwrap();
+    assert_eq!(registry.scope("agent").unwrap().get().unwrap(), saved);
+    assert!(access.list(None, 1).await.unwrap().namespaces.is_empty());
+    assert!(matches!(
+        access.describe("agent").await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
+    assert!(matches!(
+        access.read("agent").await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
+    assert!(matches!(
+        access.observe("agent").await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
+    assert!(matches!(
+        access.clear("agent", &saved.version()).await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
+    assert_eq!(registration.scope.get().unwrap(), saved);
+}
