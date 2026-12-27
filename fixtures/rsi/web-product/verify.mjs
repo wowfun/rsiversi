@@ -92,13 +92,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     };
     await resize('narrow');
     await emulateTheme(page, 'dark');
-    await page.locator('button[data-action="toggle-navigation"]').click();
-    await page.locator('.rsi-pane-left:not([hidden])').waitFor({ state: 'visible' });
+    await page.locator('button[data-action="toggle-navigation"][aria-expanded=false]:visible').click();
+    await page.locator('.rsi-pane-left:not([inert])').waitFor({ state: 'visible' });
     const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert(narrowOverflow <= 1, `${name} narrow-dark horizontal overflow: ${narrowOverflow}`);
     await page.screenshot({ path: join(serviceReport, 'narrow-dark.png') });
     await page.locator('.rsi-pane-left button[data-action="toggle-navigation"]').click();
-    await page.waitForFunction(() => document.querySelector('.rsi-pane-left')?.hasAttribute('hidden'));
+    await page.locator('.rsi-pane-left[inert]').waitFor({ state:'attached' });
 
     await resize('wide');
     await emulateTheme(page, 'light');
@@ -106,7 +106,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert(wideOverflow <= 1, `${name} wide-light horizontal overflow: ${wideOverflow}`);
     await page.screenshot({ path: join(serviceReport, 'wide-light.png') });
 
-    // Settings modal focus entry (selected tab per presentation.md), Tab wrap, and Escape restoration.
+    // Escape returns focus to the Settings launcher.
     await openSidebarSettings(page);
     await page.getByRole('dialog').waitFor();
     assert(await page.locator('[role="tab"][aria-selected="true"]').evaluate(tab => tab === document.activeElement));
@@ -114,7 +114,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.getByRole('dialog').waitFor({state:'hidden'});
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('data-action')),
-      'footer-menu',
+      'open-settings',
       'closing Settings modal must restore focus to trigger button',
     );
 
@@ -245,8 +245,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('button[data-action="send-prompt"]').click();
     await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
     await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
-    await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
-    await page.locator('.rsi-interaction-card[data-question-id] input.rsi-input').nth(1).fill('High contrast clarity');
+    await page.getByRole('textbox',{name:'What matters for this change?'}).fill('High contrast clarity');
     await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
 
     await waitUntil(async () => {
