@@ -806,7 +806,7 @@ impl LocalContract for LanguageModelsContract {
 }
 
 /// Model-hidden origin of a live invocation. This stays outside request hashes and snapshots.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LanguageCallOrigin {
     /// The caller is executing this Session, including when no browser is attached.
     pub active_session: bool,
@@ -814,6 +814,91 @@ pub struct LanguageCallOrigin {
     pub session_id: Option<String>,
     /// Auxiliary operation such as compaction. Ordinary conversation leaves this empty.
     pub purpose: Option<String>,
+    /// Opaque same-route continuation of this live Tool sequence.
+    pub tool_replay: Option<Arc<LanguageToolReplay>>,
+}
+
+/// Tool continuation data is private to the matched provider. It has no wire format.
+#[derive(Clone, PartialEq)]
+pub struct LanguageToolReplay {
+    session: String,
+    route: PreparedCallSnapshot,
+    records: Vec<ProviderExtension>,
+    bytes: usize,
+}
+
+impl fmt::Debug for LanguageToolReplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanguageToolReplay")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LanguageToolReplay {
+    fn matches(&self, session: &str, current: &PreparedCallSnapshot) -> bool {
+        let prior = &self.route;
+        self.session == session
+            && prior.deployment_id == current.deployment_id
+            && prior.model == current.model
+            && prior.config_generation == current.config_generation
+            && prior.endpoint_fingerprint == current.endpoint_fingerprint
+            && prior.provider_family == current.provider_family
+            && prior.protocol == current.protocol
+            && prior.transport == current.transport
+            && prior.credential_source == current.credential_source
+    }
+
+    /// Borrows the provider envelopes for the current sequence.
+    pub fn records(&self) -> &[ProviderExtension] {
+        &self.records
+    }
+}
+
+impl LanguageCallOrigin {
+    /// Removes this invocation's private data before exposing origin metadata.
+    pub fn take_tool_replay(
+        &mut self,
+        snapshot: &PreparedCallSnapshot,
+    ) -> Option<Arc<LanguageToolReplay>> {
+        let replay = self.tool_replay.take()?;
+        (self.active_session
+            && self.purpose.is_none()
+            && replay.matches(self.session_id.as_deref()?, snapshot))
+        .then_some(replay)
+    }
+
+    /// Detaches undeclared, live-only Tool state before the terminal event is observed or journaled.
+    pub fn capture_tool_replay(
+        &mut self,
+        snapshot: &PreparedCallSnapshot,
+        profile: &crate::LanguageProfile,
+        replay: &mut Option<ProviderExtension>,
+    ) {
+        let Some(value) = replay.take_if(|state| !profile.accepts_extension(state)) else {
+            return;
+        };
+        let mut previous = self.take_tool_replay(snapshot);
+        if !self.active_session || self.purpose.is_some() {
+            return;
+        }
+        let Some(session) = self.session_id.as_ref() else {
+            return;
+        };
+        let entry = Arc::make_mut(previous.get_or_insert_with(|| {
+            Arc::new(LanguageToolReplay {
+                session: session.clone(),
+                route: snapshot.clone(),
+                records: Vec::new(),
+                bytes: 0,
+            })
+        }));
+        entry.bytes += value.encoded_len();
+        if entry.bytes <= crate::MAX_EXTENSION_BYTES {
+            entry.records.push(value);
+            self.tool_replay = previous;
+        }
+    }
 }
 
 /// Exact-route Language router invocation service.

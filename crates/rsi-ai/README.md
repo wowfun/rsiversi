@@ -62,3 +62,8 @@ See [architecture](docs/architecture.md), [security](docs/security.md), and
 Immutable Language requests cache their exact canonical weight at validation.
 Construction from frozen options reuses the options' envelope weight, and
 fluent updates refresh the cache.
+
+[Anthropic Messages](anthropic/README.md) and [Gemini](gemini/README.md)
+use the same [HTTP Language adapter](http-language/README.md). Each concrete
+provider owns its wire formats and authentication. Task-specific routing
+belongs to the product layer.

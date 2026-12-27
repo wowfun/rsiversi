@@ -1,0 +1,28 @@
+[package]
+name = "rsi-ai-http-language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+tokio-util.workspace = true
+async-trait.workspace = true
+hex.workspace = true
+http.workspace = true
+
+rsi-ai-protocol = { path = "../protocol" }
+rsi-ai-provider = { path = "../provider" }
+rsi-ai-transport = { path = "../transport" }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
+rsi-meta = { path = "../../rsi-meta/core" }
+serde.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

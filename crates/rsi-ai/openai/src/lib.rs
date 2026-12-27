@@ -3,8 +3,7 @@
 #![deny(unsafe_code)]
 #![allow(clippy::missing_errors_doc)] // AiError carries the public failure taxonomy.
 
-mod models;
-pub use models::{EffortValues, ModelCatalog};
+use rsi_ai_provider::{EffortValues, ModelCatalog};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +21,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     HostedTool, ImageEvent, ImageRequest, LanguageEvent, LanguageModelLimits,
-    LanguageModelProfiles, LanguageRequest, MAX_LANGUAGE_OUTPUT_BYTES, MessageContent, MessageRole,
+    LanguageRequest, MAX_LANGUAGE_OUTPUT_BYTES, MessageContent, MessageRole,
     ProviderExtension, ResponseFormat, Source, TokenUsage, ToolCallKind, ToolChoice,
     ToolDefinition, validate_json_structure,
 };

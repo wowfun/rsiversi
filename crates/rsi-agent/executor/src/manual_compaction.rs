@@ -182,6 +182,7 @@ impl ManualCompactor for Driver {
             () = cancel.cancelled() => return Ok(CompactionOutcome::Interrupted),
             () = self.stopped.cancelled() => return Ok(CompactionOutcome::Interrupted),
             result = self.language.prepare_for(model.model, planned.request, rsi_ai_protocol::LanguageCallOrigin {
+                tool_replay: None,
                 active_session: true, session_id: Some(fold.header().session_id().to_string()), purpose: Some("compaction".to_owned()),
             }) => result.map_err(invalid)?,
         };
@@ -299,6 +300,7 @@ impl ManualCompactor for Driver {
             () = cancel.cancelled() => return Err(invalid("Turn cancelled")),
             () = self.stopped.cancelled() => return Err(TurnError::ShuttingDown),
             result = self.language.prepare_for(model.model, planned.request, rsi_ai_protocol::LanguageCallOrigin {
+                tool_replay: None,
                 active_session: true, session_id: Some(session.to_string()), purpose: Some("compaction".to_owned()),
             }) => result.map_err(invalid)?,
         };

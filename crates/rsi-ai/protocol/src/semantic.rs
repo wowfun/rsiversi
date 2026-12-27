@@ -35,6 +35,10 @@ pub enum ToolDialect {
     Responses,
     /// OpenAI-compatible Chat Completions function calls.
     ChatCompletions,
+    /// Anthropic Messages tool use.
+    Anthropic,
+    /// Gemini function declarations and responses.
+    Gemini,
 }
 
 /// Provider wire projection for an image-bearing tool result.
@@ -424,13 +428,10 @@ impl LanguageProfile {
     /// Fits an explicit cap to estimated room, reserving up to one quarter for error.
     #[must_use]
     pub fn fitted_output_cap(&self, cap: u32, estimated_input: u64) -> u32 {
-        let room = u64::from(self.context_window_tokens).saturating_sub(estimated_input);
+        let input = u32::try_from(estimated_input).unwrap_or(u32::MAX);
+        let room = self.context_window_tokens.saturating_sub(input);
         let available = room - room.div_ceil(4).min(32_768);
-        cap.min(
-            u32::try_from(available)
-                .expect("room is bounded by the model window")
-                .max(1024),
-        )
+        cap.min(available.max(1024))
     }
 
     /// Validates explicit request output policy against this exact model capacity.

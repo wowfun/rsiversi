@@ -276,6 +276,7 @@ async fn either_protocol_confirms_at_headers_and_preserves_the_pending_prefix_af
                 None,
             )
             .with_origin(LanguageCallOrigin {
+                tool_replay: None,
                 active_session: true,
                 session_id: Some("s".into()),
                 purpose: None,

@@ -15,7 +15,7 @@ use std::{
 use async_stream::stream;
 use futures_util::StreamExt as _;
 use http::{HeaderName, HeaderValue, Method};
-use rsi_ai_openai::{EffortValues, ModelCatalog};
+use rsi_ai_provider::{EffortValues, ModelCatalog};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     HostedTool, ImageToolResultCapability, ImageToolResultMode, LanguageEvent, LanguageModelLimits,

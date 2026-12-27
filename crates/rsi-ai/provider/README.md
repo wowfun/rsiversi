@@ -79,3 +79,17 @@ their own result ownership.
 Media waiters have no independent wall-clock deadline: the effect owner bounds
 the operation by cancelling its `AbortSignal`, which releases that waiter even
 if a shared trusted reader remains non-cooperative.
+
+The SDK's `ModelCatalog` owns validated exact model declarations, display names,
+per-model capability switches and reasoning-level overrides. Compatible, OpenAI,
+DeepSeek, Anthropic and Gemini deployments use the same declaration checks.
+
+`PrepareContext` extracts matching live Tool continuations before giving the
+transport its origin metadata. Only the adapter receives the matching response
+extensions, via `tool_replay()`. The [AI protocol](../protocol/README.md) owns
+their scope and lifetime.
+
+A protocol with a fixed effort vocabulary can restrict its declared model
+levels at activation. Such deployments reject API value overrides. Other
+protocols may translate an explicit level to a different spelling or a
+disable action using the validated model declaration.

@@ -1,0 +1,31 @@
+[package]
+name = "rsi-ai-gemini"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+async-stream.workspace = true
+futures-util.workspace = true
+percent-encoding.workspace = true
+rsi-ai-http-language = { path = "../http-language" }
+rsi-ai-protocol = { path = "../protocol" }
+rsi-ai-provider = { path = "../provider" }
+rsi-ai-transport = { path = "../transport" }
+rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+rsi-ai-testkit = { path = "../testkit" }
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
+
+[lints]
+workspace = true

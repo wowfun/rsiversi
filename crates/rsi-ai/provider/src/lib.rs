@@ -4,6 +4,9 @@
 #![allow(clippy::missing_errors_doc)] // Provider SDK errors expose stable codes.
 #![allow(clippy::missing_panics_doc)] // Private construction invariants back static-error expects.
 
+mod models;
+pub use models::{EffortValues, ModelCatalog};
+
 use std::{
     collections::HashMap,
     fmt,
@@ -57,6 +60,7 @@ pub type DeferredLanguageAdapterStream = AdapterStream<DeferredLanguageBatch>;
 pub struct PrepareContext {
     snapshot: PreparedCallSnapshot,
     origin: rsi_ai_protocol::LanguageCallOrigin,
+    tool_replay: Option<Arc<rsi_ai_protocol::LanguageToolReplay>>,
     credential: Option<ResolvedCredential>,
     media: Option<Arc<MediaResolutions>>,
     files: Option<Arc<dyn FileRead>>,
@@ -341,6 +345,7 @@ impl PrepareContext {
         Ok(Self {
             snapshot,
             origin: rsi_ai_protocol::LanguageCallOrigin::default(),
+            tool_replay: None,
             credential,
             media: media
                 .map(|(reader, bytes)| MediaResolutions::new(reader, bytes).map(Arc::new))
@@ -351,9 +356,17 @@ impl PrepareContext {
 
     /// Binds the live invocation origin independently of durable preparation evidence.
     #[must_use]
-    pub fn with_origin(mut self, origin: rsi_ai_protocol::LanguageCallOrigin) -> Self {
+    pub fn with_origin(mut self, mut origin: rsi_ai_protocol::LanguageCallOrigin) -> Self {
+        self.tool_replay = origin.take_tool_replay(&self.snapshot);
         self.origin = origin;
         self
+    }
+
+    /// Borrows only the live sequence bound to this exact prepared route.
+    pub fn tool_replay(&self) -> &[rsi_ai_protocol::ProviderExtension] {
+        self.tool_replay
+            .as_deref()
+            .map_or(&[], rsi_ai_protocol::LanguageToolReplay::records)
     }
 
     /// Returns the live Session and auxiliary purpose for request contributions.
@@ -1276,6 +1289,7 @@ mod tests {
         )
         .expect("descriptor");
         let context = PrepareContext {
+            tool_replay: None,
             origin: rsi_ai_protocol::LanguageCallOrigin::default(),
             snapshot: PreparedCallSnapshot {
                 language_settings: None,

@@ -13,7 +13,8 @@ pub use fields::{
     PreparedFields,
 };
 
-use rsi_ai_openai::{ModelCatalog, OpenAiConfig, OpenAiResponsesAdapter, ResponsesState};
+use rsi_ai_provider::ModelCatalog;
+use rsi_ai_openai::{OpenAiConfig, OpenAiResponsesAdapter, ResponsesState};
 use rsi_ai_openai_compatible::{
     ChatCompletionsAdapter, ChatCompletionsConfig, DeveloperMessageRole,
 };

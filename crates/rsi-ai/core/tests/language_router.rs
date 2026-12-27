@@ -956,6 +956,7 @@ async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generat
             model.clone(),
             request.clone(),
             rsi_ai_protocol::LanguageCallOrigin {
+                tool_replay: None,
                 session_id: Some("private-session".into()),
                 purpose: Some("compaction".into()),
                 active_session: true,

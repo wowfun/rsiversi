@@ -442,6 +442,11 @@ impl Driver {
         let mut selected_tools = None;
         let mut request_composition = composition.clone();
         let mut prepared_options = None;
+        let mut origin = rsi_ai_protocol::LanguageCallOrigin {
+            active_session: true,
+            session_id: Some(claim.session_id().to_string()),
+            ..Default::default()
+        };
         loop {
             if stop.is_cancelled() {
                 return Err(DriveFailure::Stopped);
@@ -452,6 +457,9 @@ impl Driver {
             }
             if matches!(slot, AttemptSlot::First) {
                 drop(prepared_options.take());
+                if request != ModelRequest::ToolFollowup {
+                    origin.tool_replay = None;
+                }
                 self.turns
                     .refresh_working_directory(claim)
                     .await
@@ -539,6 +547,7 @@ impl Driver {
                         .expect("a fresh request prepares options before its retry series"),
                     fold,
                     &selection,
+                    &mut origin,
                     &slot,
                     &cancellation,
                     stop,
@@ -907,6 +916,7 @@ impl Driver {
         fold: &mut ModelContextState,
         selection: &rsi_agent_session_protocol::ModelSelection,
         profile: &rsi_ai_protocol::LanguageProfile,
+        origin: &mut rsi_ai_protocol::LanguageCallOrigin,
         slot: &AttemptSlot,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
@@ -950,11 +960,7 @@ impl Driver {
         let prepared_result = tokio::select! { biased;
             () = stop.cancelled() => return Err(DriveFailure::Stopped),
             () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
-            result = self.language.prepare_for(selection.model.clone(), request, rsi_ai_protocol::LanguageCallOrigin {
-                active_session: true,
-                session_id: Some(claim.session_id().to_string()),
-                purpose: matches!(purpose, rsi_agent_session_protocol::ModelPurpose::ContextCompaction(_)).then(|| "compaction".to_owned()),
-            }) => result,
+            result = self.language.prepare_for(selection.model.clone(), request, origin.clone()) => result,
         };
         let prepared = match prepared_result {
             Ok(prepared) => prepared,
@@ -1028,6 +1034,8 @@ impl Driver {
             .consume_model_stream(
                 fold,
                 ModelStreamContext {
+                    profile,
+                    origin,
                     purpose: purpose.event_purpose(),
                     claim,
                     effect_id: &effect_id,
@@ -1075,9 +1083,10 @@ impl Driver {
     async fn consume_model_stream(
         &self,
         fold: &mut ModelContextState,
-        attempt: ModelStreamContext<'_>,
+        mut attempt: ModelStreamContext<'_>,
         prepared: Box<dyn rsi_ai_protocol::PreparedLanguageCall>,
     ) -> std::result::Result<ModelAttempt, DriveFailure> {
+        let (evidence, capacity) = read_model_attempt(prepared, &mut attempt).await?;
         let ModelStreamContext {
             purpose,
             claim,
@@ -1088,9 +1097,8 @@ impl Driver {
             cancellation,
             stop,
             mut live,
+            ..
         } = attempt;
-        let (evidence, capacity) =
-            read_model_attempt(prepared, live.as_mut(), cancellation, stop).await?;
         let retry = match (evidence.terminal(), retry_attempt) {
             (Some(LanguageEvent::Failed { error, .. }), Some(number))
                 if !(error.kind() == ErrorKind::ContextLimit
@@ -2781,10 +2789,11 @@ fn tool_approval_review(
 
 async fn read_model_attempt(
     prepared: Box<dyn rsi_ai_protocol::PreparedLanguageCall>,
-    live: &mut dyn rsi_agent_turn_protocol::ModelAttemptLease,
-    cancellation: &CancellationToken,
-    stop: &CancellationToken,
+    state: &mut ModelStreamContext<'_>,
 ) -> std::result::Result<(rsi_agent_session_protocol::ModelAttemptBuilder, bool), DriveFailure> {
+    let live = state.live.as_mut();
+    let stop = state.stop;
+    let cancellation = state.cancellation;
     let provider = CancellationToken::new();
     let _cancel_on_drop = provider.clone().drop_guard();
     let mut stopped = std::pin::pin!(stop.cancelled());
@@ -2809,13 +2818,22 @@ async fn read_model_attempt(
         let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(50)));
         let mut bytes = 0;
         let capacity = loop {
-            let received = tokio::select! { biased;
+            let mut received = tokio::select! { biased;
                 () = &mut cancelled => Err(model_cancelled()),
                 () = &mut stopped => Err(model_cancelled()),
                 () = &mut deadline, if bytes > 0 => break false,
                 next = stream.next() => next.unwrap_or_else(||
                     Err(model_stream_error("Language stream ended without a terminal event"))),
             };
+            if let Ok(LanguageEvent::Finished {
+                reason: FinishReason::ToolCalls,
+                replay,
+            }) = &mut received
+            {
+                state
+                    .origin
+                    .capture_tool_replay(state.snapshot, state.profile, replay);
+            }
             let delta = if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &received {
                 bytes += delta.parts().1.len();
                 true

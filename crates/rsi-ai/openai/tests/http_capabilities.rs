@@ -1162,7 +1162,7 @@ async fn responses_use_declared_api_values_without_changing_semantic_efforts() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let catalog = rsi_ai_openai::ModelCatalog::new(
+    let catalog = rsi_ai_provider::ModelCatalog::new(
         BTreeMap::from([(
             "gpt-5".into(),
             LanguageModelLimits::new(200_000, 4096, 32768).unwrap(),

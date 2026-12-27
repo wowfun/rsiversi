@@ -77,7 +77,7 @@ pub use runtime::{
     AiCapability, AiContractError, DeferredLanguageBatch, DeferredLanguageCall,
     DeferredLanguageCheckpoint, DeferredLanguageStream, DeferredStatus, ImageCall,
     ImageCallContract, ImageStream, LanguageCall, LanguageCallContract, LanguageCallOrigin,
-    LanguageModelPage, LanguageModels, LanguageModelsContract, LanguageStream,
+    LanguageModelPage, LanguageModels, LanguageModelsContract, LanguageStream, LanguageToolReplay,
     MAX_LANGUAGE_MODEL_PAGE, ModelRef, ModelsError, PreparedCallSnapshot,
     PreparedDeferredLanguageCall, PreparedImageCall, PreparedLanguageCall, RetryPolicy,
     deferred_unsupported,

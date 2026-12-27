@@ -1066,6 +1066,7 @@ async fn plugin_http_webhook_and_v3_deepseek_fields() {
     field_source.set_generation(Some(Arc::clone(&generation)));
     let prep = field_source.current().expect("active field preparation");
     let origin = rsi_ai_protocol::LanguageCallOrigin {
+        tool_replay: None,
         active_session: true,
         session_id: Some("sess-1".into()),
         purpose: None,

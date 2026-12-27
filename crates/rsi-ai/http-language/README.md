@@ -1,0 +1,24 @@
+# rsi-ai-http-language
+
+A single deployment adapter owns the common path for JSON requests followed by
+an SSE response. A concrete dialect supplies the endpoint suffix, authentication
+headers, body projection, event translation and model list. This adapter uses
+the [provider SDK](../provider/README.md) for exact model declarations,
+one-shot start and registration lifetime. The [transport](../transport/README.md)
+owns cancellation, body limits, SSE framing and HTTP errors.
+
+Configuration requires `deployment`, a provider-owned `credential` reference,
+`endpoint` and a nonempty `language_models` map of exact model limits.
+Optional maps `model_names`, `image_input` and `reasoning_efforts` apply
+only to declared models. Dialects with configurable effort spellings also accept
+`reasoning_values`. Optional `retry_policy` uses the
+[ordinary language policy](../protocol/README.md). No secret is part of this
+document. Configuration and model description perform no provider I/O.
+
+A call translates admitted messages and starts one POST. An image is admitted
+only on an enabled route and uses streaming base64. Current tool results are
+text. Function schemas, calls, and results use the endpoint's own shapes.
+Unsupported rich input, hosted tools, freeform calls, and private formats fail
+before dispatch. Discovery reads bounded pages from the same endpoint using the
+same header policy. A truncated or malformed catalog cannot replace the active
+configuration.

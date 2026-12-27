@@ -1,0 +1,193 @@
+use axum::{
+    Json, Router,
+    http::{HeaderMap, Uri},
+    routing::{get, post},
+};
+use rsi_ai_gemini::{GenerateContent, discover_models};
+use rsi_ai_http_language::Api;
+use rsi_ai_protocol::{
+    ContentBlock, ErrorKind, FinishReason, LanguageCallOrigin, LanguageModelLimits,
+    LanguageRequest, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
+};
+use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
+use rsi_ai_testkit::{complete_language, language_context};
+use rsi_ai_transport::ReqwestTransport;
+use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+fn router() -> Router {
+    Router::new()
+        .route("/v1beta/models",get(|headers:HeaderMap,uri:Uri| async move {
+            assert_eq!(headers["x-goog-api-key"],"fixture");
+            assert_eq!(uri.query(),Some("pageSize=1000"));
+            Json(json!({"models":[
+                {"name":"models/g-3.0","inputTokenLimit":128_000,"outputTokenLimit":8192,"supportedGenerationMethods":["generateContent"]},
+                {"name":"models/e","supportedGenerationMethods":["embedContent"]}
+            ]}))
+        }))
+        .route("/v1beta/models/g-3.0:streamGenerateContent",post(|uri:Uri,headers:HeaderMap,Json(body):Json<Value>| async move {
+            assert_eq!(uri.query(),Some("alt=sse"));
+            assert_eq!(headers["x-goog-api-key"],"fixture");
+            assert_eq!(body["systemInstruction"]["parts"][0]["text"],"system");
+            if body["contents"][0]["parts"][0]["text"]=="truncate" {
+                return "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"unfinished\"}]}}]}\n\n";
+            }
+            if body["contents"].as_array().unwrap().len()==1 {
+                assert_eq!(body["tools"][0]["functionDeclarations"][0]["name"],"lookup");
+                assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"],"AUTO");
+                return r#"data: {"candidates":[{"content":{"parts":[{"text":"private","thought":true}]}}]}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"x":9}},"thoughtSignature":"private-signature"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4,"thoughtsTokenCount":6}}
+
+"#;
+            }
+            let call=&body["contents"][1]["parts"][0];
+            assert_eq!(call["functionCall"]["args"],json!({"x":9}));
+            assert_eq!(call["thoughtSignature"],"private-signature");
+            let result=&body["contents"][2]["parts"][0]["functionResponse"];
+            assert_eq!(result["response"]["output"],"done");
+            assert_eq!(result["name"],"lookup");
+            assert_eq!(call["functionCall"]["id"],result["id"]);
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"answer\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        }))
+}
+
+async fn fixture() -> (
+    impl LanguageAdapter,
+    SecretValue,
+    tokio::task::JoinHandle<()>,
+) {
+    let app = router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let transport = Arc::new(ReqwestTransport::new().unwrap());
+    let key = SecretValue::new("fixture").unwrap();
+    let models = discover_models(&*transport, &endpoint, &key).await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "g-3.0");
+    assert_eq!(models[0].max_output_tokens, Some(8192));
+    let catalog = ModelCatalog::new(
+        BTreeMap::from([(
+            "g-3.0".into(),
+            LanguageModelLimits::new(128_000, 4096, 8192).unwrap(),
+        )]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let adapter = Api::<GenerateContent>::new(&endpoint, catalog)
+        .unwrap()
+        .with_transport(transport);
+    (adapter, key, server)
+}
+
+#[tokio::test]
+async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
+    let (adapter, key, server) = fixture().await;
+    let context = |deployment| {
+        language_context(
+            deployment,
+            "gemini",
+            "g-3.0",
+            Some(ResolvedCredential {
+                secret: key.clone(),
+                source: CredentialSource::Keyring,
+            }),
+            None,
+        )
+    };
+    let mut origin = LanguageCallOrigin {
+        active_session: true,
+        session_id: Some("session".into()),
+        ..Default::default()
+    };
+    let messages = |text| {
+        vec![
+            Message::system_text("system").unwrap(),
+            Message::user_text(text).unwrap(),
+        ]
+    };
+    let with_tools = LanguageRequest::new(messages("find"))
+        .unwrap()
+        .with_tools(
+            vec![ToolDefinition::new("lookup", "Lookup", json!({"type":"object"})).unwrap()],
+            ToolChoice::Auto,
+        )
+        .unwrap();
+    let mut answer = complete_language(
+        &adapter,
+        context("a").with_origin(origin.clone()),
+        "g-3.0",
+        with_tools,
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(
+        answer.usage,
+        Some(TokenUsage::new(5, 10, None, None, Some(6)).unwrap())
+    );
+    assert_eq!(answer.visible_text(), "");
+    let ContentBlock::ToolCall(call) = &answer.content[1] else {
+        panic!("expected function")
+    };
+    assert!(!call.id.is_empty());
+    origin.capture_tool_replay(
+        context("a").snapshot(),
+        &adapter.describe("g-3.0").unwrap(),
+        &mut answer.replay,
+    );
+    assert!(answer.replay.is_none());
+    assert!(!format!("{origin:?}").contains("private-signature"));
+    let mut other = origin.clone();
+    other.session_id = Some("other".into());
+    let mut translation = origin.clone();
+    translation.purpose = Some("translation".into());
+    for (deployment, origin) in [("b", origin.clone()), ("a", other), ("a", translation)] {
+        assert!(
+            context(deployment)
+                .with_origin(origin)
+                .tool_replay()
+                .is_empty()
+        );
+    }
+    let follow = context("a").with_origin(origin);
+    assert!(follow.origin().tool_replay.is_none());
+    let mut rows = messages("find");
+    rows.push(Message::assistant(vec![MessageContent::ToolCall(call.clone())]).unwrap());
+    rows.push(
+        Message::tool_result(
+            &call.id,
+            vec![MessageContent::Text {
+                text: "done".into(),
+            }],
+            false,
+        )
+        .unwrap(),
+    );
+    let result = complete_language(
+        &adapter,
+        follow,
+        "g-3.0",
+        LanguageRequest::new(rows).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.visible_text(), "answer");
+    let error = complete_language(
+        &adapter,
+        context("a"),
+        "g-3.0",
+        LanguageRequest::new(messages("truncate")).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.provider_error().unwrap().kind(), ErrorKind::Protocol);
+    server.abort();
+}

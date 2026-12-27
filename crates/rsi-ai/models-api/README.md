@@ -16,3 +16,6 @@ Neither plugin imports native routers, provider implementations or rendering.
 
 Tests exercise the real Language router and its provider registration gates through
 registered API calls, including bounded multi-page discovery and response rejection.
+
+Interface version 4 carries the Anthropic Messages and Gemini function dialects
+in `models/describe`. The catalog remains an exact view of the registered routes.

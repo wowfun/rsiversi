@@ -225,6 +225,10 @@ Consuming a request can transfer its validated messages without cloning them.
 Reassembling changed messages still crosses the complete-request constructor and
 its aggregate relationship and byte checks.
 
+The Tool dialect identifies the selected route's projection. Responses,
+Chat Completions, Anthropic Messages and Gemini function declarations are
+distinct. An adapter advertises freeform and image-result support separately.
+
 A Language request may carry an opaque in-process retention owner. This owner is
 excluded from serialization and semantic equality and survives provider prepare
 until the prepared request is dropped. Retained requests cannot use unchecked
@@ -252,3 +256,14 @@ The Portable provider also carries the frozen `file_handles` for local
 file references. Provider authors use `LanguageInput::file_handle` when translating
 file blocks. The original request remains unchanged; handles contain
 only model-facing text, and resolving them requires no dependency RPC or file I/O.
+
+An ordinary live Tool follow-up can carry the previous replies' bounded
+provider replay through its invocation origin. The origin owns at most one
+extension allowance for this purpose. A prepared call must match the Session,
+deployment, model, endpoint, credential source, provider generation and
+protocol before the adapter receives it. Auxiliary and summary calls receive
+none. The Executor moves Tool continuation data outside the profile's
+accepted extension formats into that live origin before publishing any
+attempt page. Such data never enters the request, its hash, the HTTP origin
+metadata, or the Session log. Declared replay formats retain their ordinary
+normalized terminal evidence.

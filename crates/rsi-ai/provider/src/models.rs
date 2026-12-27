@@ -1,10 +1,20 @@
-//! Exact model declarations shared by Responses and compatible Chat.
+//! Exact model declarations shared by concrete Language adapters.
 
-use super::{
-    AiError, BTreeMap, DispatchStatus, ErrorKind, ErrorPhase, LanguageModelLimits,
-    LanguageModelProfiles, LanguageRequest, MessageContent, ai_error, invalid_language_profile,
+use rsi_ai_protocol::{
+    AiError, DispatchStatus, ErrorKind, ErrorPhase, LanguageModelLimits, LanguageModelProfiles,
+    LanguageRequest, MessageContent, ReasoningEffortId, ReasoningEffortProfile,
 };
-use rsi_ai_protocol::{ReasoningEffortId, ReasoningEffortProfile};
+use std::collections::BTreeMap;
+
+fn invalid_language_profile(message: impl Into<String>) -> AiError {
+    AiError::new(
+        ErrorKind::InvalidRequest,
+        ErrorPhase::Prepare,
+        DispatchStatus::NotStarted,
+        message,
+    )
+    .expect("catalog diagnostics are static")
+}
 
 /// Per-model translations for semantic effort levels with distinct API spellings.
 pub type EffortValues = BTreeMap<String, BTreeMap<ReasoningEffortId, Option<String>>>;
@@ -40,12 +50,14 @@ impl ModelCatalog {
                 "model settings name an unconfigured model",
             ));
         }
-        let mut normalized_names = BTreeMap::new();
-        for (model, name) in names {
-            let trimmed = name.trim().to_owned();
-            rsi_ai_protocol::validate_model_display_name("model display name", &trimmed)
+        let mut names = names;
+        for name in names.values_mut() {
+            let trimmed = name.trim();
+            rsi_ai_protocol::validate_model_display_name("model display name", trimmed)
                 .map_err(invalid_language_profile)?;
-            normalized_names.insert(model, trimmed);
+            if trimmed.len() != name.len() {
+                *name = trimmed.to_owned();
+            }
         }
         for (model, entries) in &values {
             let Some(declaration) = efforts.get(model) else {
@@ -71,11 +83,28 @@ impl ModelCatalog {
         }
         Ok(Self {
             profiles,
-            names: normalized_names,
+            names,
             efforts,
             images,
             values,
         })
+    }
+
+    /// Checks declarations for a protocol that does not accept custom effort spellings.
+    pub fn require_fixed_levels(&self, levels: &[&str]) -> Result<(), AiError> {
+        if !self.values.is_empty()
+            || self.efforts.values().any(|profile| {
+                profile
+                    .supported()
+                    .iter()
+                    .any(|level| !levels.contains(&level.as_str()))
+            })
+        {
+            return Err(invalid_language_profile(
+                "unexpected reasoning level or custom API value",
+            ));
+        }
+        Ok(())
     }
 
     /// Declares the owned fields in the provider's prepared state. The factory
@@ -134,7 +163,11 @@ impl ModelCatalog {
     /// Adds a display name to an existing model without replacing one.
     pub fn declare_display_name(&mut self, model: String, name: String) -> Result<(), AiError> {
         self.limits(&model)?;
-        let trimmed = name.trim().to_owned();
+        let trimmed = if name.trim().len() == name.len() {
+            name
+        } else {
+            name.trim().to_owned()
+        };
         rsi_ai_protocol::validate_model_display_name("model display name", &trimmed)
             .map_err(invalid_language_profile)?;
         match self.names.entry(model) {
@@ -203,12 +236,13 @@ impl ModelCatalog {
     ) -> Result<(), AiError> {
         self.limits(model)?;
         let unsupported = |message| {
-            ai_error(
+            AiError::new(
                 ErrorKind::Unsupported,
                 ErrorPhase::Prepare,
                 DispatchStatus::NotStarted,
                 message,
             )
+            .expect("unsupported features have static diagnostics")
         };
         if let Some(level) = request.settings().reasoning_effort()
             && !self

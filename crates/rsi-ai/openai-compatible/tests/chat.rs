@@ -805,7 +805,7 @@ async fn custom_chat_values_override_only_the_declared_model_and_allow_protocol_
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     for off in [None, Some("disabled")] {
-        let catalog = rsi_ai_openai::ModelCatalog::new(
+        let catalog = rsi_ai_provider::ModelCatalog::new(
             BTreeMap::from([
                 ("fixture-model".into(), model_limits()),
                 ("text".into(), model_limits()),

@@ -453,6 +453,8 @@ enum AttemptSlot {
 }
 
 struct ModelStreamContext<'a> {
+    profile: &'a rsi_ai_protocol::LanguageProfile,
+    origin: &'a mut rsi_ai_protocol::LanguageCallOrigin,
     live: Box<dyn rsi_agent_turn_protocol::ModelAttemptLease>,
     purpose: rsi_agent_session_protocol::ModelEventPurpose,
     claim: &'a TurnClaim,

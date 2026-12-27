@@ -5581,6 +5581,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-ai-anthropic"
+version = "0.0.1"
+dependencies = [
+ "async-stream",
+ "axum",
+ "futures-util",
+ "http",
+ "percent-encoding",
+ "rsi-ai-http-language",
+ "rsi-ai-protocol",
+ "rsi-ai-provider",
+ "rsi-ai-testkit",
+ "rsi-ai-transport",
+ "rsi-credentials-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rsi-ai-deepseek"
 version = "0.0.1"
 dependencies = [
@@ -5603,6 +5623,42 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-ai-gemini"
+version = "0.0.1"
+dependencies = [
+ "async-stream",
+ "axum",
+ "futures-util",
+ "percent-encoding",
+ "rsi-ai-http-language",
+ "rsi-ai-protocol",
+ "rsi-ai-provider",
+ "rsi-ai-testkit",
+ "rsi-ai-transport",
+ "rsi-credentials-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rsi-ai-http-language"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "hex",
+ "http",
+ "rsi-ai-protocol",
+ "rsi-ai-provider",
+ "rsi-ai-transport",
+ "rsi-credentials-protocol",
+ "rsi-meta",
+ "serde",
+ "sha2",
  "tokio-util",
 ]
 
