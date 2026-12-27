@@ -10,6 +10,7 @@ import {
 } from "../src/features/terminal/vt100.ts";
 import {
   OPEN_IN_APP_CHOICE_KEY,
+  OPEN_TARGETS_API,
   createLocalLauncher,
 } from "../src/features/open-in-app/open-in-app.ts";
 import {
@@ -820,7 +821,7 @@ test("local launcher remembers local choice, hides on SSH/empty catalog, and dis
   const localMux = {
     call: async (path, payload) => {
       calls.push({ path, payload });
-      if (path === `${DIRECTORY_PICKER_API}/apps/1/read`) {
+      if (path === OPEN_TARGETS_API) {
         return [
           { id: "file-manager", label: "Explorer", category: "file_manager" },
           { id: "vscode", label: "VS Code", category: "editor" },
@@ -929,16 +930,12 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   const mux = {
     call: async (path, payload) => {
       calls.push({ path, payload });
-      if (path === `${DIRECTORY_PICKER_API}/apps/1/read`) {
+      if (path === OPEN_TARGETS_API) {
         return [
+          { id: "system-default", label: "Default App", category: "system_default" },
           { id: "vscode", label: "VS Code", category: "editor", has_icon: true },
-          { id: "alacritty", label: "Alacritty", category: "terminal", has_icon: false },
-        ];
-      }
-      if (path === `${DIRECTORY_PICKER_API}/file-apps/1/read`) {
-        return [
-          { id: "system-default", label: "Default App", category: "system_default", has_icon: false },
-          { id: "vscode", label: "VS Code", category: "editor", has_icon: true },
+          { id: "alacritty", label: "Alacritty", category: "terminal" },
+          { id: "file-manager", label: "Explorer", category: "file_manager" },
         ];
       }
       if (path === `${DIRECTORY_PICKER_API}/app-icon/1/read`) {
@@ -957,59 +954,45 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   await launcher.load();
   await new Promise(resolve => setImmediate(resolve));
 
-  // Primary button filters out directory-only terminals and renders fetched SVG icon once.
-  const img = fileBtn.element.find(el => el.tagName === "IMG");
-  assert.ok(img);
-  assert.equal(img.src, "data:image/svg+xml;base64,PHN2Zy8+");
-  assert.equal(calls.filter(c => c.path.endsWith("/app-icon/1/read")).length, 1);
-
-  // Opening file menu queries file-apps/1/read once and exposes system-default without terminals.
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.filter(c => c.path.endsWith("/file-apps/1/read")).length, 1);
-  // Re-open menu to view cached file-apps list and confirm focus lands on connected item.
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  assert.ok(fileBtn.element.find(el => el.dataset.openAppId === "system-default"));
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0],{path:OPEN_TARGETS_API,payload:null});
+  const menu = fileBtn.element.find(el => el.dataset.action === "open-in-app-menu");
+  menu.click();
   assert.equal(doc.activeElement?.dataset.openAppId, "system-default");
   assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "alacritty"), null);
-  assert.equal(calls.filter(c => c.path.endsWith("/app-icon/1/read")).length, 1);
-
+  assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "file-manager").getAttribute("role"), "menuitem");
+  await new Promise(resolve => setImmediate(resolve));
+  menu.click();
+  menu.click();
+  assert.equal(fileBtn.element.find(el => el.tagName === "IMG").src, "data:image/svg+xml;base64,PHN2Zy8+");
+  assert.deepEqual(calls.slice(1), [{path:`${DIRECTORY_PICKER_API}/app-icon/1/read`,payload:"vscode"}]);
+  fileBtn.element.find(el => el.dataset.openAppId === "file-manager").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.at(-1),{path:`${DIRECTORY_PICKER_API}/open-app/1/mutation`,
+    payload:{app_id:"file-manager",path:"/work/repo/notes.md"}});
+  assert.equal(launcher.state.getSnapshot().choice,null);
+  assert.deepEqual(launcher.state.getSnapshot().apps.map(app => app.id),["vscode","alacritty","file-manager"]);
   fileBtn.dispose();
   launcher.dispose();
 });
 
-test("open-in-app stops querying file-apps/1/read when the host does not implement it", async () => {
+test("open-in-app never suggests directory-only terminals for files", async () => {
   const doc = createMockDocument();
   doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
-  let fileAppCalls = 0;
-  const mux = {
-    call: async (path) => {
-      if (path === `${DIRECTORY_PICKER_API}/apps/1/read`) {
-        return [{ id: "vscode", label: "VS Code", category: "editor", has_icon: false }];
-      }
-      if (path === `${DIRECTORY_PICKER_API}/file-apps/1/read`) {
-        fileAppCalls += 1;
-        return undefined;
-      }
-      return null;
-    },
-  };
-  const launcher = createLocalLauncher(doc.body, mux, null);
-  let currentPath = "/work/a.txt";
-  const fileBtn = launcher.button({ getTargetPath: () => currentPath, fileName: "a.txt" });
-  doc.body.append(fileBtn.element);
+  let reads = 0;
+  const launcher = createLocalLauncher(doc.body, { call:async () => {
+    reads++;
+    return [{id:"kitty",label:"Kitty",category:"terminal"}];
+  }}, null);
+  const file = launcher.button({fileName:"readme",getTargetPath:() => "/repo/readme"});
+  const directory = launcher.button({getTargetPath:() => "/repo"});
+  doc.body.append(file.element,directory.element);
   await launcher.load();
-
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  await new Promise(resolve => setImmediate(resolve));
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  currentPath = "/work/b.pdf";
-  fileBtn.element.find(el => el.dataset.action === "open-in-app-menu").click();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fileAppCalls, 1);
-
-  fileBtn.dispose();
+  assert.equal(reads,1);
+  assert(file.element.hidden);
+  assert(!directory.element.hidden);
+  file.dispose();
+  directory.dispose();
   launcher.dispose();
 });
 

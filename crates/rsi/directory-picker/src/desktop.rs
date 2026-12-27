@@ -157,6 +157,7 @@ pub(super) async fn open_settings(
 #[derive(Clone, Debug)]
 enum AppLaunchKind {
     FileManager,
+    SystemDefault,
     Direct {
         program: PathBuf,
         pre_args: &'static [&'static str],
@@ -173,6 +174,30 @@ pub(super) struct DiscoveredApp {
     kind: AppLaunchKind,
 }
 
+#[cfg(any(unix, windows))]
+fn native_targets(manager: &str) -> [DiscoveredApp; 2] {
+    [
+        DiscoveredApp {
+            public: LocalApp {
+                id: "file-manager".into(),
+                label: manager.into(),
+                category: LocalAppCategory::FileManager,
+                has_icon: has_platform_icon("file-manager"),
+            },
+            kind: AppLaunchKind::FileManager,
+        },
+        DiscoveredApp {
+            public: LocalApp {
+                id: "system-default".into(),
+                label: "Default App".into(),
+                category: LocalAppCategory::SystemDefault,
+                has_icon: false,
+            },
+            kind: AppLaunchKind::SystemDefault,
+        },
+    ]
+}
+
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 mod programs;
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -182,15 +207,7 @@ use programs::discover_apps;
 fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
     let mut apps = Vec::new();
     if only.is_none() {
-        apps.push(DiscoveredApp {
-            public: LocalApp {
-                id: "file-manager".into(),
-                label: "Finder".into(),
-                category: LocalAppCategory::FileManager,
-                has_icon: false,
-            },
-            kind: AppLaunchKind::FileManager,
-        });
+        apps.extend(native_targets("Finder"));
     }
     let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     let has_bundle = |bundle: &str| {
@@ -367,40 +384,6 @@ impl Catalog {
         work.run((), false, move |_| Ok(catalog.snapshot())).await
     }
 
-    pub(super) async fn file_apps(
-        self: &Arc<Self>,
-        work: &super::Work,
-        path: String,
-    ) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
-        if let Err(failure) = rsi_directory_picker_api::validate_path(&path) {
-            return Ok(Err(failure));
-        }
-        let catalog = self.clone();
-        work.run((), false, move |stop| {
-            let (_target, is_dir) = super::native::desktop_target(&path, &stop)?;
-            if is_dir {
-                return Err(Failure::Invalid);
-            }
-            Ok(catalog.file_launchers())
-        })
-        .await
-    }
-
-    fn file_launchers(&self) -> Vec<LocalApp> {
-        let mut out = vec![LocalApp {
-            id: "system-default".into(),
-            label: "Default App".into(),
-            category: LocalAppCategory::SystemDefault,
-            has_icon: false,
-        }];
-        for entry in self.snapshot().iter() {
-            if !entry.kind.is_directory_only() {
-                out.push(entry.public.clone());
-            }
-        }
-        out
-    }
-
     pub(super) async fn icon(
         self: &Arc<Self>,
         work: &super::Work,
@@ -463,12 +446,9 @@ impl Catalog {
 
 #[cfg(any(unix, windows))]
 impl AppLaunchKind {
-    fn is_directory_only(&self) -> bool {
-        matches!(self, Self::Direct { directory_only: true, .. })
-    }
     fn program(&self) -> Option<&OsStr> {
         match self {
-            Self::FileManager => None,
+            Self::FileManager | Self::SystemDefault => None,
             Self::Direct { program, .. } => Some(program.as_os_str()),
         }
     }
@@ -578,10 +558,6 @@ enum Launch {
 impl Catalog {
     fn launch(&self, request: OpenAppRequest, stop: &CancellationToken) -> Result<Launch> {
         let OpenAppRequest { app_id, path } = request;
-        if app_id == "system-default" {
-            let (target, _is_dir) = super::native::desktop_target(&path, stop)?;
-            return Ok(Launch::Native(target, Intent::Open));
-        }
         let apps = self.snapshot();
         let entry = apps
             .iter()
@@ -591,7 +567,11 @@ impl Catalog {
         let Some(mut cmd) = entry.kind.command(&target, is_dir) else {
             return Ok(Launch::Native(
                 target,
-                if is_dir { Intent::Open } else { Intent::Reveal },
+                if !is_dir && matches!(entry.kind, AppLaunchKind::FileManager) {
+                    Intent::Reveal
+                } else {
+                    Intent::Open
+                },
             ));
         };
         drop(apps);
@@ -817,9 +797,10 @@ pub(super) fn has_platform_icon(app_id: &str) -> bool {
             return false;
         }
         let dirs = xdg_data_dirs();
-        desktop_ids
-            .iter()
-            .any(|id| dirs.iter().any(|base| base.join("applications").join(id).is_file()))
+        desktop_ids.iter().any(|id| {
+            dirs.iter()
+                .any(|base| base.join("applications").join(id).is_file())
+        })
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
@@ -929,14 +910,11 @@ pub(super) async fn pick_native(stop: CancellationToken) -> Result<Option<String
     }
     let selected = raw.to_owned();
     let checking = stop.clone();
-    let physical = tokio::task::spawn_blocking(move || {
-        super::native::desktop_directory(&selected, &checking)
-    })
-    .await
-    .map_err(|_| Failure::DesktopUnavailable)??;
-    Ok(Some(
-        physical.to_str().ok_or(Failure::Invalid)?.to_owned(),
-    ))
+    let physical =
+        tokio::task::spawn_blocking(move || super::native::desktop_directory(&selected, &checking))
+            .await
+            .map_err(|_| Failure::DesktopUnavailable)??;
+    Ok(Some(physical.to_str().ok_or(Failure::Invalid)?.to_owned()))
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -1143,7 +1121,7 @@ mod tests {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn linux_desktop_icon_resolution_reads_xdg_entry_and_file_launchers_skip_terminals() {
+    fn linux_desktop_icon_resolution_reads_xdg_entry() {
         let root = tempfile::tempdir().unwrap();
         let apps_dir = root.path().join("applications");
         let icons_dir = root.path().join("icons/hicolor/scalable/apps");
@@ -1162,40 +1140,15 @@ mod tests {
         let resolved = resolve_linux_icon_in_dirs("vscode", &[root.path().to_path_buf()]).unwrap();
         assert_eq!(resolved.content_type, "image/svg+xml");
         assert!(resolve_linux_icon_in_dirs("unknown-app", &[root.path().to_path_buf()]).is_none());
+    }
 
-        let catalog = Catalog::default();
-        let _ = catalog.apps.set(Mutex::new(Arc::new(vec![
-            DiscoveredApp {
-                public: LocalApp {
-                    id: "vscode".into(),
-                    label: "VS Code".into(),
-                    category: LocalAppCategory::Editor,
-                    has_icon: true,
-                },
-                kind: AppLaunchKind::Direct {
-                    program: PathBuf::from("/usr/bin/code"),
-                    pre_args: &[],
-                    directory_only: false,
-                },
-            },
-            DiscoveredApp {
-                public: LocalApp {
-                    id: "alacritty".into(),
-                    label: "Alacritty".into(),
-                    category: LocalAppCategory::Terminal,
-                    has_icon: false,
-                },
-                kind: AppLaunchKind::Direct {
-                    program: PathBuf::from("/usr/bin/alacritty"),
-                    pre_args: &["--working-directory"],
-                    directory_only: true,
-                },
-            },
-        ])));
-        let file_apps = catalog.file_launchers();
-        assert_eq!(
-            file_apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-            vec!["system-default", "vscode"]
-        );
+    #[test]
+    fn native_targets_offer_open_and_reveal_without_disclosing_a_path() {
+        let targets = native_targets("Explorer");
+        let catalog = serde_json::to_value(targets).unwrap();
+        assert_eq!(catalog[0]["id"], "file-manager");
+        assert_eq!(catalog[1]["id"], "system-default");
+        assert_eq!(catalog[1]["category"], "system_default");
+        assert!(catalog[0].get("kind").is_none());
     }
 }

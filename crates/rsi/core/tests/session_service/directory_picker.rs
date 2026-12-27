@@ -145,7 +145,7 @@ async fn ssh_environment_disables_local_application_handoffs() {
         wire_at(
             &running,
             CallOrigin::Local,
-            Operation::Apps.spec(),
+            Operation::OpenTargets.spec(),
             Value::Null
         )
         .await
@@ -212,7 +212,7 @@ async fn directory_discovery_and_single_creation_require_actual_configuration_gr
         wire_at(
             &running,
             origin.clone(),
-            Operation::Apps.spec(),
+            Operation::OpenTargets.spec(),
             Value::Null
         )
         .await

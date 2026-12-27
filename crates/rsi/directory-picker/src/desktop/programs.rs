@@ -284,15 +284,7 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
         None
     };
     if let Some(label) = manager {
-        apps.push(DiscoveredApp {
-            public: LocalApp {
-                id: "file-manager".into(),
-                label: label.into(),
-                category: LocalAppCategory::FileManager,
-                has_icon: super::has_platform_icon("file-manager"),
-            },
-            kind: AppLaunchKind::FileManager,
-        });
+        apps.extend(super::native_targets(label));
     }
     if let Some(path) = path
         && programs

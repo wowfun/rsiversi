@@ -2,9 +2,7 @@
 
 The Host desktop operations use the actual authenticated credential. The local
 operator and the Host's managed local-web credential can query verified local
-launchers (`apps` v1 Read), query file-capable launchers for an existing local
-file (`file-apps` v1 Read, including the OS default opener and verified editors
-while omitting directory-only terminals), read a bounded cached launcher icon
+launchers (`directory/open-targets/2` Read), read a bounded cached launcher icon
 (`app-icon` v1 Read, resolved in-process from XDG desktop/icon files on Linux
 without subprocesses and capped at 128 KiB), open an existing local workspace
 directory or file in a verified launcher (`open-app` v1 Mutation, including
@@ -18,8 +16,15 @@ Settings handoff take JSON null. The handoff returns null on acceptance. It take
 path and exposes no file contents. Acceptance says nothing about a later
 edit or a live configuration change. An uncertain handoff is never retried.
 
+One null request returns a single activation-scoped catalog of at most
+64 entries. It includes the system default opener and file manager when
+the local desktop supports native handoffs. Directory controls omit
+`system_default`. File controls omit terminals and treat the file manager
+as Reveal. Discovery does not examine a user path. Existing path validation
+and desktop authorization take place at launch.
+
 An ordinary paired device keeps browsing under the picker grants below.
-It receives an empty catalog (for both `apps` and `file-apps`), `null` for
+It receives an empty catalog, `null` for
 `app-icon`, a false `settings-document` and `native_pick` flag and
 `ApiError::Unauthorized` on all desktop mutations including `pick-native`. When
 the Host's inherited launch environment carries a non-empty `SSH_CONNECTION` or

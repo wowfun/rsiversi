@@ -136,7 +136,7 @@ pub struct LocalApp {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenAppRequest {
-    /// Exact launcher ID returned by `apps`.
+    /// Exact launcher ID returned by `open-targets`.
     pub app_id: String,
     /// Existing absolute local directory or file path.
     pub path: String,
@@ -359,9 +359,7 @@ pub enum Operation {
     /// Reveal one local directory on the serving desktop.
     Reveal,
     /// Discover verified local desktop applications for this credential.
-    Apps,
-    /// Discover verified file-capable local applications for an existing local file.
-    FileApps,
+    OpenTargets,
     /// Read a cached bounded icon for a verified local application.
     AppIcon,
     /// Open an existing local directory or file in a verified local desktop application.
@@ -388,11 +386,14 @@ impl Operation {
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
             id: OperationId::new(
-                "directory-picker",
+                if matches!(self, Self::OpenTargets) {
+                    "directory"
+                } else {
+                    "directory-picker"
+                },
                 match self {
                     Self::Reveal => "reveal",
-                    Self::Apps => "apps",
-                    Self::FileApps => "file-apps",
+                    Self::OpenTargets => "open-targets",
                     Self::AppIcon => "app-icon",
                     Self::OpenApp => "open-app",
                     Self::PickNative => "pick-native",
@@ -403,7 +404,7 @@ impl Operation {
                     Self::Create => "create",
                 },
                 match self {
-                    Self::Status | Self::List | Self::Create => 2,
+                    Self::OpenTargets | Self::Status | Self::List | Self::Create => 2,
                     _ => 1,
                 },
             )
@@ -420,15 +421,18 @@ impl Operation {
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Apps | Self::PickNative | Self::SettingsDocument | Self::OpenSettings => 16,
+                Self::OpenTargets
+                | Self::PickNative
+                | Self::SettingsDocument
+                | Self::OpenSettings => 16,
                 Self::AppIcon => 256,
-                Self::FileApps | Self::OpenApp => 32 * 1024,
+                Self::OpenApp => 32 * 1024,
                 _ => 128 * 1024,
             },
             maximum_response_bytes: match self {
                 Self::Reveal | Self::OpenApp | Self::SettingsDocument | Self::OpenSettings => 4096,
                 Self::PickNative => 32 * 1024,
-                Self::Apps | Self::FileApps => 64 * 1024,
+                Self::OpenTargets => 64 * 1024,
                 Self::AppIcon => 256 * 1024,
                 _ => MAXIMUM_REPLY,
             },
@@ -482,22 +486,16 @@ impl Client {
         self.call(Operation::Reveal, &path).await
     }
     /// Lists verified local desktop applications available to the calling credential.
-    pub async fn apps(&self) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
-        let result: Result<Vec<LocalApp>> = self.call(Operation::Apps, &()).await?;
-        validate_apps(&result)?;
-        Ok(result)
-    }
-    /// Lists verified file-capable local desktop applications for an existing local file.
-    pub async fn file_apps(&self, path: &str) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
-        if let Err(error) = validate_path(path) {
-            return Ok(Err(error));
-        }
-        let result: Result<Vec<LocalApp>> = self.call(Operation::FileApps, &path).await?;
+    pub async fn open_targets(&self) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
+        let result: Result<Vec<LocalApp>> = self.call(Operation::OpenTargets, &()).await?;
         validate_apps(&result)?;
         Ok(result)
     }
     /// Reads a cached bounded icon for a verified local application ID.
-    pub async fn app_icon(&self, app_id: &str) -> rsi_api_protocol::Result<Result<Option<AppIcon>>> {
+    pub async fn app_icon(
+        &self,
+        app_id: &str,
+    ) -> rsi_api_protocol::Result<Result<Option<AppIcon>>> {
         if let Err(error) = validate_app_id(app_id) {
             return Ok(Err(error));
         }
@@ -865,9 +863,9 @@ mod tests {
         for invalid in ["", "VSCode", "bad/id", "bad id", &"a".repeat(65)] {
             assert_eq!(validate_app_id(invalid), Err(Failure::Invalid));
         }
-        let apps = Operation::Apps.spec();
-        assert_eq!(apps.id.name(), "apps");
-        assert_eq!(apps.id.version(), 1);
+        let apps = Operation::OpenTargets.spec();
+        assert_eq!(apps.id.name(), "open-targets");
+        assert_eq!(apps.id.version(), 2);
         assert_eq!(apps.access, OperationAccess::Credential);
         assert_eq!(apps.effect, OperationEffect::Read);
         let document = Operation::SettingsDocument.spec();

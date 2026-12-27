@@ -74,7 +74,7 @@ The deadline regression starts real blocking work behind explicit entry/release
 barriers, then advances the caller's Tokio clock. It does not depend on an OS
 worker starting within a short wall-clock deadline.
 
-Local `apps` and `settings-document` discovery, workspace `reveal`, `open-app` and `open-settings` share the
+Local `open-targets` and `settings-document` discovery, workspace `reveal`, `open-app` and `open-settings` share the
 local-operator / managed local-web credential and desktop availability checks.
 An inherited SSH launch disables all desktop operations. The Host verifies existing local
 targets before launch and invokes verified executables via structured `argv`

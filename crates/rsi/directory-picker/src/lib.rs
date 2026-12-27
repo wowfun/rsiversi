@@ -392,11 +392,10 @@ impl Owner {
     fn register(
         self: &Arc<Self>,
         registrar: &dyn ApiRegistrar,
-    ) -> rsi_api_protocol::Result<[ApiRegistration; 11]> {
+    ) -> rsi_api_protocol::Result<[ApiRegistration; 10]> {
         let register = |op: Operation, handler| registrar.register(op.spec(), handler);
         let reveal = self.clone();
         let apps = self.clone();
-        let file_apps = self.clone();
         let app_icon = self.clone();
         let pick_native = self.clone();
         let document = self.clone();
@@ -415,7 +414,7 @@ impl Owner {
                 }),
             )?,
             register(
-                Operation::Apps,
+                Operation::OpenTargets,
                 json_handler(move |context, (): ()| {
                     let owner = apps.clone();
                     async move {
@@ -430,28 +429,6 @@ impl Owner {
                         Ok(Ok::<_, Failure>(
                             Vec::<rsi_directory_picker_api::LocalApp>::new(),
                         ))
-                    }
-                }),
-            )?,
-            register(
-                Operation::FileApps,
-                json_handler(move |context, path: String| {
-                    let owner = file_apps.clone();
-                    async move {
-                        #[cfg(any(unix, windows))]
-                        {
-                            if owner.can_discover(&context.origin)? {
-                                return owner.catalog.file_apps(&owner.work, path).await;
-                            }
-                            Ok(Ok(Vec::new()))
-                        }
-                        #[cfg(not(any(unix, windows)))]
-                        {
-                            let _ = path;
-                            Ok(Ok::<_, Failure>(
-                                Vec::<rsi_directory_picker_api::LocalApp>::new(),
-                            ))
-                        }
                     }
                 }),
             )?,
