@@ -63,7 +63,9 @@ from the complete field. Larger fields carry their digest from indexing to
 avoid repeatedly hashing up to 1 MiB per result. Query selects
 up to 240 characters of plain text around the strongest phrase in the admitted
 field and maps matched text to half-open UTF-16 offsets. FTS5 owns token
-normalization for case and diacritic matches. A literal multiword phrase
+normalization for case and diacritic matches. An unfinished final search term
+matches a token prefix. This applies only to user text. Source identities and
+earlier terms stay exact. A literal multiword phrase
 takes precedence over an isolated early term. A change to the excerpt does not change the coordinates
 of the original. Each admitted row must still belong to the exact indexed Header
 or external epoch. A database with the previous metadata layout is rebuilt on

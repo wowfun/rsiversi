@@ -119,10 +119,10 @@ pub(super) struct Candidate<'a> {
 impl Candidate<'_> {
     fn preview(&self, text: &str) -> Result<(String, Vec<Highlight>)> {
         let term = self.term;
-        if let Some((at, _)) = text.match_indices(term).find(|(at, _)| {
-            !text[..*at].ends_with(char::is_alphanumeric)
-                && !text[at + term.len()..].starts_with(char::is_alphanumeric)
-        }) {
+        if let Some((at, _)) = text
+            .match_indices(term)
+            .find(|(at, _)| !text[..*at].ends_with(char::is_alphanumeric))
+        {
             return Ok(literal_excerpt(text, term, at));
         }
         // Only FTS knows how its tokenizer folded each matched token.
@@ -197,7 +197,8 @@ pub(super) fn scan_hits<'a, S, T>(
     }
     expression.push_str("body : (");
     append_terms(&mut expression, words, " AND ");
-    expression.push(')');
+    // Only the last body token may still be in progress while typing.
+    expression.push_str("*)");
     let mut statement = connection
         .prepare_cached(
             "SELECT rowid,source,metadata,body FROM documents

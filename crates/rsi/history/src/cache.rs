@@ -1163,7 +1163,8 @@ mod tests {
                 },
             )
         };
-        for term in ["cafe resume", "CAFÉ", "Café"] {
+        assert!(lookup("Caf résumé", &source).unwrap().0.is_empty());
+        for term in ["cafe resume", "CAFÉ", "Café", "Café rés", "cafe res"] {
             let (hits, more, _) = lookup(term, &source).unwrap();
             assert_eq!(hits.len(), 1);
             assert!(!more);
