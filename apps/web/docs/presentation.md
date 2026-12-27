@@ -2691,7 +2691,8 @@ updates reuse the measured width. Resizing within a docking or outline
 visibility range leaves the existing controls and keyboard focus in place.
 The 24px strips retain a quiet 2px glow with a 16px solid core and 28px
 fades on hover or capture. The glow follows the captured pointer once per
-frame. Hover alone keeps it still. Keyboard focus has a distinct accent.
+frame. Release or cancellation recenters it. Hover alone keeps it still.
+Keyboard focus has a distinct accent.
 Dragging uses `2x` symmetric scaling while
 centered and `1x` scaling while the panel holds the end edge in place.
 Each frame applies the new displacement at the current scale. Release

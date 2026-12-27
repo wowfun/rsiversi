@@ -160,6 +160,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
     if (!current) return;
     drag = null;
     delete current.handle.dataset.dragging;
+    current.handle.style.removeProperty("--rsi-width-handle-y");
     if (rafId !== null) {
       win.cancelAnimationFrame(rafId);
       rafId = null;

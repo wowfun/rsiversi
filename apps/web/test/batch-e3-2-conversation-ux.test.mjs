@@ -660,6 +660,7 @@ test("reading handles coalesce input and use local pointer coordinates without l
   assert.equal(handle.style.getPropertyValue("--rsi-width-handle-y"), "120px");
   assert.equal(rw.getResolvedWidth(), 910);
   send("pointerup", 66);
+  assert(!handle.style.getPropertyValue("--rsi-width-handle-y"));
   assert.equal(rw.getResolvedWidth(), 912);
   assert.equal(reads, 0);
   rw.dispose();
