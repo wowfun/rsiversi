@@ -243,47 +243,17 @@ const EMPTY_FORK: StoreForkBoundary = StoreForkBoundary {
     effective_turns: 0,
 };
 
-fn resolve_fork(
-    root: &Path,
-    transaction: &Transaction<'_>,
-    key: &ForkBoundaryKey,
-) -> Result<StoreForkBoundary> {
+fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<StoreForkBoundary> {
     use rsi_agent_session_protocol::ForkPoint;
 
     let session = &key.session;
     let state = session_log::load_live_session_log_state(transaction, session)?;
     let source = key.point.turn_id();
-    let step = if let ForkPoint::BeforeStep {
-        model_intent_seq, ..
-    } = key.point
-    {
-        if key.selection == ForkTurnSelection::None
-            || model_intent_seq <= 1
-            || model_intent_seq > state.durable_seq
-        {
-            return Err(StoreError::Invalid(
-                "pre-Step fork requires a durable model intent".into(),
-            ));
-        }
-        let intents = session_log::read_facts_admitted(
-            root,
-            transaction,
-            session,
-            &state,
-            &mut PagedIndexCache::default(),
-            &[model_intent_seq],
-        )?;
-        if !matches!(intents[0].body(), SessionFactBody::ModelIntent {
-            turn_id, purpose:rsi_agent_session_protocol::ModelPurpose::Conversation, ..
-        } if turn_id == source)
-        {
-            return Err(StoreError::Invalid(
-                "fork Step does not own this Conversation intent".into(),
-            ));
-        }
-        Some(model_intent_seq - 1)
-    } else {
-        None
+    let step = match key.point {
+        ForkPoint::BeforeStep {
+            model_intent_seq, ..
+        } => Some(model_intent_seq),
+        _ => None,
     };
     let cut = |turn: &session_log::IndexedTurn| match key.point {
         ForkPoint::BeforeTurn { .. } | ForkPoint::BeforeStep { .. } => Ok(turn.accepted_seq - 1),
@@ -322,13 +292,16 @@ fn resolve_fork(
     if limit != 0 {
         index = load_merged_session_index(transaction, session, index)?;
     }
-    let (_, invoking) = find_turn_anywhere(transaction, session, &index, source.as_str())?
+    let (ordinal, invoking) = find_turn_anywhere(transaction, session, &index, source.as_str())?
         .ok_or_else(|| StoreError::TurnNotFound {
             session: session.to_string(),
             turn: source.to_string(),
         })?;
     let through = cut(&invoking)?;
     if limit == 0 {
+        if step.is_some() {
+            return Err(StoreError::Invalid("pre-Step fork requires history".into()));
+        }
         return Ok(EMPTY_FORK);
     }
     let mut boundary = fork_interval(&index, through, limit)?.with_imports(
@@ -336,16 +309,24 @@ fn resolve_fork(
         index.imported_prefix(state.durable_seq),
         index.turns[0].accepted_seq,
     )?;
-    if let Some(fact_seq) = step {
-        if fact_seq < invoking.accepted_seq
-            || invoking.terminal_seq.is_some_and(|end| end <= fact_seq)
-            || index.turns.iter().any(|turn| {
-                turn.accepted_seq != invoking.accepted_seq
-                    && turn.accepted_seq <= fact_seq
-                    && turn
-                        .terminal_seq
-                        .is_none_or(|end| end >= invoking.accepted_seq)
-            })
+    if let Some(intent) = step {
+        if index.conversation_intents.binary_search(&intent).is_err()
+            || index.locate_fact(intent)?.0.turn_ord() != Some(ordinal)
+        {
+            return Err(StoreError::Invalid(
+                "fork Step does not own this Conversation intent".into(),
+            ));
+        }
+        let fact_seq = intent - 1;
+        // The merged index is in acceptance order. No earlier Turn may
+        // overlap the source, and the next Turn must begin beyond this cut.
+        if index.turns[..ordinal].iter().any(|turn| {
+            turn.terminal_seq
+                .is_none_or(|end| end >= invoking.accepted_seq)
+        }) || index
+            .turns
+            .get(ordinal + 1)
+            .is_some_and(|next| next.accepted_seq <= fact_seq)
         {
             return Err(StoreError::Invalid("unbalanced pre-Step fork".into()));
         }
@@ -1804,7 +1785,7 @@ impl SessionStore for SqliteStore {
                         reference_index::available(transaction, &key.session)?;
                         return Ok((None, hit));
                     }
-                    let boundary = resolve_fork(&owner.root, transaction, &key)?;
+                    let boundary = resolve_fork(transaction, &key)?;
                     #[cfg(test)]
                     {
                         owner.fork_resolutions.fetch_add(1, Ordering::Relaxed);
@@ -1825,10 +1806,9 @@ impl SessionStore for SqliteStore {
             )
             .await
         } else {
-            let root = self.inner.root.clone();
             self.with_reader(move |connection| {
                 let transaction = connection.transaction().map_err(sql_error)?;
-                let boundary = resolve_fork(&root, &transaction, &key)?;
+                let boundary = resolve_fork(&transaction, &key)?;
                 transaction.commit().map_err(sql_error)?;
                 Ok(boundary)
             })

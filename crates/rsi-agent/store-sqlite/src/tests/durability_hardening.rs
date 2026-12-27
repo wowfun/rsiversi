@@ -1100,6 +1100,31 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
         "appending model lifecycle facts must not replay or decode earlier turn Facts"
     );
 
+    let before = |model_intent_seq| ForkPoint::BeforeStep {
+        turn_id: turn.clone(),
+        model_intent_seq,
+    };
+    let cut = store
+        .resolve_fork_boundary(&id, &before(seq), ForkTurnSelection::All)
+        .await
+        .unwrap();
+    assert_eq!(cut.resolved_fact_seq, seq - 1);
+    assert_eq!(cut.effective_turns, 0);
+    for invalid in [0, seq - 1, seq + 1, seq + 2] {
+        assert!(matches!(
+            store
+                .resolve_fork_boundary(&id, &before(invalid), ForkTurnSelection::All)
+                .await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        store
+            .resolve_fork_boundary(&id, &before(seq), ForkTurnSelection::None)
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+
     // Duplicate ModelStarted for the same `(turn_id, effect_id)` still rejects!
     let duplicate = SessionFact::new(
         seq + 2,
