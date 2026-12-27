@@ -26,6 +26,10 @@ Store's validated tree snapshot once for sibling
 selection. Each spawn uses the current Tool names for both delegation and
 the reserved reporting name check. The collision check precedes any narrowing
 by the child's role.
+For a named role, the Kernel hashes the borrowed v1 JSON request directly
+into the durable spawn receipt. Field order and explicit nulls participate
+in its identity. The receipt binds the original Tool and model origin
+independently of subsequent edits to the role definition.
 When the live limit is tighter
 than the durable bound, spawns in the same tree share the root submission
 key, acquired in the usual session order. A delegated task uses the

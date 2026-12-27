@@ -2204,7 +2204,7 @@ impl AgentKernel {
             }
             Some(rsi_agent_session_protocol::SpawnRoleRecord {
                 seed,
-                request_sha256: spawn_request_digest(&request)?,
+                request_sha256: spawn_request_digest(&request, reference)?,
             })
         } else {
             None
@@ -2293,7 +2293,7 @@ impl AgentKernel {
             .with_delegation_policy(Some(policy))
             .and_then(|header| header.with_spawn_role(record))
             .and_then(|header| {
-                header.with_initial_output(request.output_contract.clone().map(|contract| {
+                header.with_initial_output(request.output_contract.map(|contract| {
                     rsi_agent_session_protocol::InitialOutputContract {
                         message_id: request.message_id.clone(),
                         contract,
@@ -2380,7 +2380,7 @@ impl AgentKernel {
                 Some(record),
             ) => {
                 &record.seed.reference == reference
-                    && record.request_sha256 == spawn_request_digest(request)?
+                    && record.request_sha256 == spawn_request_digest(request, reference)?
             }
             (Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference { .. }), None)
             | (_, Some(_)) => false,
@@ -2608,33 +2608,46 @@ fn spawn_selection(
     Ok(selection)
 }
 
-fn spawn_request_digest(request: &SpawnAgentRequest) -> TurnResult<String> {
+fn spawn_request_digest(
+    request: &SpawnAgentRequest,
+    reference: &rsi_agent_session_protocol::SpawnRoleReference,
+) -> TurnResult<String> {
     use sha2::{Digest as _, Sha256};
-    let Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference { reference, .. }) =
-        &request.role
-    else {
-        return Err(TurnError::Invalid(
-            "named spawn requires a reference".into(),
-        ));
-    };
     rsi_counters::observe!(Fingerprinting);
-    let value = serde_json::json!({
-        "version": 1, "reference": reference, "model": request.model,
-        "effort": request.reasoning_effort, "child": request.child_session_id,
-        "task": request.task_name, "message_id": request.message_id, "message": request.message,
-        "fork": request.fork_turns, "output": request.output_contract,
-        "parent": request.caller.header().fingerprint(),
-        "turn": request.caller.turn_id(), "effect": request.caller.tool_effect_id(),
-        "selection": request.caller.source_selection(),
-    });
     rsi_counters::observe!(Hashing);
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(
-            rsi_counters::observe!(Serialization, serde_json::to_vec(&value))
-                .map_err(|error| TurnError::Invalid(error.to_string()))?
-        )
-    ))
+    let mut digest = Sha256::new();
+    rsi_counters::observe!(
+        Serialization,
+        write_spawn_identity(&mut digest, request, reference)
+    )
+    .map_err(|error| TurnError::Invalid(error.to_string()))?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+// The order and explicit nulls are part of the stored v1 request identity.
+fn write_spawn_identity(
+    digest: &mut sha2::Sha256,
+    request: &SpawnAgentRequest,
+    reference: &rsi_agent_session_protocol::SpawnRoleReference,
+) -> serde_json::Result<()> {
+    use serde::{Serializer as _, ser::SerializeMap as _};
+    let mut serializer = serde_json::Serializer::new(digest);
+    let mut fields = serializer.serialize_map(None)?;
+    fields.serialize_entry("version", &1)?;
+    fields.serialize_entry("reference", reference)?;
+    fields.serialize_entry("model", &request.model)?;
+    fields.serialize_entry("effort", &request.reasoning_effort)?;
+    fields.serialize_entry("child", &request.child_session_id)?;
+    fields.serialize_entry("task", &request.task_name)?;
+    fields.serialize_entry("message_id", &request.message_id)?;
+    fields.serialize_entry("message", &request.message)?;
+    fields.serialize_entry("fork", &request.fork_turns)?;
+    fields.serialize_entry("output", &request.output_contract)?;
+    fields.serialize_entry("parent", request.caller.header().fingerprint())?;
+    fields.serialize_entry("turn", request.caller.turn_id())?;
+    fields.serialize_entry("effect", &request.caller.tool_effect_id())?;
+    fields.serialize_entry("selection", &request.caller.source_selection())?;
+    fields.end()
 }
 
 #[cfg(test)]

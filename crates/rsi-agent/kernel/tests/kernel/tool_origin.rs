@@ -610,6 +610,25 @@ async fn executor_cannot_inject_kernel_owned_supersession() {
     kernel.shutdown(workers).await.unwrap();
 }
 
+fn named_receipt_v1(request: &SpawnAgentRequest) -> String {
+    use sha2::{Digest as _, Sha256};
+    let Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference { reference, .. }) =
+        &request.role
+    else {
+        panic!("expected named role");
+    };
+    let value = serde_json::json!({
+        "version": 1, "reference": reference, "model": request.model,
+        "effort": request.reasoning_effort, "child": request.child_session_id,
+        "task": request.task_name, "message_id": request.message_id, "message": request.message,
+        "fork": request.fork_turns, "output": request.output_contract,
+        "parent": request.caller.header().fingerprint(),
+        "turn": request.caller.turn_id(), "effect": request.caller.tool_effect_id(),
+        "selection": request.caller.source_selection(),
+    });
+    format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()))
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -698,7 +717,7 @@ async fn named_spawn_resolves_once_and_retries_use_the_durable_seed() {
         child_session_id: SessionId::new("named-child").unwrap(),
         task_name: "named-child".into(),
         message_id: MessageId::new("named-message").unwrap(),
-        message: "review this".into(),
+        message: "review \"this\"\n示例".into(),
         fork_turns: ForkTurnSelection::None,
     };
     let (first, concurrent) = tokio::join!(
@@ -709,6 +728,10 @@ async fn named_spawn_resolves_once_and_retries_use_the_durable_seed() {
     assert_eq!(concurrent.unwrap(), first);
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
     let header = store.header(&first.session_id).await.unwrap();
+    assert_eq!(
+        header.spawn_role().unwrap().request_sha256,
+        named_receipt_v1(&request)
+    );
     assert_eq!(header.settings().default_model().model(), "chosen");
     assert_eq!(
         header.delegation_policy().unwrap().persona(),
@@ -728,8 +751,13 @@ async fn named_spawn_resolves_once_and_retries_use_the_durable_seed() {
     edited.task_name = "edited-child".into();
     edited.message_id = MessageId::new("edited-message").unwrap();
     edited.model = Some(rsi_ai_protocol::ModelRef::new("explicit", "override").unwrap());
+    let edited_digest = named_receipt_v1(&edited);
     let edited = kernel.spawn_agent(edited).await.unwrap();
     let edited_header = store.header(&edited.session_id).await.unwrap();
+    assert_eq!(
+        edited_header.spawn_role().unwrap().request_sha256,
+        edited_digest
+    );
     assert_eq!(
         edited_header.delegation_policy().unwrap().persona(),
         Some("edited instructions")
