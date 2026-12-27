@@ -109,8 +109,10 @@ async fn membership_uses_one_read_statement_for_the_entire_location_selection() 
 
 #[cfg(any(unix, windows))]
 fn trace_readers(store: &SqliteStore, mask: TraceEventCodes, trace: Option<fn(TraceEvent<'_>)>) {
-    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
-        connection.trace_v2(mask, trace).unwrap();
+    for reader in &store.test_catalog().readers {
+        if let Some(connection) = reader.lock().unwrap().as_mut() {
+            connection.trace_v2(mask, trace).unwrap();
+        }
     }
 }
 
@@ -452,14 +454,11 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                 matches!(store.put_cas(bytes.clone()).await, Err(StoreError::Io(_))),
                 "{step:?} {phase:?}"
             );
-            let count: i64 = store
-                .test_catalog()
-                .readers
+            let count: i64 = store.test_catalog().readers[0]
                 .lock()
                 .unwrap()
-                .last()
+                .as_ref()
                 .unwrap()
-                .1
                 .query_row("SELECT COUNT(*) FROM cas_objects", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(count, 0, "{step:?} {phase:?}");
@@ -485,14 +484,11 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                 bytes.as_ref()
             );
             assert_eq!(store.put_cas(bytes).await.unwrap(), reference);
-            let count: i64 = store
-                .test_catalog()
-                .readers
+            let count: i64 = store.test_catalog().readers[0]
                 .lock()
                 .unwrap()
-                .last()
+                .as_ref()
                 .unwrap()
-                .1
                 .query_row("SELECT COUNT(*) FROM cas_objects", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(count, 1);
@@ -1170,8 +1166,8 @@ fn repeated_validation_retains_one_entry_without_displacing_a_neighbor() {
 fn recent_session_cursor_seeks_both_columns_of_the_ordering_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let readers = store.test_catalog().readers.lock().unwrap();
-    let connection = &readers.last().unwrap().1;
+    let slot = store.test_catalog().readers[0].lock().unwrap();
+    let connection = slot.as_ref().unwrap();
     let detail = connection
         .query_row(
             "EXPLAIN QUERY PLAN
@@ -1191,8 +1187,8 @@ fn recent_session_cursor_seeks_both_columns_of_the_ordering_index() {
 fn agent_cursor_queries_seek_their_complete_ordering_keys() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let readers = store.test_catalog().readers.lock().unwrap();
-    let connection = &readers.last().unwrap().1;
+    let slot = store.test_catalog().readers[0].lock().unwrap();
+    let connection = slot.as_ref().unwrap();
 
     let ready_messages = connection
         .query_row(
@@ -1433,8 +1429,8 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
     assert_eq!(after.durable_seq, 2);
     assert_eq!(after.facts.len(), 2);
 
-    let readers = store.test_catalog().readers.lock().unwrap();
-    let reader = &readers.last().unwrap().1;
+    let slot = store.test_catalog().readers[0].lock().unwrap();
+    let reader = slot.as_ref().unwrap();
     assert_eq!(
         reader
             .query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
@@ -3569,7 +3565,8 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
         })
         .await
         .unwrap();
-    let readers = store.test_catalog().readers.lock().unwrap();
+    let primary = store.test_catalog().readers[0].lock().unwrap();
+    let secondary = store.test_catalog().readers[1].lock().unwrap();
     let guard = Arc::new(());
     let weak = Arc::downgrade(&guard);
     let pool = rsi_api_protocol::ByteBudget::default();
@@ -3593,7 +3590,7 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(weak.upgrade().is_some());
     assert_eq!(pool.used(), 0);
-    drop(readers);
+    drop((primary, secondary));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while weak.strong_count() != 0 {
             tokio::task::yield_now().await;

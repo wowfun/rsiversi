@@ -263,26 +263,23 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
     static BODY_SELECTS: AtomicU64 = AtomicU64::new(0);
     let (root, store, id) = summary_mailbox().await;
     store.validate_session(&id).await.unwrap();
-    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
-        connection
-            .trace_v2(
-                TraceEventCodes::SQLITE_TRACE_STMT,
-                Some(|event: rusqlite::trace::TraceEvent<'_>| {
-                    if let TraceEvent::Stmt(_, sql) = event
-                        && sql.trim_start().starts_with("SELECT")
-                    {
-                        SELECTS.fetch_add(1, Ordering::Relaxed);
-                        if ["session_index", "tail_frame", "header_json"]
-                            .iter()
-                            .any(|column| sql.contains(column))
-                        {
-                            BODY_SELECTS.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }),
-            )
-            .unwrap();
-    }
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event| {
+            if let TraceEvent::Stmt(_, sql) = event
+                && sql.trim_start().starts_with("SELECT")
+            {
+                SELECTS.fetch_add(1, Ordering::Relaxed);
+                if ["session_index", "tail_frame", "header_json"]
+                    .iter()
+                    .any(|column| sql.contains(column))
+                {
+                    BODY_SELECTS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }),
+    );
     for _ in 0..3 {
         let summary = store.read_agent_mailbox_summary(&id).await.unwrap();
         assert_eq!(
@@ -301,14 +298,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
         "source lookup stays in the existing summary query"
     );
     assert_eq!(BODY_SELECTS.load(Ordering::Relaxed), 0);
-    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
-        connection
-            .trace_v2(
-                TraceEventCodes::empty(),
-                None::<fn(rusqlite::trace::TraceEvent<'_>)>,
-            )
-            .unwrap();
-    }
+    trace_readers(&store, TraceEventCodes::empty(), None);
     for (seq, message_id, expected) in [
         (4, "z-first", Some(AgentMessageSourceKind::Application)),
         (5, "a-second", None),

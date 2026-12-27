@@ -452,14 +452,11 @@ async fn seed_paged_history(root: &Path) -> SessionId {
             .unwrap();
             expected_seq += 3;
         }
-        let spilled_pages: i64 = store
-            .test_catalog()
-            .readers
+        let spilled_pages: i64 = store.test_catalog().readers[0]
             .lock()
             .unwrap()
-            .last()
+            .as_ref()
             .unwrap()
-            .1
             .query_row(
                 "SELECT COUNT(*) FROM session_index_pages WHERE session_id = ?1",
                 [id.as_str()],
@@ -525,8 +522,8 @@ async fn check_page_lookups(store: &SqliteStore, id: &SessionId, end: u64) {
             PagedIndexCache, visit_fact_metas_backward, visit_fact_metas_forward,
         };
         use std::ops::ControlFlow;
-        let readers = store.test_catalog().readers.lock().unwrap();
-        let db = &readers.last().unwrap().1;
+        let slot = store.test_catalog().readers[0].lock().unwrap();
+        let db = slot.as_ref().unwrap();
         let state = crate::session_log::load_any_session_log_state(db, id).unwrap();
         let mut pages = PagedIndexCache::default();
         let (last, _) = pages.locate_fact(db, id, &state.index, end).unwrap();
@@ -911,14 +908,11 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
         }],
     };
     store.begin_purge(request).await.unwrap().unwrap();
-    let other_has_tail: bool = store
-        .test_catalog()
-        .readers
+    let other_has_tail: bool = store.test_catalog().readers[0]
         .lock()
         .unwrap()
-        .last()
+        .as_ref()
         .unwrap()
-        .1
         .query_row(
             "SELECT octet_length(log_blob) >= 4 AND substr(log_blob, 1, 4) != X'00000000'
                 AND COALESCE(json_extract(meta_json, '$.lb'), 0) = 0

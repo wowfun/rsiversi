@@ -494,14 +494,11 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
         queries, 1,
         "a bounded summary batch needs one metadata query"
     );
-    {
-        let mut readers = store.test_catalog().readers.lock().unwrap();
-        assert_eq!(readers.len(), 2, "both readers must be open and traced");
-        assert_ne!(readers[0].0, readers[1].0);
-        readers.reverse();
-    }
+    let (release, first) = admission::hold_reader(&store).await;
     ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
     assert_eq!(store.activity_summaries(&requested).await.unwrap(), rows);
+    release.send(()).unwrap();
+    first.await.unwrap().unwrap();
     assert_eq!(
         ACTIVITY_STATEMENTS.load(Ordering::Relaxed),
         1,

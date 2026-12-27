@@ -753,7 +753,7 @@ mod tests {
     use crate::{AppendBatch, SessionStore, SqliteStore};
     use async_trait::async_trait;
     use rsi_agent_session_protocol::{
-        AgentPath, AgentPresetId, ExecutionOwner, ModelSelection, PluginChildTarget,
+        AgentPath, AgentPresetId, ExecutionOwner, ModelSelection, PluginChildTarget, TurnId,
     };
     use rsi_agent_store_protocol::{
         ActivityScope, ExecutionLocations, MaintenanceOperationId, PurgeRequest, PurgeTarget,
@@ -990,6 +990,22 @@ mod tests {
             .await
             .unwrap();
         let reads = async {
+            let _proof = reopened.prepare_session(id).await.unwrap();
+            assert_eq!(
+                reopened
+                    .read_inbox_control_state(id, true)
+                    .await
+                    .unwrap()
+                    .durable_fact_seq,
+                0
+            );
+            assert_eq!(
+                reopened
+                    .checkpoint_target(id, &TurnId::new("missing").unwrap(), 0, 1, 1)
+                    .await
+                    .unwrap(),
+                None
+            );
             let one = std::slice::from_ref(id);
             assert!(
                 reopened.session_access(one).await.unwrap()[0]
@@ -1054,6 +1070,40 @@ mod tests {
                 .is_ready()
         );
         drop(readers);
+    }
+
+    #[tokio::test]
+    async fn queued_validation_does_not_publish_a_compact_pin_as_a_catalog_proof() {
+        let root = private_tempdir();
+        let (_, records) = MemoryBlankUnit::new();
+        let store = SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records))
+            .unwrap();
+        store.inner.database().unwrap();
+        let header = test_header("queued-blank");
+        let id = header.session_id();
+        let lane = store.inner.validation_admission.acquire().await.unwrap();
+        let mut waiting = std::pin::pin!(store.validate_session(id));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_pending()
+        );
+        store.save_blank(header.clone(), None).await.unwrap();
+        let _proof = store.prepare_session(id).await.unwrap();
+        drop(lane);
+        waiting.await.unwrap();
+        assert!(
+            store
+                .inner
+                .database()
+                .unwrap()
+                .validation_reader
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        check_blank_without_catalog_reader(&store, &header).await;
     }
 
     async fn check_mixed_reads(reopened: &SqliteStore, promoted: &SessionId, blank: &SessionId) {

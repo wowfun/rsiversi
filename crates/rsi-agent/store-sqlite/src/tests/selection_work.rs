@@ -433,8 +433,8 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         trace_readers(&store, TraceEventCodes::empty(), None);
         eprintln!("waiting unrelated={unrelated} vm={samples:?}");
         work.push(samples);
-        let readers = store.test_catalog().readers.lock().unwrap();
-        let connection = &readers.last().unwrap().1;
+        let slot = store.test_catalog().readers[0].lock().unwrap();
+        let connection = slot.as_ref().unwrap();
         let sql = catalog_records::PENDING_KEYS_SQL;
         let mut plan = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -977,8 +977,8 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                     .unwrap();
             }
             let explain = |sql: &str, after: Option<&str>| {
-                let mut readers = store.test_catalog().readers.lock().unwrap();
-                let (_, reader) = readers.last_mut().unwrap();
+                let slot = store.test_catalog().readers[0].lock().unwrap();
+                let reader = slot.as_ref().unwrap();
                 reader
                     .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                     .unwrap()

@@ -36,6 +36,11 @@ impl Default for ColdValidation {
 }
 
 impl ColdValidation {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn record_hit(&self) {
+        self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn caller(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
         rsi_counters::observe!(Budgets);
         self.callers.try_acquire().map_err(|_| self.refused())
@@ -124,9 +129,17 @@ impl ProofJob {
             let lane = lane.clone();
             tokio::spawn(async move {
                 rsi_counters::observe!(Budgets);
-                match lane.acquire_owned().await {
-                    Ok(permit) => self.dispatch(permit),
-                    Err(_) => self.finish(Err(closed())),
+                let Ok(permit) = lane.acquire_owned().await else {
+                    return self.finish(Err(closed()));
+                };
+                let PendingProof { owner, session, .. } = &self.pending;
+                if owner.touch_validated_session(session) {
+                    // A pin may belong to a compact blank. Reuse it in place
+                    // without publishing a new catalog proof.
+                    drop(permit);
+                    self.finish(Ok(()));
+                } else {
+                    self.dispatch(permit);
                 }
             });
         }
@@ -144,12 +157,7 @@ impl ProofJob {
                 #[cfg(feature = "test-support")]
                 dispatched,
                 ReadMode::Proof,
-                |transaction| {
-                    if !owner.touch_validated_session(session) {
-                        owner.validate_selected(transaction, session)?;
-                    }
-                    Ok(())
-                },
+                |transaction| owner.validate_selected(transaction, session),
                 |()| {
                     let mut cache = owner.validated_sessions.lock().map_err(|_| {
                         StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
@@ -376,32 +384,54 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
-        if self.is_blank(id)? {
+        if self.has_cached_proof(id) || self.is_blank(id)? {
             return Ok(());
         }
-        self.ensure_catalog_validated(id).await
+        self.validate_after_miss(id).await
     }
 
-    pub(super) async fn ensure_catalog_validated(&self, id: &SessionId) -> Result<()> {
-        let cold = &self.inner.cold_validation;
-        let cached = || {
-            let hit = self.inner.touch_validated_session(id);
-            #[cfg(any(test, feature = "test-support"))]
-            if hit {
-                cold.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-            }
-            hit
-        };
-        if cached() {
-            return Ok(());
+    /// True for a compact blank. Otherwise establishes the required catalog
+    /// proof before the caller opens an indexed read.
+    pub(super) async fn is_blank_for_indexed_read(&self, id: &SessionId) -> Result<bool> {
+        let (resident, pinned) =
+            self.inner
+                .validated_sessions
+                .lock()
+                .map_or((false, false), |mut cache| {
+                    let resident = cache.touch(id);
+                    (resident, !resident && cache.has_live_pin(id))
+                });
+        // Only catalog sessions enter the LRU. Live pins also cover compact blanks.
+        if !resident && self.is_blank(id)? {
+            return Ok(true);
         }
+        if resident || pinned {
+            #[cfg(any(test, feature = "test-support"))]
+            self.inner.cold_validation.record_hit();
+        } else {
+            self.validate_after_miss(id).await?;
+        }
+        Ok(false)
+    }
+
+    fn has_cached_proof(&self, id: &SessionId) -> bool {
+        let hit = self.inner.touch_validated_session(id);
+        #[cfg(any(test, feature = "test-support"))]
+        if hit {
+            self.inner.cold_validation.record_hit();
+        }
+        hit
+    }
+
+    pub(super) async fn validate_after_miss(&self, id: &SessionId) -> Result<()> {
+        let cold = &self.inner.cold_validation;
         let _caller = cold.caller()?;
         let (mut result, job) = {
             let mut flights = cold
                 .flights
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cached() {
+            if self.has_cached_proof(id) {
                 return Ok(());
             }
             if let Some(result) = flights.get(id) {

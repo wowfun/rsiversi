@@ -508,5 +508,31 @@ async fn healthy_concurrent_reader_is_retained_for_ordered_shutdown() {
     );
     release.send(()).unwrap();
     healthy.await.unwrap().unwrap();
-    assert_eq!(store.test_catalog().readers.lock().unwrap().len(), 1);
+    assert!(store.test_catalog().readers[0].lock().unwrap().is_some());
+    assert!(store.test_catalog().readers[1].lock().unwrap().is_none());
+    assert!(store.with_reader(|_| Ok(())).await.is_err());
+}
+
+#[test]
+fn overlapping_reader_retries_a_failed_open_and_reuses_its_connection() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let catalog = store.test_catalog();
+    let admission = &store.inner.reader_admission;
+    let (slot, _first) = catalog.reader(root.path(), admission).unwrap();
+    assert_eq!(slot, 0);
+    assert!(catalog.readers[1].lock().unwrap().is_none());
+    let missing = root.path().join("missing");
+    assert!(catalog.reader(&missing, admission).is_err());
+    assert!(!admission.is_closed());
+    let (slot, second) = catalog.reader(root.path(), admission).unwrap();
+    assert_eq!(slot, 1);
+    drop(second);
+    let (_, retained) = catalog.reader(&missing, admission).unwrap();
+    let value: i32 = retained
+        .as_ref()
+        .unwrap()
+        .query_row("SELECT 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(value, 1);
 }

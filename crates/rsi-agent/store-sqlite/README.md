@@ -769,10 +769,19 @@ nothing and eviction requires fresh validation in the absence of a live pin.
 The 2 MiB bound covers maximum-length identities, their table and list nodes,
 the independent 256 pin entries and one transient insertion. Charge the
 worst-case size at compile time. No historical keys are kept after eviction.
-The serialized validation lane checks the cache again after admission. Metadata reads neither fill nor touch the cache. The
-cache reuse and post-commit marking are optional: poisoning disables both,
-while in-use pins remain independent. Pins retain proof and admission capacity,
-not the Store or its writer lock; they confer no authority after the Store closes.
+Metadata reads leave LRU membership and order unchanged. Poisoning disables
+cache reuse and post-commit marking while in-use pins remain independent.
+Pins retain proof and admission capacity. They leave the Store and writer lock
+free to close and confer no authority after that point.
+
+Preparation shares a live pin or pins a resident proof under one cache lock.
+Only misses consult compact blanks and cold validation. Once retirement starts,
+every preparation still confirms availability before admitting a lease.
+The LRU contains only catalog proofs. Indexed reads can use a hit to skip
+checking compact blanks. A live pin without a resident proof can belong to
+either kind of Session, so that case still checks the compact store.
+Compact blanks have no checkpoint target.
+
 Cache failure cannot turn a successful
 durable commit into an error. Cold proof publication still requires a usable cache,
 as described by the validation failure contract below. Cold validation
@@ -950,8 +959,11 @@ The validation reader uses a 100 ms busy timeout. Private reads check cancellati
 at Rust record boundaries and every 1,000 SQLite VM operations. Cancellation
 ends before transaction settlement and the handler is removed before connection
 reuse. Shared proofs have no cancellation token or SQLite progress callback.
-Validation rechecks the proof cache after admission. A complete successful read
-commit publishes its proof even if its last waiter subsequently leaves. Long cold scans
+Queued validation rechecks the proof cache after admission. If another
+operation supplied a proof or live pin in the meantime, validation reuses
+it directly without starting a blocking job or adding a catalog proof.
+A successful read commit publishes its proof even if its last waiter
+subsequently leaves. Long cold scans
 therefore do not hold the foreground reader or writer.
 Multi-statement reads, including fork selection,
 use a deferred transaction so watermarks and rows come from one WAL snapshot.
@@ -1158,17 +1170,18 @@ refuses unfinished Session/CAS deletions, obtains the same writer lease, uses
 SQLite VACUUM, and reports database-file bytes before and after checkpointing.
 Neither Session purge nor CAS collection promises to shrink the database file.
 
-The catalog opens one foreground reader. An overlapping read opens the
-second only when the first is checked out. A failed open leaves the second
-available for a later attempt. The two admission permits cover checkout
-through return, including the connection's single post-operation transaction
-check. The writer and cold-validation reader retain separate single-slot lanes. Each
-blocking job owns its reader, admission slot and Store until actual completion,
+Each foreground reader stays in a separately locked slot. Reads use the
+first slot unless busy. Only an overlapping read opens the second, and
+a failed open leaves that slot available to retry. The two admission
+permits cover slot selection through release, including the connection's
+single post-operation transaction check. The writer and cold-validation
+reader retain separate single-slot lanes. Each blocking job owns its
+reader, admission slot and Store until actual completion,
 including cancellation of its async waiter. A panic or a connection left outside
 autocommit closes that entire lane's admission and wakes queued callers with Io;
 unhealthy connections are dropped immediately, releasing transactions and WAL
 read marks, and are never recycled or automatically reopened. Healthy concurrent
-readers return to the pool for ordered shutdown even after lane admission closes. Post-write
+readers stay in their slots for ordered shutdown even after lane admission closes. Post-write
 proof maintenance does not run on a condemned connection or replace its lane error. Shutdown
 still drains jobs and closes all readers before the writer and its exclusive lease.
 

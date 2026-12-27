@@ -198,10 +198,9 @@ impl SqliteStore {
         session: &SessionId,
         read: impl FnOnce(&Connection, &SessionId) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        if self.is_blank(session)? {
+        if self.is_blank_for_indexed_read(session).await? {
             return Ok(T::default());
         }
-        self.ensure_catalog_validated(session).await?;
         let id = session.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
@@ -551,7 +550,7 @@ impl SessionStore for SqliteStore {
         id: &SessionId,
         message: std::num::NonZeroU64,
     ) -> Result<rsi_agent_store_protocol::StoreMessageFeedback> {
-        if self.is_blank(id)? {
+        if self.is_blank_for_indexed_read(id).await? {
             return Ok(rsi_agent_store_protocol::StoreMessageFeedback {
                 watermarks: StoreSessionWatermarks {
                     session_id: id.clone(),
@@ -561,7 +560,6 @@ impl SessionStore for SqliteStore {
                 current: None,
             });
         }
-        self.ensure_catalog_validated(id).await?;
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
@@ -621,10 +619,9 @@ impl SessionStore for SqliteStore {
         use rsi_agent_session_protocol::ModelEventPurpose;
         let is_compaction = matches!(purpose, ModelEventPurpose::ContextCompaction);
         let _ = sqlite_u64("intent cursor", before)?;
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(None);
         }
-        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
             let tx = crate::read_snapshot(connection)?;
@@ -648,10 +645,9 @@ impl SessionStore for SqliteStore {
         turn_id: &TurnId,
         effect_id: &rsi_agent_session_protocol::EffectId,
     ) -> Result<bool> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(false);
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
@@ -1014,10 +1010,9 @@ impl SessionStore for SqliteStore {
         rsi_agent_store_protocol::StoreDomainWatermarks,
         Option<rsi_agent_store_protocol::StoreGenerationSelection>,
     )> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok((BLANK_DOMAIN_WATERMARKS, None));
         }
-        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
@@ -1033,13 +1028,12 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreDomainAdmissionSnapshot> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return rsi_agent_store_protocol::StoreDomainAdmissionSnapshot::new(
                 BLANK_DOMAIN_WATERMARKS,
                 Vec::new(),
             );
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         self.with_reader_named(StoreOperation::Watermarks, move |connection| {
             domain::read_admission(connection, &session_id)
@@ -1053,7 +1047,7 @@ impl SessionStore for SqliteStore {
         at_control_seq: Option<u64>,
         domain: Option<&str>,
     ) -> Result<rsi_agent_store_protocol::StoreDomainStatePage> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             rsi_agent_store_protocol::select_domain_horizon(0, at_control_seq)?;
             return Ok(rsi_agent_store_protocol::StoreDomainStatePage {
                 durable_fact_seq: 0,
@@ -1064,7 +1058,6 @@ impl SessionStore for SqliteStore {
                 states: Vec::new(),
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let domain = domain.map(str::to_owned);
         let owner = Arc::clone(&self.inner);
@@ -1093,11 +1086,10 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<Vec<rsi_agent_store_protocol::StoreDomainState>> {
         rsi_agent_store_protocol::validate_domain_version_limit(limit)?;
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             rsi_agent_store_protocol::select_domain_horizon(0, at_control_seq)?;
             return Ok(Vec::new());
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let domain = domain.to_owned();
         let owner = Arc::clone(&self.inner);
@@ -1122,10 +1114,9 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         request_id: &rsi_agent_session_protocol::DomainRequestId,
     ) -> Result<Option<AgentControlRecord>> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(None);
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let request_id = request_id.clone();
         let root = Arc::clone(&self.inner.root);
@@ -1191,7 +1182,7 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         turn_id: &TurnId,
     ) -> Result<rsi_agent_store_protocol::StoreTurnDomainUsage> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(rsi_agent_store_protocol::StoreTurnDomainUsage {
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
@@ -1199,7 +1190,6 @@ impl SessionStore for SqliteStore {
                 bytes: 0,
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
@@ -1695,7 +1685,7 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreTurnFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             if after_seq > 0 {
                 return Err(StoreError::Invalid(
                     "turn Fact cursor exceeds the durable tail".into(),
@@ -1706,7 +1696,6 @@ impl SessionStore for SqliteStore {
                 turn: turn_id.to_string(),
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
@@ -1803,13 +1792,12 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         turn_id: &TurnId,
     ) -> Result<StoreTurnBoundary> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Err(StoreError::TurnNotFound {
                 session: session_id.to_string(),
                 turn: turn_id.to_string(),
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
@@ -1858,13 +1846,12 @@ impl SessionStore for SqliteStore {
         point: &rsi_agent_session_protocol::ForkPoint,
         selection: ForkTurnSelection,
     ) -> Result<StoreForkBoundary> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Err(StoreError::TurnNotFound {
                 session: session_id.to_string(),
                 turn: point.turn_id().to_string(),
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let historical = selection != ForkTurnSelection::None;
         if historical
             && let Some(hit) = self
@@ -1930,7 +1917,7 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreOpenTurnPage> {
         validate_read_limit(limit)?;
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             if after_accepted_seq > 0 {
                 return Err(StoreError::Invalid(
                     "open-turn cursor exceeds the durable tail".into(),
@@ -1944,7 +1931,6 @@ impl SessionStore for SqliteStore {
                 has_more: false,
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
@@ -2508,7 +2494,7 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         include_pending: bool,
     ) -> Result<StoreInboxControlState> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(StoreInboxControlState {
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
@@ -2519,7 +2505,6 @@ impl SessionStore for SqliteStore {
                 pending_message_ids: Vec::new(),
             });
         }
-        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
             if !include_pending {
@@ -2875,10 +2860,9 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
     ) -> Result<Option<StoreActiveActivation>> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(None);
         }
-        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
@@ -3004,7 +2988,9 @@ impl SessionStore for SqliteStore {
         min_facts: u64,
         min_bytes: usize,
     ) -> Result<Option<u64>> {
-        self.ensure_catalog_validated(session_id).await?;
+        if self.is_blank_for_indexed_read(session_id).await? {
+            return Ok(None);
+        }
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
@@ -3055,10 +3041,9 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         reservation: rsi_api_protocol::ByteAdmission,
     ) -> Result<Option<StoredContextCheckpoint>> {
-        if self.is_blank(session_id)? {
+        if self.is_blank_for_indexed_read(session_id).await? {
             return Ok(None);
         }
-        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {

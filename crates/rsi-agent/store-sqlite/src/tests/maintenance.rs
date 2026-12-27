@@ -317,7 +317,7 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
     let store = SqliteStore::open(root.path()).unwrap();
     let request = seed(&store, "retiring-reads", 200).await;
     let id = &request.targets[0].session_id;
-    store.validate_session(id).await.unwrap();
+    let _proof = store.prepare_session(id).await.unwrap();
     store.begin_purge(request.clone()).await.unwrap().unwrap();
     assert!(
         !store
@@ -335,6 +335,8 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
             );
         };
     }
+    unavailable!(store.prepare_session(id));
+    unavailable!(store.validate_session(id));
     unavailable!(store.read_domain_request(id, &DomainRequestId::new("request").unwrap()));
     unavailable!(store.read_queue_slot(id, &QueueSlotId::new("slot").unwrap()));
     unavailable!(store.read_queue_mutation(id, &QueueOperationId::new("mutation").unwrap()));

@@ -450,7 +450,7 @@ impl StoreInner {
             .map_err(sql_error)?;
         self.retirement_started.store(retired, Ordering::Release);
         Ok(DatabaseConnections {
-            readers: Mutex::new(vec![(0, reader_connection)]),
+            readers: [Mutex::new(Some(reader_connection)), Mutex::new(None)],
             validation_reader: Mutex::new(None),
             writer: Mutex::new(WriterSlot {
                 connection: Some(writer_connection),
@@ -540,8 +540,11 @@ impl Drop for StoreInner {
         let Some(database) = self.connections.get_mut() else {
             return;
         };
-        if let Ok(readers) = database.readers.get_mut() {
-            readers.clear();
+        for slot in &mut database.readers {
+            let reader = slot
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(reader.take());
         }
         if let Ok(reader) = database.validation_reader.get_mut() {
             drop(reader.take());
@@ -571,34 +574,38 @@ struct WriterSlot {
 
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
-    readers: Mutex<Vec<(usize, Connection)>>,
+    readers: [Mutex<Option<Connection>>; 2],
     validation_reader: Mutex<Option<Connection>>,
     writer: Mutex<WriterSlot>,
     #[cfg(windows)]
     _database: File,
 }
 
-struct ReaderLease<'a> {
-    slot: usize,
-    connection: Option<Connection>,
-    readers: &'a Mutex<Vec<(usize, Connection)>>,
-    admission: &'a Semaphore,
-}
-impl Drop for ReaderLease<'_> {
-    fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            // run_connection takes an unhealthy connection before returning.
-            if std::thread::panicking() {
-                self.admission.close();
-            } else {
-                match self.readers.lock() {
-                    Ok(mut readers) => readers.push((self.slot, connection)),
-                    Err(_) => self.admission.close(),
-                }
-            }
+impl DatabaseConnections {
+    fn reader(
+        &self,
+        root: &Path,
+        admission: &Semaphore,
+    ) -> Result<(usize, std::sync::MutexGuard<'_, Option<Connection>>)> {
+        let poisoned = || {
+            admission.close();
+            StoreError::Io("SQLite reader connection mutex was poisoned".into())
+        };
+        match self.readers[0].try_lock() {
+            Ok(first) => return Ok((0, first)),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(poisoned()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
         }
+        // Two permits cover checkout through slot release. While a worker
+        // holds the first slot, the second is free for the other permit.
+        let mut second = self.readers[1].lock().map_err(|_| poisoned())?;
+        if second.is_none() && !admission.is_closed() {
+            *second = Some(open_reader(&root.join("sessions.sqlite3"))?);
+        }
+        Ok((1, second))
     }
 }
+
 fn open_reader(path: &Path) -> Result<Connection> {
     let reader = Connection::open_with_flags(
         path,
@@ -667,16 +674,17 @@ impl Default for ValidatedSessionCache {
 
 impl ValidatedSessionCache {
     fn has_proof(&mut self, id: &SessionId) -> bool {
-        if let Some(pin) = self.pins.get(id) {
+        self.has_live_pin(id) || self.touch(id)
+    }
+
+    fn has_live_pin(&mut self, id: &SessionId) -> bool {
+        self.pins.get(id).is_some_and(|pin| {
             #[cfg(test)]
             {
                 self.pin_entries_examined += 1;
             }
-            if pin.strong_count() > 0 {
-                return true;
-            }
-        }
-        self.touch(id)
+            pin.strong_count() > 0
+        })
     }
 
     fn touch(&mut self, session_id: &SessionId) -> bool {
@@ -947,33 +955,11 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.reader_measurements.clone()),
             move || {
-                let database = owner.database()?;
-                let readers = &database.readers;
-                let popped = readers
-                    .lock()
-                    .map_err(|_| {
-                        owner.reader_admission.close();
-                        StoreError::Io("SQLite reader pool mutex was poisoned".into())
-                    })?
-                    .pop();
-                let (slot, connection) = if let Some(pair) = popped {
-                    pair
-                } else {
-                    // Two permits cover checkout through return. An empty healthy
-                    // pool means the other worker holds the sole open reader (0).
-                    if owner.reader_admission.is_closed() {
-                        return Err(StoreError::Io("SQLite lane closed".into()));
-                    }
-                    (1, open_reader(&owner.root.join("sessions.sqlite3"))?)
-                };
-                let mut lease = ReaderLease {
-                    slot,
-                    connection: Some(connection),
-                    readers,
-                    admission: &owner.reader_admission,
-                };
+                let (slot, mut reader) = owner
+                    .database()?
+                    .reader(&owner.root, &owner.reader_admission)?;
                 let _epoch_guard = owner.enter_reader_epoch(slot);
-                run_connection(&mut lease.connection, &owner.reader_admission, operation)
+                run_connection(&mut reader, &owner.reader_admission, operation)
             },
         )
         .await
