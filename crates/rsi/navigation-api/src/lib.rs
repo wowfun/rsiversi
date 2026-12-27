@@ -183,6 +183,10 @@ pub struct NavigationPage {
 /// A pinned record remains removable when its durable Header has disappeared.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "At most 64 pins share a page. Boxing would allocate individually for every available row."
+)]
 pub enum PinnedEntry {
     /// Indexed durable identity and its metadata.
     Available {

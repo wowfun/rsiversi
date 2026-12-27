@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct FixtureOwner {
     pub owner: Arc<Navigation>,
-    pub _storage: Arc<TestDomain>,
+    pub storage: Arc<TestDomain>,
 }
 impl std::ops::Deref for FixtureOwner {
     type Target = Arc<Navigation>;

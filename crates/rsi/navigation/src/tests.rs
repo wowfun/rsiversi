@@ -223,8 +223,6 @@ async fn navigation_query_excludes_delegated_subagents_and_keeps_independent_for
 async fn archive_selection_includes_both_partitions_only_when_requested() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
-        workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 1,
             ..Counts::default()
@@ -249,6 +247,7 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
             ),
         ]
         .into(),
+        ..Document::default()
     });
     assert_eq!(NavigationFilter::default().archived, Some(false));
     for (archived, expected, pins) in [(Some(false), 298, 1), (Some(true), 1, 0), (None, 299, 1)] {
@@ -576,10 +575,7 @@ async fn owner_with_store(store: Arc<rsi_agent_testkit::MemoryStore>) -> Fixture
             rsi_meta::Execution::native(tokio::runtime::Handle::current()),
         ),
     });
-    FixtureOwner {
-        owner,
-        _storage: storage,
-    }
+    FixtureOwner { owner, storage }
 }
 #[tokio::test]
 async fn provisional_members_remain_discoverable_in_pages_pins_and_exact_order() {
@@ -1124,9 +1120,6 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
     let store = Arc::new(rsi_agent_testkit::MemoryStore::new());
     let owner = owner_with_store(store.clone()).await;
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
-        workspace_orders: BTreeMap::new(),
-        counts: Counts::default(),
         revision: 1,
         records: [(
             SessionId::new("row-065").unwrap(),
@@ -1137,6 +1130,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
             .into(),
         )]
         .into(),
+        ..Document::default()
     });
     let seed = owner
         .order_seed(&CallOrigin::Local, OrderScope::All)
@@ -1240,11 +1234,9 @@ fn metadata_bounds_reject_durable_and_external_oversize_or_control_titles() {
         .collect();
     assert!(
         Document {
-            members: Default::default(),
-            workspace_orders: BTreeMap::new(),
-            counts: Counts::default(),
             revision: 1,
-            records
+            records,
+            ..Document::default()
         }
         .validate()
         .is_err()
@@ -1263,14 +1255,13 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         .map(|id| (SessionId::new(id).unwrap(), metadata.clone().into()))
         .into();
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
-        workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 3,
             ..Counts::default()
         },
         revision: 7,
         records,
+        ..Document::default()
     });
     let page = owner
         .query(&CallOrigin::Local, NavigationFilter::default(), None)
@@ -1384,8 +1375,6 @@ fn legacy_metadata_and_pin_capacity_have_explicit_durable_semantics() {
 async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
-        workspace_orders: BTreeMap::new(),
         counts: Counts {
             pins: 64,
             ..Counts::default()
@@ -1403,6 +1392,7 @@ async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
                 )
             })
             .collect(),
+        ..Document::default()
     });
     let page = owner
         .query(&CallOrigin::Local, NavigationFilter::default(), None)
@@ -1862,9 +1852,6 @@ async fn missing_unpinned_metadata_can_be_cleared_with_revision_cas() {
     Arc::get_mut(&mut owner).unwrap().domain = domain.domain.clone();
     let missing = SessionId::new("gone").unwrap();
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
-        workspace_orders: BTreeMap::new(),
-        counts: Counts::default(),
         revision: 7,
         records: [(
             missing.clone(),
@@ -1876,6 +1863,7 @@ async fn missing_unpinned_metadata_can_be_cleared_with_revision_cas() {
             .into(),
         )]
         .into(),
+        ..Document::default()
     });
     Arc::make_mut(&mut owner.state.lock().unwrap().document)
         .validate()
@@ -2572,7 +2560,6 @@ async fn purge_cleanup_requires_completion_preserves_other_records_and_retries_c
         pinned: true,
     };
     owner.state.lock().unwrap().document = Arc::new(Document {
-        members: Default::default(),
         workspace_orders: [(
             workspace.clone(),
             WorkspaceAccount {
@@ -2581,13 +2568,13 @@ async fn purge_cleanup_requires_completion_preserves_other_records_and_retries_c
             },
         )]
         .into(),
-        counts: Counts::default(),
         revision: 7,
         records: [
             (selected.clone(), metadata.clone().into()),
             (other.clone(), metadata.clone().into()),
         ]
         .into(),
+        ..Document::default()
     });
     Arc::make_mut(&mut owner.state.lock().unwrap().document)
         .validate()
@@ -2737,7 +2724,7 @@ async fn lost_title_result_survives_reopen_without_a_second_dispatch() {
     let session = SessionId::new("row-001").unwrap();
     let turn = TurnId::new("turn").unwrap();
     let domain = owner.domain.spec().clone();
-    let backend = owner._storage.backend.clone();
+    let backend = owner.storage.backend.clone();
     {
         let (start, mut started) = tokio::sync::oneshot::channel();
         let work = owner.generate_title(&session, &turn, async {
@@ -2748,7 +2735,7 @@ async fn lost_title_result_survives_reopen_without_a_second_dispatch() {
             _ = work => panic!("title settled prematurely"),
             result = &mut started => result.unwrap(),
         }
-        assert_eq!(owner._storage.writes(), 1, "claim must precede dispatch");
+        assert_eq!(owner.storage.writes(), 1, "claim must precede dispatch");
     }
     owner.close().await;
     let storage = TestDomain::open(domain, backend).await.unwrap();
