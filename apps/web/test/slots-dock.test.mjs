@@ -311,3 +311,29 @@ test("Web navigation collapses below 1024px and becomes a drawer below 768px", (
   assert.equal(dock.store.getSnapshot().sidebarMode, "wide");
   assert.equal(dock.store.getSnapshot().isCompactViewport, false);
 });
+
+test("each live shell is a split / floating tab and only Host-confirmed closure retires it", () => {
+  const dock = createDockStore(1440);
+  const a = {kind:"terminal",id:"one"}, b = {kind:"terminal",id:"two"};
+  const read = () => dock.store.getSnapshot();
+  dock.selectSession("abc");
+  dock.syncTerminalTabs(["one"],"one");
+  dock.syncTerminalTabs(["one","two"],"two");
+  assert.deepEqual(read().openTabs,[a,b]);
+  assert.deepEqual(read().rightTab,b);
+  dock.openInSplit(a);
+  assert.deepEqual(read().secondaryTab,a);
+  dock.floatTab(a);
+  assert.deepEqual(read().floating[0].tab,a);
+  dock.closeOtherTabs(b);
+  assert.deepEqual(read().openTabs,[a,b]);
+  dock.syncTerminalTabs(["two"]);
+  assert.equal(read().floating.length,0);
+  assert.deepEqual(read().openTabs,[b]);
+  dock.selectSession("def");
+  assert(!read().openTabs.some(tab => tab.kind === "terminal"));
+  dock.selectSession("abc");
+  assert.deepEqual(read().openTabs,[b]);
+  dock.syncTerminalTabs([]);
+  assert.deepEqual(read().rightTab,DEFAULT_RIGHT_DOCK_TAB);
+});

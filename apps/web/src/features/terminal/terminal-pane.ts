@@ -1,13 +1,10 @@
-// Multi-tab interactive VT100 terminal pane with shell picker, inline tab rename,
-// honest Local/SSH & OS sandbox badges, read-only / Take control takeover, and direct input.
+// Each Dockkit terminal addresses one live Session binding, including in a split.
 
 import { showConfirmation } from "../composer/confirmation.ts";
 import { icon } from "../../primitives/icon.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
 import {
-  MAX_TERMINAL_TABS,
   type SandboxMode,
-  type TerminalCatalogView,
   type TerminalTabView,
   type WorkbenchController,
 } from "../../models/session-store.ts";
@@ -15,8 +12,7 @@ import { createTerminalViewport, type TerminalViewport } from "./vt100.ts";
 export * from "./vt100.ts";
 
 export interface TerminalPaneHandle {
-  readonly tabBar: HTMLElement;
-  readonly shellSelect: HTMLSelectElement;
+  readonly statusButton: HTMLButtonElement;
   sync(): void;
   fit(): { cols: number; rows: number } | undefined;
   dispose(): void;
@@ -47,49 +43,22 @@ function sandboxBadgeText(mode: SandboxMode): string {
 export function mountTerminalPane(
   container: HTMLElement,
   controller: WorkbenchController,
+  key: string,
 ): TerminalPaneHandle {
   const doc = container.ownerDocument;
-  container.dataset.terminalPane = "";
+  container.dataset.terminalPane = key;
 
   const root = doc.createElement("div");
   root.className = "rsi-terminal-pane";
-
-  const tabBar = doc.createElement("div");
-  tabBar.className = "rsi-terminal-tabbar";
-
-  const tabList = doc.createElement("div");
-  tabList.className = "rsi-terminal-tabs";
-  tabList.setAttribute("role", "group");
-  tabList.setAttribute("aria-label", t("dock.terminal"));
-
-  const tabActions = doc.createElement("div");
-  tabActions.className = "rsi-terminal-actions";
-
-  const newTabBtn = doc.createElement("button");
-  newTabBtn.type = "button";
-  newTabBtn.className = "rsi-btn-ghost rsi-terminal-new";
-  newTabBtn.setAttribute("aria-label", t("terminal.newTab"));
-  newTabBtn.title = t("terminal.newTab");
-  newTabBtn.append(icon(doc, "add"));
-
-  const shellSelect = doc.createElement("select");
-  shellSelect.className = "rsi-select rsi-terminal-shell-select";
-  shellSelect.name = "terminal-shell";
-  shellSelect.setAttribute("aria-label", t("terminal.chooseShell"));
-  shellSelect.hidden = true;
-
-  tabActions.append(shellSelect, newTabBtn);
-  tabBar.append(tabList, tabActions);
 
   const details = doc.createElement("div");
   details.className = "rsi-terminal-details";
   details.popover = "auto";
   const statusBtn = doc.createElement("button");
   statusBtn.type = "button";
-  statusBtn.className = "rsi-btn-ghost rsi-terminal-status";
+  statusBtn.className = "rsi-dock-icon-btn rsi-terminal-status";
   statusBtn.popoverTargetElement = details;
   statusBtn.append(icon(doc, "shield"));
-  tabActions.insertBefore(statusBtn, newTabBtn);
 
   const locationBadge = doc.createElement("span");
   locationBadge.className = "rsi-terminal-badge";
@@ -114,18 +83,18 @@ export function mountTerminalPane(
   takeoverBtn.textContent = t("terminal.takeControl");
   takeoverBtn.hidden = true;
   takeoverBtn.addEventListener("click", () => {
-    void controller.takeoverTerminal();
+    void controller.takeoverTerminal(key);
   });
 
   const handBackBtn = doc.createElement("button");
   handBackBtn.type = "button";
-  handBackBtn.className = "rsi-btn";
+  handBackBtn.className = "rsi-btn rsi-terminal-hand-back";
   handBackBtn.dataset.action = "hand-back-terminal";
   handBackBtn.textContent = t("terminal.handBack");
   let pending: { dialog: HTMLDialogElement; key: string; epoch: number; session: string | null } | undefined;
   handBackBtn.addEventListener("click", () => {
     const state = controller.store.getSnapshot();
-    const tab = state.terminalTabs.find(tab => tab.key === state.activeTerminalKey);
+    const tab = state.terminalTabs.find(tab => tab.key === key);
     if (pending || tab?.handBackEpoch == null) return;
     const epoch = tab.handBackEpoch;
     const dialog = showConfirmation(doc, {
@@ -146,7 +115,7 @@ export function mountTerminalPane(
   reconnect.className = "rsi-btn";
   reconnect.dataset.action = "terminal-reconnect";
   reconnect.textContent = t("terminal.reconnect");
-  reconnect.onclick = () => controller.reconnectTerminal();
+  reconnect.onclick = () => controller.reconnectTerminal(key);
   const find = doc.createElement("button");
   find.type = "button";
   find.className = "rsi-btn-ghost";
@@ -155,7 +124,7 @@ export function mountTerminalPane(
   details.append(locationBadge, sandboxBadge, authorityEl, find);
   const recovery = doc.createElement("div");
   recovery.className = "rsi-terminal-recovery";
-  recovery.append(takeoverBtn, handBackBtn, reconnect);
+  recovery.append(takeoverBtn, reconnect);
 
   // Unconfirmed input / recovery notice banner.
   const noticeEl = doc.createElement("div");
@@ -170,21 +139,21 @@ export function mountTerminalPane(
     inputHint: t("terminal.leave"),
     onFind: showFind,
     onInput: bytes => {
-      void controller.sendTerminalBytes(bytes);
+      void controller.sendTerminalBytes(bytes, key);
     },
     onResize: (cols, rows) => {
-      void controller.resizeTerminal(cols, rows);
+      void controller.resizeTerminal(cols, rows, key);
     },
   });
 
   const desktop = controller.desktopBridge;
   if (desktop) {
     const popup = async (x:number, y:number) => {
-      const current = controller.getActiveTerminalScreen();
+      const current = controller.getActiveTerminalScreen(key);
       if (!current) return;
       try {
         const action = await desktop.invoke({kind:"menu", menu:"terminal", x, y, locale:localeStore.getSnapshot()});
-        if (!root.isConnected || current !== controller.getActiveTerminalScreen()) return;
+        if (!root.isConnected || current !== controller.getActiveTerminalScreen(key)) return;
         if (action === "select_all") viewport.selectAll();
         if (action === "copy") {
           const selection = doc.getSelection();
@@ -212,12 +181,10 @@ export function mountTerminalPane(
   }
 
   let search: HTMLElement | undefined;
-  let searchedTab: string | null;
   function showFind() {
-    const screen = controller.getActiveTerminalScreen();
+    const screen = controller.getActiveTerminalScreen(key);
     if (!screen) return;
     if (search) { search.querySelector("input")!.select(); return; }
-    searchedTab = controller.store.getSnapshot().activeTerminalKey;
     search = doc.createElement("section");
     search.className = "rsi-terminal-search";
     search.setAttribute("aria-label", t("terminal.find"));
@@ -286,141 +253,13 @@ export function mountTerminalPane(
     field.focus();
   }
 
-  newTabBtn.addEventListener("click", () => {
-    const chosen = shellSelect.hidden ? undefined : shellSelect.value || undefined;
-    const size = viewport.measure();
-    void controller.openTerminal(size?.cols, size?.rows, { shell: chosen, createNew: true });
-  });
-
-  root.append(tabBar, details, recovery, noticeEl, viewport.element);
+  root.append(details, recovery, handBackBtn, noticeEl, viewport.element);
   container.replaceChildren(root);
-
-  let lastCatalog: TerminalCatalogView | null = null;
-
-  const renderShellOptions = (catalog: TerminalCatalogView | null) => {
-    if (catalog === lastCatalog) return;
-    lastCatalog = catalog;
-    const shells = catalog?.shells ?? [];
-    shellSelect.replaceChildren();
-    if (shells.length <= 1) {
-      shellSelect.hidden = true;
-      return;
-    }
-    shellSelect.hidden = false;
-    for (const shell of shells) {
-      const opt = doc.createElement("option");
-      opt.value = shell.id;
-      opt.textContent = shell.label;
-      if (shell.is_default) opt.selected = true;
-      shellSelect.appendChild(opt);
-    }
-  };
-
-  const mountTab = (key: string) => {
-    const item = doc.createElement("div");
-    item.className = "rsi-terminal-tab";
-    item.dataset.terminalTab = key;
-
-    const selectBtn = doc.createElement("button");
-    selectBtn.type = "button";
-    selectBtn.className = "rsi-terminal-tab-btn";
-    selectBtn.addEventListener("click", () => controller.selectTerminalTab(key));
-
-    const renameBtn = doc.createElement("button");
-    renameBtn.type = "button";
-    renameBtn.className = "rsi-terminal-tab-icon";
-    renameBtn.dataset.action = "rename-terminal-tab";
-    renameBtn.append(icon(doc, "edit-sm"));
-
-    const closeBtn = doc.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "rsi-terminal-tab-icon";
-    closeBtn.dataset.action = "close-terminal";
-    closeBtn.append(icon(doc, "close"));
-    closeBtn.addEventListener("click", async () => {
-      closeBtn.disabled = true;
-      await controller.closeTerminalTab(key);
-      closeBtn.disabled = false;
-    });
-
-    const rename = () => {
-      const input = doc.createElement("input");
-      input.type = "text";
-      input.className = "rsi-input rsi-terminal-rename-input";
-      input.maxLength = 120;
-      input.value = selectBtn.textContent;
-      input.setAttribute("aria-label", t("terminal.renamePrompt"));
-      const finish = (save: boolean) => {
-        input.removeEventListener("blur", commit);
-        item.replaceChildren(selectBtn, renameBtn, closeBtn);
-        const title = input.value.trim();
-        if (save && title && title !== selectBtn.textContent) void controller.renameTerminalTab(key, title);
-      };
-      const commit = () => finish(true);
-      input.addEventListener("keydown", event => {
-        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
-        event.preventDefault();
-        finish(event.key === "Enter");
-        selectBtn.focus();
-      });
-      input.addEventListener("blur", commit);
-      item.replaceChildren(input);
-      input.focus();
-      input.select();
-    };
-    selectBtn.addEventListener("dblclick", rename);
-    renameBtn.addEventListener("click", rename);
-    item.append(selectBtn, renameBtn, closeBtn);
-    tabList.appendChild(item);
-    return {
-      item,
-      sync(title: string, active: boolean) {
-        if (selectBtn.textContent !== title) {
-          selectBtn.textContent = selectBtn.title = title;
-          renameBtn.title = `${t("terminal.rename")} · ${title}`;
-          closeBtn.title = `${t("terminal.close")} · ${title}`;
-          renameBtn.setAttribute("aria-label", renameBtn.title);
-          closeBtn.setAttribute("aria-label", closeBtn.title);
-        }
-        if (selectBtn.getAttribute("aria-pressed") !== String(active)) {
-          selectBtn.setAttribute("aria-pressed", String(active));
-          item.classList.toggle("is-active", active);
-          if (active) item.scrollIntoView({ block: "nearest", inline: "nearest" });
-        }
-      },
-    };
-  };
-
-  const mounted = new Map<string, ReturnType<typeof mountTab>>();
-  const renderTabs = (tabs: readonly TerminalTabView[], activeKey: string | null) => {
-    for (const [key, tab] of mounted) {
-      if (!tabs.some(value => value.key === key)) {
-        tab.item.remove();
-        mounted.delete(key);
-      }
-    }
-    for (const [i, tab] of tabs.entries()) {
-      let view = mounted.get(tab.key);
-      if (!view) {
-        view = mountTab(tab.key);
-        mounted.set(tab.key, view);
-      }
-      const shell = tab.shell || "Shell";
-      view.sync(tab.title || (tabs.length === 1 ? shell : `${shell} ${i + 1}`), tab.key === activeKey);
-    }
-  };
 
   const sync = () => {
     const state = controller.store.getSnapshot();
-    const activeTab = state.terminalTabs.find(tab => tab.key === state.activeTerminalKey) ?? null;
-
-    newTabBtn.dataset.action = activeTab ? "new-terminal-tab" : "open-terminal";
-    newTabBtn.disabled = state.terminalTabs.length >= MAX_TERMINAL_TABS;
-
-    renderShellOptions(state.terminalCatalog);
-    renderTabs(state.terminalTabs, state.activeTerminalKey);
-
-    const locationKind = state.terminalCatalog?.location.kind;
+    const activeTab = state.terminalTabs.find(tab => tab.key === key);
+    const locationKind = state.terminalCatalog?.location.kind ?? state.activeWorkspace?.location.kind;
     if (locationKind) {
       locationBadge.hidden = false;
       locationBadge.textContent = t(locationKind === "ssh" ? "terminal.badgeSsh" : "terminal.badgeLocal");
@@ -476,33 +315,27 @@ export function mountTerminalPane(
       pending.dialog.close();
       pending = undefined;
     }
-    recovery.hidden = !activeTab || (activeTab.phase.state === "running" && takeoverBtn.hidden && handBackBtn.hidden && reconnect.hidden);
+    recovery.hidden = !activeTab || (activeTab.phase.state === "running" && takeoverBtn.hidden && reconnect.hidden);
     const authorityOwner = recovery.hidden ? details : recovery;
     if (authorityEl.parentNode !== authorityOwner) {
       authorityOwner.insertBefore(authorityEl, recovery.hidden ? find : takeoverBtn);
     }
-    if (search && state.activeTerminalKey !== searchedTab) {
-      search.remove();
-      search = undefined;
-    }
-    viewport.setScreen(controller.getActiveTerminalScreen(), !activeTab?.hasControl || activeTab.interrupted);
+    viewport.setScreen(controller.getActiveTerminalScreen(key), !activeTab?.hasControl || activeTab.interrupted);
   };
 
-  const unsubScreen = controller.onTerminalScreenPaint(viewport.schedulePaint);
+  const unsubScreen = controller.onTerminalScreenPaint(key, viewport.schedulePaint);
+  root.addEventListener("focusin", () => controller.selectTerminalTab(key));
 
-  if (controller.store.getSnapshot().activeSessionId) {
-    void controller.loadTerminalTabs();
-  }
   sync();
 
   return {
-    tabBar,
-    shellSelect,
+    statusButton:statusBtn,
     sync,
     fit: viewport.measure,
     dispose() {
       pending?.dialog.close();
       pending = undefined;
+      statusBtn.remove();
       unsubScreen();
       viewport.dispose();
     },

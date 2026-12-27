@@ -10,14 +10,14 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     def open_terminal():
         if not script("return Boolean(document.querySelector('#rsi-inspector:not([hidden])'))"):
             click('[data-action="open-inspector"]')
-        if not script("return Boolean(document.querySelector('#rsi-inspector [data-dock-strip-tab=\"terminal\"]'))"):
+        if not script("return Boolean(document.querySelector('#rsi-inspector [data-terminal-tab]'))"):
             if not script("return Boolean(document.querySelector('#rsi-inspector .rsi-inspector-start:not([hidden])'))"):
                 click('#rsi-inspector [data-dock-action="add-tab"]')
             click('#rsi-inspector .rsi-inspector-start [data-guide="terminal"]')
         else:
-            click('#rsi-inspector [data-dock-strip-tab="terminal"]')
-        until(lambda: script('return !!document.querySelector(".rsi-terminal-tab.is-active")'))
-        return script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab')
+            click('#rsi-inspector [data-terminal-tab]')
+        until(lambda: script('return !!document.querySelector("[data-terminal-tab].is-active")'))
+        return script('return document.querySelector("[data-terminal-tab].is-active").dataset.terminalTab')
 
     def screen_contains(marker):
         return script('return document.querySelector(".rsi-terminal-view")?.textContent.includes(arguments[0])',
@@ -27,14 +27,17 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
         return script('return document.querySelector(".rsi-terminal-authority")?.textContent')
 
     key = open_terminal()
-    assert authority() == 'You have control'
+    until(lambda: authority() == 'You have control')
     output = workspace / 'native-terminal.txt'
     click('.rsi-terminal-view')
     enter('.rsi-terminal-view', 'part=kept; echo start > native-terminal.txt\ue007')
     until(lambda: file_has_bytes(output, b'start\n'))
-    click('[data-action="rename-terminal-tab"]')
+    click('[data-terminal-tab].is-active')
+    chord('\ue008', '\ue03a')
+    click('[data-menu-action="rename-terminal"]')
+    chord('\ue009', 'a')
     enter('.rsi-terminal-rename-input', 'Shell probe\ue007')
-    until(lambda: script('return document.querySelector(".rsi-terminal-tab-btn")?.textContent === "Shell probe"'))
+    until(lambda: script('return document.querySelector("[data-terminal-tab].is-active .rsi-dock-tab-label")?.textContent === "Shell probe"'))
     if resize_window:
         from workbench_geometry import verify as verify_geometry
         verify_layout(script, click, chord, until, screenshot, report)
@@ -52,7 +55,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     until(lambda: script('return document.querySelector(".rsi-session-item.is-active")?.dataset.sessionId === arguments[0]',
                          [session_id]))
     assert open_terminal() == key, 'returning to the Session created another shell'
-    assert authority() == 'Read-only'
+    until(lambda: authority() == 'Read-only')
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal-read-only.png')
     click('[data-action="takeover-terminal"]')
@@ -65,7 +68,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
         document.querySelector('[data-action="takeover-terminal"]').hidden""")
     screenshot('terminal-exited.png')
     click('[data-action="close-terminal"]')
-    until(lambda: script('return !!document.querySelector("[data-action=open-terminal]")'))
+    until(lambda: script('return !document.querySelector("[data-terminal-tab]")'))
     click('[data-action="close-inspector"]')
     (report / 'terminal.json').write_text(json.dumps({
         'bytes': output.stat().st_size, 'sameTab': True, 'renamed': True,
@@ -76,7 +79,8 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
 def verify_layout(script, click, chord, until, screenshot, report):
     def bounds():
         return script("""
-            const {x, y, width, height} = document.querySelector('#rsi-inspector').getBoundingClientRect();
+            const {x, y, width, height} = (document.querySelector('.rsi-dock-host.is-floating') ??
+                document.querySelector('#rsi-inspector')).getBoundingClientRect();
             return {x, y, width, height};
         """)
 
@@ -108,7 +112,7 @@ def verify_layout(script, click, chord, until, screenshot, report):
     assert abs(moved['x'] - before['x'] + 40) <= 2 and abs(moved['y'] - before['y'] - 35) <= 2, (before, moved)
     floating_rows = rows()
     screenshot('terminal-floating.png')
-    click('[data-dock-action="float"]')
+    click('[data-dock-action="dock"]')
     click('[data-dock-action="fullscreen"]')
     full = bounds()
     assert full['width'] == script('return innerWidth')

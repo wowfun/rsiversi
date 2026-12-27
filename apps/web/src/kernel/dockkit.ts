@@ -32,7 +32,7 @@ export function maxInspectorWidth(viewport: number, sidebar: number): number {
   return viewport < 1100 ? limit : Math.min(limit, viewport - sidebar - CENTER_MIN);
 }
 
-export type BuiltinRightDockTab = "guide" | "files" | "review" | "terminal" | "tasks";
+export type BuiltinRightDockTab = "guide" | "files" | "review" | "tasks";
 
 export interface BrowserTarget {
   readonly kind: "http" | "https";
@@ -59,6 +59,7 @@ export type ChatDockTab = {
 
 export type RightDockTab =
   | { kind:"document"; id:string }
+  | { kind:"terminal"; id:string }
   | { kind: "builtin"; tab: BuiltinRightDockTab }
   | { kind: "browser"; id: string }
   | { kind: "chat"; id: string }
@@ -68,7 +69,6 @@ export const BUILTIN_RIGHT_DOCK_TABS: readonly BuiltinRightDockTab[] = [
   "guide",
   "files",
   "review",
-  "terminal",
   "tasks",
 ];
 
@@ -119,6 +119,7 @@ export function rightDockTabEquals(a: RightDockTab, b: RightDockTab): boolean {
   if (a === b) return true;
   switch (a.kind) {
     case "builtin": return b.kind === "builtin" && a.tab === b.tab;
+    case "terminal":
     case "document":
     case "browser":
     case "chat": return b.kind === a.kind && a.id === b.id;
@@ -128,8 +129,7 @@ export function rightDockTabEquals(a: RightDockTab, b: RightDockTab): boolean {
 
 export function rightDockTabDatasetValue(tab: RightDockTab): string {
   if (tab.kind === "builtin") return tab.tab;
-  if (tab.kind === "browser" || tab.kind === "document" || tab.kind === "chat") return `${tab.kind}:${tab.id}`;
-  return `plugin:${tab.key}`;
+  return tab.kind === "plugin" ? `plugin:${tab.key}` : `${tab.kind}:${tab.id}`;
 }
 
 export function truncateDockTabTitle(raw: string, maxChars = 24): string {
@@ -459,10 +459,18 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     pinGuide:() => change(s => s.openTabs.some(isGuideTab) ? {...s, guidePinned:!s.guidePinned} : s, true),
     closeTab:(tab:RightDockTab) => change(s => isTabClosable(s,tab)
       ? removeTabs(s, item => rightDockTabEquals(item,tab)) : s),
-    closeOtherTabs:(tab:RightDockTab) => change(s => removeTabs(s, item => !rightDockTabEquals(item,tab))),
+    // A terminal leaves the layout only after its Host acknowledges close.
+    syncTerminalTabs:(keys: readonly string[], reveal?:string) => change(s => {
+      let next = removeTabs(s,tab => tab.kind === "terminal" && !keys.includes(tab.id));
+      for (const id of keys) {
+        if (id !== reveal) next = place(next,{kind:"terminal",id},{mode:"background-lazy"});
+      }
+      return reveal ? place(next,{kind:"terminal",id:reveal},{replaceGuide:true}) : next;
+    }),
+    closeOtherTabs:(tab:RightDockTab) => change(s => removeTabs(s, item => item.kind !== "terminal" && !rightDockTabEquals(item,tab))),
     closeTabsToRight:(tab:RightDockTab) => change(s => {
       const index = indexOf(s.openTabs,tab);
-      return index < 0 ? s : removeTabs(s,item => s.openTabs.indexOf(item) > index);
+      return index < 0 ? s : removeTabs(s,item => item.kind !== "terminal" && s.openTabs.indexOf(item) > index);
     }),
     moveTab(tab:RightDockTab, destination:RightDockTab) {
       change(s => {

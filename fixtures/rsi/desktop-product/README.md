@@ -263,7 +263,7 @@ all three settling samples are retained. `--smoke` checks harness admission only
 Input-to-paint uses two animation frames, not a claim about physical display scanout.
 
 `--terminals` uses WebDriver keyboard input on the WebView's VT100 screen
-and the command form. It checks exact file bytes, renames a running shell,
+and its Dockkit tab. It checks exact file bytes, renames a running shell,
 switches Session, reattaches read-only and verifies the original screen
 before taking control. A second write uses state from that same shell.
 After `exit 7`, the terminal must show the status and disable input.
@@ -444,12 +444,12 @@ In light and dark themes, `workbench-geometry.json` records the Settings
 and terminal panes at 1440×900, 1024×768, 767×900 and 390×844. The native
 window must reach each requested width, keep Settings and terminal actions
 inside the viewport, fit whole VT100 rows with less than one row unused
-and retain the same mounted terminal and live shell. The rename and
-close buttons keep a 44 px touch target at drawer widths. Below 768 pixels the inspector fills
-the viewport, shows all four built-in tabs and omits the desktop-only
-layout toggles. Split is available from 560 pixels of panel content.
-Switching to a drawer width closes the inspector and requires reopening
-it through the conversation menu.
+and retain the same mounted terminal and live shell. Status and tab actions
+keep 44 px targets on coarse pointers and at least 24 px on desktop pointers.
+Below 768 pixels the inspector fills the viewport and keeps the selected
+terminal tab in view. Floating requires desktop width. The fullscreen action
+is available on desktop pointers and at desktop widths. Split requires both
+desktop width and at least 560 pixels of panel content.
 
 `--ptc` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
 runtime in a private Host and checks the PTC preset and recorded `run_code`

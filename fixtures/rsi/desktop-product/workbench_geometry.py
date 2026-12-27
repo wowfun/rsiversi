@@ -44,22 +44,24 @@ def verify(script, click, chord, until, screenshot, report, resize, key):
                 const last = rows[rows.length - 1].getBoundingClientRect();
                 const rect = screen.getBoundingClientRect();
                 const gap = rect.bottom - last.bottom;
-                const clipped = [...pane.querySelectorAll('button:not([hidden]),input,select')].filter(el => {
+                const panel = document.querySelector('#rsi-inspector');
+                const header = panel.querySelector('.rsi-dock-header');
+                const actions = [...header.querySelectorAll('[data-dock-action],.rsi-terminal-status,[data-action=close-inspector]')]
+                    .filter(el => el.checkVisibility());
+                const clipped = [...actions, ...pane.querySelectorAll('button:not([hidden]),input,select')].filter(el => {
                     if (!el.checkVisibility()) return false;
                     const r = el.getBoundingClientRect();
                     return r.left < -1 || r.top < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1;
                 }).map(el => el.className);
-                const actions = [...pane.querySelectorAll('.rsi-terminal-tab-icon')];
-                const panel = document.querySelector('#rsi-inspector');
                 const strip = panel.querySelector('.rsi-dock-tablist').getBoundingClientRect();
-                const visibleTabs = [...panel.querySelectorAll('.rsi-dock-tab')].slice(0, 4).filter(el => {
+                const visibleTabs = [...header.querySelectorAll('[data-terminal-tab].is-active')].filter(el => {
                     const r = el.getBoundingClientRect();
                     return r.left >= strip.left - 1 && r.right <= strip.right + 1;
                 }).length;
                 return {rows:rows.length, screenWidth:rect.width, screenHeight:rect.height,
                     panelWidth:panel.clientWidth, visibleTabs,
-                    layout:[...panel.querySelectorAll('.rsi-dock-header > [data-dock-action]')]
-                        .filter(el => el.checkVisibility()).map(el => el.dataset.dockAction),
+                    coarse:matchMedia('(pointer: coarse)').matches,
+                    layout:actions.map(el => el.dataset.dockAction).filter(Boolean),
                     actions:actions.length, target:Math.min(...actions.map(el => Math.min(el.offsetWidth, el.offsetHeight))),
                     probe:pane.querySelector('.rsi-term-probe').getBoundingClientRect().height,
                     rowHeight:last.height, gap, clipped,
@@ -79,13 +81,18 @@ def verify(script, click, chord, until, screenshot, report, resize, key):
             screenshot(f'terminal-{theme}-{width}.png')
             assert terminal['probe'] == terminal['rowHeight'], view
             if width < 768:
-                assert terminal['panelWidth'] == width and terminal['visibleTabs'] == 4, view
-            layout = ['split'] if terminal['panelWidth'] >= 560 else []
+                assert terminal['panelWidth'] == width, view
+            assert terminal['visibleTabs'] == 1, view
+            layout = ['add-tab']
             if width >= 768:
-                layout.extend(['float', 'fullscreen'])
+                if terminal['panelWidth'] >= 560:
+                    layout.append('split')
+                layout.append('float')
+            if width >= 768 or not terminal['coarse']:
+                layout.append('fullscreen')
             assert terminal['layout'] == layout, view
-            assert terminal['actions'] == 2 and terminal['target'] >= (44 if width <= 767 else 24), view
+            assert terminal['actions'] == len(layout) + 2 and terminal['target'] >= (44 if terminal['coarse'] else 24), view
             assert terminal['overflow'] <= 1 and not terminal['clipped'] and terminal['noNotice'], view
-        assert script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab') == key
+        assert script('return document.querySelector("[data-terminal-tab].is-active").dataset.terminalTab') == key
     resize(*original)
     (report / 'workbench-geometry.json').write_text(json.dumps(views, indent=2))

@@ -141,6 +141,10 @@ export class Vt100Screen {
   #autoWrap = true;
   #cursorVisible = true;
   #bracketedPaste = false;
+  #applicationCursor = false;
+  #sgrMouse = false;
+  #mouseTracking = 0;
+  #historyOffset = 0;
   #savedPrimary: SavedCursor | null = null;
   #savedAlt: SavedCursor | null = null;
 
@@ -206,6 +210,18 @@ export class Vt100Screen {
   get altScreenActive(): boolean { return this.#altActive; }
   get bracketedPaste(): boolean { return this.#bracketedPaste; }
   get scrollbackLength(): number { return this.#primary.sbCount; }
+  get applicationCursor(): boolean { return this.#applicationCursor; }
+  get mouseTracking(): number { return this.#sgrMouse ? this.#mouseTracking : 0; }
+  get historyOffset(): number { return this.#altActive ? 0 : this.#historyOffset; }
+
+  scrollHistory(lines: number): boolean {
+    if (this.#altActive) return false;
+    const offset = Math.max(0, Math.min(this.#primary.sbCount, this.#historyOffset + lines));
+    if (offset === this.#historyOffset) return false;
+    this.#historyOffset = offset;
+    this.#markAllDirty();
+    return true;
+  }
 
   #active(): ScreenBuffer {
     return this.#altActive && this.#alt ? this.#alt : this.#primary;
@@ -213,7 +229,7 @@ export class Vt100Screen {
 
   #physRow(buf: ScreenBuffer, visibleRow: number): number {
     const p = buf.dispTop + visibleRow;
-    return p >= buf.capRows ? p - buf.capRows : p;
+    return p < 0 ? p + buf.capRows : p >= buf.capRows ? p - buf.capRows : p;
   }
 
   #markRow(row: number): void {
@@ -263,6 +279,8 @@ export class Vt100Screen {
     this.#autoWrap = true;
     this.#cursorVisible = true;
     this.#bracketedPaste = false;
+    this.#applicationCursor = this.#sgrMouse = false;
+    this.#mouseTracking = this.#historyOffset = 0;
     this.#savedPrimary = null;
     this.#savedAlt = null;
     this.#state = ParseState.Ground;
@@ -453,8 +471,9 @@ export class Vt100Screen {
               if (this.#scrollTop === 0 && this.#scrollBottom === this.#rows - 1) {
                 const nextTop = buf.dispTop + 1;
                 buf.dispTop = nextTop === capRows ? 0 : nextTop;
-                if (!this.#altActive && buf.sbCount < this.#maxScrollback) {
-                  buf.sbCount++;
+                if (!this.#altActive) {
+                  if (buf.sbCount < this.#maxScrollback) buf.sbCount++;
+                  if (this.#historyOffset && this.#historyOffset < buf.sbCount) this.#historyOffset++;
                 }
                 phys = buf.dispTop + r;
                 if (phys >= capRows) phys -= capRows;
@@ -889,6 +908,7 @@ export class Vt100Screen {
       buf.dispTop = (buf.dispTop + n) % buf.capRows;
       if (!this.#altActive) {
         buf.sbCount = Math.min(this.#maxScrollback, buf.sbCount + n);
+        if (this.#historyOffset) this.#historyOffset = Math.min(buf.sbCount, this.#historyOffset + n);
       }
       for (let r = this.#rows - n; r < this.#rows; r++) {
         this.#clearRowPhys(buf, this.#physRow(buf, r), this.#style.bg);
@@ -1035,6 +1055,12 @@ export class Vt100Screen {
             this.#markRow(this.#row);
           } else if (mode === 7) {
             this.#autoWrap = enable;
+          } else if (mode === 1) {
+            this.#applicationCursor = enable;
+          } else if (mode === 1006) {
+            this.#sgrMouse = enable;
+          } else if (mode === 1000 || mode === 1002 || mode === 1003) {
+            if (enable || mode === this.#mouseTracking) this.#mouseTracking = enable ? mode : 0;
           } else if (mode === 2004) {
             this.#bracketedPaste = enable;
           }
@@ -1108,7 +1134,7 @@ export class Vt100Screen {
         } else if (mode === 2 || mode === 3) {
           for (let r = 0; r < this.#rows; r++) this.#eraseRange(r, 0, this.#cols);
           if (mode === 3 && !this.#altActive) {
-            this.#primary.sbCount = 0;
+            this.#primary.sbCount = this.#historyOffset = 0;
           }
         }
         return;
@@ -1202,7 +1228,7 @@ export class Vt100Screen {
   readRowText(row: number): string {
     const buf = this.#active();
     const cols = this.#cols;
-    const base = this.#physRow(buf, row < 0 ? row + buf.capRows : row) * cols;
+    const base = this.#physRow(buf, row) * cols;
     const codes = buf.codes;
     const graphemes = buf.graphemes;
     let end = cols;
@@ -1258,7 +1284,8 @@ export class Vt100Screen {
     const bgArr = buf.bg;
     const graphemes = buf.graphemes;
 
-    const allDirty = this.#allDirty;
+    const offset = this.historyOffset;
+    const allDirty = this.#allDirty || offset > 0;
     this.#allDirty = false;
     for (let r = 0; r < this.#rows; r++) {
       if (!allDirty && this.#dirtyRows[r] === 0) continue;
@@ -1266,8 +1293,8 @@ export class Vt100Screen {
       const rowEl = rowElements[r];
       if (!rowEl) continue;
 
-      const base = this.#physRow(buf, r) * cols;
-      const showCursorHere = this.#cursorVisible && r === this.#row;
+      const base = this.#physRow(buf, r - offset) * cols;
+      const showCursorHere = offset === 0 && this.#cursorVisible && r === this.#row;
       let hasStyle = showCursorHere;
       if (!hasStyle) {
         for (let c = 0; c < cols; c++) {
@@ -1279,7 +1306,7 @@ export class Vt100Screen {
       }
 
       if (!hasStyle) {
-        const text = this.readRowText(r);
+        const text = this.readRowText(r - offset);
         if (text.includes("://")) {
           rowEl.replaceChildren();
           appendRun(doc, rowEl, text);
@@ -1368,7 +1395,7 @@ function appendRun(doc: Document, parent: Node, text: string): void {
 
 const sharedEncoder = new TextEncoder();
 
-export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
+export function encodeTerminalKeyEvent(ev: KeyboardEvent, applicationCursor = false): Uint8Array | null {
   if (ev.isComposing || ev.keyCode === 229) return null;
   const key = ev.key;
   if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) &&
@@ -1382,17 +1409,18 @@ export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
       if (key === " ") return new Uint8Array([0]);
     }
   }
+  const cursor = applicationCursor ? "\x1bO" : "\x1b[";
   switch (key) {
     case "Enter": return new Uint8Array([0x0d]);
     case "Backspace": return new Uint8Array([0x7f]);
     case "Tab": return ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey ? null : new Uint8Array([0x09]);
     case "Escape": return new Uint8Array([0x1b]);
-    case "ArrowUp": return sharedEncoder.encode("\x1b[A");
-    case "ArrowDown": return sharedEncoder.encode("\x1b[B");
-    case "ArrowRight": return sharedEncoder.encode("\x1b[C");
-    case "ArrowLeft": return sharedEncoder.encode("\x1b[D");
-    case "Home": return sharedEncoder.encode("\x1b[H");
-    case "End": return sharedEncoder.encode("\x1b[F");
+    case "ArrowUp": return sharedEncoder.encode(cursor + "A");
+    case "ArrowDown": return sharedEncoder.encode(cursor + "B");
+    case "ArrowRight": return sharedEncoder.encode(cursor + "C");
+    case "ArrowLeft": return sharedEncoder.encode(cursor + "D");
+    case "Home": return sharedEncoder.encode(cursor + "H");
+    case "End": return sharedEncoder.encode(cursor + "F");
     case "Delete": return sharedEncoder.encode("\x1b[3~");
     case "PageUp": return sharedEncoder.encode("\x1b[5~");
     case "PageDown": return sharedEncoder.encode("\x1b[6~");
@@ -1462,14 +1490,11 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   let readOnly = false;
   let disposed = false;
 
-  const paintChannel =
-    typeof window !== "undefined" && typeof MessageChannel === "function"
-      ? new MessageChannel()
-      : null;
-
+  let frame = 0;
+  let visible = true;
   const flush = () => {
-    if (disposed) return;
     paintQueued = false;
+    if (disposed || !visible) return;
     const rows = screen?.rows ?? 0;
     const classes = screen?.viewportClass ?? "rsi-terminal-view";
     if (root.className !== classes) root.className = classes;
@@ -1483,25 +1508,11 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     screen?.projectToDom(doc, rowElements);
   };
 
-  if (paintChannel) {
-    (paintChannel.port1 as unknown as { unref?: () => void }).unref?.();
-    paintChannel.port1.onmessage = () => {
-      paintQueued = false;
-      if (!disposed) flush();
-    };
-  }
-
   const schedulePaint = () => {
-    if (disposed || paintQueued) return;
+    if (disposed || !visible || paintQueued) return;
     paintQueued = true;
-    if (paintChannel) {
-      paintChannel.port2.postMessage(0);
-    } else {
-      queueMicrotask(() => {
-        paintQueued = false;
-        if (!disposed) flush();
-      });
-    }
+    if (doc.defaultView?.requestAnimationFrame) frame = doc.defaultView.requestAnimationFrame(flush);
+    else queueMicrotask(flush);
   };
 
   // Moving through the pane by keyboard must never send a shell completion.
@@ -1513,6 +1524,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   };
   const onBlur = () => { captureTab = false; };
   const emitInput = (bytes: Uint8Array) => {
+    if (screen?.historyOffset && screen.scrollHistory(-screen.historyOffset)) schedulePaint();
     captureTab = true;
     onInput?.(bytes);
   };
@@ -1528,8 +1540,13 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       }
       if (key === "v" || (key === "c" && doc.getSelection?.()?.type === "Range")) return;
     }
+    if (screen && ev.shiftKey && (ev.key === "PageUp" || ev.key === "PageDown")) {
+      if (screen.scrollHistory(ev.key === "PageUp" ? screen.rows : -screen.rows)) schedulePaint();
+      ev.preventDefault();
+      return;
+    }
     if (readOnly || (ev.key === "Tab" && !captureTab)) return;
-    const encoded = encodeTerminalKeyEvent(ev);
+    const encoded = encodeTerminalKeyEvent(ev, screen?.applicationCursor);
     if (!encoded) return;
     ev.preventDefault();
     emitInput(encoded);
@@ -1559,6 +1576,64 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     input.value = "";
   };
 
+  let lastMouseCell = -1;
+  const tracking = (event: MouseEvent) => !readOnly && !event.shiftKey && screen && !screen.historyOffset && screen.mouseTracking;
+  function reportMouse(event: MouseEvent, button: number, released = false) {
+    if (!screen) return;
+    event.preventDefault();
+    const rect = root.getBoundingClientRect();
+    const cell = probe.getBoundingClientRect();
+    if (!cell.width || !cell.height) return;
+    const col = Math.min(screen.cols, Math.max(1, Math.floor((event.clientX - rect.left + root.scrollLeft) * 10 / cell.width) + 1));
+    const row = Math.min(screen.rows, Math.max(1, Math.floor((event.clientY - rect.top + root.scrollTop) / cell.height) + 1));
+    const index = (row - 1) * screen.cols + col;
+    if (button >= 32 && button < 64 && index === lastMouseCell) return;
+    lastMouseCell = index;
+    const flags = button | (event.altKey ? 8 : 0) | (event.ctrlKey ? 16 : 0);
+    onInput?.(sharedEncoder.encode("\x1b[<" + flags + ";" + col + ";" + row + (released ? "m" : "M")));
+  }
+  const onPointer = (event: PointerEvent) => {
+    const mode = tracking(event);
+    if (!mode || event.pointerType === "touch") return;
+    if (event.type === "pointermove") {
+      if (mode === 1000 || (mode === 1002 && !event.buttons)) return;
+      const button = event.buttons & 1 ? 0 : event.buttons & 4 ? 1 : event.buttons & 2 ? 2 : 3;
+      reportMouse(event,32 + button);
+    } else if (event.button >= 0 && event.button <= 2) {
+      if (event.type === "pointerdown") {
+        root.setPointerCapture(event.pointerId);
+        input.focus({preventScroll:true});
+      }
+      reportMouse(event,event.button,event.type === "pointerup");
+    }
+  };
+  const onWheel = (event: WheelEvent) => {
+    if (!screen || event.ctrlKey || !event.deltaY) return;
+    if (tracking(event)) {
+      reportMouse(event,event.deltaY < 0 ? 64 : 65);
+      return;
+    }
+    if (screen.altScreenActive || !screen.scrollbackLength) return;
+    if (root.scrollHeight > root.clientHeight &&
+        (event.deltaY < 0 ? root.scrollTop > 0 : root.scrollTop + root.clientHeight < root.scrollHeight)) return;
+    const step = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? screen.rows : 1 / probe.getBoundingClientRect().height;
+    const lines = Math.max(1, Math.round(Math.abs(event.deltaY) * step));
+    if (screen.scrollHistory(event.deltaY < 0 ? lines : -lines)) {
+      event.preventDefault();
+      schedulePaint();
+    }
+  };
+  const onContext = (event: MouseEvent) => {
+    if (tracking(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+  root.addEventListener("pointerdown",onPointer);
+  root.addEventListener("pointerup",onPointer);
+  root.addEventListener("pointermove",onPointer);
+  root.addEventListener("wheel",onWheel,{passive:false});
+  root.addEventListener("contextmenu",onContext);
   root.addEventListener("click", onClick);
   root.addEventListener("blur", onBlur);
   root.addEventListener("keydown", onKeyDown);
@@ -1585,7 +1660,15 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   };
 
   const RO = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  const observer = RO && new RO(fit);
+  const observer = RO && new RO((entries = []) => {
+    const size = entries.find(entry => entry.target === root)?.contentRect;
+    if (size) {
+      const before = visible;
+      visible = size.width > 0 && size.height > 0;
+      if (visible && !before) schedulePaint();
+    }
+    if (visible) fit();
+  });
   observer?.observe(root);
   observer?.observe(probe);
 
@@ -1616,11 +1699,12 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     dispose() {
       disposed = true;
       observer?.disconnect();
-      if (paintChannel) {
-        paintChannel.port1.onmessage = null;
-        paintChannel.port1.close();
-        paintChannel.port2.close();
-      }
+      if (paintQueued && frame) doc.defaultView!.cancelAnimationFrame(frame);
+      root.removeEventListener("pointerdown",onPointer);
+      root.removeEventListener("pointerup",onPointer);
+      root.removeEventListener("pointermove",onPointer);
+      root.removeEventListener("wheel",onWheel);
+      root.removeEventListener("contextmenu",onContext);
       root.removeEventListener("click", onClick);
       root.removeEventListener("blur", onBlur);
       root.removeEventListener("keydown", onKeyDown);

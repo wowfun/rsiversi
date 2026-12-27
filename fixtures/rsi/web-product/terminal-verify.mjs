@@ -141,13 +141,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await waitUntil(() => isSessionSettled(page, sessionId), 'terminal session publication');
     const setupRequests = service.provider.requests.length;
     assert.equal(setupRequests, 1);
-    await page.locator('button[data-action="open-terminal"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     await closeTerminal.or(errorBanner).first().waitFor();
     if (await errorBanner.isVisible()) throw Error(await errorBanner.innerText());
 
-    const tab = page.locator('.rsi-terminal-tab.is-active');
+    const tab = page.locator('[data-terminal-tab][aria-selected="true"]');
     const identity = await tab.getAttribute('data-terminal-tab');
-    const status = page.locator('.rsi-terminal-status');
+    const status = page.locator('button.rsi-terminal-status');
     await status.click();
     const output = page.locator('[data-testid="terminal-output"]');
     const rendered = marker => waitUntil(async () => (await output.textContent()).includes(marker), 'rendered terminal output');
@@ -223,14 +223,51 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     terminal.restoredReadOnly = true;
     terminal.takeover = true;
 
-    await page.locator('button[data-action="close-terminal"]').click();
-    await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
+    if (!windows) {
+      await output.pressSequentially("printf '\\033]2;Build shell\\007'");
+      await output.press('Enter');
+      await tab.getByText("Build shell").waitFor();
+    }
+    await tab.dblclick();
+    const rename = page.locator(".rsi-terminal-rename-input");
+    await rename.fill("First shell");
+    await rename.press("Enter");
+    await tab.getByText("First shell").waitFor();
+    await page.locator('[data-dock-action=add-tab]').click();
+    await page.locator('.rsi-guide-shells').click();
+    await page.locator('[data-menu-action^="shell-"]').first().click();
+    const first = page.locator('[data-terminal-tab="' + identity + '"]');
+    await page.locator('[data-terminal-tab]').nth(1).waitFor();
+    const second = await tab.getAttribute("data-terminal-tab");
+    assert.notEqual(second,identity);
+    await first.press("Shift+F10");
+    await page.locator('[data-menu-action=split]').click();
+    const firstOutput = page.locator('[data-terminal-pane="' + identity + '"] [data-testid=terminal-output]');
+    const otherOutput = page.locator('[data-terminal-pane="' + second + '"] [data-testid=terminal-output]');
+    await firstOutput.waitFor();
+    await otherOutput.waitFor();
+    await otherOutput.pressSequentially(windows ? "echo 'other-shell'" : "echo other-shell");
+    await otherOutput.press("Enter");
+    await waitUntil(async () => (await otherOutput.textContent()).includes("other-shell"), "second shell receives input");
+    assert(!(await firstOutput.textContent()).includes("other-shell"));
+    await firstOutput.pressSequentially(windows ? "echo ($rsiFixture+'first')" : "echo ${rsiFixture}first");
+    await firstOutput.press("Enter");
+    await waitUntil(async () => (await firstOutput.textContent()).includes("isolated-first"), "first shell receives split input");
+    assert(!(await otherOutput.textContent()).includes("isolated-first"));
+    await page.screenshot({path:join(directory,"terminal-split.png")});
+    terminal.independentSplit = true;
+    await first.hover();
+    await first.locator("[data-action=close-terminal]").click();
+    await first.waitFor({state:"detached"});
+    await tab.hover();
+    await closeTerminal.click();
+    await closeTerminal.waitFor({state:"detached"});
 
     assert.equal(service.provider.requests.length, setupRequests, 'terminal operation must not invoke the model');
     assert.deepEqual(await page.evaluate(() => window.terminalStyleViolations), [], 'terminal blocked by product CSP');
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
-    assert.equal(terminal.subscriptions, 2);
+    assert.equal(terminal.subscriptions, 3);
     assert(terminal.binaryBytes > 0);
     await writeFile(
       join(directory, 'result.json'),

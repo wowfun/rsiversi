@@ -19,6 +19,7 @@ export function inspectorTabIcon(
   plugins?: ReadonlyMap<string, RegisteredSlotContribution>,
 ): WorkbenchIcon | null {
   if (tab.kind === "chat") return null;
+  if (tab.kind === "terminal") return "terminal";
   if (tab.kind === "browser") return "globe";
   if (tab.kind === "document") return "file";
   if (tab.kind === "plugin") return plugins?.get(tab.key)?.icon ?? "cube";
@@ -26,7 +27,6 @@ export function inspectorTabIcon(
     case "guide": return "compass";
     case "files": return "folder";
     case "review": return null;
-    case "terminal": return "terminal";
     case "tasks": return "activity";
   }
 }
@@ -37,6 +37,7 @@ export function inspectorTabTitle(
   plugins: ReadonlyMap<string, RegisteredSlotContribution>,
 ): string {
   if (tab.kind === "builtin") return t(`dock.${tab.tab}`);
+  if (tab.kind === "terminal") return t("dock.terminal");
   if (tab.kind === "browser") {
     return state.browserTabs.find(item => item.id === tab.id)?.target?.title || t("dock.browser");
   }
@@ -52,6 +53,34 @@ export function inspectorTabTitle(
   return plugin?.title?.trim() || plugin?.id || tab.key;
 }
 
+export function renameTerminalTitle(label: HTMLElement, title: string, save: (title:string) => void) {
+  if (label.hidden) return;
+  const input = label.ownerDocument.createElement("input");
+  input.className = "rsi-input rsi-terminal-rename-input";
+  input.value = title;
+  input.maxLength = 120;
+  input.setAttribute("aria-label", t("terminal.renamePrompt"));
+  input.onpointerdown = input.onclick = input.ondblclick = event => event.stopPropagation();
+  let cancelled = false;
+  input.onkeydown = event => {
+    event.stopPropagation();
+    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+    event.preventDefault();
+    cancelled = event.key === "Escape";
+    input.blur();
+    label.closest<HTMLElement>('[role="tab"]')?.focus();
+  };
+  input.onblur = () => {
+    input.remove();
+    label.hidden = false;
+    const next = input.value.trim();
+    if (!cancelled && next && next !== title) save(next);
+  };
+  label.hidden = true;
+  label.after(input);
+  input.select();
+}
+
 type TabRow = {
   tab: RightDockTab;
   chip: HTMLDivElement;
@@ -62,6 +91,7 @@ type TabRow = {
   quiet?: boolean;
   closable?: boolean;
   titleText?: string;
+  badge?: string;
   titleSlot?: SlotOutletController;
 };
 
@@ -74,6 +104,8 @@ export interface InspectorStartOptions {
   readonly dismiss?: () => void;
   readonly browserEnabled: () => boolean;
   readonly addBrowser: () => void;
+  readonly openTerminal: (shell?:string) => void;
+  readonly shells: () => Promise<ContextAction[]>;
   readonly toggleWebBrowser?: () => void;
 }
 
@@ -119,11 +151,6 @@ export function mountInspectorStart(options: InspectorStartOptions) {
       const title = doc.createElement("span");
       title.className = "rsi-guide-title";
       title.textContent = t(titleKey);
-      if (id === "terminal") {
-        const chev = icon(doc, "chevron-down");
-        chev.classList.add("rsi-guide-title-chevron");
-        title.append(chev);
-      }
       textWrap.append(title);
       if (hintKey) {
         const desc = doc.createElement("span");
@@ -132,13 +159,37 @@ export function mountInspectorStart(options: InspectorStartOptions) {
         textWrap.append(desc);
       }
       button.append(iconWrap, textWrap);
+      let fallback: HTMLElement = button;
+      if (id === "terminal") {
+        const chooser = doc.createElement("button");
+        chooser.className = "rsi-btn-ghost rsi-guide-shells";
+        chooser.type = "button";
+        chooser.append(icon(doc,"chevron-down"));
+        chooser.setAttribute("aria-label", t("terminal.chooseShell"));
+        chooser.setAttribute("aria-haspopup","menu");
+        chooser.setAttribute("aria-expanded","false");
+        chooser.title = t("terminal.chooseShell");
+        const open = async () => {
+          const menu = moreMenu ??= createContextMenu(doc);
+          if (menu.opener === chooser) { menu.close(); return; }
+          menu.open(chooser,[{id:"loading",label:t("workspace.loading"),disabled:true,onSelect() {}}]);
+          const shells = await options.shells();
+          if (menu.opener !== chooser || !chooser.isConnected) return;
+          menu.close();
+          menu.open(chooser,shells.length ? shells : [{id:"retry",label:t("files.retry"),onSelect:open}]);
+        };
+        chooser.onclick = open;
+        fallback = doc.createElement("div");
+        fallback.className = "rsi-guide-shell";
+        fallback.append(button,chooser);
+      }
       if (rowOwner && entry) {
         const slotRow = doc.createElement("div");
         container.append(slotRow);
         entryOutlets.push(
           rowOwner.mountOutlet(slotRow, {
             entryKey: id,
-            fallback: button,
+            fallback,
             focusOnRemoval: focusTarget,
             props: valid => ({
               tabId: entry.tabId,
@@ -151,7 +202,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
           }),
         );
       } else {
-        container.append(button);
+        container.append(fallback);
       }
       return button;
     }
@@ -164,7 +215,7 @@ export function mountInspectorStart(options: InspectorStartOptions) {
     });
     files.onclick = openFiles;
 
-    const openTerminal = () => select({ kind: "builtin", tab: "terminal" });
+    const openTerminal = () => options.openTerminal();
     const terminal = card("guide-terminal", "terminal", "guide.terminal", "guide.terminalHint", {
       tabId: "terminal",
       title: t("dock.terminal"),
@@ -226,7 +277,6 @@ export function mountInspectorStart(options: InspectorStartOptions) {
   const builtinTabs: readonly Extract<RightDockTab, { kind: "builtin" }>[] = [
     { kind: "builtin", tab: "files" },
     { kind: "builtin", tab: "review" },
-    { kind: "builtin", tab: "terminal" },
     { kind: "builtin", tab: "tasks" },
   ];
   const destinations: { tab: RightDockTab; tabId: string; title: string }[] = builtinTabs.map(tab => ({
@@ -243,10 +293,12 @@ export function mountInspectorStart(options: InspectorStartOptions) {
     });
   }
   const entries = destinations.map(item => ({ tabId: item.tabId, title: item.title, selected: false }));
+  entries.splice(2,0,{tabId:"terminal",title:t("dock.terminal"),selected:false});
   const props = (valid: () => boolean) => ({
     entries,
     open(tabId: string) {
       if (!valid()) return;
+      if (tabId === "terminal") return options.openTerminal();
       const found = destinations.find(item => item.tabId === tabId);
       if (found) select(found.tab);
     },
@@ -295,6 +347,8 @@ export function createInspectorTabs(
   actions: {
     select(tab: RightDockTab, keyboard: boolean): void;
     close(tab: RightDockTab): void;
+    terminal(key:string): {title:string; badge?:string};
+    renameTerminal(key:string, title:string): void;
     closeOthers(tab: RightDockTab): void;
     closeRight(tab: RightDockTab): void;
     splitWith?(tab: RightDockTab): void;
@@ -314,6 +368,13 @@ export function createInspectorTabs(
   let menu: ReturnType<typeof createContextMenu> | undefined;
   let lastState: DockLayoutState | undefined;
 
+  function rename(row: TabRow) {
+    const tab = row.tab;
+    if (tab.kind === "terminal" && row.titleText) {
+      renameTerminalTitle(row.titleEl, row.titleText, title => actions.renameTerminal(tab.id,title));
+    }
+  }
+
   function openMenu(row: TabRow, event: MouseEvent | KeyboardEvent) {
     if (event.defaultPrevented || !lastState) return;
     const state = lastState;
@@ -329,6 +390,9 @@ export function createInspectorTabs(
 
     event.preventDefault();
     const commands: ContextAction[] = [];
+    if (tab.kind === "terminal") {
+      commands.push({id:"rename-terminal",label:t("terminal.rename"),onSelect:()=>rename(row)});
+    }
     if (isGuideTab(tab) && pin) {
       commands.push({id:"pin",label:t(state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide"),onSelect:pin});
     }
@@ -411,6 +475,10 @@ export function createInspectorTabs(
       actions.select(row.tab, keyboard);
     };
 
+    if (tab.kind === "terminal") {
+      chip.dataset.terminalTab = tab.id;
+      chip.ondblclick = () => rename(row);
+    }
     chip.onpointerdown = event => actions.drag?.(row.tab,event);
     chip.onclick = event => {
       event.stopPropagation();
@@ -463,6 +531,7 @@ export function createInspectorTabs(
       if (row.tab.kind === "browser") close.dataset.closeBrowserTab = row.tab.id;
       else if (row.tab.kind === "document") close.dataset.closeDocumentTab = row.tab.id;
       else if (row.tab.kind === "chat") close.dataset.closeChatTab = row.tab.id;
+      else if (row.tab.kind === "terminal") close.dataset.action = "close-terminal";
       else close.dataset.closeDockTab = rightDockTabDatasetValue(row.tab);
       row.close = close;
       row.chip.append(close);
@@ -488,6 +557,12 @@ export function createInspectorTabs(
       if (row.tab.kind === "builtin" && row.tab.tab === "files") svg.classList.add("is-folder");
       else if (isGuideTab(row.tab)) svg.classList.add("is-guide");
       host.replaceChildren(svg, text);
+      if (row.badge) {
+        const badge = doc.createElement("span");
+        badge.className = "rsi-terminal-tag";
+        badge.textContent = row.badge;
+        text.before(badge);
+      }
     };
     if (titles) {
       const options = {
@@ -515,12 +590,13 @@ export function createInspectorTabs(
       activeIds.add(tabId);
       const row = rows.get(tabId) ?? createRow(tab, tabId);
       row.tab = tab;
-      const title = inspectorTabTitle(tab, state, plugins);
+      const terminal = tab.kind === "terminal" ? actions.terminal(tab.id) : undefined;
+      const title = terminal?.title ?? inspectorTabTitle(tab, state, plugins);
       const current = rightDockTabEquals(state.rightTab, tab);
       const closable = isTabClosable(state, tab);
       const quiet = !closable && state.openTabs.length === 1;
 
-      const needsRowUpdate = row.titleText !== title || row.current !== current || row.quiet !== quiet;
+      const needsRowUpdate = row.titleText !== title || row.current !== current || row.quiet !== quiet || row.badge !== terminal?.badge;
       if (needsRowUpdate) {
         if (menu?.opener === row.chip) {
           menu.close();
@@ -528,6 +604,7 @@ export function createInspectorTabs(
         }
         const currentChanged = row.current !== current;
         row.titleText = title;
+        row.badge = terminal?.badge;
         row.current = current;
         row.quiet = quiet;
         if (currentChanged) {
@@ -545,8 +622,8 @@ export function createInspectorTabs(
         row.chip.classList.toggle("is-quiet", quiet);
         if (quiet) row.chip.dataset.dockTabQuiet = "true";
         else delete row.chip.dataset.dockTabQuiet;
-        row.chip.title = title;
-        row.chip.setAttribute("aria-label", title);
+        row.chip.title = row.badge ? `${title} · ${row.badge}` : title;
+        row.chip.setAttribute("aria-label", row.chip.title);
         renderChipTitle(row, tabId, title, current);
       }
       if (needsRowUpdate || row.closable !== closable) {

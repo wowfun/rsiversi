@@ -1143,3 +1143,66 @@ test("terminal appearance overrides repaint existing indexed cells and reset to 
   assert.equal(screen.shellTitle,undefined);
   viewport.dispose();
 });
+
+test("Agent terminal notices race the catalog without duplicating attachments or leaking across Sessions", async () => {
+  const {controller, calls, streams} = terminalSession({
+    catalog:() => [savedShell("one")],
+    attach: id => id,
+  });
+  const notices = [{key:"saved-one",id:"one",shell:"bash",title:"Build"}];
+  await controller.selectSession("target");
+  await controller.observeAgentTerminals("other", notices);
+  assert.equal(calls.length,0);
+  await Promise.all([controller.observeAgentTerminals("target",notices),
+    controller.loadTerminalTabs(),controller.observeAgentTerminals("target",notices)]);
+  assert.equal(controller.store.getSnapshot().terminalTabs.length,1);
+  assert.equal(calls.filter(x=>x==="attach").length,1);
+  assert.equal(streams.size,1);
+  controller.dispose();
+});
+
+test("DECCKM, SGR drag, alternate screen and scrollback share only the active writer's terminal modes", async () => {
+  const screen = new Vt100Screen(12, 2);
+  const doc = createMockDocument();
+  const writes = [];
+  const view = createTerminalViewport({doc,...terminalLabels,onInput: bytes => writes.push(new TextDecoder().decode(bytes))});
+  const root = view.element.find(el=>el.className==="rsi-terminal-view");
+  const probe = view.element.find(el=>el.className==="rsi-term-probe");
+  root.getBoundingClientRect = () => ({left:10,top:10,width:120,height:32});
+  probe.getBoundingClientRect = () => ({width:100,height:16});
+  root.scrollLeft = root.scrollTop = 0;
+  root.setPointerCapture = () => {};
+  const send = (type, event) => root.listeners.get(type)[0]({
+    type,button:0,buttons:1,clientX:20,clientY:27,...event,preventDefault(){},
+  });
+  screen.writeText("zero\r\none\r\ntwo\r\nthree");
+  view.setScreen(screen,false);
+  send("wheel",{deltaY:-1,deltaMode:1});
+  await Promise.resolve();
+  assert.equal(screen.historyOffset,1);
+  assert.match(root.textContent,/onetwo/);
+  screen.writeText("\r\nfour");
+  view.schedulePaint();
+  await Promise.resolve();
+  assert.match(root.textContent,/onetwo/);
+  send("keydown",{key:"ArrowLeft"});
+  assert.equal(screen.historyOffset,0);
+  screen.writeText("\x1b[?1;1002;1006h");
+  send("keydown",{key:"ArrowUp"});
+  send("pointerdown",{});
+  send("pointermove",{clientX:33});
+  send("pointermove",{clientX:34});
+  send("pointerup",{clientX:33,buttons:0});
+  send("pointermove",{buttons:0});
+  send("wheel",{deltaY:30,altKey:true});
+  send("pointerdown",{shiftKey:true});
+  view.setScreen(screen,true);
+  send("pointerdown",{});
+  assert.deepEqual(writes,["\x1b[D","\x1bOA","\x1b[<0;2;2M","\x1b[<32;3;2M","\x1b[<0;3;2m","\x1b[<73;2;2M"]);
+  screen.writeText("\x1b[?1049h");
+  assert.equal(screen.scrollHistory(1),false);
+  screen.reset();
+  assert.equal(screen.applicationCursor,false);
+  assert.equal(screen.mouseTracking,0);
+  view.dispose();
+});

@@ -97,7 +97,8 @@ type ProjectionFrame = {
 };
 type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
   | {source:"background_jobs";body:Job[];stopped?:false}
-  | {source:"projections" | "background_jobs";stopped:true};
+  | {source:"agent_terminals";body:{key:string;id:string;shell:string;title:string}[];stopped?:false}
+  | {source:"projections" | "background_jobs" | "agent_terminals";stopped:true};
 
 export function observeSession(controller: WorkbenchController, target: string) {
   const {mux, hostOwner:owner} = controller;
@@ -132,19 +133,21 @@ export function observeSession(controller: WorkbenchController, target: string) 
     disconnect();
     if (!scope) return;
     let observedReminders=false;
-    // SurfaceSource::Projections (3) and SurfaceSource::BackgroundJobs (5).
-    const sources = (1 << 3) | (scope === "published" ? 1 << 5 : 0);
+    // Projections (3), background jobs (5) and Agent terminal openings (6).
+    const sources = (1 << 3) | (scope === "published" ? (1 << 5) | (1 << 6) : 0);
     function failed(error: string) {
       clearProjections();
       if (scope === "published") failJobs(error);
     }
     try {
       unsubscribe = mux.subscribe<Frame>(
-        `/api/v2/${SESSION_API}/session/surface-observe/8/stream`,
+        `/api/v2/${SESSION_API}/session/surface-observe/9/stream`,
         {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {
-            if (frame.source === "projections") {
+            if (frame.source === "agent_terminals") {
+              if (!frame.stopped) void controller.observeAgentTerminals(target, frame.body);
+            } else if (frame.source === "projections") {
               if (frame.stopped) {
                 clearProjections();
                 return;
