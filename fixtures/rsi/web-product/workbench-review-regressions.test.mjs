@@ -11807,6 +11807,16 @@ async function checkRemoteEnvironment(context, origin, locale) {
     assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
     assert.equal(await panel.locator("[data-action=edit-workspace]").count(),0);
     assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), undefined);
+    const changed = await folder.evaluate(button => {
+      const {store} = window.__E2E__.controller;
+      const watcher = new MutationObserver(() => {});
+      watcher.observe(button,{attributes:true,childList:true,subtree:true});
+      const toggle = s => ({...s,activeSessionRunning:!s.activeSessionRunning});
+      store.setState(toggle);
+      store.setState(toggle);
+      return watcher.takeRecords().length;
+    });
+    assert.equal(changed,0,"Turn status must not rewrite the working folder");
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');

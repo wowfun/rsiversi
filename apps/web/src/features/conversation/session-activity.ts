@@ -175,12 +175,10 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
   element.className = "rsi-session-panel-section";
   element.dataset.panelSection = "activity";
   const title = doc.createElement("h3");
-  const turns = doc.createElement("p");
-  turns.className = "rsi-session-panel-note";
   const subagents = doc.createElement("h4");
   const list = doc.createElement("ul");
   list.className = "rsi-panel-subagents";
-  element.append(title, turns, subagents, list);
+  element.append(title, subagents, list);
   let session: string | null = null;
   let catalog: SubagentCatalog | undefined;
   let root: ActivityLevel | undefined;
@@ -260,23 +258,20 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       folded = next;
       root?.update();
     },
-    update(sessionId: string | null, runningTurns: number, next: SubagentCatalog | undefined) {
+    update(sessionId: string, next: SubagentCatalog) {
       if (session !== sessionId) clear();
+      const locale = localeStore.getSnapshot();
+      if (next === catalog && locale === previousLocale) return;
       session = sessionId;
-      title.textContent = t("sessionPanel.activity");
-      turns.hidden = runningTurns === 0;
-      turns.textContent = runningTurns ? t("sessionPanel.activeTurns") : "";
-      list.hidden = !next?.byParent.size;
-      subagents.hidden = list.hidden;
-      subagents.textContent = t("sessionPanel.subagents");
-      if (next === catalog && localeStore.getSnapshot() === previousLocale) return;
       catalog = next;
-      if (session && !root) folded = (next?.byParent.get(session)?.length ?? 0) > PANEL_ROW_LIMIT;
-      previousLocale = localeStore.getSnapshot();
-      if (session && (root || catalog?.byParent.has(session))) {
-        root ??= mountLevel(list, session);
-        root.update();
+      previousLocale = locale;
+      title.textContent = t("sessionPanel.activity");
+      subagents.textContent = t("sessionPanel.subagents");
+      if (!root) {
+        folded = next.byParent.get(session)!.length > PANEL_ROW_LIMIT;
+        root = mountLevel(list, session);
       }
+      root.update();
     },
   };
 }

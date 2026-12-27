@@ -2912,7 +2912,8 @@ work runs. Its border glows for running activity and respects reduced motion.
 In closed Chat it summarizes ongoing work with the source icon and count.
 Wider headers also name the source when only one kind of work is active.
 An open panel or Trajectory keeps the list glyph. Completed work contributes
-no count. The Jobs action opens Tasks directly.
+no count. A running or waiting transition updates indicators without
+rebuilding an unchanged Environment section. The Jobs action opens Tasks directly.
 
 The built-in panel initially shows the collapsible Environment section with the
 registered workspace name and the same Edit workspace action used by navigation,

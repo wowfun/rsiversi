@@ -500,7 +500,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
   }
 
-  function updateIndicators(): number {
+  function updateIndicators() {
     const activeTurns = lastData.waitingForInput ? 0 : (lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0);
     const subagents = lastData.sessionId && lastData.viewMode === "chat"
       ? lastData.details?.subagents?.activeCount ?? 0 : 0;
@@ -523,12 +523,15 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       toggleBadge.textContent = badge;
       toggleBadge.hidden = !badge;
     }
-    return activeTurns;
   }
 
-  function renderPanelBody(): void {
+  function renderPanelBody() {
     updateIndicators();
-    if (!hasNativeBody()) return;
+    renderEnvironment();
+    renderActivities();
+  }
+
+  function renderEnvironment() {
     const {cwd, location} = lastData;
     const workspace = cwd && location ? lastData.workspace : undefined;
     const extraPaths = workspace?.extraPaths;
@@ -579,13 +582,17 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       name.textContent = folder.title = t("sessionPanel.itemDetails");
       folder.removeAttribute("aria-label");
     }
+  }
+
+  function renderActivities() {
+    const {sessionId} = lastData;
     const agents = lastData.details?.subagents;
-    if (agents?.byParent.size) {
+    if (sessionId && agents?.byParent.has(sessionId)) {
       if (!activity) {
         activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
         ordered.append(activity.element, t("sessionPanel.activity"));
       }
-      activity.update(lastData.sessionId, 0, agents);
+      activity.update(sessionId, agents);
     } else {
       releaseActivity();
     }
@@ -803,10 +810,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (!remounted && (viewChanged || previous.cwd !== data.cwd || previous.workspace !== data.workspace || environmentChanged ||
-          previous.activeSessionRunning !== data.activeSessionRunning ||
-          previous.waitingForInput !== data.waitingForInput ||
-          previous.details !== data.details)) renderPanelBody();
+      if (remounted) return;
+      if (viewChanged || previous.activeSessionRunning !== data.activeSessionRunning ||
+          previous.waitingForInput !== data.waitingForInput || previous.details !== data.details) updateIndicators();
+      if (!hasNativeBody()) return;
+      if (viewChanged || previous.cwd !== data.cwd || previous.workspace !== data.workspace || environmentChanged) renderEnvironment();
+      if (viewChanged || previous.details?.subagents !== data.details?.subagents) renderActivities();
     },
     dispose() {
       suspendedNativeBody = false;
