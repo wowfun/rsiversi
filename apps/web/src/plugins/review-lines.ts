@@ -313,6 +313,7 @@ export function renderReviewLines(
       if (right) right.append(cell(block, block.right, "new"));
     }
     body.replaceChildren(contents);
+    body.scrollTop = body.scrollLeft = container.scrollTop = 0;
     clearHighlights = applyCssHighlights(highlightTargets, lang);
   }
 
@@ -321,7 +322,6 @@ export function renderReviewLines(
     view.mode = mode;
     syncMode();
     paint(view.page);
-    container.scrollTop = 0;
   }
   unifiedBtn.onclick = () => choose("unified");
   splitBtn.onclick = () => choose("split");
@@ -366,8 +366,6 @@ export function renderReviewLines(
       }
       view.page = page;
       paint(page);
-      body.scrollLeft = 0;
-      container.scrollTop = 0;
       if ((page === 1 && doc.activeElement === previous) || (page === pages && doc.activeElement === next)) {
         field.focus({ preventScroll: true });
       }
