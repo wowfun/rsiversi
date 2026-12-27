@@ -50,8 +50,12 @@ Batched history reads share one reader snapshot and one encoded-byte allowance a
 the requested sources. Each window uses the live Session cut, the selected
 index pages and the frames containing the admitted Facts and their claim
 anchors. Neither cold nor warm windows consult or populate the execution
-proof cache. The projection advances
-over syntax-checked non-reference Facts and materializes the bodies used by history.
+proof cache. The projection advances over non-reference Facts without
+materializing their bodies. History and Turn excerpts omit inline plugin
+and runtime context claims identified by the canonical prefix up to the
+source tag. The check reads only the fixed tags and two bounded identifiers.
+An escaped or unfamiliar prefix still goes through the normal decoder.
+Canonical and Conversation reads keep both forms of context.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
 Header reads and recent-session lists use the stored watermarks.

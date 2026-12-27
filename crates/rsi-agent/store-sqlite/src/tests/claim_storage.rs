@@ -117,6 +117,37 @@ async fn history_projects_canonical_intervals_without_granting_execution_proofs(
 }
 
 #[tokio::test]
+async fn skipping_inline_context_still_checks_the_exact_indexed_length() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, _) = seed(&store, true).await;
+    drop(store);
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    mutate_index(&db, header.session_id(), |index| {
+        let skipped = index
+            .segments
+            .iter_mut()
+            .flat_map(|segment| &mut segment.facts)
+            .chain(&mut index.tail.facts)
+            .nth(3)
+            .unwrap();
+        skipped.0 += 1;
+    });
+    drop(db);
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let page = store
+        .read_history_fact_windows(
+            vec![(header.session_id().clone(), 3)],
+            1,
+            MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(page.as_slice(), [Err(StoreError::Corrupt(_))]));
+}
+
+#[tokio::test]
 async fn history_batch_reads_preserve_selection_and_slots() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -169,7 +200,7 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
     for (after, result) in [0, 2].into_iter().zip(projections) {
         let window = result.unwrap();
         assert_eq!((window.through_seq, window.durable_seq), (4, 4));
-        assert_eq!(window.facts, expected[2..]);
+        assert_eq!(window.facts, expected[2..3]);
         assert!(window.omitted.is_empty());
         assert_eq!(
             window.encoded_bytes,
@@ -237,7 +268,10 @@ async fn check_read_limits(store: &SqliteStore, id: &SessionId, expected: &[Sess
         .await
         .unwrap();
     let [tail, unavailable, prefix]: [_; 3] = windows.try_into().unwrap();
-    assert_eq!(tail.unwrap().facts, expected[3..]);
+    let context_only = tail.unwrap();
+    assert!(context_only.facts.is_empty() && context_only.omitted.is_empty());
+    assert_eq!(context_only.through_seq, 4);
+    assert_eq!(context_only.encoded_bytes, expected[3].encoded_len());
     assert!(matches!(unavailable, Err(StoreError::NotFound(_))));
     let prefix = prefix.unwrap();
     assert_eq!((prefix.through_seq, prefix.durable_seq), (2, 4));

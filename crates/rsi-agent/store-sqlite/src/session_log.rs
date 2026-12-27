@@ -2616,18 +2616,53 @@ fn decode_claim(body: &[u8]) -> Result<Claim> {
     Ok(message.into_claimed_parts())
 }
 
-fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
+struct ClaimPrefix<'a> {
+    turn: &'a [u8],
+    step: &'a [u8],
+    rest: &'a [u8],
+}
+
+fn claim_prefix(body: &[u8]) -> Option<ClaimPrefix<'_>> {
+    fn identifier(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+        let prefix = rsi_counters::observe!(
+            Budgets,
+            bytes
+                .get(..=MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                .unwrap_or(bytes)
+        );
+        let end = memchr::memchr2(b'"', b'\\', prefix)?;
+        if end == 0 {
+            return None;
+        }
+        Some((&bytes[..end], bytes[end..].strip_prefix(b"\"")?))
+    }
     rsi_counters::observe!(Serialization);
+    let (turn, rest) =
+        identifier(body.strip_prefix(br#"{"type":"input_message_claimed","turn_id":""#)?)?;
+    let (step, rest) = identifier(rest.strip_prefix(br#","step_id":""#)?)?;
+    Some(ClaimPrefix { turn, step, rest })
+}
+
+fn is_inline_context(body: &[u8]) -> bool {
+    claim_prefix(body)
+        .and_then(|prefix| prefix.rest.strip_prefix(br#","source":{"type":""#))
+        .is_some_and(|source| {
+            source.starts_with(br#"runtime_context"},"content":["#)
+                || source.starts_with(br#"plugin_context","contribution_id":""#)
+        })
+}
+
+fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
     rsi_counters::observe!(Verification);
-    let rest = body
-        .strip_prefix(br#"{"type":"input_message_claimed","turn_id":""#)?
+    let ClaimPrefix {
+        turn: turn_raw,
+        step: step_raw,
+        rest,
+    } = claim_prefix(body)?;
+    let digits = rest
+        .strip_prefix(br#","accepted_control_seq":"#)?
         .strip_suffix(b"}")?;
-    let q1 = memchr::memchr(b'"', rest)?;
-    let turn_raw = &rest[..q1];
-    let rest = rest[q1 + 1..].strip_prefix(br#","step_id":""#)?;
-    let q2 = memchr::memchr(b'"', rest)?;
-    let step_raw = &rest[..q2];
-    let digits = rest[q2 + 1..].strip_prefix(br#","accepted_control_seq":"#)?;
     let seq = records::decimal(digits)?;
     let turn_id =
         TurnId::new(rsi_counters::observe!(Encoding, std::str::from_utf8(turn_raw)).ok()?).ok()?;
@@ -2774,10 +2809,8 @@ impl FactReadMode {
             return true;
         };
         match tag {
-            b"turn_accepted"
-            | b"imported_exchange"
-            | b"input_message_claimed"
-            | b"model_attempt_settled" => true,
+            b"turn_accepted" | b"imported_exchange" | b"model_attempt_settled" => true,
+            b"input_message_claimed" => self == Self::ConversationOnly || !is_inline_context(body),
             b"tool_result" => self != Self::Outline,
             b"image_requested" => self == Self::HistoryReferenceOnly,
             b"message_turn_accepted"
@@ -3741,6 +3774,37 @@ mod frame_tests {
         assert!(conversation.includes(&limit));
         assert!(!conversation.includes(&step(StepOutcome::Completed)));
         assert!(!FactReadMode::HistoryReferenceOnly.includes(&limit));
+    }
+
+    #[test]
+    fn context_claim_selection_requires_an_exact_source_prefix() {
+        let claim = |turn: &str, source: &str| {
+            format!(
+                r#"{{"type":"input_message_claimed","turn_id":"{turn}","step_id":"s","source":{source},"content":[]}}"#
+            )
+        };
+        let runtime = r#"{"type":"runtime_context"}"#;
+        let plugin = r#"{"type":"plugin_context","contribution_id":"example"}"#;
+        let human = r#"{"type":"human","message_id":"m","attribution":{"id":"via","source":{"type":"runtime_context"}}}"#;
+        let maximum = rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+        for mode in [FactReadMode::HistoryReferenceOnly, FactReadMode::Outline] {
+            for source in [runtime, plugin] {
+                let body = claim(&"t".repeat(maximum), source);
+                assert!(!mode.includes(body.as_bytes()));
+                assert!(FactReadMode::ConversationOnly.includes(body.as_bytes()));
+                assert!(FactReadMode::All.includes(body.as_bytes()));
+            }
+            for body in [
+                claim("t", human),
+                claim("t", r#"{"type":"runtime_context_extra"}"#),
+                claim("t", r#"{"type":"plugin_context","other":"no"}"#),
+                claim(r"t\u0061", plugin),
+                claim(&"t".repeat(maximum + 1), runtime),
+                claim("t", runtime).replace(r#","step_id":"#, r#", "step_id":"#),
+            ] {
+                assert!(mode.includes(body.as_bytes()), "{body}");
+            }
+        }
     }
 
     #[test]
