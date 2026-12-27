@@ -352,6 +352,11 @@ commits concurrently. Queue receipts use the same live-Session condition.
 Agent control construction validates receipt content. The index checks operation
 identity and uniqueness.
 
+An inbox control read gets both watermarks, pause state and driver flags
+from one prepared statement on a validated Session. When the caller requests
+pending identities, the reader wraps that statement and the acceptance-order
+query in one read transaction. Neither path needs message bodies.
+
 A validated tail records the number of archived queue operations and the
 ordinal of the first Turn still in the tail. A zero in either field rules out
 older entries of that kind. An identity lookup checks the tail first and

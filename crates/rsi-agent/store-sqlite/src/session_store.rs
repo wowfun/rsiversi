@@ -10,7 +10,8 @@ use rsi_agent_session_protocol::{
     QueueSlot,
 };
 use rsi_agent_store_protocol::{
-    MailboxRead, MailboxSelection, StoreMailboxSelection, StoreSelectedMessage, admit_page_record,
+    MailboxRead, MailboxSelection, StoreInboxControlState, StoreMailboxSelection,
+    StoreSelectedMessage, admit_page_record,
 };
 use std::ops::ControlFlow;
 
@@ -87,6 +88,45 @@ pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str = concat!(
     visible_ready_messages!(),
     " ORDER BY json_extract(payload, '$.r') LIMIT ?2"
 );
+
+fn query_inbox_controls(connection: &Connection, id: &SessionId) -> Result<StoreInboxControlState> {
+    use catalog_records::MAXIMUM_SESSION_META_BYTES;
+    let mut statement = connection
+        .prepare_cached(concat!(
+            "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+                    EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2)),
+                    EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1),
+                    EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:'
+                       AND json_extract(payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = ?1)
+             FROM sessions
+             WHERE session_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)"
+        ))
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            id.as_str(),
+            i64::try_from(MAXIMUM_SESSION_META_BYTES).expect("bounded session meta")
+        ])
+        .map_err(sql_error)?;
+    let row = rows
+        .next()
+        .map_err(sql_error)?
+        .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+    let meta = catalog_records::ActivityMeta::decode_bytes(
+        crate::text::optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
+            .map_err(sql_error)?,
+    )?;
+    Ok(StoreInboxControlState {
+        durable_fact_seq: meta.fs,
+        durable_control_seq: meta.cs,
+        inbox_paused: meta.inbox_paused,
+        has_open_turn: row.get(1).map_err(sql_error)?,
+        has_active_activation: row.get(2).map_err(sql_error)?,
+        has_waking_message: !meta.inbox_paused && row.get::<_, bool>(3).map_err(sql_error)?,
+        pending_message_ids: Vec::new(),
+    })
+}
 
 fn visit_pending(
     connection: &Connection,
@@ -2467,9 +2507,9 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
         include_pending: bool,
-    ) -> Result<rsi_agent_store_protocol::StoreInboxControlState> {
+    ) -> Result<StoreInboxControlState> {
         if self.is_blank(session_id)? {
-            return Ok(rsi_agent_store_protocol::StoreInboxControlState {
+            return Ok(StoreInboxControlState {
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
                 inbox_paused: false,
@@ -2482,87 +2522,52 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
+            if !include_pending {
+                return query_inbox_controls(connection, &id);
+            }
             let transaction = crate::read_snapshot(connection)?;
-            let (meta_raw, has_open_turn, has_active_activation, has_ready_message) = transaction
-                .query_row(
-                    concat!("SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
-                       EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2)),
-                       EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1),
-                       EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = ?1)
-                     FROM sessions
-                     WHERE session_id = ?1
-                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)"),
-                    params![
-                        id.as_str(),
-                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                            .expect("bounded session meta")
-                    ],
-                    |row| {
-                        Ok((
-                            optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
-                            row.get::<_, bool>(1)?,
-                            row.get::<_, bool>(2)?,
-                            row.get::<_, bool>(3)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
-            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
-            let inbox_paused = meta.inbox_paused;
-            let has_waking_message = !inbox_paused && has_ready_message;
-            let mut pending_message_ids = Vec::new();
-            if include_pending {
+            let mut state = query_inbox_controls(&transaction, &id)?;
+            {
                 let mut statement = transaction
-                    .prepare_cached(
-                        concat!("SELECT ", pending_id!(), " FROM store_records
+                    .prepare_cached(concat!(
+                        "SELECT ",
+                        pending_id!(),
+                        " FROM store_records
                          WHERE substr(record_key, 1, 3) = 'pm:'
-                           AND ", pending_session!(), " = ?1
-                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2"),
-                    )
+                           AND ",
+                        pending_session!(),
+                        " = ?1
+                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2"
+                    ))
                     .map_err(sql_error)?;
                 let mut rows = statement
                     .query(params![
                         id.as_str(),
-                        i64::try_from(
-                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                        )
-                        .expect("mailbox bound fits SQLite INTEGER")
+                        with_lookahead(MAXIMUM_PENDING_AGENT_MESSAGES)
                     ])
                     .map_err(sql_error)?;
                 while let Some(row) = rows.next().map_err(sql_error)? {
-                    if pending_message_ids.len()
-                        == rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-                    {
-                        return Err(StoreError::Corrupt("pending inbox exceeds its bound".into()));
+                    if state.pending_message_ids.len() == MAXIMUM_PENDING_AGENT_MESSAGES {
+                        return Err(StoreError::Corrupt(
+                            "pending inbox exceeds its bound".into(),
+                        ));
                     }
-                    pending_message_ids.push(
-                        MessageId::new(
-                            bounded_text(
-                                row,
-                                0,
-                                rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-                            )
-                            .map_err(sql_error)?,
-                        )
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    let message = crate::text::borrowed_text(
+                        row,
+                        0,
+                        rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
+                    )
+                    .map_err(sql_error)?;
+                    state.pending_message_ids.push(
+                        MessageId::new(message)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                     );
                 }
             }
-            let state = rsi_agent_store_protocol::StoreInboxControlState {
-                durable_fact_seq: meta.fs,
-                durable_control_seq: meta.cs,
-                inbox_paused,
-                has_open_turn,
-                has_active_activation,
-                has_waking_message,
-                pending_message_ids,
-            };
             transaction.commit().map_err(sql_error)?;
             Ok(state)
         })
-            .await
+        .await
     }
 
     async fn inspect_session(

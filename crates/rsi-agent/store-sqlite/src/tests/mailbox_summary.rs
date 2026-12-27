@@ -234,6 +234,30 @@ async fn summary_mailbox() -> (tempfile::TempDir, SqliteStore, SessionId) {
 }
 
 #[tokio::test]
+async fn inbox_controls_use_one_statement_unless_pending_ids_need_a_snapshot() {
+    static STATEMENTS: AtomicU64 = AtomicU64::new(0);
+    fn count(_: TraceEvent<'_>) {
+        STATEMENTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let (_root, store, id) = summary_mailbox().await;
+    store.validate_session(&id).await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+    let state = store.read_inbox_control_state(&id, false).await.unwrap();
+    assert!(state.has_waking_message);
+    assert!(state.pending_message_ids.is_empty());
+    assert_eq!((state.durable_fact_seq, state.durable_control_seq), (0, 3));
+    assert_eq!(STATEMENTS.swap(0, Ordering::Relaxed), 1);
+
+    let mut all = store.read_inbox_control_state(&id, true).await.unwrap();
+    assert_eq!(STATEMENTS.swap(0, Ordering::Relaxed), 4);
+    assert_eq!(
+        std::mem::take(&mut all.pending_message_ids),
+        ["turn", "z-first", "a-second"].map(|s| MessageId::new(s).unwrap())
+    );
+    assert_eq!(all, state);
+}
+
+#[tokio::test]
 async fn summary_observes_pending_step_order_without_materializing_bodies() {
     static SELECTS: AtomicU64 = AtomicU64::new(0);
     static BODY_SELECTS: AtomicU64 = AtomicU64::new(0);
