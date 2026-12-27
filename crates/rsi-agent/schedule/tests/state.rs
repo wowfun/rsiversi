@@ -1,4 +1,4 @@
-use rsi_agent_schedule::{ScheduleRule, ScheduleState};
+use rsi_agent_schedule::{ReminderEdit, ScheduleRule, ScheduleState};
 use rsi_agent_session_protocol::{DomainRequestId, SessionId};
 fn message(value: &str) -> rsi_agent_session_protocol::MessageId {
     rsi_agent_session_protocol::MessageId::new(value).unwrap()
@@ -17,7 +17,7 @@ fn preview_does_not_spend_or_advance_a_reminder_and_reserve_retains_the_exact_in
     ] {
         let mut state = ScheduleState::default();
         state
-            .create(id("first"), "hello".into(), rule, 1, None)
+            .create(id("first"), None, "hello".into(), rule, 1, None)
             .unwrap();
         let before = state.clone();
         assert!(state.due_input(1).is_err());
@@ -37,6 +37,7 @@ fn resume_refuses_the_whole_invalid_selection() {
         state
             .create(
                 id(&format!("r{i}")),
+                None,
                 "one".into(),
                 ScheduleRule::After { delay_ms: 20 },
                 1,
@@ -64,6 +65,7 @@ fn equal_deadlines_keep_the_same_order_across_reservation_and_settlement() {
         state
             .create(
                 id(name),
+                None,
                 name.into(),
                 ScheduleRule::At { at_ms: 5 },
                 1,
@@ -92,6 +94,7 @@ fn manual_and_timed_deliveries_share_a_floor_but_keep_the_original_occurrence() 
     state
         .create(
             task.clone(),
+            None,
             "first\nsecond".into(),
             ScheduleRule::At { at_ms: 5000 },
             1,
@@ -169,6 +172,7 @@ fn one_minute_floor_applies_to_creation_and_durable_reminders() {
     let create = |state: &mut ScheduleState, interval_ms| {
         state.create(
             id("minute"),
+            None,
             "Check".into(),
             ScheduleRule::Every { interval_ms },
             1_000,
@@ -191,6 +195,7 @@ fn delayed_fixed_rate_work_coalesces_and_keeps_its_original_anchor() {
     state
         .create(
             id("every"),
+            None,
             "Check the build".into(),
             ScheduleRule::Every {
                 interval_ms: 300_000,
@@ -224,6 +229,7 @@ fn one_shot_is_charged_once_and_selected_resume_cannot_replenish_it() {
     state
         .create(
             id("once"),
+            None,
             "Check".into(),
             ScheduleRule::At { at_ms: 2000 },
             1000,
@@ -253,6 +259,7 @@ fn resume_selects_pending_intent_without_losing_unselected_one_shots() {
         state
             .create(
                 id(name),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -274,6 +281,7 @@ fn lifetime_allowance_survives_deletion_recreation_and_serialization() {
         state
             .create(
                 reminder.clone(),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -292,6 +300,7 @@ fn lifetime_allowance_survives_deletion_recreation_and_serialization() {
         state
             .create(
                 id("extra"),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -314,7 +323,7 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
     ] {
         assert!(
             state
-                .create(id("bad"), "Check".into(), rule, 1000, None)
+                .create(id("bad"), None, "Check".into(), rule, 1000, None)
                 .is_err()
         );
         assert_eq!(state, ScheduleState::default());
@@ -323,6 +332,7 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
         state
             .create(
                 id("huge"),
+                None,
                 "x".repeat(2049),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -334,6 +344,7 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
         state
             .create(
                 id(&format!("r-{index}")),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -345,6 +356,7 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
         state
             .create(
                 id("extra"),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -356,6 +368,7 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
     state
         .create(
             id("overflow"),
+            None,
             "Check".into(),
             ScheduleRule::Every {
                 interval_ms: 300_000,
@@ -376,6 +389,7 @@ fn reservation_retains_one_bounded_prompt_after_reminder_deletion() {
     state
         .create(
             task.clone(),
+            None,
             text.into(),
             ScheduleRule::At { at_ms: 2 },
             1,
@@ -415,6 +429,7 @@ fn codec_rejects_tampered_frozen_input_and_inconsistent_anchors() {
     state
         .create(
             id("once"),
+            None,
             "Check".into(),
             ScheduleRule::After { delay_ms: 1 },
             1000,
@@ -441,6 +456,7 @@ fn resume_can_reconcile_the_last_accepted_round_without_replenishing_it() {
         state
             .create(
                 reminder.clone(),
+                None,
                 "Check".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1000,
@@ -502,6 +518,7 @@ fn cron_skips_the_gap_and_runs_only_the_earlier_fold_after_reopen() {
         state
             .create(
                 id("calendar"),
+                None,
                 "Check".into(),
                 cron_rule(expression, "America/New_York").unwrap(),
                 utc(start),
@@ -530,6 +547,7 @@ fn overdue_cron_coalesces_to_the_latest_occurrence_and_keeps_its_accepted_messag
     state
         .create(
             id("morning"),
+            None,
             "Check".into(),
             cron_rule("45 1 * * *", "America/New_York").unwrap(),
             utc("2025-01-01T00:00Z"),
@@ -589,6 +607,7 @@ fn cron_validates_numeric_fields_and_resolves_vixie_days_in_the_explicit_zone() 
         state
             .create(
                 id("target"),
+                None,
                 "Check".into(),
                 cron_rule(expr, zone).unwrap(),
                 utc(start),
@@ -617,6 +636,7 @@ fn cron_validates_numeric_fields_and_resolves_vixie_days_in_the_explicit_zone() 
         state
             .create(
                 id("impossible"),
+                None,
                 "Check".into(),
                 cron_rule("0 0 31 2 *", "UTC").unwrap(),
                 utc("2026-01-01T00:00Z"),
@@ -633,6 +653,7 @@ fn backward_clock_change_crossing_midnight_keeps_the_elapsed_local_date() {
     state
         .create(
             id("night"),
+            None,
             "Check".into(),
             cron_rule("30 1 * * *", "Antarctica/Casey").unwrap(),
             utc("2010-03-01T00:00Z"),
@@ -649,13 +670,13 @@ fn backward_clock_change_crossing_midnight_keeps_the_elapsed_local_date() {
     assert_eq!(state.reminders[0].due_ms, utc("2010-03-05T17:30Z"));
 }
 
-#[test]
-fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
+fn two_active_reminders() -> ScheduleState {
     let mut state = ScheduleState::default();
     for key in ["first", "other"] {
         state
             .create(
                 id(key),
+                None,
                 key.into(),
                 ScheduleRule::Every {
                     interval_ms: 60_000,
@@ -665,6 +686,12 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
             )
             .unwrap();
     }
+    state
+}
+
+#[test]
+fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
+    let mut state = two_active_reminders();
     let before_delivery = state.reminders[0].clone();
     let message = state.reserve(60_001).unwrap().message_id.clone();
     let admitted = state.clone();
@@ -672,11 +699,11 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
         state
             .edit(
                 &before_delivery,
-                Some("replace".into()),
-                None,
-                None,
-                60_002,
-                None
+                ReminderEdit {
+                    prompt: Some("replace".into()),
+                    ..ReminderEdit::default()
+                },
+                60_002
             )
             .is_err()
     );
@@ -684,11 +711,12 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
         state
             .edit(
                 &admitted.reminders[0],
-                Some("replace".into()),
-                Some(ScheduleRule::At { at_ms: 2 }),
-                None,
-                60_002,
-                None
+                ReminderEdit {
+                    prompt: Some("replace".into()),
+                    rule: Some(ScheduleRule::At { at_ms: 2 }),
+                    ..ReminderEdit::default()
+                },
+                60_002
             )
             .is_err()
     );
@@ -697,11 +725,12 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     state
         .edit(
             &admitted.reminders[0],
-            Some("New prompt".into()),
-            None,
-            Some(false),
+            ReminderEdit {
+                prompt: Some("New prompt".into()),
+                active: Some(false),
+                ..ReminderEdit::default()
+            },
             60_003,
-            None,
         )
         .unwrap();
     assert_eq!(state.reservation, admitted.reservation);
@@ -719,11 +748,12 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     state
         .edit(
             &paused,
-            None,
-            Some(ScheduleRule::After { delay_ms: 10 }),
-            Some(true),
+            ReminderEdit {
+                rule: Some(ScheduleRule::After { delay_ms: 10 }),
+                active: Some(true),
+                ..ReminderEdit::default()
+            },
             60_004,
-            None,
         )
         .unwrap();
     assert_eq!(state.reminders[0].id, paused.id);
@@ -737,7 +767,14 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     let ended = state.reminders[0].clone();
     assert!(
         state
-            .edit(&ended, None, None, Some(true), 120_002, None)
+            .edit(
+                &ended,
+                ReminderEdit {
+                    active: Some(true),
+                    ..ReminderEdit::default()
+                },
+                120_002
+            )
             .is_err()
     );
     assert_eq!(state.next_due(), None);
@@ -755,12 +792,19 @@ fn dispatch_recovers_the_frozen_input_and_keeps_unsettled_work_outside_the_histo
     for invalid in [0, 59, 604_801] {
         assert!(
             state
-                .create(task.clone(), "check".into(), rule.clone(), 1, Some(invalid))
+                .create(
+                    task.clone(),
+                    None,
+                    "check".into(),
+                    rule.clone(),
+                    1,
+                    Some(invalid)
+                )
                 .is_err()
         );
     }
     state
-        .create(task.clone(), "check".into(), rule, 1, Some(65))
+        .create(task.clone(), None, "check".into(), rule, 1, Some(65))
         .unwrap();
     for round in 1..=22 {
         let now = state.next_due().unwrap();
@@ -784,7 +828,17 @@ fn dispatch_recovers_the_frozen_input_and_keeps_unsettled_work_outside_the_histo
         let before = state.clone();
         assert!(
             state
-                .edit(&reminder, Some("changed".into()), None, None, now, None)
+                .edit(
+                    &reminder,
+                    ReminderEdit {
+                        title: None,
+                        prompt: Some("changed".into()),
+                        rule: None,
+                        active: None,
+                        new_session_interval_secs: None
+                    },
+                    now
+                )
                 .is_err()
         );
         assert!(state.delete(&task).is_err());
@@ -829,6 +883,7 @@ fn a_manual_dispatch_preserves_the_automatic_cadence_and_completed_cleanup_is_at
         state
             .create(
                 name.clone(),
+                None,
                 "fetch".into(),
                 ScheduleRule::After { delay_ms: 1 },
                 1,
@@ -839,15 +894,28 @@ fn a_manual_dispatch_preserves_the_automatic_cadence_and_completed_cleanup_is_at
     state
         .edit(
             &state.reminders[1].clone(),
-            None,
-            None,
-            Some(false),
+            ReminderEdit {
+                title: None,
+                prompt: None,
+                rule: None,
+                active: Some(false),
+                new_session_interval_secs: None,
+            },
             1,
-            None,
         )
         .unwrap();
     state
-        .edit(&state.reminders[0].clone(), None, None, None, 1, Some(60))
+        .edit(
+            &state.reminders[0].clone(),
+            ReminderEdit {
+                title: None,
+                prompt: None,
+                rule: None,
+                active: None,
+                new_session_interval_secs: Some(60),
+            },
+            1,
+        )
         .unwrap();
     let manual = message("run-now");
     assert!(
@@ -896,4 +964,122 @@ fn a_manual_dispatch_preserves_the_automatic_cadence_and_completed_cleanup_is_at
     assert_eq!(state.reminders[0].id, paused);
     assert!(!state.reminders[0].active);
     assert_eq!(state.allocated_rounds, 1);
+}
+
+#[test]
+fn local_weekdays_skip_missing_times_and_choose_the_earlier_fold() {
+    let sunday = |time: &str| ScheduleRule::Weekly {
+        weekdays_mask: 64,
+        time: time.into(),
+        time_zone: "America/New_York".into(),
+    };
+    let (after_gap, _) = sunday("02:30")
+        .resolve(utc("2026-03-07T22:00:00Z"))
+        .unwrap();
+    assert_eq!(after_gap, utc("2026-03-15T06:30:00Z"));
+    let (first, rule) = sunday("01:30")
+        .resolve(utc("2026-10-31T23:00:00Z"))
+        .unwrap();
+    assert_eq!(first, utc("2026-11-01T05:30:00Z"));
+    assert_eq!(
+        rule.next(first, first).unwrap(),
+        Some(utc("2026-11-08T06:30:00Z"))
+    );
+    let (at, _) = ScheduleRule::Monthly {
+        day: 31,
+        time: "07:00".into(),
+        time_zone: "UTC".into(),
+    }
+    .resolve(utc("2026-02-01T00:00:00Z"))
+    .unwrap();
+    assert_eq!(at, utc("2026-03-31T07:00:00Z"));
+}
+
+fn rrule(value: &str) -> Result<ScheduleRule, serde_json::Error> {
+    serde_json::from_value(serde_json::json!({"kind":"rrule","rrule":value}))
+}
+
+#[test]
+fn rrule_counts_actual_occurrences_and_coalesces_without_replaying_the_gap() {
+    assert!(rrule("DTSTART;TZID=America/New_York:20260308T023000\nRRULE:FREQ=DAILY").is_err());
+    let (due, rule) =
+        rrule("DTSTART;TZID=America/New_York:20260307T023000\nRRULE:FREQ=DAILY;COUNT=3")
+            .unwrap()
+            .resolve(utc("2026-03-01T00:00:00Z"))
+            .unwrap();
+    assert_eq!(due, utc("2026-03-07T07:30:00Z"));
+    let now = utc("2026-03-09T12:00:00Z");
+    let latest = rule.latest_due(due, now).unwrap();
+    assert_eq!(latest, utc("2026-03-09T06:30:00Z"));
+    let third = rule.next(latest, now).unwrap().unwrap();
+    assert_eq!(third, utc("2026-03-10T06:30:00Z"));
+    assert_eq!(rule.next(third, third).unwrap(), None);
+    let (first, rule) =
+        rrule("DTSTART;TZID=America/New_York:20261101T013000\nRRULE:FREQ=DAILY;COUNT=1")
+            .unwrap()
+            .resolve(utc("2026-10-30T00:00:00Z"))
+            .unwrap();
+    assert_eq!(first, utc("2026-11-01T05:30:00Z"));
+    assert_eq!(rule.next(first, first).unwrap(), None);
+}
+
+#[test]
+fn delayed_confirmation_preserves_cadence_without_replaying_missed_intervals() {
+    let cadence = rsi_agent_schedule::Recurrence::Every {
+        interval_ms: 60_000,
+    };
+    assert_eq!(cadence.next(61_000, 245_000).unwrap(), Some(301_000));
+    assert_eq!(cadence.next(61_000, 60_000).unwrap(), Some(121_000));
+}
+
+#[test]
+fn rrule_period_positions_year_days_and_weeks_use_unique_real_occurrences() {
+    let start = utc("2025-12-31T23:59:59Z");
+    let resolve = |body: &str| {
+        rrule(&format!("DTSTART:20260101T080000Z\nRRULE:{body}"))
+            .unwrap()
+            .resolve(start)
+            .unwrap()
+    };
+    let (first, rule) = resolve("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2");
+    assert_eq!(first, utc("2026-01-30T08:00:00Z"));
+    let second = rule.next(first, first).unwrap().unwrap();
+    assert_eq!(second, utc("2026-02-27T08:00:00Z"));
+    assert_eq!(rule.next(second, second).unwrap(), None);
+    let (first, rule) = resolve("FREQ=YEARLY;BYYEARDAY=-1,1;COUNT=3");
+    assert_eq!(first, utc("2026-01-01T08:00:00Z"));
+    assert_eq!(
+        rule.next(first, first).unwrap(),
+        Some(utc("2026-12-31T08:00:00Z"))
+    );
+    let (first, _) = resolve("FREQ=YEARLY;BYWEEKNO=1;BYDAY=SU;WKST=MO");
+    assert_eq!(first, utc("2026-01-04T08:00:00Z"));
+    let (first, _) = resolve("FREQ=YEARLY;BYWEEKNO=-1;BYDAY=MO;WKST=MO");
+    assert_eq!(first, utc("2026-12-28T08:00:00Z"));
+    let (first, rule) = resolve("FREQ=DAILY;BYHOUR=8,10;BYSETPOS=1,-2;COUNT=2");
+    let second = rule.next(first, first).unwrap().unwrap();
+    assert_eq!(second, utc("2026-01-02T08:00:00Z"));
+    assert_eq!(rule.next(second, second).unwrap(), None);
+    let (first, rule) = resolve("FREQ=YEARLY;INTERVAL=500;COUNT=2");
+    assert_eq!(
+        rule.next(first, first).unwrap(),
+        Some(utc("2526-01-01T08:00:00Z"))
+    );
+}
+
+#[test]
+fn rrule_rejects_ambiguous_or_intractable_period_filters() {
+    for body in [
+        "FREQ=MONTHLY;BYYEARDAY=3",
+        "FREQ=YEARLY;BYWEEKNO=0",
+        "FREQ=YEARLY;BYWEEKNO=1;BYDAY=1MO",
+        "FREQ=WEEKLY;BYSETPOS=1",
+        "FREQ=DAILY;BYHOUR=8,9;BYSETPOS=3",
+        "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=1,2,3,4,5,6,7;BYMINUTE=1,2,3,4,5,6",
+    ] {
+        assert!(
+            rrule(&format!("DTSTART:20260101T080000Z\nRRULE:{body}")).is_err(),
+            "{body}"
+        );
+    }
 }

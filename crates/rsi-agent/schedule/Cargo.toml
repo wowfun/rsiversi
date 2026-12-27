@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+schema = ["dep:schemars", "rsi-agent-session-protocol/schema"]
+
 [dependencies]
+schemars = { workspace = true, optional = true }
 rsi-counters.workspace = true
 async-trait.workspace = true
 jiff.workspace = true

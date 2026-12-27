@@ -6,6 +6,21 @@ use rsi_meta::LocalContract;
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
+/// Earliest live deadline for a conversation, without its instruction.
+#[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleMark {
+    /// Task identity within its source.
+    pub id: DomainRequestId,
+    /// Explicit display title, if supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The earliest eligible delivery time in UTC milliseconds.
+    pub due_ms: u64,
+    /// A reused Workspace destination, rather than a Session-owned rule.
+    pub workspace: bool,
+}
+
 /// Active operator deliveries by linked Session, released when the target goes idle.
 pub type DeliveryHolds =
     std::collections::BTreeMap<SessionId, std::collections::BTreeSet<DomainRequestId>>;
@@ -54,6 +69,17 @@ pub trait ScheduleController: fmt::Debug + Send + Sync + 'static {
     fn failure(&self, session: &SessionId) -> Option<String>;
     /// Reports changes to the execution holds shared by the task manager and admission.
     fn delivery_holds(&self) -> tokio::sync::watch::Receiver<DeliveryHolds>;
+    /// Add marks to authorized visible conversation rows in a single calendar read.
+    fn mark_tasks<'a>(
+        &self,
+        _rows: &mut dyn Iterator<Item = (&'a SessionId, &'a mut Option<ScheduleMark>)>,
+    ) {
+    }
+    /// Active reminders whose timers will wait while a Session is archived.
+    async fn archive_activity(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<(DomainRequestId, String)>, String>;
     /// Checks target availability and recovers a previous uncompleted delivery.
     async fn check_operator_run(
         &self,

@@ -10,6 +10,12 @@ publish = false
 test-support = []
 
 [dependencies]
+async-stream.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+rsi-storage-domain = { path = "../../rsi-storage/domain" }
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
 futures-util.workspace = true
 async-trait.workspace = true
 rsi-agent-schedule = { path = "../../rsi-agent/schedule" }
@@ -26,6 +32,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-agent-schedule = { path = "../../rsi-agent/schedule", features = ["schema"] }
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol", features = ["schema"] }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol", features = ["schema"] }
+rsi-sandbox = { path = "../../rsi-sandbox/core", features = ["schema"] }
+schemars.workspace = true
+rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

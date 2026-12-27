@@ -66,3 +66,54 @@ Capacity and revision contention are retried at most six times, with exponential
 10–320 ms delays; persistent failures remain visible and stop the driver. Busy
 reserve attempts wait for idle admission. Store errors and unknown commit outcomes
 are never replayed. The driver's cancellation and cleanup deadline bound retries.
+
+## Workspace schedules
+
+Owner-managed tasks that create conversations live in the Base domain
+`rsi.workspace-schedules` v1. The `tasks` table holds one row per rule.
+The Workspace registration, title, prompt and [timing](../../rsi-agent/schedule/README.md)
+are sufficient to save a rule before any Session exists. An existing
+conversation remains a Session-owned reminder. Saving a Workspace task
+neither creates a placeholder Session nor sends a prompt.
+
+`new_once` allocates one reserved Session ID and a first delivery message ID
+on creation. It creates the destination on first use, then reuses it.
+`new` allocates a fresh pair for each delivery. Both freeze the creation
+sandbox and approval ceilings, require an unprotected root and preserve
+the selected Workspace ID. An optional creator Session narrows these
+ceilings and supplies its preset. A protected or delegated creator cannot
+create an unprotected destination. Delivery intersects the frozen sandbox
+with current destination permission and refuses a weaker approval policy.
+
+A pending record binds one UTC occurrence and message to a destination
+before Session submission. Each retry checks the canonical Store inbox.
+A matching application message is sufficient to confirm delivery even after
+restart. A missing destination permits initial creation at the reserved ID.
+An occupied unrelated ID or conflicting message never authorizes reuse.
+An absent registration suspends the task with `workspace_not_found`.
+Archived targets hold the original deadline. Manual runs share admission
+without advancing timing. An automatic run settles only the latest due
+occurrence and advances once. Each confirmation retains the newest twenty
+records, including whether the run was manual and the instruction as
+delivered. Equal prompts share a
+single saved value and trimming releases unreferenced instructions.
+Reads and observations use the storage domain snapshot without file I/O.
+
+The managed Host browser and local operator use `rsi-schedule` v1.
+`schedule/observe/1` supplies the current task list on subscription and
+after changes. A reused task names its current receiving Session only after
+its first confirmed delivery. `schedule/change/1` accepts create, edit, run, delete and
+clear-ended commands. Edits and removals compare the observed revision.
+Changing the Workspace or new-Session mode starts a new destination reservation
+under the same creation ceiling and preserves existing records.
+`schedule/history/1` reads saved instructions and receipts for one task.
+The shared Host clock controls both types of schedules. Workspace
+deliveries share a writer with edits and deletes and use no per-rule timer.
+A failed record publication stops that revision until restart or an explicit
+change. Other rules continue to run.
+
+The same calendar supplies the next armed task for authorized navigation
+rows. A reused Workspace destination becomes eligible after its first
+delivery. New-per-delivery tasks have no associated conversation to mark.
+The calendar retains an explicit title and identity alongside the deadline,
+without keeping an instruction or querying Session storage during navigation.

@@ -544,11 +544,27 @@ fn disable_navigation(profile: &std::path::Path) {
 }
 
 async fn set_archived(running: &RunningRsi, session: &str, archived: bool) {
+    if archived {
+        let error = super::navigation::wire(
+            running,
+            rsi_api_protocol::CallOrigin::Local,
+            rsi_navigation_api::NavigationOperation::Archive,
+            json!({"session":session,"action":"archive"}),
+        )
+        .await
+        .unwrap_err();
+        let rsi_api_protocol::ApiError::Domain(body) = error else {
+            panic!("expected schedule activity, got {error}")
+        };
+        let items: Vec<rsi_navigation_api::ArchiveActivity> =
+            serde_json::from_slice(body.as_bytes()).unwrap();
+        assert!(items.iter().any(|entry|matches!(entry,rsi_navigation_api::ArchiveActivity::Schedule{items} if !items.is_empty())));
+    }
     let receipt = super::navigation::wire(
         running,
         rsi_api_protocol::CallOrigin::Local,
         rsi_navigation_api::NavigationOperation::Archive,
-        serde_json::json!({"session":session,"action":if archived { "archive" } else { "restore" }}),
+        serde_json::json!({"session":session,"action":if archived { "stop_and_archive" } else { "restore" }}),
     )
     .await
     .unwrap();
@@ -758,6 +774,12 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
     fn delivery_holds(&self) -> tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds> {
         self.service.delivery_holds()
     }
+    async fn archive_activity(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<(rsi_agent_session_protocol::DomainRequestId, String)>, String> {
+        self.service.archive_activity(session).await
+    }
     async fn check_operator_run(
         &self,
         session: &SessionId,
@@ -847,24 +869,15 @@ impl rsi_meta::PluginFactory for GatedFactory {
                 .requiring_local::<TurnExecutionContract>()
                 .requiring_local::<SessionStoreContract>()
                 .requiring_local::<SessionContinuationsContract>()
+                .requiring_local::<rsi_storage_domain::DomainFacilityContract>()
                 .requiring_local::<SessionProjectionsContract>(),
         )
     }
-    async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        use rsi_agent_store_protocol::SessionStoreContract;
-        use rsi_agent_turn_protocol::{
-            SessionContinuationsContract, SessionProjectionsContract, TurnExecutionContract,
-            TurnServiceContract,
-        };
-        let service = rsi_schedule::ScheduleService::new(
-            plan.context().clone(),
-            plan.local::<TurnServiceContract>()?,
-            plan.local::<TurnExecutionContract>()?,
-            plan.local::<SessionStoreContract>()?,
-            plan.local::<SessionContinuationsContract>()?,
-            plan.local::<SessionProjectionsContract>()?,
-            self.clock.clone(),
-        );
+    async fn activate(&self, mut plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
+        let service = rsi_schedule::ScheduleService::new(&mut plan, self.clock.clone()).await?;
+        let workspace = plan
+            .context()
+            .provide_local::<rsi_schedule::WorkspaceScheduleContract>(Arc::new(service.clone()))?;
         let cleanup = service.clone();
         let supply = plan
             .context()
@@ -878,7 +891,7 @@ impl rsi_meta::PluginFactory for GatedFactory {
             "stop fixture Schedule",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
+                    drop((workspace, supply));
                     cleanup.stop().await
                 })
             }),
@@ -1427,48 +1440,9 @@ fn operator_run_provider(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() {
-    const PHASE: &str = "RSI_TEST_SCHEDULE_PHASE";
-    const PATHS: &str = "RSI_TEST_SCHEDULE_PATHS";
     const TEST: &str =
         "schedule::new_session_delivery_recovers_one_attempt_across_three_process_exits";
-    let child = std::env::var_os(PATHS);
-    if let Some(encoded) = child {
-        let dirs = std::env::split_paths(&encoded).collect::<Vec<_>>();
-        let paths = HostPaths::new(&dirs[0], &dirs[1], &dirs[2], &dirs[3], &dirs[4]).unwrap();
-        rsi_schedule::DELIVERY_PHASE
-            .set(|phase, target| {
-                if std::env::var(PHASE).unwrap() == phase {
-                    std::fs::write(
-                        std::env::var_os("RSI_TEST_TARGET").unwrap(),
-                        target.as_str(),
-                    )
-                    .unwrap();
-                    std::process::exit(71);
-                }
-            })
-            .unwrap();
-        let clock = ManualClock::new();
-        clock.advance(1);
-        let running = boot_controller_at(
-            paths,
-            &dirs[5],
-            Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
-        )
-        .await;
-        let source = running
-            .session_service()
-            .unwrap()
-            .attach(&SessionId::new("source").unwrap())
-            .await
-            .unwrap();
-        let result =
-            tokio::time::timeout(std::time::Duration::from_secs(10), settled(&source, 1)).await;
-        panic!(
-            "delivery phase did not interrupt the process, settled = {result:?}, state = {:?}",
-            state(&source).await
-        );
-    }
-
+    delivery_child().await;
     let app = Router::new().route(
         "/v1/chat/completions",
         post(|_: Bytes| async { response(None) }),
@@ -1491,30 +1465,11 @@ async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() 
     drop(source);
     assert!(running.shutdown().await.is_clean());
 
-    let paths = &fixture.paths;
-    let encoded = std::env::join_paths([
-        paths.config(),
-        paths.data(),
-        paths.state(),
-        paths.cache(),
-        paths.tmp(),
-        &fixture.profile,
-    ])
-    .unwrap();
-    let mut reserved = None;
-    for phase in ["before-create", "before-submit", "before-confirm"] {
-        let marker = fixture.temporary.path().join(phase);
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--nocapture"])
-            .env(PATHS, &encoded)
-            .env(PHASE, phase)
-            .env("RSI_TEST_TARGET", &marker)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(71), "{phase} failed: {output:?}");
-        let target = SessionId::new(std::fs::read_to_string(marker).unwrap()).unwrap();
-        assert_eq!(reserved.get_or_insert(target.clone()), &target);
-    }
+    let reserved = Some(interrupt_delivery(
+        &fixture,
+        TEST,
+        &["before-create", "before-submit", "before-confirm"],
+    ));
     clock.advance(2);
     let running = boot_with_clock(&fixture, clock).await;
     let service = running.session_service().unwrap();
@@ -1701,6 +1656,397 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         3
     );
     drop((handle, first, second, service));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+const PHASE: &str = "RSI_TEST_SCHEDULE_PHASE";
+const PATHS: &str = "RSI_TEST_SCHEDULE_PATHS";
+
+async fn delivery_child() {
+    let child = std::env::var_os(PATHS);
+    if let Some(encoded) = child {
+        let dirs = std::env::split_paths(&encoded).collect::<Vec<_>>();
+        let paths = HostPaths::new(&dirs[0], &dirs[1], &dirs[2], &dirs[3], &dirs[4]).unwrap();
+        rsi_schedule::DELIVERY_PHASE
+            .set(|phase, target| {
+                if std::env::var(PHASE).unwrap() == phase {
+                    std::fs::write(
+                        std::env::var_os("RSI_TEST_TARGET").unwrap(),
+                        target.as_str(),
+                    )
+                    .unwrap();
+                    std::process::exit(71);
+                }
+            })
+            .unwrap();
+        let clock = ManualClock::new();
+        clock.advance(1);
+        let running = boot_controller_at(
+            paths,
+            &dirs[5],
+            Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let _ = running.shutdown().await;
+        panic!("delivery phase did not interrupt the process");
+    }
+}
+
+fn interrupt_delivery(fixture: &Fixture, test: &str, phases: &[&str]) -> SessionId {
+    let paths = &fixture.paths;
+    let encoded = std::env::join_paths([
+        paths.config(),
+        paths.data(),
+        paths.state(),
+        paths.cache(),
+        paths.tmp(),
+        &fixture.profile,
+    ])
+    .unwrap();
+    let mut reserved = None;
+    for &phase in phases {
+        let marker = fixture.temporary.path().join(phase);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(PATHS, &encoded)
+            .env(PHASE, phase)
+            .env("RSI_TEST_TARGET", &marker)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(71), "{phase} failed: {output:?}");
+        let target = SessionId::new(std::fs::read_to_string(marker).unwrap()).unwrap();
+        assert_eq!(reserved.get_or_insert(target.clone()), &target);
+    }
+
+    reserved.unwrap()
+}
+
+use rsi_api_protocol::{ApiOutput, ApiStream, ByteBudget, CallOrigin};
+use rsi_schedule::WorkspaceScheduleOperation;
+use serde_json::Value;
+
+async fn workspace_change(running: &RunningRsi, request: Value) -> Value {
+    wire_at(
+        running,
+        CallOrigin::Local,
+        WorkspaceScheduleOperation::Change.spec(),
+        request,
+    )
+    .await
+    .unwrap()
+}
+async fn workspace_stream(running: &RunningRsi) -> ApiStream {
+    let spec = WorkspaceScheduleOperation::Observe.spec();
+    let input = ByteBudget::default()
+        .encode(&json!({}), spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(stream) = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap()
+        .invoke(input)
+        .await
+        .unwrap()
+    else {
+        panic!("expected task stream")
+    };
+    stream
+}
+
+async fn workspace_update(stream: &mut ApiStream, ready: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let reply = stream.next().await.unwrap().unwrap();
+            let tasks: Value = serde_json::from_slice(reply.json.as_bytes()).unwrap();
+            if ready(&tasks) {
+                return tasks;
+            }
+        }
+    })
+    .await
+    .expect("Workspace calendar must publish the task")
+}
+
+async fn create_workspace_task(
+    running: &RunningRsi,
+    fixture: &Fixture,
+    target: &str,
+) -> (rsi_workspace_protocol::WorkspaceId, Value) {
+    let workspace = running
+        .workspace_registry()
+        .unwrap()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap();
+    let reply = workspace_change(
+        running,
+        json!({
+            "action":"create",
+            "title":"Test release",
+            "prompt":"Check deployment",
+            "target":target,
+            "workspace_id":workspace.id,
+            "rule":{"kind":"after","delay_ms":1}
+        }),
+    )
+    .await;
+    assert_eq!(reply["revision"], 1);
+    assert!(
+        running
+            .session_service()
+            .unwrap()
+            .list_recent(None, 8)
+            .await
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+    (workspace.id, reply["id"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_delivery_reconciles_the_accepted_message_after_process_exit() {
+    delivery_child().await;
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+    assert!(running.shutdown().await.is_clean());
+    let reserved = interrupt_delivery(
+        &fixture,
+        "schedule::workspace_delivery_reconciles_the_accepted_message_after_process_exit",
+        &["before-confirm"],
+    );
+    clock.advance(2);
+    let running = boot_with_clock(&fixture, clock).await;
+    let mut stream = workspace_stream(&running).await;
+    let tasks = workspace_update(&mut stream, |rows| rows[0]["reminder"]["consumed"] == true).await;
+    assert_eq!(tasks[0]["reminder"]["id"], id);
+    assert_eq!(
+        tasks[0]["last_delivery"]["target_session_id"],
+        json!(reserved)
+    );
+    assert_eq!(tasks[0]["pending"], false);
+    let history = wire_at(
+        &running,
+        CallOrigin::Local,
+        WorkspaceScheduleOperation::History.spec(),
+        json!({"id":id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["records"].as_array().unwrap().len(), 1);
+    assert_eq!(history["prompt"], "Check deployment");
+    let service = running.session_service().unwrap();
+    assert_eq!(
+        service.list_recent(None, 8).await.unwrap().sessions.len(),
+        1
+    );
+    let target = service.attach(&reserved).await.unwrap();
+    target.wait_idle().await.unwrap();
+    let facts = target.history_before(None, 256).await.unwrap();
+    assert_eq!(
+        facts
+            .facts
+            .iter()
+            .filter(|fact| matches!(fact.body(), SessionFactBody::MessageTurnAccepted { .. }))
+            .count(),
+        1
+    );
+    drop((target, service, stream));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_workspace_suspends_its_schedule_without_creating_a_destination() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (workspace, id) = create_workspace_task(&running, &fixture, "new").await;
+    let mut stream = workspace_stream(&running).await;
+    let tasks = workspace_update(&mut stream, |rows| rows[0]["revision"] == 1).await;
+    assert_eq!(tasks[0]["reminder"]["title"], "Test release");
+    assert!(
+        running
+            .workspace_registry()
+            .unwrap()
+            .delete_registration(&workspace)
+            .await
+            .unwrap()
+    );
+    clock.advance(1);
+    let rows = workspace_update(&mut stream, |rows| !rows[0]["suspended"].is_null()).await;
+    assert_eq!(rows[0]["suspended"], "workspace_not_found");
+    assert_eq!(rows[0]["pending"], false);
+    assert!(
+        running
+            .session_service()
+            .unwrap()
+            .list_recent(None, 8)
+            .await
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+    workspace_change(
+        &running,
+        json!({"action":"delete","id":id,"revision":rows[0]["revision"]}),
+    )
+    .await;
+    workspace_update(&mut stream, |rows| rows == &json!([])).await;
+    drop(stream);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+    let mut stream = workspace_stream(&running).await;
+    let edit = json!({"action":"edit","id":id,"revision":1,"patch":{
+        "rule":{"kind":"every","interval_ms":60_000}
+    }});
+    workspace_change(&running, edit.clone()).await;
+    assert!(
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            WorkspaceScheduleOperation::Change.spec(),
+            edit
+        )
+        .await
+        .is_err()
+    );
+    clock.advance(60_000);
+    let delivered = |row: &Value| {
+        row[0]["last_delivery"].is_object()
+            && row[0]["pending"] == false
+            && row[0]["running"] == false
+    };
+    let first = workspace_update(&mut stream, delivered).await;
+    let session = first[0]["reused_session_id"].as_str().unwrap();
+    assert_eq!(first[0]["last_delivery"]["target_session_id"], session);
+    let summary = |origin| {
+        wire_at(
+            &running,
+            origin,
+            rsi_navigation_api::NavigationOperation::Summaries.spec(),
+            json!({"sessions":[session]}),
+        )
+    };
+    let local = summary(CallOrigin::Local).await.unwrap();
+    assert_eq!(local["entries"][0]["schedule"]["id"], id);
+    assert_eq!(local["entries"][0]["schedule"]["workspace"], true);
+    let device = running
+        .device_administration()
+        .unwrap()
+        .register("schedule-viewer")
+        .await
+        .unwrap();
+    let origin = CallOrigin::Device(
+        running
+            .device_authentication()
+            .unwrap()
+            .authenticate(&device.token)
+            .unwrap(),
+    );
+    assert!(summary(origin.clone()).await.unwrap()["entries"][0]["schedule"].is_null());
+    assert!(matches!(
+        wire_at(
+            &running,
+            origin,
+            WorkspaceScheduleOperation::History.spec(),
+            json!({"id":id})
+        )
+        .await,
+        Err(rsi_api_protocol::ApiError::Unauthorized)
+    ));
+    assert!(
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            WorkspaceScheduleOperation::Change.spec(),
+            json!({"action":"run","id":id,"revision":first[0]["revision"]})
+        )
+        .await
+        .is_err()
+    );
+    set_archived(&running, session, true).await;
+    clock.advance(180_000);
+    set_archived(&running, session, false).await;
+    let second = workspace_update(&mut stream, |row| {
+        delivered(row) && row[0]["revision"] != first[0]["revision"]
+    })
+    .await;
+    assert_eq!(second[0]["reused_session_id"], session);
+    assert_ne!(
+        first[0]["last_delivery"]["message_id"],
+        second[0]["last_delivery"]["message_id"]
+    );
+    let paused = workspace_change(
+        &running,
+        json!({"action":"edit","id":id,"revision":second[0]["revision"],"target":"new","patch":{
+            "active":false,"prompt":"Check again"
+        }}),
+    )
+    .await;
+    clock.advance(60_000);
+    workspace_change(
+        &running,
+        json!({"action":"run","id":id,"revision":paused["revision"]}),
+    )
+    .await;
+    let manual = workspace_update(&mut stream, |row| {
+        delivered(row) && row[0]["last_delivery"]["target_session_id"] != session
+    })
+    .await;
+    assert!(manual[0]["reused_session_id"].is_null());
+    assert_eq!(manual[0]["reminder"]["title"], "Test release");
+    assert_eq!(manual[0]["reminder"]["active"], false);
+    let history = wire_at(
+        &running,
+        CallOrigin::Local,
+        WorkspaceScheduleOperation::History.spec(),
+        json!({"id":id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["prompts"], json!(["Check deployment"]));
+    let records = history["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["prompt"], 0);
+    assert_eq!(records[1]["prompt"], 0);
+    assert_eq!(records[1]["manual"], false);
+    assert_eq!(records[2]["manual"], true);
+    assert!(records[2]["prompt"].is_null());
+    assert_eq!(
+        running
+            .session_service()
+            .unwrap()
+            .list_recent(None, 8)
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        2
+    );
+    drop(stream);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
 }

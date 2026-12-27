@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt};
 use rsi_agent_schedule::{
     ReserveSchedule, SCHEDULE_DISPATCH, SCHEDULE_DOMAIN, SCHEDULE_RESERVE, SCHEDULE_SETTLE,
-    ScheduleClock, ScheduleController, ScheduleControllerContract, ScheduleEpoch, ScheduleState,
-    SettleSchedule, mutation_id, owner, request_id,
+    ScheduleClock, ScheduleController, ScheduleControllerContract, ScheduleEpoch, ScheduleMark,
+    ScheduleState, SettleSchedule, mutation_id, owner, request_id,
 };
 use rsi_agent_session_protocol::{
     CommandArguments, CommandRevision, ContinuationInput, ContributionId, DomainMutationSource,
@@ -29,9 +29,13 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+mod api;
 mod delivery;
+mod workspace;
+pub use api::{ScheduleApiFactory, WorkspaceScheduleOperation};
 #[cfg(feature = "test-support")]
 pub use delivery::DELIVERY_PHASE;
+pub use workspace::{WORKSPACE_SCHEDULES_STORAGE_VERSION, WorkspaceScheduleContract};
 
 /// Production UTC clock. Long timers recheck wall time at most a minute apart.
 #[derive(Debug, Default)]
@@ -63,6 +67,7 @@ pub struct ScheduleService {
 #[derive(Debug)]
 struct Inner {
     context: rsi_meta::Context,
+    workspace: workspace::WorkspaceSchedules,
     delivery_holds: tokio::sync::watch::Sender<rsi_agent_schedule::DeliveryHolds>,
     turns: Arc<dyn TurnService>,
     execution: Arc<dyn TurnExecution>,
@@ -83,9 +88,32 @@ struct Inner {
 }
 #[derive(Debug, Default)]
 struct Calendar {
-    pending: BTreeMap<SessionId, u64>,
+    pending: BTreeMap<SessionId, Alarm>,
     running: BTreeMap<SessionId, Running>,
 }
+#[derive(Debug)]
+enum Alarm {
+    Refresh,
+    Next(ScheduleMark),
+}
+
+impl Alarm {
+    fn at(&self) -> u64 {
+        match self {
+            Self::Refresh => 0,
+            Self::Next(mark) => mark.due_ms,
+        }
+    }
+    fn next(rule: &rsi_agent_schedule::Reminder, due_ms: u64) -> Self {
+        Self::Next(ScheduleMark {
+            id: rule.id.clone(),
+            title: rule.title.clone(),
+            due_ms,
+            workspace: false,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Running {
     live: Arc<Live>,
@@ -101,25 +129,24 @@ struct Live {
 impl ScheduleService {
     /// Builds a controller with an injectable UTC clock. Call `start` once
     /// its dependencies and cleanup have been registered.
-    pub fn new(
-        context: rsi_meta::Context,
-        turns: Arc<dyn TurnService>,
-        execution: Arc<dyn TurnExecution>,
-        store: Arc<dyn SessionStore>,
-        continuations: Arc<dyn SessionContinuations>,
-        projections: Arc<dyn SessionProjections>,
+    ///
+    /// # Errors
+    /// Returns an error if the workspace task store cannot be opened.
+    pub async fn new(
+        plan: &mut ActivationPlan,
         clock: Arc<dyn ScheduleClock>,
-    ) -> Self {
+    ) -> rsi_meta::Result<Self> {
         let stop = CancellationToken::new();
-        Self {
+        Ok(Self {
             inner: Arc::new(Inner {
-                context,
+                context: plan.context().clone(),
+                workspace: workspace::WorkspaceSchedules::open(plan).await?,
                 delivery_holds: tokio::sync::watch::channel(BTreeMap::new()).0,
-                turns,
-                execution,
-                store,
-                continuations,
-                projections,
+                turns: plan.local::<TurnServiceContract>()?,
+                execution: plan.local::<TurnExecutionContract>()?,
+                store: plan.local::<SessionStoreContract>()?,
+                continuations: plan.local::<SessionContinuationsContract>()?,
+                projections: plan.local::<SessionProjectionsContract>()?,
                 clock,
                 epoch: ScheduleEpoch::new(stop.clone()),
                 stop,
@@ -132,7 +159,7 @@ impl ScheduleService {
                 capacity: Arc::new(Semaphore::new(64)),
                 tasks: TaskTracker::new(),
             }),
-        }
+        })
     }
     /// Runs the generation's shared timer until shutdown.
     pub fn start(self, startup: Option<tokio::sync::watch::Receiver<bool>>) {
@@ -171,6 +198,7 @@ impl ScheduleService {
         tokio::time::timeout(Duration::from_secs(30), self.inner.tasks.wait())
             .await
             .map_err(|_| "Schedule cleanup timed out")?;
+        self.inner.workspace.domain.close().await;
         let failures = self.inner.failures.lock().unwrap();
         if failures.is_empty() {
             Ok(())
@@ -264,7 +292,7 @@ impl ScheduleService {
         live: &Live,
         mut state: ScheduleState,
         mut control_seq: u64,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<Option<Alarm>, String> {
         loop {
             if live.stop.is_cancelled() {
                 return Ok(None);
@@ -287,12 +315,12 @@ impl ScheduleService {
                 }
                 self.settle(live, input).await.map_err(display)?;
             } else {
-                let Some(due) = state.next_due() else {
+                let Some((rule, due)) = state.next_scheduled() else {
                     return Ok(None);
                 };
                 let now = self.inner.clock.now_ms();
                 if now < due || self.archived(live.lease.session_id()) {
-                    return Ok(Some(due));
+                    return Ok(Some(Alarm::next(rule, due)));
                 }
                 let (command, operation, action) = match state.due_input(now)? {
                     Some(input) => (
@@ -457,6 +485,69 @@ impl ScheduleController for ScheduleService {
         self.inner.delivery_holds.subscribe()
     }
 
+    fn mark_tasks<'a>(
+        &self,
+        rows: &mut dyn Iterator<Item = (&'a SessionId, &'a mut Option<ScheduleMark>)>,
+    ) {
+        let workspace = self.inner.workspace.table.snapshot().ok();
+        let mut reused = BTreeMap::new();
+        if let Some(snapshot) = &workspace {
+            for (_, task) in snapshot.entries() {
+                if let Some(due) = task.reused_deadline() {
+                    let pair = reused
+                        .entry(task.destination())
+                        .or_insert((due, &task.reminder));
+                    if due < pair.0 {
+                        *pair = (due, &task.reminder);
+                    }
+                }
+            }
+        }
+        let calendar = self.inner.calendar.lock().unwrap();
+        if reused.is_empty() && calendar.pending.is_empty() {
+            return;
+        }
+        for (id, slot) in rows {
+            let session = calendar.pending.get(id);
+            if let Some(&(due_ms, rule)) = reused.get(id)
+                && session.is_none_or(|alarm| alarm.at() > due_ms)
+            {
+                *slot = Some(ScheduleMark {
+                    id: rule.id.clone(),
+                    title: rule.title.clone(),
+                    due_ms,
+                    workspace: true,
+                });
+            } else if let Some(Alarm::Next(mark)) = session {
+                *slot = Some(mark.clone());
+            }
+        }
+    }
+
+    async fn archive_activity(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<(DomainRequestId, String)>, String> {
+        let mut activity = self.inner.workspace.archive_activity(session)?;
+        let states = self
+            .inner
+            .store
+            .read_domain_states(session, None, Some(SCHEDULE_DOMAIN))
+            .await
+            .map_err(display)?;
+        if let Some(view) = states.states.first() {
+            let state = ScheduleState::from_snapshot(&view.snapshot)?;
+            activity.extend(
+                state
+                    .reminders
+                    .iter()
+                    .filter(|r| r.active)
+                    .map(|r| (r.id.clone(), r.label().to_owned())),
+            );
+        }
+        Ok(activity)
+    }
+
     async fn check_operator_run(
         &self,
         session: &SessionId,
@@ -521,7 +612,7 @@ impl ScheduleController for ScheduleService {
                     if sessions[&session].len() != count { return false; }
                     sessions.remove(&session);
                     true
-                }) { break; }
+                }) { service.inner.changed.notify_one(); break; }
             }
         });
     }
@@ -681,10 +772,13 @@ impl ScheduleService {
 
     fn schedule(&self, session: &SessionId, state: &ScheduleState) -> bool {
         let at = if state.pending_id().is_some() {
-            Some(0)
+            Some(Alarm::Refresh)
         } else {
-            state.next_due()
+            state
+                .next_scheduled()
+                .map(|(rule, due)| Alarm::next(rule, due))
         };
+        let armed = at.is_some();
         let mut calendar = self.inner.calendar.lock().unwrap();
         if let Some(at) = at {
             calendar.pending.insert(session.clone(), at);
@@ -692,7 +786,7 @@ impl ScheduleService {
             calendar.pending.remove(session);
         }
         self.inner.changed.notify_one();
-        at.is_some()
+        armed
     }
 
     fn archived(&self, session: &SessionId) -> bool {
@@ -703,12 +797,9 @@ impl ScheduleService {
     }
 
     async fn dispatch(&self) {
+        let mut failed = BTreeMap::new();
         loop {
-            if self.inner.calendar.lock().unwrap().pending.is_empty() {
-                self.inner.changed.notified().await;
-                continue;
-            }
-            let (next, mut archives_changed) = {
+            let (next, workspace, mut archives_changed) = {
                 let navigation = self
                     .inner
                     .context
@@ -720,13 +811,37 @@ impl ScheduleService {
                     .pending
                     .iter()
                     .filter(|(id, _)| archived.as_ref().is_none_or(|rows| !rows.contains(id)))
-                    .min_by_key(|(_, at)| **at)
-                    .map(|(session, at)| (session.clone(), *at));
-                (next, changes)
+                    .min_by_key(|(_, alarm)| alarm.at())
+                    .map(|(session, alarm)| (session.clone(), alarm.at()));
+                drop(calendar);
+                let workspace = self.inner.workspace.next(
+                    &self.inner.delivery_holds.borrow(),
+                    &failed,
+                    |session| archived.as_ref().is_some_and(|rows| rows.contains(session)),
+                );
+                (next, workspace, changes)
             };
-            let deadline = next.as_ref().map(|(_, at)| *at);
-            let Some((session, at)) = next.filter(|(_, at)| *at <= self.inner.clock.now_ms())
-            else {
+            let deadline = next
+                .as_ref()
+                .map(|(_, at)| *at)
+                .into_iter()
+                .chain(workspace.as_ref().map(|(_, at)| *at))
+                .min();
+            let now = self.inner.clock.now_ms();
+            if let Some((id, _)) = workspace.filter(|(_, at)| Some(*at) == deadline && *at <= now) {
+                if let Err(error) = self.dispatch_workspace(&id, now).await {
+                    // Skip only the failed revision. A retry still has to
+                    // reconcile the durable attempt with the Session inbox.
+                    let workspace = &self.inner.workspace;
+                    if let Ok(task) = workspace.get(&id) {
+                        failed.retain(|id, rev| workspace.observed(id, *rev).is_ok());
+                        failed.insert(id, task.revision);
+                        self.record_failure(task.destination(), &error);
+                    }
+                }
+                continue;
+            }
+            let Some((session, at)) = next.filter(|(_, at)| *at <= now) else {
                 tokio::select! {
                     () = self.inner.changed.notified() => {},
                     () = async { self.inner.clock.wait_until(deadline.expect("pending deadline"), self.inner.stop.clone()).await }, if deadline.is_some() => {},
@@ -739,7 +854,16 @@ impl ScheduleService {
             };
             let gate = self.session_gate(&session);
             let _session = gate.lock().await;
-            if self.inner.calendar.lock().unwrap().pending.get(&session) != Some(&at) {
+            if self
+                .inner
+                .calendar
+                .lock()
+                .unwrap()
+                .pending
+                .get(&session)
+                .map(Alarm::at)
+                != Some(at)
+            {
                 continue;
             }
             if let Err(problem) = self.start_due(&session, permit).await {
@@ -855,8 +979,15 @@ impl ScheduleService {
             .expect("driver owns its calendar entry");
         // A change can commit between the final snapshot and this handoff.
         // Reuse the dispatcher to read the current deadline after release.
-        match result.and_then(|next| cleanup.map(|()| if running.edited { Some(0) } else { next }))
-        {
+        match result.and_then(|next| {
+            cleanup.map(|()| {
+                if running.edited {
+                    Some(Alarm::Refresh)
+                } else {
+                    next
+                }
+            })
+        }) {
             Ok(Some(at)) if !live.stop.is_cancelled() => {
                 calendar.pending.insert(session.clone(), at);
             }
@@ -956,32 +1087,28 @@ impl PluginFactory for ScheduleControllerFactory {
             ));
         }
         Ok(PreparedActivation::unchanged()
+            .requiring_local::<rsi_storage_domain::DomainFacilityContract>()
             .requiring_local::<SessionStoreContract>()
             .requiring_local::<TurnServiceContract>()
             .requiring_local::<TurnExecutionContract>()
             .requiring_local::<SessionContinuationsContract>()
             .requiring_local::<SessionProjectionsContract>())
     }
-    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let service = ScheduleService::new(
-            plan.context().clone(),
-            plan.local::<TurnServiceContract>()?,
-            plan.local::<TurnExecutionContract>()?,
-            plan.local::<SessionStoreContract>()?,
-            plan.local::<SessionContinuationsContract>()?,
-            plan.local::<SessionProjectionsContract>()?,
-            self.clock.clone(),
-        );
+    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let service = ScheduleService::new(&mut plan, self.clock.clone()).await?;
         service.restore().await.map_err(MetaError::InvalidInput)?;
         let supply = plan
             .context()
             .provide_local::<ScheduleControllerContract>(Arc::new(service.clone()))?;
+        let workspace = plan
+            .context()
+            .provide_local::<WorkspaceScheduleContract>(Arc::new(service.clone()))?;
         let cleanup = service.clone();
         plan.defer(
             "stop Schedule controllers",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(supply);
+                    drop((workspace, supply));
                     cleanup.stop().await
                 })
             }),

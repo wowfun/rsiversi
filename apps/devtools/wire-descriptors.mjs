@@ -61,6 +61,7 @@ export const WEB_WIRE_CONTRACT_BINDINGS = Object.freeze({
   CONFIG_API: 'rsi-configuration-api',
   DIRECTORY_PICKER_API_CONTRACT: 'rsi-directory-picker-api',
   HISTORY_API: 'rsi-history-api',
+  SCHEDULE_API: 'rsi-schedule',
   NAVIGATION_API: 'rsi-navigation-api',
   PLUGIN_HOST_API: 'rsi-plugin-host-api',
   SESSION_API: 'rsi-session-api',

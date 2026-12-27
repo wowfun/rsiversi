@@ -1,0 +1,499 @@
+{
+  "payload": {
+    "version": 1,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "workspace_id": {
+            "$ref": "#/definitions/0"
+          },
+          "target": {
+            "$ref": "#/definitions/1"
+          },
+          "reminder": {
+            "$ref": "#/definitions/2"
+          },
+          "reserved_session_id": {
+            "$ref": "#/definitions/9"
+          },
+          "first_delivery_message_id": {
+            "$ref": "#/definitions/8"
+          },
+          "ceiling": {
+            "$ref": "#/definitions/10"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/14"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suspended": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/15"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/16"
+            }
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "workspace_id",
+          "target",
+          "reminder",
+          "reserved_session_id",
+          "first_delivery_message_id",
+          "ceiling"
+        ]
+      },
+      "definitions": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "new_once",
+            "new"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/3"
+                }
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "anchor_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "due_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "recurrence": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/4"
+                }
+              ]
+            },
+            "active": {
+              "type": "boolean"
+            },
+            "consumed": {
+              "type": "boolean"
+            },
+            "last_delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/7"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "new_session_interval_secs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "prompt",
+            "anchor_ms",
+            "due_ms",
+            "recurrence",
+            "active",
+            "consumed"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "once"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "interval_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "every"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "interval_ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "cron"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "allOf": [
+                {
+                  "$ref": "#/definitions/5"
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "string"
+                },
+                "time_zone": {
+                  "type": "string"
+                },
+                "weekdays_mask": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "weekly"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "time",
+                "time_zone",
+                "weekdays_mask"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "string"
+                },
+                "time_zone": {
+                  "type": "string"
+                },
+                "day": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "monthly"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "time",
+                "time_zone",
+                "day"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "rrule"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "allOf": [
+                {
+                  "$ref": "#/definitions/6"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expression": {
+              "type": "string"
+            },
+            "time_zone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expression",
+            "time_zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rrule": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "rrule"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message_id": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/8"
+                }
+              ]
+            },
+            "occurrence_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "delivered_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "lifetime_round": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "target_session_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/9"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "available_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "message_id",
+            "occurrence_ms",
+            "delivered_ms",
+            "available_ms"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sandbox": {
+              "$ref": "#/definitions/11"
+            },
+            "approval": {
+              "$ref": "#/definitions/12"
+            },
+            "preset": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/13"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "sandbox",
+            "approval"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "read-only"
+            },
+            {
+              "type": "string",
+              "const": "workspace-write"
+            },
+            {
+              "type": "string",
+              "const": "danger-full-access"
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "ask"
+            },
+            {
+              "type": "string",
+              "const": "never"
+            }
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "occurrence_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "manual": {
+              "type": "boolean"
+            },
+            "follow_up": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/8"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "occurrence_ms",
+            "manual"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "workspace_not_found",
+            "permission_changed",
+            "target_conflict",
+            "delivery_failed"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "manual": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "$ref": "#/definitions/7"
+            },
+            "prompt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "manual",
+            "delivery"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "{\"revision\":1,\"workspace_id\":\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"target\":\"new_once\",\"reminder\":{\"id\":\"check\",\"title\":\"Daily check\",\"prompt\":\"Report status\",\"anchor_ms\":61000,\"due_ms\":61000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":60000},\"active\":true,\"consumed\":false},\"reserved_session_id\":\"one\",\"first_delivery_message_id\":\"first\",\"ceiling\":{\"sandbox\":\"read-only\",\"approval\":\"never\"}}",
+      "{\"revision\":1,\"workspace_id\":\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"target\":\"new_once\",\"reminder\":{\"id\":\"check\",\"title\":\"Daily check\",\"prompt\":\"Report status\",\"anchor_ms\":61000,\"due_ms\":61000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":60000},\"active\":true,\"consumed\":false},\"reserved_session_id\":\"one\",\"first_delivery_message_id\":\"first\",\"ceiling\":{\"sandbox\":\"read-only\",\"approval\":\"never\"},\"pending\":{\"occurrence_ms\":61000,\"manual\":false}}",
+      "{\"revision\":1,\"workspace_id\":\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"target\":\"new_once\",\"reminder\":{\"id\":\"check\",\"title\":\"Daily check\",\"prompt\":\"Publish report\",\"anchor_ms\":61000,\"due_ms\":121000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":60000},\"active\":true,\"consumed\":false},\"reserved_session_id\":\"one\",\"first_delivery_message_id\":\"first\",\"ceiling\":{\"sandbox\":\"read-only\",\"approval\":\"never\"},\"pending\":{\"occurrence_ms\":130000,\"manual\":true,\"follow_up\":\"one-1\"},\"records\":[{\"manual\":false,\"delivery\":{\"message_id\":\"first\",\"occurrence_ms\":61000,\"delivered_ms\":61010,\"target_session_id\":\"one\",\"available_ms\":121010},\"prompt\":0}],\"prompts\":[\"Report status\"]}",
+      "{\"revision\":1,\"workspace_id\":\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"target\":\"new_once\",\"reminder\":{\"id\":\"check\",\"title\":\"Daily check\",\"prompt\":\"Publish report\",\"anchor_ms\":61000,\"due_ms\":121000,\"recurrence\":{\"kind\":\"every\",\"interval_ms\":60000},\"active\":true,\"consumed\":false},\"reserved_session_id\":\"one\",\"first_delivery_message_id\":\"first\",\"ceiling\":{\"sandbox\":\"read-only\",\"approval\":\"never\"},\"suspended\":\"workspace_not_found\",\"records\":[{\"manual\":false,\"delivery\":{\"message_id\":\"first\",\"occurrence_ms\":61000,\"delivered_ms\":61010,\"target_session_id\":\"one\",\"available_ms\":121010},\"prompt\":0},{\"manual\":true,\"delivery\":{\"message_id\":\"one-1\",\"occurrence_ms\":130000,\"delivered_ms\":130010,\"target_session_id\":\"one\",\"available_ms\":190010}}],\"prompts\":[\"Report status\"]}"
+    ]
+  },
+  "sha256": "54f9824ed17dd4b4a6658011505a221b0f89443f03e5e38d8c071d9f02fa75ab"
+}

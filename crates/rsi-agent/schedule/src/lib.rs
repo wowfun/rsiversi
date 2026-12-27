@@ -3,12 +3,14 @@
 #![warn(missing_docs)]
 mod cron;
 pub use cron::CronSchedule;
+mod rrule;
+pub use rrule::RRule;
 mod state;
 pub use state::*;
 /// Durable reminder domain identity.
 pub const SCHEDULE_DOMAIN: &str = "rsi.schedule";
 /// Current durable reminder codec, shared with exact-version authority consumers.
-pub const SCHEDULE_CODEC_VERSION: u32 = 5;
+pub const SCHEDULE_CODEC_VERSION: u32 = 6;
 /// Internal atomic reservation command.
 pub const SCHEDULE_RESERVE: &str = "rsi.schedule.reserve";
 /// Internal idle admission for a fresh destination.

@@ -16,6 +16,20 @@ use rsi_workspace_protocol::{WorkspaceKey, WorkspaceRegistryContract};
 #[cfg(feature = "test-support")]
 pub static DELIVERY_PHASE: std::sync::OnceLock<fn(&str, &SessionId)> = std::sync::OnceLock::new();
 
+pub(super) fn matches_delivery(
+    accepted: &rsi_agent_store_protocol::StoreAgentMessage,
+    target_session_id: &SessionId,
+    text: &str,
+) -> bool {
+    accepted.root_session_id == *target_session_id
+        && accepted.delivery == MessageDelivery::NextTurn
+        && matches!(
+            accepted.message.source,
+            AgentMessageSource::Application { attribution: None }
+        )
+        && matches!(&accepted.message.content[..], [AgentMessageContent::Text { text: original }] if original == text)
+}
+
 impl ScheduleService {
     pub(super) async fn deliver(
         &self,
@@ -33,15 +47,7 @@ impl ScheduleService {
             .read_agent_message(&target_session_id, &message_id)
             .await
         {
-            Ok(Some(accepted))
-                if accepted.root_session_id == target_session_id
-                    && accepted.delivery == MessageDelivery::NextTurn
-                    && matches!(
-                        accepted.message.source,
-                        AgentMessageSource::Application { attribution: None }
-                    )
-                    && matches!(&accepted.message.content[..], [AgentMessageContent::Text { text: original }] if original == &text) =>
-                {}
+            Ok(Some(accepted)) if matches_delivery(&accepted, &target_session_id, &text) => {}
             Ok(_) => return Err("Reserved Schedule destination belongs to another delivery".into()),
             Err(StoreError::NotFound(_)) => {
                 self.submit_delivery(source, &target_session_id, &message_id, text)

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 struct CronSpec {
     expression: String,
     time_zone: String,
@@ -17,14 +17,12 @@ struct CronSpec {
 /// Calendar recurrence. Only its five-field expression and IANA zone are durable.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "CronSpec")]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct CronSchedule {
     #[serde(flatten)]
     spec: CronSpec,
     #[serde(skip)]
-    calendar: Calendar,
-    #[serde(skip)]
-    zone: TimeZone,
+    pub(super) calendar: Calendar,
 }
 
 impl std::hash::Hash for CronSchedule {
@@ -34,7 +32,8 @@ impl std::hash::Hash for CronSchedule {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Calendar {
+pub(super) struct Calendar {
+    zone: TimeZone,
     minutes: u64,
     hours: u64,
     days: u64,
@@ -99,6 +98,7 @@ impl TryFrom<CronSpec> for CronSchedule {
         }
         let weekday_bits = field(weekdays, 0, 7)?;
         let calendar = Calendar {
+            zone: time_zone(&spec.time_zone)?,
             minutes,
             hours,
             days: field(days, 1, 31)?,
@@ -106,19 +106,19 @@ impl TryFrom<CronSpec> for CronSchedule {
             weekdays: weekday_bits & 127 | (weekday_bits >> 7),
             intersect_days: days.starts_with('*') || weekdays.starts_with('*'),
         };
-        if spec.time_zone != "UTC" && !spec.time_zone.contains('/') {
-            return Err("cron time_zone requires UTC or an IANA Area/Location".into());
-        }
-        let zone = TimeZone::get(&spec.time_zone).map_err(|e| e.to_string())?;
-        if zone.is_unknown() {
-            return Err("cron requires a known IANA time zone".into());
-        }
-        Ok(Self {
-            spec,
-            calendar,
-            zone,
-        })
+        Ok(Self { spec, calendar })
     }
+}
+
+pub(super) fn time_zone(id: &str) -> Result<TimeZone, String> {
+    if id.len() > 255 || (id != "UTC" && !id.contains('/')) {
+        return Err("Use UTC or an IANA Area/Location".into());
+    }
+    let zone = TimeZone::get(id).map_err(|e| e.to_string())?;
+    if zone.is_unknown() {
+        return Err("Choose a known IANA time zone".into());
+    }
+    Ok(zone)
 }
 
 fn values(mut bits: u64, forward: bool) -> impl Iterator<Item = i8> {
@@ -156,7 +156,43 @@ impl Calendar {
     }
 }
 
-impl CronSchedule {
+impl Calendar {
+    pub(super) fn wall_clock(
+        time: &str,
+        zone: &str,
+        day: Option<u8>,
+        weekdays_mask: u8,
+    ) -> Result<Self, String> {
+        let Some((hour, minute)) = time.split_once(':') else {
+            return Err("Use HH:MM".into());
+        };
+        if hour.len() != 2
+            || minute.len() != 2
+            || !hour
+                .bytes()
+                .chain(minute.bytes())
+                .all(|c| c.is_ascii_digit())
+            || weekdays_mask == 0
+            || weekdays_mask > 127
+        {
+            return Err("Choose a local time and one or more weekdays".into());
+        }
+        let minute = number(minute)?;
+        let hour = number(hour)?;
+        if minute > 59 || hour > 23 || day.is_some_and(|day| !(1..=31).contains(&day)) {
+            return Err("Use a clock from 00:00 through 23:59 and day 1 through 31".into());
+        }
+        Ok(Self {
+            zone: time_zone(zone)?,
+            minutes: 1 << minute,
+            hours: 1 << hour,
+            days: day.map_or(u64::MAX, |day| 1 << day),
+            months: u64::MAX,
+            weekdays: u64::from((weekdays_mask << 1) | (weekdays_mask >> 6)),
+            intersect_days: true,
+        })
+    }
+
     fn instant(&self, date: Date, hour: i8, minute: i8) -> Option<u64> {
         let candidate = self
             .zone
@@ -181,12 +217,11 @@ impl CronSchedule {
         } else {
             local
         };
-        let cal = &self.calendar;
         let mut date = cutoff.date();
         let start_year = date.year();
         // The Gregorian weekday and leap-year pattern repeats every 400 years.
         while date.year().abs_diff(start_year) <= 400 {
-            if cal.months & (1 << date.month()) == 0 {
+            if self.months & (1 << date.month()) == 0 {
                 date = if future {
                     date.last_of_month().tomorrow()
                 } else {
@@ -195,18 +230,18 @@ impl CronSchedule {
                 .ok()?;
                 continue;
             }
-            if cal.matches_day(date) {
+            if self.matches_day(date) {
                 let first_date = date == cutoff.date();
                 let hours = if first_date {
-                    from_edge(cal.hours, cutoff.hour(), future)
+                    from_edge(self.hours, cutoff.hour(), future)
                 } else {
-                    cal.hours
+                    self.hours
                 };
                 for h in values(hours, future) {
                     let minutes = if first_date && h == cutoff.hour() {
-                        from_edge(cal.minutes, cutoff.minute(), future)
+                        from_edge(self.minutes, cutoff.minute(), future)
                     } else {
-                        cal.minutes
+                        self.minutes
                     };
                     for m in values(minutes, future) {
                         if let Some(t) = self

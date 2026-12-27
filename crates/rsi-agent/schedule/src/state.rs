@@ -23,33 +23,128 @@ pub enum ScheduleRule {
         /// Unix milliseconds.
         at_ms: u64,
     },
+    /// One occurrence at a local civil minute in an explicit zone.
+    AtLocal {
+        /// ISO local date.
+        date: String,
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+    },
     /// Fixed-rate occurrences anchored at creation.
     Every {
         /// Interval, at least one minute.
         interval_ms: u64,
     },
+    /// Daily calendar rule. Stored as every weekday.
+    Daily {
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+    },
     /// Five-field recurrence in an explicit IANA time zone.
     Cron(Box<crate::CronSchedule>),
+    /// One or more local weekdays.
+    Weekly {
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+        /// Monday bit 0 through Sunday bit 6.
+        weekdays_mask: u8,
+    },
+    /// One local day each month, skipping absent dates.
+    Monthly {
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+        /// Day of month (1–31).
+        day: u8,
+    },
+    /// Two-line RFC 5545 recurrence.
+    #[serde(rename = "rrule")]
+    RRule(Box<crate::RRule>),
 }
 
 impl ScheduleRule {
-    fn resolve(self, now_ms: u64) -> Result<(u64, Recurrence), String> {
-        Ok(match self {
-            ScheduleRule::After { delay_ms } if delay_ms > 0 =>
-                (now_ms.checked_add(delay_ms).ok_or("Schedule time overflow")?, Recurrence::Once),
-            ScheduleRule::At { at_ms } if at_ms > now_ms => (at_ms, Recurrence::Once),
-            ScheduleRule::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS =>
-                (now_ms.checked_add(interval_ms).ok_or("Schedule time overflow")?, Recurrence::Every { interval_ms }),
-            ScheduleRule::Cron(cron) => (cron.next_after(now_ms).ok_or("cron has no future occurrence")?, Recurrence::Cron(cron)),
-            _ => return Err("Schedule requires a future instant, positive delay or interval of at least one minute".into()),
-        })
+    /// Resolve a new calendar entry at the owner's clock.
+    ///
+    /// # Errors
+    /// Rejects unsupported intervals, invalid civil times and exhausted rules.
+    pub fn resolve(self, now_ms: u64) -> Result<(u64, Recurrence), String> {
+        let recurrence = match self {
+            Self::After { delay_ms } if delay_ms > 0 => {
+                return Ok((
+                    now_ms
+                        .checked_add(delay_ms)
+                        .ok_or("Schedule time overflow")?,
+                    Recurrence::Once,
+                ));
+            }
+            Self::At { at_ms } if at_ms > now_ms => return Ok((at_ms, Recurrence::Once)),
+            Self::AtLocal {
+                date,
+                time,
+                time_zone,
+            } => {
+                let date =
+                    jiff::civil::Date::strptime("%Y-%m-%d", date).map_err(|e| e.to_string())?;
+                let time = jiff::civil::Time::strptime("%H:%M", time).map_err(|e| e.to_string())?;
+                let zone = crate::cron::time_zone(&time_zone)?;
+                let at_ms = crate::rrule::instant(&zone, date.to_datetime(time))
+                    .and_then(|v| u64::try_from(v).ok())
+                    .ok_or("Choose a real local time")?;
+                return Self::At { at_ms }.resolve(now_ms);
+            }
+            Self::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS => {
+                Recurrence::Every { interval_ms }
+            }
+            Self::Daily { time, time_zone } => Recurrence::Weekly {
+                time,
+                time_zone,
+                weekdays_mask: 127,
+            },
+            Self::Weekly {
+                time,
+                time_zone,
+                weekdays_mask,
+            } => Recurrence::Weekly {
+                time,
+                time_zone,
+                weekdays_mask,
+            },
+            Self::Monthly {
+                time,
+                time_zone,
+                day,
+            } => Recurrence::Monthly {
+                time,
+                time_zone,
+                day,
+            },
+            Self::Cron(cron) => Recurrence::Cron(cron),
+            Self::RRule(rule) => Recurrence::RRule(rule),
+            _ => {
+                return Err(
+                    "Use a future instant, positive delay or interval of at least one minute"
+                        .into(),
+                );
+            }
+        };
+        let due = recurrence
+            .next(now_ms, now_ms)?
+            .ok_or("Schedule has no future occurrence")?;
+        Ok((due, recurrence))
     }
 }
 
 /// Recurrence retained after the first UTC deadline has been resolved.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub enum Recurrence {
     /// A single deadline.
     Once,
@@ -60,14 +155,87 @@ pub enum Recurrence {
     },
     /// Civil-time recurrence in its selected zone.
     Cron(Box<crate::CronSchedule>),
+    /// One or more local weekdays.
+    Weekly {
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+        /// Monday bit 0 through Sunday bit 6.
+        weekdays_mask: u8,
+    },
+    /// One local day each month, skipping absent dates.
+    Monthly {
+        /// Local HH:MM clock.
+        time: String,
+        /// IANA time zone.
+        time_zone: String,
+        /// Day of month (1–31).
+        day: u8,
+    },
+    /// Two-line RFC 5545 recurrence.
+    #[serde(rename = "rrule")]
+    RRule(Box<crate::RRule>),
+}
+impl Recurrence {
+    fn wall_clock(&self) -> Result<crate::cron::Calendar, String> {
+        match self {
+            Self::Weekly {
+                time,
+                time_zone,
+                weekdays_mask,
+            } => crate::cron::Calendar::wall_clock(time, time_zone, None, *weekdays_mask),
+            Self::Monthly {
+                time,
+                time_zone,
+                day,
+            } => crate::cron::Calendar::wall_clock(time, time_zone, Some(*day), 127),
+            _ => unreachable!("weekly and monthly clock"),
+        }
+    }
+
+    /// Latest actual occurrence, coalescing all missed deliveries.
+    ///
+    /// # Errors
+    /// Rejects invalid calendar fields.
+    pub fn latest_due(&self, due: u64, now: u64) -> Result<u64, String> {
+        Ok(match self {
+            Self::Once => due,
+            Self::Every { interval_ms } => now - (now - due) % interval_ms,
+            Self::Cron(cron) => cron.calendar.latest_due(now, due),
+            Self::RRule(rule) => rule.latest_due(now, due),
+            Self::Weekly { .. } | Self::Monthly { .. } => self.wall_clock()?.latest_due(now, due),
+        })
+    }
+    /// First occurrence strictly after an observation.
+    ///
+    /// # Errors
+    /// Rejects invalid calendar fields or timestamp overflow.
+    pub fn next(&self, occurrence_ms: u64, now_ms: u64) -> Result<Option<u64>, String> {
+        let now_ms = now_ms.max(occurrence_ms);
+        Ok(match self {
+            Self::Once => None,
+            Self::Every { interval_ms } => Some(
+                self.latest_due(occurrence_ms, now_ms)?
+                    .checked_add(*interval_ms)
+                    .ok_or("Schedule time overflow")?,
+            ),
+            Self::Cron(cron) => cron.calendar.next_after(now_ms),
+            Self::RRule(rule) => rule.next_after(now_ms),
+            Self::Weekly { .. } | Self::Monthly { .. } => self.wall_clock()?.next_after(now_ms),
+        })
+    }
 }
 /// Durable reminder. Active intent alone never authorizes a timer.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct Reminder {
     /// Stable logical identity.
     pub id: DomainRequestId,
+    /// Optional display name independent of the instruction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Human-requested work, at most 2 KiB UTF-8.
     pub prompt: String,
     /// First scheduled UTC occurrence, retained for fixed-rate arithmetic.
@@ -90,7 +258,7 @@ pub struct Reminder {
 /// Confirmed delivery. A missing target identifies the source Session.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ReminderDelivery {
     /// Exact command or continuation message in the receiving Session.
     pub message_id: MessageId,
@@ -107,7 +275,107 @@ pub struct ReminderDelivery {
     /// Earliest UTC time when the next delivery may be admitted.
     pub available_ms: u64,
 }
+/// Validated at the owner after resolving an omitted destination.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReminderEdit {
+    /// Replacement task title.
+    pub title: Option<String>,
+    /// Replacement instruction.
+    pub prompt: Option<String>,
+    /// Replacement recurrence or first occurrence.
+    pub rule: Option<ScheduleRule>,
+    /// Pause or resume.
+    pub active: Option<bool>,
+    /// Resolved delivery floor for fresh conversations.
+    pub new_session_interval_secs: Option<u32>,
+}
 impl Reminder {
+    /// Preserve the committed occurrence on descriptive edits and reject stale ends.
+    ///
+    /// # Errors
+    /// Rejects consumed reminders, unchanged edits and invalid authored values.
+    pub fn apply(&mut self, patch: ReminderEdit, now_ms: u64) -> Result<(), String> {
+        if self.consumed {
+            return Err("The reminder has ended".into());
+        }
+        let ReminderEdit {
+            title,
+            prompt: text,
+            rule,
+            active,
+            new_session_interval_secs,
+        } = patch;
+        let title = title.map(valid_title).transpose()?;
+        validate_interval(new_session_interval_secs)?;
+        if let Some(text) = &text {
+            prompt(text)?;
+        }
+        if let Some(rule) = rule {
+            let (due_ms, recurrence) = rule.resolve(now_ms)?;
+            if self.recurrence != recurrence || matches!(recurrence, Recurrence::Once) {
+                self.anchor_ms = due_ms;
+                self.due_ms = due_ms;
+                self.recurrence = recurrence;
+            }
+        } else if text.as_ref().is_none_or(|s| s == &self.prompt)
+            && title
+                .as_ref()
+                .is_none_or(|s| Some(s) == self.title.as_ref())
+            && active.is_none_or(|value| value == self.active)
+            && new_session_interval_secs == self.new_session_interval_secs
+        {
+            return Err("No reminder changes".into());
+        }
+        if title.is_some() {
+            self.title = title;
+        }
+        if let Some(text) = text {
+            self.prompt = text;
+        }
+        self.new_session_interval_secs = new_session_interval_secs;
+        if let Some(active) = active {
+            self.active = active;
+        }
+        Ok(())
+    }
+
+    /// New reminder with no delivery history.
+    ///
+    /// # Errors
+    /// Rejects an invalid title, instruction, interval or timing rule.
+    pub fn new(
+        id: DomainRequestId,
+        title: Option<String>,
+        text: String,
+        rule: ScheduleRule,
+        now_ms: u64,
+        new_session_interval_secs: Option<u32>,
+    ) -> Result<Self, String> {
+        prompt(&text)?;
+        validate_interval(new_session_interval_secs)?;
+        let title = title.map(valid_title).transpose()?;
+        let (due_ms, recurrence) = rule.resolve(now_ms)?;
+        Ok(Self {
+            id,
+            title,
+            prompt: text,
+            anchor_ms: due_ms,
+            due_ms,
+            recurrence,
+            active: true,
+            consumed: false,
+            last_delivery: None,
+            new_session_interval_secs,
+        })
+    }
+    /// Display text for navigation and automation confirmation.
+    pub fn label(&self) -> &str {
+        self.title
+            .as_deref()
+            .unwrap_or_else(|| self.prompt.trim().lines().next().unwrap_or_default())
+    }
+
     /// Earliest admission allowed by the previous delivery.
     fn delivery_floor_ms(&self) -> Option<u64> {
         self.last_delivery.as_ref().map(|last| last.available_ms)
@@ -119,7 +387,7 @@ impl Reminder {
 /// The most recent exact accepted automatic input.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ScheduleReservation {
     /// Reminder selected at this admission.
     pub reminder_id: DomainRequestId,
@@ -133,7 +401,7 @@ pub struct ScheduleReservation {
 /// A pending cross-Session delivery. The existing reservation owns automatic inputs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct DeliveryAttempt {
     /// Reserved once, before creating the target.
     pub target_session_id: SessionId,
@@ -145,7 +413,7 @@ pub struct DeliveryAttempt {
 /// Manual delivery key retained until the destination accepts the message.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ManualAttempt {
     /// Retained reminder, immutable while pending.
     pub reminder_id: DomainRequestId,
@@ -169,7 +437,7 @@ pub struct PendingDelivery {
 /// One bounded Session-wide allowance, never reset by reminder replacement.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ScheduleState {
     /// At most 16 current reminders.
     pub reminders: Vec<Reminder>,
@@ -197,6 +465,15 @@ pub fn validate_reminders<'a>(
     let mut ids = [None; MAXIMUM_REMINDERS];
     for (index, reminder) in reminders.enumerate() {
         prompt(&reminder.prompt)?;
+        if let Some(title) = &reminder.title {
+            validate_title(title)?;
+        }
+        if matches!(
+            reminder.recurrence,
+            Recurrence::Monthly { .. } | Recurrence::Weekly { .. }
+        ) {
+            reminder.recurrence.wall_clock()?;
+        }
         validate_interval(reminder.new_session_interval_secs)?;
         let id = Some(&reminder.id);
         if ids[..index].contains(&id)
@@ -209,7 +486,7 @@ pub fn validate_reminders<'a>(
                         || !(reminder.due_ms - reminder.anchor_ms).is_multiple_of(*interval_ms)
                         || reminder.consumed
                 }
-                Recurrence::Cron(_) => i64::try_from(reminder.due_ms)
+                _ => i64::try_from(reminder.due_ms)
                     .ok()
                     .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
                     .is_none(),
@@ -369,31 +646,26 @@ impl ScheduleState {
     pub fn create(
         &mut self,
         id: DomainRequestId,
+        title: Option<String>,
         text: String,
         rule: ScheduleRule,
         now_ms: u64,
         new_session_interval_secs: Option<u32>,
     ) -> Result<(), String> {
-        prompt(&text)?;
-        validate_interval(new_session_interval_secs)?;
         if self.exhausted()
             || self.reminders.len() >= MAXIMUM_REMINDERS
             || self.reminders.iter().any(|r| r.id == id)
         {
             return Err("Schedule allowance, reminder capacity or identity is unavailable".into());
         }
-        let (due_ms, recurrence) = rule.resolve(now_ms)?;
-        self.reminders.push(Reminder {
+        self.reminders.push(Reminder::new(
             id,
-            prompt: text,
-            anchor_ms: due_ms,
-            due_ms,
-            recurrence,
-            active: true,
-            consumed: false,
-            last_delivery: None,
+            title,
+            text,
+            rule,
+            now_ms,
             new_session_interval_secs,
-        });
+        )?);
         Ok(())
     }
     /// Applies the operator's patch to precisely the observed reminder. Already
@@ -404,15 +676,11 @@ impl ScheduleState {
     pub fn edit(
         &mut self,
         expected: &Reminder,
-        text: Option<String>,
-        rule: Option<ScheduleRule>,
-        active: Option<bool>,
+        patch: ReminderEdit,
         now_ms: u64,
-        new_session_interval_secs: Option<u32>,
     ) -> Result<(), String> {
         self.require_editable(&expected.id)?;
-        validate_interval(new_session_interval_secs)?;
-        if expected.consumed || (self.exhausted() && active.unwrap_or(expected.active)) {
+        if self.exhausted() && patch.active.unwrap_or(expected.active) {
             return Err("The reminder has ended or its Session allowance is spent".into());
         }
         let current = self
@@ -420,28 +688,7 @@ impl ScheduleState {
             .iter_mut()
             .find(|r| *r == expected)
             .ok_or("The reminder changed. Review the current reminder before saving")?;
-        if let Some(text) = &text {
-            prompt(text)?;
-        }
-        if let Some(rule) = rule {
-            let (due_ms, recurrence) = rule.resolve(now_ms)?;
-            current.anchor_ms = due_ms;
-            current.due_ms = due_ms;
-            current.recurrence = recurrence;
-        } else if text.as_ref().is_none_or(|s| s == &current.prompt)
-            && active.is_none_or(|value| value == current.active)
-            && new_session_interval_secs == current.new_session_interval_secs
-        {
-            return Err("No reminder changes".into());
-        }
-        if let Some(text) = text {
-            current.prompt = text;
-        }
-        current.new_session_interval_secs = new_session_interval_secs;
-        if let Some(active) = active {
-            current.active = active;
-        }
-        Ok(())
+        current.apply(patch, now_ms)
     }
     /// Selects exactly the retained reminders to resume; no budget reset.
     ///
@@ -588,14 +835,18 @@ impl ScheduleState {
     }
     /// Earliest eligible due time, absent while the previous accepted round is open.
     pub fn next_due(&self) -> Option<u64> {
+        self.next_scheduled().map(|(_, due)| due)
+    }
+    /// The rule governing that deadline, including delivery spacing.
+    pub fn next_scheduled(&self) -> Option<(&Reminder, u64)> {
         if !self.can_reserve() {
             return None;
         }
         self.reminders
             .iter()
             .filter(|r| r.active)
-            .map(Reminder::eligible_at)
-            .min()
+            .map(|r| (r, r.eligible_at()))
+            .min_by_key(|(r, at)| (*at, r.due_ms, &r.id))
     }
     /// Preview a local input. A fresh delivery renders its input once inside the dispatch command.
     ///
@@ -621,13 +872,7 @@ impl ScheduleState {
     }
 
     fn input(&self, reminder: &Reminder, now_ms: u64) -> Result<(u64, ContinuationInput), String> {
-        let occurrence_ms = match &reminder.recurrence {
-            Recurrence::Once => reminder.due_ms,
-            Recurrence::Every { interval_ms } => {
-                now_ms - (now_ms - reminder.anchor_ms) % interval_ms
-            }
-            Recurrence::Cron(cron) => cron.latest_due(now_ms, reminder.due_ms),
-        };
+        let occurrence_ms = reminder.recurrence.latest_due(reminder.due_ms, now_ms)?;
         let round = self.allocated_rounds + 1;
         let input = ContinuationInput {
             owner: owner(),
@@ -668,15 +913,7 @@ impl ScheduleState {
         }
         let (occurrence_ms, input) = self.input(reminder, now_ms)?;
         let reminder = &mut self.reminders[index];
-        let next = match &reminder.recurrence {
-            Recurrence::Once => None,
-            Recurrence::Every { interval_ms } => Some(
-                occurrence_ms
-                    .checked_add(*interval_ms)
-                    .ok_or("Schedule time overflow")?,
-            ),
-            Recurrence::Cron(cron) => cron.next_after(now_ms),
-        };
+        let next = reminder.recurrence.next(occurrence_ms, now_ms)?;
         if let Some(source) = source {
             self.pending_delivery = Some(DeliveryAttempt {
                 target_session_id: target_id(source, &input.message_id),
@@ -832,7 +1069,8 @@ impl ScheduleState {
         Ok(())
     }
 }
-fn manual_input(reminder: &Reminder, now_ms: u64) -> String {
+/// Render application delivery using the stored instruction and occurrence.
+pub fn manual_input(reminder: &Reminder, now_ms: u64) -> String {
     format!(
         "[SCHEDULE REMINDER]\nThis is a scheduled message from the user\nschedule_id_json: {}\noccurrence_at_unix_ms: {now_ms}\nreminder_prompt_json: {}",
         serde_json::json!(reminder.id),
@@ -857,7 +1095,34 @@ pub fn request_id(round: u64, operation: &str) -> Result<DomainRequestId, String
 fn message_id(round: u64) -> Result<MessageId, String> {
     MessageId::new(format!("schedule-round-{round}")).map_err(|e| e.to_string())
 }
-fn prompt(text: &str) -> Result<(), String> {
+fn validate_title(text: &str) -> Result<(), String> {
+    if text.is_empty()
+        || text.trim() != text
+        || text.chars().count() > 120
+        || text.chars().any(char::is_control)
+    {
+        return Err("Use a title of 1 to 120 characters".into());
+    }
+    Ok(())
+}
+/// Trim a new display title and enforce the shared title boundary.
+///
+/// # Errors
+/// Rejects empty, oversized or multiline titles.
+pub fn valid_title(text: String) -> Result<String, String> {
+    let trimmed = text.trim();
+    validate_title(trimmed)?;
+    Ok(if trimmed.len() == text.len() {
+        text
+    } else {
+        trimmed.to_owned()
+    })
+}
+/// Validate a user-authored instruction at a create or edit boundary.
+///
+/// # Errors
+/// Rejects empty, oversized or unsafe instructions.
+pub fn prompt(text: &str) -> Result<(), String> {
     if text.len() > 2048
         || text.trim().is_empty()
         || text
@@ -902,6 +1167,7 @@ rsi_persistence_testkit::payload_contract!(
         state
             .create(
                 DomainRequestId::new("fixture").unwrap(),
+                Some("Compile".into()),
                 "Check 中🦀".into(),
                 ScheduleRule::Every {
                     interval_ms: 300_000,
@@ -927,6 +1193,7 @@ rsi_persistence_testkit::payload_contract!(
         state
             .create(
                 DomainRequestId::new("calendar").unwrap(),
+                None,
                 "Review the weekly changes".into(),
                 serde_json::from_value(serde_json::json!({
                     "kind":"cron", "expression":"30 9 * * 1-5", "time_zone":"America/New_York"
@@ -940,7 +1207,14 @@ rsi_persistence_testkit::payload_contract!(
         let source = SessionId::new("source").unwrap();
         let task = state.reminders[0].clone();
         state
-            .edit(&task, None, None, None, 400_000, Some(90))
+            .edit(
+                &task,
+                ReminderEdit {
+                    new_session_interval_secs: Some(90),
+                    ..Default::default()
+                },
+                400_000,
+            )
             .unwrap();
         let accepted = state.dispatch(&source, 601_000).unwrap().message_id.clone();
         samples.push(state.clone());
@@ -952,6 +1226,31 @@ rsi_persistence_testkit::payload_contract!(
             .unwrap();
         samples.push(state.clone());
         state.confirm(&manual, 701_000).unwrap();
+        for (id, rule) in [
+            (
+                "weekly",
+                serde_json::json!({"kind":"weekly","weekdays_mask":62,"time":"17:15","time_zone":"UTC"}),
+            ),
+            (
+                "monthly",
+                serde_json::json!({"kind":"monthly","day":31,"time":"09:15","time_zone":"Asia/Shanghai"}),
+            ),
+            (
+                "rrule",
+                serde_json::json!({"kind":"rrule","rrule":"DTSTART:20261228T153000Z\nRRULE:FREQ=MONTHLY;BYDAY=-1FR"}),
+            ),
+        ] {
+            state
+                .create(
+                    DomainRequestId::new(id).unwrap(),
+                    Some(id.into()),
+                    "Review status".into(),
+                    serde_json::from_value(rule).unwrap(),
+                    701_000,
+                    None,
+                )
+                .unwrap();
+        }
         samples.push(state);
 
         let samples: Vec<ScheduleState> = samples;

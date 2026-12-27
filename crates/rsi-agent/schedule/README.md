@@ -11,8 +11,7 @@ An unclaimed input left by an interrupted Host keeps its original admission.
 For linked delivery the current Schedule callback and exact committed reservation must still match
 before the Kernel can claim it. Claimed or terminal occurrences keep their
 existing Turn identity.
-`SCHEDULE_CODEC_VERSION` owns the exact codec shared by domain registration and
-workflow continuation admission. The current codec rejects prior versions.
+The domain rejects codecs other than `SCHEDULE_CODEC_VERSION`.
 The reservation retains a single exact input. Its text consists of the
 reminder ID, UTC occurrence and round in a fixed header, the bounded prompt
 and the fixed automatic-work suffix. The reader checks that framing and the
@@ -22,9 +21,9 @@ message remains the authority for delivery and recovery.
 The Host owner can schedule work in a retained root Session through the
 ordinary `rsi.schedule.change` Session command. It accepts one of two actions.
 
-- `create` takes a prompt, rule and optional `new_session_interval_secs`. The command request ID identifies the reminder.
+- `create` takes a prompt, rule and optional `new_session_interval_secs`. The command request ID identifies the reminder. An optional `title` labels the task independently of its prompt.
 - `edit` takes the exact observed reminder in `expected` and a patch to
-  `prompt`, `rule`, `active` or `new_session_interval_secs`. The command refuses stale edits, including
+  `title`, `prompt`, `rule`, `active` or `new_session_interval_secs`. The command refuses stale edits, including
   changes to delivery state since the observation. Each patch affects only
   that reminder. Editing text or toggling a reminder keeps the existing UTC
   anchor and deadline. An explicit replacement rule starts a new cadence
@@ -62,7 +61,10 @@ human-origin root Turn. An automatic Goal/Schedule round and a child cannot crea
 automatic work. Each mutation is authenticated against the exact started Tool,
 committed through a typed domain proposal, reconciled by its canonical receipt,
 and then armed in the accepting Host generation. Results distinguish
-created_armed, created_disarmed and persistence_unknown. Cancellation or uncertain
+created_armed, created_disarmed and persistence_unknown. A successful
+`schedule_create` returns its own `task` with ID, explicit title when supplied
+and UTC deadline. The other mutating Tools return the receipt and diagnostic.
+Only `schedule_list` requests the complete task list. Cancellation or uncertain
 persistence never arms work. Creation fixes the deadline at the first validated clock observation. A validated
 mutation revokes its previous timer owner and awaits reservation cleanup before
 committing. The current Plan policy still governs admission. If cleanup changed
@@ -77,7 +79,10 @@ Plan mode denies model-initiated scheduling mutations.
 
 A Session holds at most 16 reminders and spends at most 100 automatic parent
 Turns across its lifetime, including deleted reminders. Prompt text is limited
-to 2 KiB UTF-8. `after` and `at` create one-shot reminders; `every` requires at
+to 2 KiB UTF-8. `after`, `at` and `at_local` create one-shot reminders.
+`at_local` uses `date` YYYY-MM-DD, `time` HH:MM and the explicit IANA
+`time_zone`. It rejects a missing local minute and resolves a fold to its
+earlier instant. `every` requires at
 least one minute and keeps its original UTC anchor. A `cron` rule takes a numeric
 five-field `expression` (minute, hour, day of month, month, day of week) and an
 IANA `time_zone` (`UTC` or an Area/Location name). The expression is bounded
@@ -86,7 +91,31 @@ ranges and wildcards. Sunday is 0 or 7. When both day fields are restricted,
 either may match. When either starts with a wildcard, both must match.
 A missing local minute in a clock change is skipped. A repeated minute runs
 once, at its earlier instant. Creation requires a future occurrence.
+Late confirmation advances to the first occurrence beyond both the reserved
+occurrence and confirmation, coalescing any additional missed intervals.
 The durable rule retains the expression and zone alongside its UTC deadline.
+
+Titles contain 1–120 non-control characters after trimming. Untitled linked
+reminders use the first nonempty prompt line for display. Calendar authoring
+also accepts `daily`, `weekly` and `monthly` with a local `time` in HH:MM format
+and an explicit IANA `time_zone`. A weekly `weekdays_mask` sets bits 0–6 for
+Monday through Sunday. Daily normalizes to all seven days. Monthly uses
+`day` 1–31 and skips months without that day. The same civil-time gap and
+fold rules apply to all calendar forms.
+
+An `rrule` contains a two-line RFC 5545 string in `rrule` with a UTC or
+TZID date-time DTSTART and one RRULE. Minutely, hourly, daily, weekly,
+monthly and yearly frequencies accept positive INTERVAL and either COUNT
+1–1000 or UTC UNTIL. WKST defaults to Monday. Day-or-longer frequencies
+accept BYDAY, BYMONTH, BYHOUR, BYMINUTE and one BYSECOND. BYMONTHDAY
+and ordinal weekdays apply to monthly and yearly rules. BYYEARDAY and
+BYWEEKNO apply to yearly rules. Ordinal weekdays cannot select week
+numbers. BYSETPOS selects up to 31 positive or negative positions among
+the other BY selectors in each period. A period must have at most 10,080
+possible candidates. Unknown or repeated fields and nonexistent start
+times are invalid. COUNT applies to actual distinct instants. Restating
+the current fixed interval during an edit preserves its anchor.
+
 A late recurring reminder
 coalesces missed occurrences into one Turn, then advances to the next anchored
 or calendar occurrence. The reservation identifies the latest due occurrence
@@ -140,3 +169,8 @@ tests never use real credentials or long sleeps.
 Model-initiated Schedule mutations guard the observed disabled plan-policy revision at Kernel
 commit admission, including after disarming an earlier controller. A concurrent
 policy write rejects the mutation without rewriting the policy domain.
+
+`ScheduleController::mark_tasks` supplies a batched view of the upcoming
+task for visible conversation identities. Its optional display title never
+falls back to the instruction. The caller owns Session visibility and the
+service owns active timer state.
