@@ -1,5 +1,6 @@
 use crate::execution_support::{DriveFailure, failed};
 use async_trait::async_trait;
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
     ResolvedFactory, UpdateMode,
@@ -9,7 +10,7 @@ use rsi_settings_protocol::{
     SettingsSpec, ValidateWith,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;

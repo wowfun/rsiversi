@@ -102,6 +102,34 @@ enum CompactionStep {
     Required(CompactionTrigger),
 }
 
+impl CompactionStep {
+    fn recovery(
+        result: &ModelAttempt,
+        fold: &ModelContextState,
+        prepared: &PreparedRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
+    ) -> Result<Option<Self>, rsi_agent_context::ContextError> {
+        use rsi_agent_context::ContextError;
+        match result {
+            ModelAttempt::ContextLimit => Ok(Some(Self::Required(
+                CompactionTrigger::ProviderContextLimit,
+            ))),
+            ModelAttempt::Incomplete { recover: true } => match fold.plan_compaction(
+                &prepared.options,
+                model,
+                &prepared.profile,
+                Some(CompactionTrigger::CanonicalLimit),
+                false,
+            ) {
+                Ok(Some(plan)) => Ok(Some(Self::Prepared(Box::new(plan)))),
+                Ok(None) | Err(ContextError::TooLarge | ContextError::Capacity) => Ok(None),
+                Err(error) => Err(error),
+            },
+            _ => Ok(None),
+        }
+    }
+}
+
 impl Driver {
     #[allow(clippy::result_large_err)] // Reuse the drive's owned failure value without adding allocation to request preparation.
     pub(super) fn prepare_request_options(
@@ -208,26 +236,10 @@ impl Driver {
                 stop,
             )
             .await?;
-        let recovery = match result {
-            ModelAttempt::ContextLimit => {
-                CompactionStep::Required(CompactionTrigger::ProviderContextLimit)
-            }
-            ModelAttempt::Incomplete { recover: true } => match fold.plan_compaction(
-                options,
-                &model.model,
-                profile,
-                Some(CompactionTrigger::CanonicalLimit),
-                false,
-            ) {
-                Ok(Some(plan)) => CompactionStep::Prepared(Box::new(plan)),
-                Ok(None)
-                | Err(
-                    rsi_agent_context::ContextError::TooLarge
-                    | rsi_agent_context::ContextError::Capacity,
-                ) => return Ok(result),
-                Err(error) => return Err(compaction_failure(&error)),
-            },
-            _ => return Ok(result),
+        let Some(recovery) = CompactionStep::recovery(&result, fold, prepared, &model.model)
+            .map_err(|error| compaction_failure(&error))?
+        else {
+            return Ok(result);
         };
         self.compact(
             claim,

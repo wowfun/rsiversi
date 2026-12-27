@@ -6,7 +6,6 @@ use rsi_agent_session_protocol::{
 use rsi_agent_turn_protocol::{ContextCheckpoint, ExecutorLease, ForkFactPage};
 use rsi_media_protocol::MediaId;
 use rsi_sandbox::SandboxMode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[test]

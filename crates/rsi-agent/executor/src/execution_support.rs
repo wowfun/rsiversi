@@ -46,7 +46,7 @@ pub(super) async fn run_executor_pool(
                 let _ignored = driver.turns.release(&claim);
                 break;
             }
-            permit = Arc::clone(&admission).acquire_owned() => {
+            permit = async { rsi_counters::observe!(Budgets); Arc::clone(&admission).acquire_owned().await } => {
                 permit.map_err(|_| "Agent executor admission closed".to_owned())?
             }
         };
@@ -94,7 +94,7 @@ pub(super) async fn run_executor_pool(
     // panic may bypass normal terminal retirement while this Driver stays alive.
     let abandoned = std::mem::take(
         &mut *driver
-            .active_tools
+            .controlled_work
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );

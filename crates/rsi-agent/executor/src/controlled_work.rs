@@ -1,36 +1,31 @@
 use rsi_agent_turn_protocol::{ControlledWork, ControlledWorkReporter};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+/// The registry and each outstanding settlement guard share this lifetime.
 #[derive(Debug)]
-struct State {
-    guards: usize,
-    failed: bool,
-    finalized: bool,
+pub(super) struct Tracker {
+    failed: AtomicBool,
+    finalized: AtomicBool,
     reporter: Option<ControlledWorkReporter>,
 }
-
-#[derive(Debug)]
-pub(super) struct Tracker(Mutex<State>);
 
 impl Tracker {
     pub(super) fn new() -> (Arc<Self>, ControlledWork) {
         let (observation, reporter) = ControlledWork::new();
         (
-            Arc::new(Self(Mutex::new(State {
-                guards: 0,
-                failed: false,
-                finalized: false,
+            Arc::new(Self {
+                failed: AtomicBool::new(false),
+                finalized: AtomicBool::new(false),
                 reporter: Some(reporter),
-            }))),
+            }),
             observation,
         )
     }
 
     pub(super) fn guard(self: &Arc<Self>) -> Guard {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .guards += 1;
         Guard {
             tracker: Arc::clone(self),
             confirmed: false,
@@ -38,12 +33,20 @@ impl Tracker {
     }
 
     pub(super) fn finalized(&self, success: bool) {
-        let mut state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.finalized = true;
-        state.failed |= !success;
+        if success {
+            self.finalized.store(true, Ordering::Relaxed);
+        } else {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        // The final Arc release joins all guard updates before this exclusive access.
+        if let Some(reporter) = self.reporter.take() {
+            reporter.finish(*self.finalized.get_mut() && !*self.failed.get_mut());
+        }
     }
 }
 
@@ -59,17 +62,8 @@ impl Guard {
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let mut state = self
-            .tracker
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.failed |= !self.confirmed;
-        state.guards -= 1;
-        if state.guards == 0
-            && let Some(reporter) = state.reporter.take()
-        {
-            reporter.finish(state.finalized && !state.failed);
+        if !self.confirmed {
+            self.tracker.failed.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -86,6 +80,7 @@ mod tests {
         let driver = tracker.guard();
         let retained = tracker.guard();
         tracker.finalized(true);
+        drop(tracker);
         driver.confirm();
         assert_eq!(view.status(), Running);
         let waiter = tokio::spawn({
@@ -94,6 +89,37 @@ mod tests {
         });
         retained.confirm();
         assert_eq!(waiter.await.unwrap(), Settled);
+    }
+
+    #[test]
+    fn refusal_before_driver_admission_closes_the_published_observation() {
+        let (tracker, view) = Tracker::new();
+        assert_eq!(view.status(), Running);
+        drop(tracker);
+        assert_eq!(view.status(), Unsettled);
+    }
+
+    #[test]
+    fn the_last_owner_reports_finalization_and_failure_is_sticky() {
+        for finalized in [None, Some(false), Some(true)] {
+            let (tracker, view) = Tracker::new();
+            let guard = tracker.guard();
+            if let Some(success) = finalized {
+                tracker.finalized(success);
+                tracker.finalized(true);
+            }
+            guard.confirm();
+            assert_eq!(view.status(), Running);
+            drop(tracker);
+            assert_eq!(
+                view.status(),
+                if finalized == Some(true) {
+                    Settled
+                } else {
+                    Unsettled
+                }
+            );
+        }
     }
 
     #[tokio::test]
@@ -105,6 +131,7 @@ mod tests {
             if let Some(success) = finalize {
                 tracker.finalized(success);
             }
+            drop(tracker);
             driver.confirm();
             drop(retained);
             assert_eq!(view.wait(CancellationToken::new()).await, Unsettled);
@@ -114,6 +141,7 @@ mod tests {
         let cancellation = CancellationToken::new();
         cancellation.cancel();
         assert_eq!(view.wait(cancellation).await, Running);
+        drop(tracker);
         drop(driver);
         assert_eq!(view.status(), Unsettled);
     }

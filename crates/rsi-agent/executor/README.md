@@ -151,7 +151,8 @@ source in claim scanning, permitting the next request from the entered input;
 it never authorizes replay of that source's Tools. Kernel startup recovery still
 interrupts unfinished Turns after process loss.
 
-`observe_execution` defaults to false. When enabled, the exact injected
+`observe_execution` defaults to false. Disabled observation creates no interval
+payload or preparation token. When enabled, the exact injected
 `ExecutionObserver` is a required dependency. Executor admits the observation
 interval before Job preparation or other effects, launches interval begin
 concurrently so model requests proceed without waiting on baseline capture, and
@@ -171,9 +172,16 @@ Recovery classification follows Fact page cursors to the claim's captured horizo
 a byte-limited short page does not imply a fresh claim. Cancellation, read failure
 or a nonadvancing cursor conservatively classify the claim as recovered.
 
-Tool tracking snapshots the claim's tracker before taking the active-Tool lock.
-Guard creation, confirmation and destruction run outside that map lock; registry
-and tracker locks are never nested on this path.
+Each running Turn owns its Tool pins in the same registry entry as its
+claim. The driver registers one batch of started Tools under a single
+registry acquisition. It moves finished or retiring entries out before
+confirming settlement or releasing the pin. The shared lifetime of the
+Turn and its guards determines when the reporter closes. No tracker
+lock or independent guard count is needed.
+
+Parity builds observe actual Executor lock, permit and evidence operations
+through the [shared observers](../../rsi-counters/README.md). Observation
+does not affect the execution policy or durable evidence.
 
 The Executor publishes a claim-bound controlled-work observation before effects.
 Its main drive and each tracked Tool hold separate settlement guards. Returning
@@ -185,8 +193,12 @@ independent of terminal durability and optional checkpoint maintenance; it does
 not certify arbitrary work outside the registered effect owners.
 
 Request evidence is extracted from the single semantic LanguageRequest supplied
-to Prepare, the language profile used to build it, and the actual returned snapshot. Deduplication retains at most 64
-metadata entries across its sessions, never section bodies. Eviction leaves
+to Prepare, the language profile used to build it, and the actual returned snapshot.
+Capture collects system input and the content manifest in one pass and
+encodes the borrowed Tool catalog directly. Deduplication retains at most 64
+entries across sessions. Sections of at most 64 KiB retain their exact text
+to skip recomputing the digest on an exact match. A reference reuses the
+same allocation. Larger sections retain only metadata. Eviction leaves
 unmatched sections inline; later published evidence repopulates their metadata.
 Claim replay populates this metadata while ingesting its existing history pages;
 deduplication never initiates a second history scan. A checkpoint may skip older
@@ -545,8 +557,12 @@ unavailable. A coordinator's explicit one-shot sandbox increase is prepared
 under the requested mode and requires approval of that exact plan. Nested
 calls still use the Turn policy. Each internal call runs
 through the existing policy, approval, durable start, retained result and domain
-settlement path with explicit Program provenance. Executor supplies a bounded
-process-local dispatch extension; model arguments cannot construct it.
+settlement path with explicit Program provenance. The process-local
+dispatcher grants at most ten permits. Each internal request owns its
+permit while queued, deferred and executing, even after a caller drops
+its reply waiter. Only the dispatcher can enqueue a request. Delivery
+requires no separate capacity check. Model arguments cannot construct
+this extension.
 
 A foreground Program coordinator borrows the current Turn Context cursor for
 nested Tool preparation and settlement. Source-ordered admission and result

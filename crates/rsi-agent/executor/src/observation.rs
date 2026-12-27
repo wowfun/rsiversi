@@ -51,6 +51,7 @@ impl BeginFlight {
     }
 
     async fn await_begin(&self, retirement: &CancellationToken) -> bool {
+        rsi_counters::observe!(Locking);
         let mut guard = self.task.lock().await;
         let Some(mut handle) = guard.take() else {
             return self.began.load(Ordering::Acquire);
@@ -68,6 +69,7 @@ impl BeginFlight {
     }
 
     pub(super) async fn finish_after_drive(&self) -> bool {
+        rsi_counters::observe!(Locking);
         let mut guard = self.task.lock().await;
         let Some(handle) = guard.take() else {
             return self.began.load(Ordering::Acquire);
@@ -138,7 +140,7 @@ impl Observations {
     pub(super) async fn reserve(&self, stop: &CancellationToken) -> Option<OwnedSemaphorePermit> {
         tokio::select! { biased;
             () = stop.cancelled() => None,
-            permit = self.slots.clone().acquire_owned() => permit.ok(),
+            permit = async { rsi_counters::observe!(Budgets); self.slots.clone().acquire_owned().await } => permit.ok(),
         }
     }
     pub(super) fn finish(
@@ -330,6 +332,7 @@ mod tests {
         let (tracker, work) = super::super::controlled_work::Tracker::new();
         let guard = tracker.guard();
         tracker.finalized(true);
+        drop(tracker);
         guard.confirm();
         tasks.finish(Arc::new(Panics), true, work, stop.clone(), slot);
         tasks.close().await;

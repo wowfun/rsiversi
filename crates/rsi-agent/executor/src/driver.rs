@@ -23,7 +23,6 @@ impl Driver {
         observation_slot: Option<OwnedSemaphorePermit>,
     ) {
         let (tracker, observation) = controlled_work::Tracker::new();
-        let guard = tracker.guard();
         if self
             .turns
             .publish_controlled_work(&claim, observation.clone())
@@ -51,10 +50,11 @@ impl Driver {
                 failure_outcome("workspace.admission", bounded(&error.to_string())),
             )
             .await;
-            drop(guard);
+            drop(tracker);
             let _ignored = self.turns.release(&claim);
             return;
         }
+        let guard = tracker.guard();
         let key = (claim.session_id().clone(), claim.turn_id().clone());
         self.controlled_work
             .lock()
@@ -64,74 +64,61 @@ impl Driver {
                 RunningTurn {
                     claim: Some(claim.clone()),
                     work: tracker,
+                    tools: BTreeMap::new(),
                     region: None,
                 },
             );
-        let deadline = tokio::time::Instant::now() + observation::OBSERVATION_WAIT;
-        let preparation_stop = stop.child_token();
-        let preparation_guard = preparation_stop.clone().drop_guard();
-        let recovered = self.observer.is_some()
-            && Self::observation_recovered(self.turns.as_ref(), &claim, stop, deadline).await;
-        let start = rsi_agent_turn_protocol::ExecutionObservationStart {
-            header: claim.header().clone(),
-            execution: claim.execution().cloned(),
-            turn: claim.turn_id().clone(),
-            claim: claim.claim_id(),
-            accepted_seq: claim.accepted_seq(),
-            live_seq: claim.live_seq(),
-            recovered,
-        };
-        let admission = if let Some(observer) = &self.observer {
-            tokio::select! { biased;
-                () = stop.cancelled() => Err("observation admission cancelled".to_owned()),
-                result = tokio::time::timeout_at(deadline, observer.observe(start, preparation_stop.clone())) =>
-                    result.unwrap_or_else(|_| Err("observation admission deadline elapsed".into())).map(Some),
-            }
-        } else {
-            Ok(None)
-        };
-        let interval = match admission {
-            Ok(interval) => interval,
-            Err(error) => {
-                preparation_stop.cancel();
-                self.close_region(&claim).await;
-                let _ = publish_terminal(
-                    &*self.turns,
-                    &self.config,
-                    &claim,
-                    failure_outcome("observation.admission", bounded(&error)),
-                )
-                .await;
-                self.controlled_work
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&key);
-                drop(guard);
-                let _ignored = self.turns.release(&claim);
-                return;
-            }
-        };
-        drop(preparation_guard);
-        let flight = interval
-            .as_ref()
-            .map(|interval| observation::BeginFlight::spawn(interval.clone(), stop, deadline));
-        let drive = self.run_observed_claim(&mut claim, stop);
-        if let Some(flight) = &flight {
+        let observed = if let Some(observer) = &self.observer {
+            let deadline = tokio::time::Instant::now() + observation::OBSERVATION_WAIT;
+            let recovered =
+                Self::observation_recovered(self.turns.as_ref(), &claim, stop, deadline).await;
+            let start = rsi_agent_turn_protocol::ExecutionObservationStart {
+                header: claim.header().clone(),
+                execution: claim.execution().cloned(),
+                turn: claim.turn_id().clone(),
+                claim: claim.claim_id(),
+                accepted_seq: claim.accepted_seq(),
+                live_seq: claim.live_seq(),
+                recovered,
+            };
+            let admission = {
+                let token = stop.child_token();
+                let _guard = token.clone().drop_guard();
+                tokio::select! { biased;
+                    () = stop.cancelled() => Err("observation admission cancelled".to_owned()),
+                    result = tokio::time::timeout_at(deadline, observer.observe(start, token)) =>
+                        result.unwrap_or_else(|_| Err("observation admission deadline elapsed".into())),
+                }
+            };
+            let interval = match admission {
+                Ok(interval) => interval,
+                Err(error) => {
+                    self.close_region(&claim).await;
+                    let _ = publish_terminal(
+                        &*self.turns,
+                        &self.config,
+                        &claim,
+                        failure_outcome("observation.admission", bounded(&error)),
+                    )
+                    .await;
+                    self.controlled_work
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&key);
+                    drop(guard);
+                    let _ignored = self.turns.release(&claim);
+                    return;
+                }
+            };
+            let flight = observation::BeginFlight::spawn(interval.clone(), stop, deadline);
+            let drive = self.run_observed_claim(&mut claim, stop);
             observation::OBSERVATION.scope(flight.clone(), drive).await;
+            Some((interval, flight.finish_after_drive().await))
         } else {
-            drive.await;
-        }
-        let began = match &flight {
-            Some(flight) => flight.finish_after_drive().await,
-            None => true,
+            self.run_observed_claim(&mut claim, stop).await;
+            None
         };
-        // Only observation ownership is dropped; Tools retains uncertain effects.
-        let unconfirmed = self
-            .active_tools
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        drop(unconfirmed);
+        // Only observation ownership is dropped. Tools retains uncertain effects.
         let running = self
             .controlled_work
             .lock()
@@ -143,7 +130,7 @@ impl Driver {
         }
         guard.confirm();
         let _ignored = self.turns.release(&claim);
-        if let Some(interval) = interval {
+        if let Some((interval, began)) = observed {
             self.observations.finish(
                 interval,
                 began,
@@ -335,21 +322,7 @@ impl Driver {
                 });
             }
             self.request_checkpoint(claim, composition);
-            if let Some(identity) = settled_identity {
-                let runtime = self
-                    .active_tools
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&(claim.session_id().clone(), claim.turn_id().clone()))
-                    .and_then(|calls| calls.get(&identity))
-                    .map_or_else(
-                        || composition.tools(),
-                        |tracked| tracked.composition.tools(),
-                    );
-                let _ignored = runtime.commit(&identity);
-                self.clear_tracked_tool(claim, &identity);
-            }
-            self.retire_tracked_tools(claim, stop);
+            self.retire_tracked_tools(claim, composition, settled_identity.as_ref(), stop);
         }
     }
 
@@ -1774,7 +1747,7 @@ impl Driver {
             )
             .await?;
 
-        self.track_tool(claim, composition.clone(), identity.clone());
+        self.track_tools(claim, composition, [&identity]);
         Ok(PreparedToolEffect {
             intent: intent
                 .into_facts()
@@ -1846,9 +1819,11 @@ impl Driver {
                 )
             })
             .collect();
-        for (_, effect) in &prepared {
-            self.track_tool(claim, composition.clone(), effect.identity.clone());
-        }
+        self.track_tools(
+            claim,
+            composition,
+            prepared.iter().map(|(_, effect)| &effect.identity),
+        );
         Ok(prepared)
     }
 
@@ -2042,71 +2017,65 @@ impl Driver {
         Ok(returned)
     }
 
-    pub(super) fn track_tool(
+    fn track_tools<'a>(
         &self,
         claim: &TurnClaim,
-        composition: AgentCompositionPin,
-        identity: ToolResultIdentity,
+        composition: &AgentCompositionPin,
+        identities: impl IntoIterator<Item = &'a ToolResultIdentity>,
     ) {
-        let key = (claim.session_id().clone(), claim.turn_id().clone());
-        let tracker = self
+        let mut running = self
             .controlled_work
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .map(|running| Arc::clone(&running.work));
-        let mut settlement = tracker.as_ref().map(controlled_work::Tracker::guard);
-        self.active_tools
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(key)
-            .or_default()
-            .entry(identity)
-            .or_insert_with(|| TrackedTool {
-                composition,
-                settlement: settlement.take(),
-            });
-        // An existing identity already owns its guard. Discarding this unused,
-        // confirmed reservation must not mark that work as lost.
-        if let Some(unused) = settlement {
-            unused.confirm();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let turn = running
+            .get_mut(&(claim.session_id().clone(), claim.turn_id().clone()))
+            .expect("the driver owns the running Turn until all starts have returned");
+        for identity in identities {
+            turn.tools
+                .entry(identity.clone())
+                .or_insert_with(|| TrackedTool {
+                    composition: composition.clone(),
+                    settlement: turn.work.guard(),
+                });
         }
     }
 
     pub(super) fn clear_tracked_tool(&self, claim: &TurnClaim, identity: &ToolResultIdentity) {
-        let key = (claim.session_id().clone(), claim.turn_id().clone());
-        let tracked = {
-            let mut active = self
-                .active_tools
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let tracked = active
-                .get_mut(&key)
-                .and_then(|tools| tools.remove(identity));
-            if active
-                .get(&key)
-                .is_some_and(std::collections::BTreeMap::is_empty)
-            {
-                active.remove(&key);
-            }
-            tracked
-        };
-        if let Some(tracked) = tracked
-            && let Some(guard) = tracked.settlement
-        {
-            guard.confirm();
+        let tracked = self
+            .controlled_work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&(claim.session_id().clone(), claim.turn_id().clone()))
+            .and_then(|turn| turn.tools.remove(identity));
+        if let Some(tracked) = tracked {
+            tracked.settlement.confirm();
         }
     }
 
-    pub(super) fn retire_tracked_tools(&self, claim: &TurnClaim, stop: &CancellationToken) {
-        let mut active = self
-            .active_tools
+    fn retire_tracked_tools(
+        &self,
+        claim: &TurnClaim,
+        composition: &AgentCompositionPin,
+        settled: Option<&ToolResultIdentity>,
+        stop: &CancellationToken,
+    ) {
+        let mut tracked = self
+            .controlled_work
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tracked = active
-            .remove(&(claim.session_id().clone(), claim.turn_id().clone()))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&(claim.session_id().clone(), claim.turn_id().clone()))
+            .map(|turn| std::mem::take(&mut turn.tools))
             .unwrap_or_default();
-        drop(active);
+        if let Some(identity) = settled {
+            let tool = tracked.remove(identity);
+            let owner = tool
+                .as_ref()
+                .map_or(composition, |entry| &entry.composition);
+            let _ignored = owner.tools().commit(identity);
+            if let Some(tool) = tool {
+                tool.settlement.confirm();
+            }
+        }
         for (identity, tracked) in tracked {
             let composition = tracked.composition;
             let settlement_guard = tracked.settlement;
@@ -2130,9 +2099,7 @@ impl Driver {
                     ))
                 ) {
                     let _ignored = tools.commit(&identity);
-                    if let Some(guard) = settlement_guard {
-                        guard.confirm();
-                    }
+                    settlement_guard.confirm();
                 }
             });
             self.retirement_tasks
@@ -2178,7 +2145,7 @@ impl Driver {
         sandbox_mode: SandboxMode,
         cancellation: &CancellationToken,
         stop: &CancellationToken,
-        program: Option<tokio::sync::mpsc::Sender<super::program::Request>>,
+        program: Option<tokio::sync::mpsc::UnboundedSender<super::program::Request>>,
     ) -> std::result::Result<ToolResult, DriveFailure> {
         let execution_cancel = cancellation.child_token();
         let _cancel_on_drop = execution_cancel.clone().drop_guard();
@@ -2336,7 +2303,7 @@ impl Driver {
         observation::first_tool(stop).await;
         let model_call = matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. });
         let tools = composition.tools();
-        self.track_tool(claim, composition.clone(), identity.clone());
+        self.track_tools(claim, composition, [identity]);
         let cancellation = self.turns.cancellation(claim).map_err(fatal)?;
         let retained = {
             let waiting = tools.wait(identity, stop.clone());
@@ -2424,14 +2391,13 @@ impl Driver {
             self.finalization.finalize(&context),
         )
         .await;
-        let tracker = self
+        if let Some(running) = self
             .controlled_work
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(claim.session_id().clone(), claim.turn_id().clone()))
-            .map(|running| Arc::clone(&running.work));
-        if let Some(tracker) = tracker {
-            tracker.finalized(matches!(&finalized, Ok(Ok(_))));
+        {
+            running.work.finalized(matches!(&finalized, Ok(Ok(_))));
         }
         match finalized {
             Ok(Ok(report)) => match report.completion_blocker() {

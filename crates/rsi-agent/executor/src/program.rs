@@ -18,8 +18,8 @@ pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> Sa
     }
 }
 
-/// The model and the worker share one sealed selection. Model-visible
-/// schemas for SDK-only tools live under run_code rather than in tools[].
+/// The model and the worker share one sealed selection.
+/// Model-visible schemas for SDK-only tools live under `run_code`.
 pub(super) fn present_catalog(
     definitions: &mut Vec<ToolDefinition>,
 ) -> rsi_tools_protocol::Result<()> {
@@ -69,19 +69,19 @@ type Reply = oneshot::Sender<rsi_tools_protocol::Result<ToolResult>>;
 pub(super) struct Request {
     input: RequestInput,
     reply: Reply,
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
 }
 #[derive(Debug)]
 struct Dispatch {
     definitions: Vec<ToolDefinition>,
-    sender: mpsc::Sender<Request>,
+    sender: mpsc::UnboundedSender<Request>,
     capacity: Arc<Semaphore>,
 }
 
 pub(super) fn selected_dispatch(
     composition: &AgentCompositionPin,
     names: Option<&[String]>,
-    sender: mpsc::Sender<Request>,
+    sender: mpsc::UnboundedSender<Request>,
 ) -> ProgramToolCalls {
     let mut definitions = Vec::new();
     composition.tools().visit_definitions(&mut |definition| {
@@ -122,27 +122,25 @@ impl ProgramToolDispatcher for Dispatch {
         else {
             return Err(ToolError::Unknown(name));
         };
-        let _permit = self
+        rsi_counters::observe!(Budgets);
+        let permit = self
             .capacity
             .clone()
             .try_acquire_owned()
             .map_err(|_| ToolError::Capacity)?;
         let (reply, result) = oneshot::channel();
         self.sender
-            .try_send(Request {
+            .send(Request {
                 input: RequestInput {
                     scheduling: definition.scheduling(),
                     name,
                     arguments,
-                    cancellation: cancellation.clone(),
+                    cancellation,
                 },
                 reply,
-                _permit,
+                permit,
             })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => ToolError::Capacity,
-                mpsc::error::TrySendError::Closed(_) => ToolError::Cancelled,
-            })?;
+            .map_err(|_| ToolError::Cancelled)?;
         // Executor owns the request after admission, including when this waiter disappears.
         result.await.unwrap_or(Err(ToolError::OutcomeUnknown))
     }
@@ -185,7 +183,8 @@ impl Driver {
                 .await
                 .map(|result| (result, vec![]));
         };
-        let (sender, mut receiver) = mpsc::channel(MAXIMUM_PROGRAM_OUTSTANDING_CALLS);
+        // The permit on every Request bounds both queued and executing calls.
+        let (sender, mut receiver) = mpsc::unbounded_channel();
         let combined = combine_cancellation(cancellation, stop);
         let token = combined.token();
         let run = self.start_tool_raw(
@@ -268,9 +267,12 @@ impl Driver {
                         }
                         continue;
                     }
-                    request = receiver.recv(), if !closed && !exclusive && deferred.is_none() => match request {
-                        Some(request) => request,
-                        None => { closed = true; continue; },
+                    request = receiver.recv(), if !closed && !exclusive && deferred.is_none() => {
+                        let Some(request) = request else {
+                            closed = true;
+                            continue;
+                        };
+                        request
                     },
                 }
             };
@@ -301,7 +303,7 @@ impl Driver {
                 stop,
             );
             active.push(async move {
-                let _permit = request._permit;
+                let _permit = request.permit;
                 (request.reply, nested.await)
             });
         }
@@ -326,6 +328,7 @@ impl Driver {
     ) -> std::result::Result<(ToolResult, Arc<SessionFact>), DriveFailure> {
         let combined = combine_cancellation(cancellation, &request.cancellation);
         let token = combined.token();
+        rsi_counters::observe!(Locking);
         let mut cursor = fold.lock().await;
         let origin = ToolOrigin::Program {
             parent_effect_id: parent.clone(),
@@ -398,6 +401,7 @@ impl Driver {
                 None,
             )
             .await?;
+        rsi_counters::observe!(Locking);
         let mut cursor = fold.lock().await;
         let fact = self
             .publish_tool_result(claim, composition, &mut cursor, prepared.intent, result)
@@ -406,5 +410,47 @@ impl Driver {
             return Err(fatal("program settlement has no result"));
         };
         Ok((result.clone(), fact))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn permits_cover_abandoned_waiters_and_dequeued_calls_until_completion() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let dispatch = Dispatch {
+            definitions: vec![
+                ToolDefinition::new("echo", "Echo a value", serde_json::json!({"type":"object"}))
+                    .unwrap()
+                    .with_program_role(ToolProgramRole::Callable),
+            ],
+            sender,
+            capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
+        };
+        let call = |token| dispatch.call("echo".into(), serde_json::json!({}), token);
+        for _ in 0..MAXIMUM_PROGRAM_OUTSTANDING_CALLS {
+            assert!(call(CancellationToken::new()).now_or_never().is_none());
+        }
+        let active = receiver.try_recv().unwrap();
+        assert!(matches!(
+            call(CancellationToken::new()).await,
+            Err(ToolError::Capacity)
+        ));
+        drop(active);
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(matches!(call(cancelled).await, Err(ToolError::Cancelled)));
+        assert!(call(CancellationToken::new()).now_or_never().is_none());
+        drop(receiver);
+        assert!(matches!(
+            call(CancellationToken::new()).await,
+            Err(ToolError::Cancelled)
+        ));
+        assert_eq!(
+            dispatch.capacity.available_permits(),
+            MAXIMUM_PROGRAM_OUTSTANDING_CALLS
+        );
     }
 }

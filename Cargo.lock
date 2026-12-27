@@ -5030,6 +5030,7 @@ dependencies = [
  "rsi-ai-testkit",
  "rsi-api-protocol",
  "rsi-approval-protocol",
+ "rsi-counters",
  "rsi-credentials-testkit",
  "rsi-execution",
  "rsi-extension",

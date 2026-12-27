@@ -35,6 +35,7 @@ use rsi_ai_protocol::{
 use rsi_approval_protocol::{
     Approval, ApprovalContract, ApprovalDecision, ApprovalError, ApprovalRequest, ApprovalSubject,
 };
+use rsi_counters::Mutex;
 use rsi_jobs::{JobScopeAuthority, JobScopeId, Jobs, JobsContract};
 use rsi_media_protocol::{Media, MediaContract, MediaRef};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -50,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -111,7 +112,7 @@ impl ToolLaneParkingService for ExecutorLaneParking {
             () = cancellation.cancelled() => return Err(ToolError::Cancelled),
             () = self.closed.cancelled() => return Err(ToolError::ShuttingDown),
             () = self.stop.cancelled() => return Err(ToolError::ShuttingDown),
-            permit = Arc::clone(&self.admission).acquire_owned() => {
+            permit = async { rsi_counters::observe!(Budgets); Arc::clone(&self.admission).acquire_owned().await } => {
                 permit.map_err(|_| ToolError::ShuttingDown)?
             }
         };
@@ -333,7 +334,6 @@ struct Driver {
     approval: Arc<dyn Approval>,
     sandbox: Arc<dyn Sandbox>,
     jobs: Arc<dyn Jobs>,
-    active_tools: Mutex<BTreeMap<(SessionId, TurnId), BTreeMap<ToolResultIdentity, TrackedTool>>>,
     controlled_work: Mutex<BTreeMap<(SessionId, TurnId), RunningTurn>>,
     retirement_tasks: Mutex<Vec<JoinHandle<()>>>,
     observations: observation::Observations,
@@ -347,6 +347,7 @@ struct Driver {
 struct RunningTurn {
     claim: Option<TurnClaim>,
     work: Arc<controlled_work::Tracker>,
+    tools: BTreeMap<ToolResultIdentity, TrackedTool>,
     region: Option<RegionWork>,
 }
 
@@ -359,7 +360,7 @@ struct RegionWork {
 #[derive(Debug)]
 struct TrackedTool {
     composition: AgentCompositionPin,
-    settlement: Option<controlled_work::Guard>,
+    settlement: controlled_work::Guard,
 }
 
 struct PreparedToolEffect {
@@ -882,7 +883,6 @@ impl PluginFactory for ExecutorFactory {
             approval: plan.local::<ApprovalContract>()?,
             sandbox: plan.local::<SandboxContract>()?,
             jobs: plan.local::<JobsContract>()?,
-            active_tools: Mutex::new(BTreeMap::new()),
             controlled_work: Mutex::new(BTreeMap::new()),
             retirement_tasks: Mutex::new(Vec::new()),
             observations: observation::Observations::default(),
