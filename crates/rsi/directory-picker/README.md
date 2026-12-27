@@ -85,9 +85,15 @@ tracked blocking worker. Lists use the installed entries in menu order.
 Search follows platform precedence. Windows probes its known installation
 roots before searching PATH. Linux probes PATH before fixed install paths.
 Within PATH, earlier directories win even over a preferred filename in a
-later directory. Only known names are probed. On Linux each search directory
-is opened once per PATH position for relative metadata lookups, including
-through symlinks. Handles are released as the search advances.
+later directory. Only known names are probed. A repeated search directory
+uses its first position. On Linux each distinct path is opened once for
+relative metadata lookups, including through symlinks. Handles are released
+as the search advances.
+
+Each resolved catalog entry owns its optional icon. The first request shares
+the result, including absence, until that entry is replaced. Unknown IDs
+leave no cache entries. Linux uses the XDG desktop roots in order and
+ignores empty search entries. Icon data stays out of catalog replies.
 
 If a launch reports a missing executable, only that application is looked
 up again. The next catalog read reflects its replacement or removal. A

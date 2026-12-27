@@ -4,7 +4,6 @@ use rsi_directory_picker_api::{
 };
 #[cfg(any(unix, windows))]
 use std::{
-    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -172,6 +171,8 @@ pub(super) struct DiscoveredApp {
     public: LocalApp,
     #[serde(skip)]
     kind: AppLaunchKind,
+    #[serde(skip)]
+    icon: OnceLock<Option<Arc<AppIcon>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -184,6 +185,7 @@ fn native_targets(manager: &str) -> [DiscoveredApp; 2] {
                 category: LocalAppCategory::FileManager,
                 has_icon: has_platform_icon("file-manager"),
             },
+            icon: OnceLock::new(),
             kind: AppLaunchKind::FileManager,
         },
         DiscoveredApp {
@@ -193,6 +195,7 @@ fn native_targets(manager: &str) -> [DiscoveredApp; 2] {
                 category: LocalAppCategory::SystemDefault,
                 has_icon: false,
             },
+            icon: OnceLock::new(),
             kind: AppLaunchKind::SystemDefault,
         },
     ]
@@ -339,6 +342,7 @@ fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                     category,
                     has_icon: false,
                 },
+                icon: OnceLock::new(),
                 kind: AppLaunchKind::Direct {
                     program: PathBuf::from("/usr/bin/open"),
                     pre_args,
@@ -357,7 +361,6 @@ pub(super) type Apps = Arc<Vec<DiscoveredApp>>;
 #[derive(Debug, Default)]
 pub(super) struct Catalog {
     apps: OnceLock<Mutex<Apps>>,
-    icons: OnceLock<Mutex<HashMap<String, Option<AppIcon>>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -388,36 +391,31 @@ impl Catalog {
         self: &Arc<Self>,
         work: &super::Work,
         app_id: String,
-    ) -> rsi_api_protocol::Result<Result<Option<AppIcon>>> {
+    ) -> rsi_api_protocol::Result<Result<Option<Arc<AppIcon>>>> {
         if let Err(failure) = rsi_directory_picker_api::validate_app_id(&app_id) {
             return Ok(Err(failure));
         }
-        if let Some(cached) = self.cached_icon(&app_id) {
-            return Ok(Ok(cached));
+        let apps = match self.list(work).await? {
+            Ok(apps) => apps,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let Some(index) = apps
+            .iter()
+            .position(|entry| entry.public.has_icon && entry.public.id == app_id)
+        else {
+            return Ok(Ok(None));
+        };
+        if let Some(icon) = apps[index].icon.get() {
+            return Ok(Ok(icon.clone()));
         }
-        let catalog = self.clone();
-        work.run((), false, move |_| Ok(catalog.resolve_icon(&app_id)))
-            .await
-    }
-
-    fn cached_icon(&self, app_id: &str) -> Option<Option<AppIcon>> {
-        let cache = self.icons.get()?;
-        cache
-            .lock()
-            .expect("local app icon cache poisoned")
-            .get(app_id)
-            .cloned()
-    }
-
-    fn resolve_icon(&self, app_id: &str) -> Option<AppIcon> {
-        let icon = load_platform_icon(app_id);
-        let mut cache = self
-            .icons
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("local app icon cache poisoned");
-        cache.insert(app_id.to_owned(), icon.clone());
-        icon
+        work.run((), false, move |_| {
+            let app = &apps[index];
+            let icon = app
+                .icon
+                .get_or_init(|| load_platform_icon(&app.public.id).map(Arc::new));
+            Ok(icon.clone())
+        })
+        .await
     }
 
     fn refresh(&self, id: &str, missing: &OsStr) -> Result<Apps> {
@@ -628,40 +626,38 @@ pub(super) async fn open_app(
 const MAX_ICON_RAW_BYTES: usize = 128 * 1024;
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
+fn read_artwork(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    #[cfg(target_os = "linux")]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        // An XDG entry can name a FIFO. Avoid parking a picker worker on open.
+        std::fs::File::from(
+            open(
+                path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .ok()?,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_RAW_BYTES as u64 {
+        return None;
     }
-    out
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
+    file.take(MAX_ICON_RAW_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_ICON_RAW_BYTES).then_some(bytes)
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn decode_icon_file(path: &Path) -> Option<AppIcon> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_RAW_BYTES as u64 {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_ICON_RAW_BYTES {
-        return None;
-    }
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bytes = read_artwork(path)?;
     let content_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if std::str::from_utf8(&bytes).is_ok_and(|text| {
@@ -674,7 +670,7 @@ fn decode_icon_file(path: &Path) -> Option<AppIcon> {
     };
     Some(AppIcon {
         content_type: content_type.into(),
-        data_base64: encode_base64(&bytes),
+        data_base64: STANDARD.encode(&bytes),
     })
 }
 
@@ -717,7 +713,7 @@ fn xdg_data_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(home).join(".local/share"));
     }
     if let Some(raw) = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()) {
-        dirs.extend(std::env::split_paths(&raw));
+        dirs.extend(std::env::split_paths(&raw).filter(|dir| !dir.as_os_str().is_empty()));
     } else {
         dirs.push(PathBuf::from("/usr/local/share"));
         dirs.push(PathBuf::from("/usr/share"));
@@ -735,7 +731,10 @@ fn resolve_linux_icon_in_dirs(app_id: &str, data_dirs: &[PathBuf]) -> Option<App
     'outer: for desktop_id in desktop_ids {
         for base in data_dirs {
             let desktop_path = base.join("applications").join(desktop_id);
-            let Ok(text) = std::fs::read_to_string(&desktop_path) else {
+            let Some(bytes) = read_artwork(&desktop_path) else {
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&bytes) else {
                 continue;
             };
             let mut in_entry = false;
@@ -984,6 +983,8 @@ mod tests {
                     "desktop::tests::moving_and_removing_one_editor_updates_only_its_catalog_entry",
                 ])
                 .env("RSI_TEST_LAUNCHERS", root.path())
+                .env("XDG_DATA_HOME", root.path())
+                .env("XDG_DATA_DIRS", root.path().join("empty"))
                 .env("PATH", std::env::join_paths(paths).unwrap())
                 .status()
                 .unwrap();
@@ -999,12 +1000,27 @@ mod tests {
         let first = root.join("first").join(name);
         let second = root.join("second").join(name);
         install(&first);
+        let icons = root.join("applications");
+        std::fs::create_dir(&icons).unwrap();
+        let artwork = root.join("editor.svg");
+        std::fs::write(&artwork, "<svg/>").unwrap();
+        let metadata = format!("[Desktop Entry]\nIcon={}\n", artwork.display());
+        for editor in [name, "pycharm"] {
+            std::fs::write(icons.join(format!("jetbrains-{editor}.desktop")), &metadata).unwrap();
+        }
         let catalog = Arc::new(Catalog::default());
         let snapshot = catalog.snapshot();
         assert!(Arc::ptr_eq(&snapshot, &catalog.snapshot()));
         let installed = |apps: &Apps, id: &str| apps.iter().any(|app| app.public.id == id);
         assert!(installed(&snapshot, name));
         assert!(!installed(&snapshot, "pycharm"));
+        let work = super::super::Work::new(Duration::from_secs(5));
+        let icon = |id: &str| catalog.icon(&work, id.to_owned());
+        assert!(icon("pycharm").await.unwrap().unwrap().is_none());
+        let original = icon(name).await.unwrap().unwrap().unwrap();
+        std::fs::write(&artwork, "<svg><circle/></svg>").unwrap();
+        let cached = icon(name).await.unwrap().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&original, &cached));
         let document = root.join("my $note,= 文件.txt");
         std::fs::write(&document, []).unwrap();
         let launch = || {
@@ -1021,6 +1037,8 @@ mod tests {
         install(&second);
         install(&root.join("second/pycharm"));
         launch().await.unwrap();
+        let refreshed = icon(name).await.unwrap().unwrap().unwrap();
+        assert_ne!(refreshed.data_base64, original.data_base64);
         assert_eq!(
             std::fs::read_to_string(second.with_extension("args")).unwrap(),
             document.to_str().unwrap()
@@ -1036,6 +1054,8 @@ mod tests {
         assert!(matches!(launch().await, Err(Failure::DesktopUnavailable)));
         let current = catalog.snapshot();
         assert!(installed(&previous, name) && !installed(&current, name));
+        assert!(icon(name).await.unwrap().unwrap().is_none());
+        work.close().await;
         assert!(installed(&Catalog::default().snapshot(), "pycharm"));
         let wire = serde_json::to_value(&snapshot).unwrap();
         let decoded: Vec<LocalApp> = serde_json::from_value(wire).unwrap();
@@ -1090,9 +1110,6 @@ mod tests {
 
     #[test]
     fn base64_and_icon_validation_enforce_format_and_size_bounds() {
-        assert_eq!(encode_base64(b"Man"), "TWFu");
-        assert_eq!(encode_base64(b"Ma"), "TWE=");
-        assert_eq!(encode_base64(b"M"), "TQ==");
         let root = tempfile::tempdir().unwrap();
         let png = root.path().join("ok.png");
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -1100,6 +1117,7 @@ mod tests {
         std::fs::write(&png, &bytes).unwrap();
         let decoded = decode_icon_file(&png).unwrap();
         assert_eq!(decoded.content_type, "image/png");
+        assert_eq!(decoded.data_base64, "iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAA");
         assert!(decoded.validate().is_ok());
 
         let svg = root.path().join("ok.svg");
@@ -1140,6 +1158,14 @@ mod tests {
         let resolved = resolve_linux_icon_in_dirs("vscode", &[root.path().to_path_buf()]).unwrap();
         assert_eq!(resolved.content_type, "image/svg+xml");
         assert!(resolve_linux_icon_in_dirs("unknown-app", &[root.path().to_path_buf()]).is_none());
+        let entry = apps_dir.join("code.desktop");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(entry)
+            .unwrap()
+            .set_len(MAX_ICON_RAW_BYTES as u64 + 1)
+            .unwrap();
+        assert!(resolve_linux_icon_in_dirs("vscode", &[root.path().to_path_buf()]).is_none());
     }
 
     #[test]

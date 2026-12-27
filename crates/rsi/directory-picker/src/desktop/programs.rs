@@ -1,5 +1,7 @@
 //! Resolve known executable names in catalog order, one PATH directory at a time.
 use super::{AppLaunchKind, DiscoveredApp, LocalApp, LocalAppCategory};
+#[cfg(windows)]
+use std::env::split_paths as search_directories;
 #[cfg(unix)]
 use std::path::Path;
 use std::{ffi::OsStr, path::PathBuf};
@@ -184,15 +186,25 @@ fn programs() -> [Candidate; 17] {
     ]
 }
 
+#[cfg(unix)]
+fn search_directories(path: &OsStr) -> impl Iterator<Item = &Path> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut seen = std::collections::HashSet::new();
+    path.as_bytes()
+        .split(|&byte| byte == b':')
+        .filter(move |entry| seen.insert(*entry))
+        .map(|entry| Path::new(OsStr::from_bytes(entry)))
+}
+
 fn resolve_path(programs: &mut [Candidate], path: &OsStr) {
-    for directory in std::env::split_paths(path) {
+    for directory in search_directories(path) {
         #[cfg(target_os = "linux")]
         let handle = {
             use rustix::fs::{Mode, OFlags, open};
             let base = if directory.as_os_str().is_empty() {
                 Path::new(".")
             } else {
-                directory.as_path()
+                directory
             };
             match open(
                 base,
@@ -277,7 +289,7 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
         Some("Explorer")
     } else if path
         .as_ref()
-        .is_some_and(|p| std::env::split_paths(p).any(|d| d.join("xdg-open").is_file()))
+        .is_some_and(|p| search_directories(p).any(|d| d.join("xdg-open").is_file()))
     {
         Some("File Manager")
     } else {
@@ -316,6 +328,7 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
                     },
                     has_icon: super::has_platform_icon(spec.id),
                 },
+                icon: std::sync::OnceLock::new(),
                 kind: AppLaunchKind::Direct {
                     program,
                     pre_args: spec.terminal_args.unwrap_or_default(),
@@ -330,6 +343,22 @@ pub(super) fn discover_apps(only: Option<&str>) -> Vec<DiscoveredApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_search_directories_keep_first_position_and_exact_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = OsStr::from_bytes(b"/bin::/local/\xff:/bin:/alias::/local/\xff");
+        assert_eq!(
+            search_directories(path).collect::<Vec<_>>(),
+            [
+                Path::new("/bin"),
+                Path::new(""),
+                Path::new(OsStr::from_bytes(b"/local/\xff")),
+                Path::new("/alias"),
+            ]
+        );
+    }
 
     #[test]
     fn path_order_then_alias_order_with_missing_directories_and_non_files() {

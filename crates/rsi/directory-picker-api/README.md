@@ -22,6 +22,9 @@ the local desktop supports native handoffs. Directory controls omit
 `system_default`. File controls omit terminals and treat the file manager
 as Reveal. Discovery does not examine a user path. Existing path validation
 and desktop authorization take place at launch.
+The icon lookup returns `null` for a valid ID outside this catalog or an
+entry without artwork. Read only regular icon and desktop-entry files up
+to 128 KiB each. An unavailable or oversized file leaves the launcher usable.
 
 An ordinary paired device keeps browsing under the picker grants below.
 It receives an empty catalog, `null` for
