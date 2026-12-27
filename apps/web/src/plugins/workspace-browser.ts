@@ -329,6 +329,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let watchers: (() => void)[] | undefined;
   let anchor: VirtualListAnchor | null = null;
   function render() {
+    if (!watchers && root.closest("[inert]")) return;
     drawDirectory();
     if (watchers) return;
     const owner = watchers = [preview.watch(), menu.watch(), attention.rows.subscribe(() => {
@@ -347,7 +348,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
   }
 
-  function hide() {
+  function suspend() {
     disarmRename();
     doc.defaultView?.removeEventListener?.("blur", disarmRename);
     editing?.close();
@@ -361,6 +362,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     for (const pooled of flatRowPool) releaseRow(pooled);
     flatRowPool.length = 0;
+  }
+
+  function hide() {
+    suspend();
     if (flatVirtual) {
       anchor = root.scrollTop ? flatVirtual.captureAnchor() : null;
       clearFlatVirtual(true);
@@ -1537,6 +1542,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   return {
     root,
+    suspend,
     hide,
     labels,
     render,

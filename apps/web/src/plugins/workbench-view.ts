@@ -2428,6 +2428,7 @@ export function mountWorkbenchApp(
       clearHistorySearch();
       toolbar?.closeMenu();
       sidebarScroll.inert = true;
+      workspaceBrowser.suspend();
       workspaceAdd.show(false);
       if (desktopMenu) {
         leftAside.inert = true;
@@ -2435,11 +2436,8 @@ export function mountWorkbenchApp(
       }
       return;
     }
-    if (sidebarScroll.inert) {
-      sidebarScroll.inert = false;
-      // Reversing a fade keeps the directory mounted, but its actions have retired.
-      if (dockState.leftOpen && workspaceAdd.group.isConnected) workspaceAdd.show(true);
-    }
+    const reopening = sidebarScroll.inert && dockState.leftOpen;
+    if (sidebarScroll.inert) sidebarScroll.inert = false;
     const reuseDrawer = drawer && leftAside.classList.contains("is-drawer");
     if (desktopMenu) desktopMenu.navigation.hidden = drawer && dockState.leftOpen;
     const rail = !desktopMenu && !drawer && !dockState.leftOpen;
@@ -2526,6 +2524,10 @@ export function mountWorkbenchApp(
     } else {
       if (bridge.isDesktop && !newAction && newBtn.parentNode !== leftAside) brandBar.after(newBtn);
       showDirectory(!historySearch);
+      if (reopening && workspaceBrowser.root.isConnected) {
+        workspaceBrowser.render();
+        workspaceAdd.show(true);
+      }
     }
     settingsSlot.show(true);
     showFooterSlots(true);

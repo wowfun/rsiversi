@@ -6327,8 +6327,18 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await quick.press("Enter");
     assert.deepEqual(await page.evaluate(() => window.__tracked.props), {sessionId:"sess_a",displayTitle:"Session A"});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-${touch ? 'touch-' : ''}${locale}.png`)});
+    assert.deepEqual(await nav.evaluate(toggle => {
+      const action = window.__tracked;
+      toggle.click();
+      const during = action.isActionValid();
+      toggle.click();
+      return [during, action.isActionValid()];
+    }), [false, false]);
+    await quick.press("Enter");
+    assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), true);
     await nav.click();
     assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), false);
+    await page.locator("#rsi-navigation.is-rail").waitFor();
     assert.equal(await mark.textContent(), "•");
     assert.deepEqual(await page.evaluate(() => window.__panelGlyph.props), {size:18,active:false});
     assert(await glyph.isVisible());

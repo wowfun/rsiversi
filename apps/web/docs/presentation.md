@@ -1481,8 +1481,9 @@ fixed for the command.
 [Additional header actions](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
 follow Add workspace and use the New Session flow in the returned workspace.
 A Host rejection opens a dismissible error with no automatic retry.
-Search and collapse revoke these actions immediately, including during the
-sidebar fade. Reopening mounts fresh actions. Removing a focused
+Search and collapse revoke header and session-row actions immediately and
+detach their listeners. Rows stay visible through the sidebar fade.
+Reopening, including a reversal during the fade, mounts fresh actions. Removing a focused
 contribution returns focus to Add workspace. The heading truncates before
 the controls do.
 The blank conversation aligns the workspace and preset choices with the
