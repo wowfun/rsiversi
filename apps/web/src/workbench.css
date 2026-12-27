@@ -6661,12 +6661,13 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
   line-height: 18px;
 }
 .rsi-md-codebar > span {
+  margin-inline-end: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--rsi-code-font);
 }
-.rsi-md-codebar .rsi-copy-code {
+.rsi-md-codebar :is(.rsi-copy-code, .rsi-code-wrap) {
   flex: none;
   min-height: 24px;
   padding: 2px 4px;
@@ -6674,6 +6675,17 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
 @media (pointer: coarse) {
   .rsi-md-codeblock :is(.rsi-btn, .rsi-btn-ghost) { min-height: 44px; min-width: 44px; }
 }
+.rsi-code-wrap { display: inline-grid; place-items: center; }
+.rsi-code-wrap[aria-pressed="true"] { color: var(--rsi-accent); }
+.rsi-md-codeblock pre.is-nowrap { white-space: pre; overflow-x: auto; }
+.rsi-footnotes {
+  border-top: 1px solid var(--rsi-border);
+  color: var(--rsi-text-muted);
+  font-size: .92em;
+  margin-block: 16px 0;
+  padding-block-start: 8px;
+}
+.rsi-markdown-copy { position: fixed; top: 0; left: -100000px; pointer-events: none; }
 .rsi-md-codeblock pre {
   padding: 16px;
   white-space: pre-wrap;

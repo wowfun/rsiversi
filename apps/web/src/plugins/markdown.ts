@@ -3,6 +3,7 @@ import type { AppendCursor } from "../models/model-live.ts";
 import { workspaceLink } from "../features/files/file-path.ts";
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
+import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highlight.ts";
 
@@ -102,7 +103,45 @@ function isPlainSingleLineProse(source: string): boolean {
   return !SINGLE_LINE_PROSE_EXCLUDED.test(source);
 }
 
-function formula(doc: Document, source: string, raw: string, display: boolean) {
+function copyKatexAsTex(event: ClipboardEvent) {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const root = event.currentTarget as HTMLElement;
+  const doc = root.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const original = selection.getRangeAt(0);
+  if (!root.contains(original.commonAncestorContainer)) return;
+  const range = original.cloneRange();
+  const outer = (node: Node) => (node.nodeType === 1 ? node as Element : node.parentElement)
+    ?.closest(".rsi-math, .rsi-math-display");
+  const start = outer(range.startContainer);
+  const end = outer(range.endContainer);
+  if (start) range.setStartBefore(start);
+  if (end) range.setEndAfter(end);
+  const part = range.cloneContents();
+  const formulas = part.querySelectorAll('annotation[encoding="application/x-tex"]');
+  if (!formulas.length) return;
+  for (const annotation of formulas) {
+    const math = outer(annotation);
+    if (!math) continue;
+    const delimiter = math.classList.contains("rsi-math-display") ? "$$" : "$";
+    math.replaceWith(delimiter + annotation.textContent.trim() + delimiter);
+  }
+  const clipboard = doc.createElement("div");
+  clipboard.className = "rsi-markdown-copy";
+  clipboard.append(part);
+  root.append(clipboard);
+  try {
+    event.clipboardData.setData("text/plain", clipboard.innerText);
+    event.clipboardData.setData("text/html", clipboard.innerHTML);
+    event.preventDefault();
+  } finally {
+    clipboard.remove();
+  }
+}
+
+function formula(doc: Document, source: string, raw: string, display: boolean, view: Rendering) {
+  view.math = true;
   const el = doc.createElement("span");
   el.className = display ? "rsi-math-display" : "rsi-math";
   el.textContent = raw;
@@ -132,7 +171,15 @@ export interface MarkdownStream {
   };
 }
 
+interface Footnote {
+  tokens: Token[];
+  number?: number;
+  references: number;
+}
+
 interface Rendering {
+  math?: boolean;
+  notes?: {byId: Map<string, Footnote>; order: Footnote[]};
   copy?: CopyText;
   files?: MarkdownFiles;
   stream?: MarkdownStream;
@@ -195,7 +242,7 @@ function link(doc: Document, token: Tokens.Link, view: Rendering) {
 function fence(doc: Document, token: Tokens.Code, view: Rendering, previous?: FenceBlock) {
   const language = token.lang ?? "";
   if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
-    return formula(doc, token.text, token.raw, true);
+    return formula(doc, token.text, token.raw, true, view);
   }
   const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(token.raw)?.[1];
   const closing = opening && /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(token.raw)?.[1];
@@ -225,6 +272,20 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, previous?: Fe
     bar.append(label);
     if (view.copy) bar.append(copyButton(doc, "code", () => code.data, view.copy));
     const pre = doc.createElement("pre");
+    const wrap = doc.createElement("button");
+    wrap.type = "button";
+    wrap.className = "rsi-btn-ghost rsi-code-wrap";
+    wrap.title = t("review.wrap");
+    wrap.setAttribute("aria-label", wrap.title);
+    wrap.setAttribute("aria-pressed", "true");
+    wrap.append(icon(doc, "wrap"));
+    wrap.onclick = () => {
+      const nowrap = pre.classList.toggle("is-nowrap");
+      wrap.setAttribute("aria-pressed", String(!nowrap));
+      if (nowrap) pre.tabIndex = 0;
+      else pre.removeAttribute("tabindex");
+    };
+    bar.append(wrap);
     const source = doc.createElement("code");
     source.append(code);
     pre.append(source);
@@ -263,12 +324,21 @@ function table(doc: Document, token: Tokens.Table, view: Rendering, previous?: H
   return wrapper;
 }
 
-type MarkdownToken = MarkedToken | {type:"math"; raw:string; text:string; display:boolean};
+type MarkdownToken = MarkedToken | {type:"footnote-reference"; raw:string; id:string} | {type:"math"; raw:string; text:string; display:boolean};
 
 function element(doc: Document, token: MarkdownToken, view: Rendering, linked: boolean, old?: MarkdownToken, node?: HTMLElement): Node {
   const previous = old?.type === token.type ? node : undefined;
   switch (token.type) {
-    case "math": return formula(doc, token.text, token.raw, token.display);
+    case "footnote-reference": {
+      const note = view.notes?.byId.get(token.id);
+      if (!note) return doc.createTextNode(token.raw);
+      note.number ??= view.notes!.order.push(note);
+      note.references++;
+      const sup = doc.createElement("sup");
+      sup.textContent = String(note.number);
+      return sup;
+    }
+    case "math": return formula(doc, token.text, token.raw, token.display, view);
     case "code": return fence(doc, token, view, old?.type === 'code' && old.lang === token.lang ? previous as FenceBlock : undefined);
     case "codespan": {
       const code = doc.createElement("code");
@@ -339,7 +409,7 @@ function content(
   let prior = 0;
   for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
     const token = tokens[tIdx]!;
-    if (token.type === "space" || token.type === "def") continue;
+    if (token.type === "space" || token.type === "def" || token.type === "footnote") continue;
     while (before?.[prior]?.type === "space" || before?.[prior]?.type === "def") prior++;
     const old = before?.[prior++];
     const current = batch ? undefined : parent.childNodes[index];
@@ -385,13 +455,9 @@ function parse(source: string, streaming: boolean): Token[] {
   }
 }
 
-const renderGeneration = new WeakMap<HTMLElement, number>();
-
 export function renderSafeMarkdown(
   container: HTMLElement, markdown: string, copy?: CopyText, files?: MarkdownFiles,
 ): void {
-  const gen = (renderGeneration.get(container) ?? 0) + 1;
-  renderGeneration.set(container, gen);
   container.replaceChildren();
   if (!markdown) return;
   if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
@@ -399,13 +465,43 @@ export function renderSafeMarkdown(
     fallback.textContent = markdown;
     container.append(fallback);
     void loadMarkdownGrammar().then(() => {
-      if (renderGeneration.get(container) === gen) {
+      if (container.firstChild === fallback) {
         renderSafeMarkdown(container, markdown, copy, files);
       }
     });
     return;
   }
-  content(container, parse(markdown, false), {copy, files});
+  const tokens = parse(markdown, false);
+  const view: Rendering = {copy, files};
+  if (markdown.includes("[^")) {
+    for (const token of tokens) {
+      if (token.type !== "footnote") continue;
+      const notes = view.notes ??= {byId:new Map(), order:[]};
+      if (!notes.byId.has(token.id)) notes.byId.set(token.id, {tokens:token.tokens!, references:0});
+    }
+  }
+  content(container, tokens, view);
+  if (view.math) container.addEventListener("copy", copyKatexAsTex);
+  if (view.notes?.order.length) {
+    const doc = container.ownerDocument;
+    const list = doc.createElement("ol");
+    list.className = "rsi-footnotes";
+    for (const note of view.notes.order) {
+      const li = doc.createElement("li");
+      content(li, note.tokens, view);
+      const tail = li.lastElementChild?.tagName === "P" ? li.lastElementChild : li;
+      for (let count = 1; count <= note.references; count++) {
+        tail.append(" ↩");
+        if (count > 1) {
+          const sup = doc.createElement("sup");
+          sup.textContent = String(count);
+          tail.append(sup);
+        }
+      }
+      list.append(li);
+    }
+    container.append(list);
+  }
 }
 
 /** Lex the unsettled block again when it grows. Reference definitions can affect earlier blocks. */

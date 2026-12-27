@@ -3590,7 +3590,7 @@ export function mountWorkbenchApp(
         return;
       }
       const settled = nextText;
-      if (settled.includes("$") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(settled)) {
+      if (settled.includes("$") || settled.includes("[^") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(settled)) {
         row.stream?.fences?.reset();
         renderSafeMarkdown(row.bodyEl, settled, copyText, markdownFiles);
       }

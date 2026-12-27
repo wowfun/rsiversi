@@ -286,10 +286,19 @@ with leading icons (`Context injection · <source>` and `System prompt`, without
 trailing angle brackets or button hover frames). Turn-fold headers use a 0.5px
 bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
 while user bubbles and assistant replies retain clean vertical separation.
-Fenced code groups its language label and copy button in a header above the
-snippet. Once the opening line ends, the source and Copy control stay mounted
-as the code arrives and when the fence closes. Copy uses the code displayed at
-activation. Long labels and source lines fit the transcript on a phone.
+Settled Markdown numbers footnote references in reading order. Repeated
+references share a number and the notes follow the reply. Unresolved references
+stay literal. Copying a selection within a reply preserves each rendered
+formula as delimited TeX, including partial formula selections. The visible
+selection stays unchanged. A workspace link with a `#L` suffix opens that
+line in the inspector after the ordinary workspace path check.
+
+Fenced code groups its language label, Copy and Wrap lines controls in a
+header above the snippet. Once the opening line ends, the source and controls
+stay mounted as the code arrives and when the fence closes. Copy uses the code
+displayed at activation. Lines wrap initially. Turning wrapping off scrolls
+the snippet horizontally. That choice belongs to the mounted block. Long
+labels and source lines fit the transcript on a phone.
 When a supported code block enters the viewport, it uses the review
 tokenizer and colors without changing its text nodes. While the answer
 streams, only the unfinished line and new lines need highlighting. Unknown

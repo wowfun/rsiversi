@@ -1,8 +1,9 @@
-import { Marked, type Token } from "marked";
+import { Marked, type Token, type TokenizerExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 
 let asciiGfm: Marked | undefined;
 let gfm: Marked | undefined;
+let notes: Marked | undefined;
 let formulas: Marked | undefined;
 let fullDecodeCache: ((text: string) => string) | undefined;
 let fullDecodePromise: Promise<void> | undefined;
@@ -59,27 +60,51 @@ export function decodeHtmlEntities(text: string): string {
 
 const NON_ASCII_RE = /[^\x00-\x7f]/;
 
+const math: TokenizerExtension = {
+  name: "math",
+  level: "inline",
+  start: s => s.indexOf("$"),
+  tokenizer(s) {
+    if (s[0] !== "$") return;
+    const match =
+      /^\$\$(?!\$)([\s\S]+?)\$\$(?!\$)|^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])/.exec(s);
+    if (match) return { type: "math", raw: match[0], text: match[1] ?? match[2], display: !!match[1] };
+  },
+};
+
+const footnote: TokenizerExtension = {
+  name: "footnote",
+  level: "block",
+  tokenizer(source) {
+    const match = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]*([^\n]*(?:\n(?: {4}|\t)[^\n]*)*)(?:\n|$)/.exec(source);
+    if (!match) return;
+    const body = match[2]!.replace(/\n(?: {4}|\t)/g, "\n");
+    return {type:"footnote", raw:match[0], id:match[1]!.toUpperCase(), tokens:this.lexer.blockTokens(body, [])};
+  },
+};
+
+const footnoteReference: TokenizerExtension = {
+  name: "footnote-reference",
+  level: "inline",
+  start: s => s.indexOf("[^"),
+  tokenizer(source) {
+    const match = /^\[\^([^\]\s]+)\]/.exec(source);
+    if (match) return {type:"footnote-reference", raw:match[0], id:match[1]!.toUpperCase()};
+  },
+};
+
 export function lexMarkdown(source: string, streaming: boolean): Token[] {
-  const engine =
-    streaming || !source.includes("$")
-      ? NON_ASCII_RE.test(source)
-        ? (gfm ??= new Marked(markedCjkFriendly()))
-        : (asciiGfm ??= new Marked())
-      : (formulas ??= new Marked(markedCjkFriendly(), {
-          extensions: [
-            {
-              name: "math",
-              level: "inline",
-              start: s => s.indexOf("$"),
-              tokenizer(s) {
-                if (s[0] !== "$") return;
-                const match =
-                  /^\$\$(?!\$)([\s\S]+?)\$\$(?!\$)|^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])/.exec(s);
-                if (match) return { type: "math", raw: match[0], text: match[1] ?? match[2], display: !!match[1] };
-              },
-            },
-          ],
-        }));
+  if (!streaming && source.includes("[^")) {
+    notes ??= new Marked(markedCjkFriendly(), {extensions:[math, footnote, footnoteReference]});
+    return notes.lexer(source);
+  }
+  if (!streaming && source.includes("$")) {
+    formulas ??= new Marked(markedCjkFriendly(), {extensions:[math]});
+    return formulas.lexer(source);
+  }
+  const engine = NON_ASCII_RE.test(source)
+    ? (gfm ??= new Marked(markedCjkFriendly()))
+    : (asciiGfm ??= new Marked());
   return engine.lexer(source);
 }
 

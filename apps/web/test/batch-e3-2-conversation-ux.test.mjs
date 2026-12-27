@@ -3047,6 +3047,20 @@ test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe"
   assert.deepEqual(host.querySelectorAll("a").map(a => a.href), ["https://example.org", "https://example.com/docs"]);
 });
 
+test("Markdown footnotes respect first use and keep literal references out of the note list", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  renderSafeMarkdown(host, [
+    "First[^b], [^A], again[^B], [^unknown] and `[^c]`.",
+    "", "[^a]: Text in **bold**", "[^B]: Read", "    the file", "[^c]: Unused",
+    "", "```", "[^A]", "```",
+  ].join("\n"));
+  const list = host.querySelector(".rsi-footnotes");
+  assert.deepEqual(list.querySelectorAll("li").map(li=>li.textContent),["Read\nthe file ↩ ↩2","Text in bold ↩"]);
+  assert.match(host.querySelector("p").textContent,/First1, 2, again1, \[\^unknown\]/);
+  assert.equal(host.querySelector("pre").textContent,"[^A]");
+});
+
 test("workspace file links resolve only within the selected root and preserve source line numbers", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");

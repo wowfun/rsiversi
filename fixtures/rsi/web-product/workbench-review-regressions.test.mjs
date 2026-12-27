@@ -1810,6 +1810,7 @@ Object.assign(window.__E2E__, {
     await checkTrajectoryWindow(page);
     await checkTrajectoryInspection(context, serverOrigin, locale);
     await checkCodeFenceHighlights(page);
+    await checkMarkdownControls(page, locale);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
@@ -15432,6 +15433,51 @@ async function checkCodeFenceHighlights(page) {
     } finally { host.remove(); }
   });
   assert.deepEqual(result, {offscreen:0, growing:['const', 'return'], stable:true, counts:[1,0,0], retained:2, split:2, released:true});
+}
+
+async function checkMarkdownControls(page, locale) {
+  const result = await page.evaluate(async () => {
+    const text = ['Try $x^2 + y^2$ or $$\\frac{1}{2}$$.[^B] See [^a] and [^b].',
+      '', '[^a]: Source **one**', '[^B]: Second note', '', '```js', 'const x = "' + 'a'.repeat(150) + '";', '```'].join("\n");
+    const {controller} = window.__E2E__;
+    controller.store.setState(s => ({...s, viewMode:'chat', activeSessionRunning:false, liveEntries:[],
+      entries:[{id:"md-controls",role:"assistant",text}]}));
+    const body = document.querySelector('[data-entry-id="md-controls"] .rsi-entry-body');
+    const wrap = body.querySelector(".rsi-code-wrap");
+    const pre = body.querySelector("pre");
+    wrap.click();
+    const overflow = pre.scrollWidth > pre.clientWidth && wrap.getAttribute("aria-pressed") === "false";
+    wrap.click();
+    return {overflow, wrapped:pre.scrollWidth <= pre.clientWidth + 1, notes:Array.from(body.querySelectorAll(".rsi-footnotes li"),el=>el.textContent),
+      refs:Array.from(body.querySelectorAll("p:first-child > sup"),el=>el.textContent)};
+  });
+  assert(result.overflow && result.wrapped, JSON.stringify(result));
+  assert.equal(result.notes.length,2);
+  assert.match(result.notes[0],/Second note/);
+  assert.match(result.notes[1],/Source one/);
+  assert.deepEqual(result.refs.slice(0,3),["1","2","1"]);
+  const body = page.locator('[data-entry-id="md-controls"] .rsi-entry-body');
+  await body.locator('math').nth(1).waitFor({state:'attached'});
+  const copy = await body.evaluate(host => {
+    const formulas = host.querySelectorAll("math");
+    const selection = getSelection();
+    const range = document.createRange();
+    range.setStart(formulas[0].querySelector("mi").firstChild,0);
+    range.setEnd(formulas[1].querySelector("mn").firstChild,1);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent("copy",{bubbles:true,cancelable:true,clipboardData});
+    host.dispatchEvent(event);
+    const unchanged = range.startContainer === formulas[0].querySelector("mi").firstChild && range.endOffset === 1;
+    selection.removeAllRanges();
+    return {unchanged, handled:event.defaultPrevented, text:clipboardData.getData("text/plain"), html:clipboardData.getData("text/html")};
+  });
+  assert(copy.unchanged && copy.handled, JSON.stringify(copy));
+  for (const rendered of [copy.text, copy.html]) {
+    assert(rendered.includes("$x^2 + y^2$") && rendered.includes("$$\\frac{1}{2}$$") && !rendered.includes("<math"), JSON.stringify(copy));
+  }
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"markdown-controls-"+locale+".png")});
 }
 
 async function checkCodeBlockLayout(page) {
