@@ -9,6 +9,12 @@ cannot be enumerated in this pass. Other families and known sources still advanc
 the failed family is retried by a fresh discovery pass. A partial scan never claims
 `discovery_complete`.
 
+Per-source `Coverage` carries `indexed_through`, `observed_through` and
+`omissions` as canonical unsigned decimal strings in JSON. Decode these
+as `u64` at the boundary. A JSON number, sign, redundant leading zero or
+value beyond `u64::MAX` is invalid. The indexed position cannot exceed
+the observed horizon. An unindexed tail requires `has_more`.
+
 This wasm-safe contract exposes lexical history separately from
 navigation's metadata search. Queries select Conversation, Workspace or
 AccessibleHost: currently authorized registrations and locally saved history

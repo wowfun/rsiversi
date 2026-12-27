@@ -42,9 +42,9 @@ fn fixture() -> (Request, Hit, Coverage) {
     let hit: Hit = serde_json::from_value(json!({"source":{"kind":"observed","owner":"acp","id":"history","epoch":"1"},"original":{"record":{"sequence":"1","kind":"human","content_index":0},"through_seq":"2","start":0,"end":4,"text_sha256":"a".repeat(64),"scanned_bytes":128},"preview":"text"})).unwrap();
     let coverage = Coverage {
         source: hit.source.clone(),
-        indexed_through: "2".into(),
-        observed_through: "2".into(),
-        omissions: "0".into(),
+        indexed_through: 2,
+        observed_through: 2,
+        omissions: 0,
         has_more: false,
     };
     (
@@ -115,13 +115,39 @@ fn history_client_rejects_uncorrelated_duplicate_candidates_and_incomplete_cover
         epoch: 1,
     };
     assert!(validate_reply(&request, &page(vec![row], None)).is_err());
-    coverage.observed_through = "3".into();
+    coverage.observed_through = 3;
     assert!(
         coverage.validate().is_err(),
         "unindexed tail cannot claim full coverage"
     );
     coverage.has_more = true;
     coverage.validate().unwrap();
+}
+
+#[test]
+fn coverage_wire_decodes_canonical_decimal_strings_once() {
+    let (_, _, mut coverage) = fixture();
+    coverage.observed_through = u64::MAX;
+    coverage.omissions = 9_007_199_254_740_993;
+    coverage.has_more = true;
+    let wire = serde_json::to_value(&coverage).unwrap();
+    assert_eq!(wire["indexed_through"], "2");
+    assert_eq!(wire["observed_through"], "18446744073709551615");
+    assert_eq!(wire["omissions"], "9007199254740993");
+    assert_eq!(
+        serde_json::from_value::<Coverage>(wire.clone()).unwrap(),
+        coverage
+    );
+    for (key, bad) in [
+        ("indexed_through", json!(2)),
+        ("indexed_through", json!("02")),
+        ("observed_through", json!("+3")),
+        ("omissions", json!("18446744073709551616")),
+    ] {
+        let mut malformed = wire.clone();
+        malformed[key] = bad;
+        assert!(serde_json::from_value::<Coverage>(malformed).is_err());
+    }
 }
 
 #[test]

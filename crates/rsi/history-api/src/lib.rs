@@ -157,6 +157,21 @@ impl Hit {
         Ok(())
     }
 }
+mod sequence {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde borrows the field."
+    )]
+    pub(super) fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
+        let text = String::deserialize(decoder)?;
+        super::decimal(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Explicit per-source indexing coverage, including stable omissions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,11 +179,14 @@ pub struct Coverage {
     /// Exact native Header or observed epoch currently indexed.
     pub source: ReferenceSource,
     /// Last examined original sequence, in canonical decimal.
-    pub indexed_through: String,
+    #[serde(with = "sequence")]
+    pub indexed_through: u64,
     /// Last observed source horizon, in canonical decimal.
-    pub observed_through: String,
+    #[serde(with = "sequence")]
+    pub observed_through: u64,
     /// Count of originals or fields excluded by finite limits.
-    pub omissions: String,
+    #[serde(with = "sequence")]
+    pub omissions: u64,
     /// Whether another batch is required as of this observation.
     pub has_more: bool,
 }
@@ -176,13 +194,11 @@ impl Coverage {
     /// Validates durable or remote progress without equating observations with Facts.
     pub fn validate(&self) -> Result<()> {
         self.source.validate().map_err(invalid)?;
-        if decimal(&self.indexed_through)? > decimal(&self.observed_through)?
-            || (!self.has_more
-                && decimal(&self.indexed_through)? < decimal(&self.observed_through)?)
+        if self.indexed_through > self.observed_through
+            || (!self.has_more && self.indexed_through < self.observed_through)
         {
             return Err(invalid("invalid history progress"));
         }
-        decimal(&self.omissions)?;
         Ok(())
     }
 }

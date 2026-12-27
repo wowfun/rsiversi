@@ -184,6 +184,9 @@ Duplicate scopes consume no extra space. Existing scopes and positions
 need no further read or decode. Indexing and resetting update only affected positions.
 A reset hides those positions before document cleanup starts.
 Catalog readers load registered scopes in key order with their optional positions.
+The line format retains the same canonical decimal coordinates as the
+[History API](../history-api/README.md). Decode them once when reading a
+position. Catalog copies, horizon refreshes and indexing use integers.
 Registration skips keys in this snapshot. Direct reads and index publication
 reuse the same validated positions, including a registered scope with no
 progress. Keys absent from the catalog still require a position lookup because
@@ -207,6 +210,9 @@ When `SessionStore::history_write_epoch` is unchanged since a completed pass for
 caller and scope, `Request::DiscoverQuery` reuses cached native horizons without rescanning
 the native Store while still re-checking workspace registration, execution location
 admission, session protection leases, and live external ACP listings on every request.
+Take references to matching metadata in catalog order and release the metadata
+lock before any workspace, source or grant call. Refresh stale or evicted
+entries through the same ordered Store batch used by cold reads.
 Every request rechecks all retained source permissions before publishing its snapshot.
 The indexing batch skips sources whose refreshed horizon has no pending work.
 It rotates among pending sources and skips failed sources until a fresh pass;

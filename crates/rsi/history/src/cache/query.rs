@@ -377,12 +377,16 @@ impl Cache {
                 return Ok((vec![(source_key, source, cov)], limited));
             }
             let snapshot = db.meta.catalog.as_ref().expect("catalog loaded");
-            let selected = snapshot
-                .entries
-                .iter()
-                .filter(|(_, (scope, _))| range.contains(scope))
-                .map(|(key, (scope, coverage))| (key.clone(), scope.clone(), coverage.clone()))
-                .collect();
+            let mut selected = if matches!(range, QueryScope::AccessibleHost) {
+                Vec::with_capacity(snapshot.entries.len())
+            } else {
+                Vec::new()
+            };
+            for (key, (scope, coverage)) in &snapshot.entries {
+                if range.contains(scope) {
+                    selected.push((key.clone(), scope.clone(), coverage.clone()));
+                }
+            }
             Ok((selected, limited))
         })
         .await
@@ -418,7 +422,7 @@ impl Cache {
             } else {
                 0
             };
-            let indexed = |source: &SourceCoverage| source.coverage.indexed_through != "0";
+            let indexed = |source: &SourceCoverage| source.coverage.indexed_through != 0;
             let keys = sources
                 .iter()
                 .filter(|(_, s)| indexed(s))
@@ -815,16 +819,16 @@ mod tests {
                 reference_allowed: true,
                 coverage: Coverage {
                     source,
-                    indexed_through: "1".into(),
-                    observed_through: "1".into(),
-                    omissions: "0".into(),
+                    indexed_through: 1,
+                    observed_through: 1,
+                    omissions: 0,
                     has_more: false,
                 },
             });
         }
         let selected = sources[2048].clone();
         // An interrupted reset can leave matches in FTS after clearing coverage.
-        sources[0].coverage.indexed_through = "0".into();
+        sources[0].coverage.indexed_through = 0;
         sources[0].coverage.has_more = true;
         let reset = key(&sources[0].scope);
         let keyed_sources = in_catalog_order(sources);
@@ -925,9 +929,9 @@ mod tests {
             };
             let coverage = Coverage {
                 source: source.clone(),
-                indexed_through: "70".into(),
-                observed_through: "70".into(),
-                omissions: "0".into(),
+                indexed_through: 70,
+                observed_through: 70,
+                omissions: 0,
                 has_more: false,
             };
             let source_key = key(&scope);

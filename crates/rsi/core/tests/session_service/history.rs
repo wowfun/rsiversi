@@ -264,7 +264,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         panic!("coverage")
     };
     assert!(!coverage.has_more);
-    assert_eq!(coverage.omissions, "0");
+    assert_eq!(coverage.omissions, 0);
     let Reply::Matches { matches: hits, .. } = call(&running, search()).await.unwrap() else {
         panic!("hits")
     };
@@ -419,7 +419,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         panic!("workspace reset")
     };
     assert!(next.is_none());
-    assert!(sources.iter().all(|s| s.coverage.indexed_through == "0"));
+    assert!(sources.iter().all(|s| s.coverage.indexed_through == 0));
     let Reply::Matches { matches, .. } = call(
         &running,
         Request::Query {
@@ -533,10 +533,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     .unwrap() else {
         panic!("expected source progress")
     };
-    assert!(
-        rsi_history_api::decimal(&sources[0].coverage.observed_through).unwrap()
-            > hit.original.record.sequence + 1024
-    );
+    assert!(sources[0].coverage.observed_through > hit.original.record.sequence + 1024);
     assert_eq!(
         hits.first().unwrap().hit.original.record,
         hit.original.record

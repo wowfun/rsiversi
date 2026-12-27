@@ -87,9 +87,9 @@ fn generation() -> Result<String> {
 pub(super) fn initial(source: ReferenceSource) -> Coverage {
     Coverage {
         source,
-        indexed_through: "0".into(),
-        observed_through: "0".into(),
-        omissions: "0".into(),
+        indexed_through: 0,
+        observed_through: 0,
+        omissions: 0,
         has_more: true,
     }
 }
@@ -269,6 +269,7 @@ pub(super) fn decode_scope(text: &str) -> Result<Scope> {
 }
 
 fn encode_coverage(coverage: &Coverage) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(144);
     out.push_str("v1\n");
     match &coverage.source {
@@ -279,7 +280,6 @@ fn encode_coverage(coverage: &Coverage) -> String {
             out.push_str(&binding.header_sha256);
         }
         ReferenceSource::Observed { owner, id, epoch } => {
-            use std::fmt::Write as _;
             out.push_str("o\n");
             out.push_str(owner);
             out.push('\n');
@@ -288,14 +288,14 @@ fn encode_coverage(coverage: &Coverage) -> String {
             let _ = write!(out, "{epoch}");
         }
     }
-    out.push('\n');
-    out.push_str(&coverage.indexed_through);
-    out.push('\n');
-    out.push_str(&coverage.observed_through);
-    out.push('\n');
-    out.push_str(&coverage.omissions);
-    out.push('\n');
-    out.push(if coverage.has_more { '1' } else { '0' });
+    let _ = write!(
+        out,
+        "\n{}\n{}\n{}\n{}",
+        coverage.indexed_through,
+        coverage.observed_through,
+        coverage.omissions,
+        u8::from(coverage.has_more)
+    );
     out
 }
 
@@ -324,12 +324,7 @@ fn decode_coverage(text: &str) -> Result<Coverage> {
                 else {
                     return Err(invalid("invalid history coverage"));
                 };
-                let epoch = epoch_str
-                    .parse::<u64>()
-                    .map_err(|_| invalid("invalid history coverage"))?;
-                if epoch.to_string() != epoch_str {
-                    return Err(invalid("invalid history coverage"));
-                }
+                let epoch = rsi_history_api::decimal(epoch_str)?;
                 ReferenceSource::Observed {
                     owner: owner.to_owned(),
                     id: id.to_owned(),
@@ -354,9 +349,9 @@ fn decode_coverage(text: &str) -> Result<Coverage> {
         };
         let coverage = Coverage {
             source,
-            indexed_through: indexed.to_owned(),
-            observed_through: observed.to_owned(),
-            omissions: omissions.to_owned(),
+            indexed_through: rsi_history_api::decimal(indexed)?,
+            observed_through: rsi_history_api::decimal(observed)?,
+            omissions: rsi_history_api::decimal(omissions)?,
             has_more,
         };
         coverage.validate()?;
@@ -661,17 +656,15 @@ fn publish_index(
         if !unchanged {
             return Err(invalid("history progress changed"));
         }
-        if position.indexed_through == "0" {
+        if position.indexed_through == 0 {
             starts.push(key.as_str());
         }
-        position.indexed_through = batch.through.to_string();
-        position.observed_through = batch.horizon.to_string();
-        if batch.omissions != 0 {
-            position.omissions = rsi_history_api::decimal(&position.omissions)?
-                .checked_add(batch.omissions)
-                .ok_or_else(|| invalid("history omission count exhausted"))?
-                .to_string();
-        }
+        position.indexed_through = batch.through;
+        position.observed_through = batch.horizon;
+        position.omissions = position
+            .omissions
+            .checked_add(batch.omissions)
+            .ok_or_else(|| invalid("history omission count exhausted"))?;
         position.has_more = batch.has_more;
         if !batch.documents.is_empty() || *position != *current {
             changes.push(i);
@@ -994,7 +987,7 @@ mod tests {
             epoch: 1,
         };
         let mut position = initial(source.clone());
-        position.observed_through = "2".into();
+        position.observed_through = 2;
         assert!(matches!(
             cache
                 .advance(
@@ -1013,9 +1006,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(positions[0].indexed_through, "2");
+        assert_eq!(positions[0].indexed_through, 2);
         let mut stale = positions[0].clone();
-        stale.omissions = "1".into();
+        stale.omissions = 1;
         let other = ReferenceSource::Observed {
             owner: "acp".into(),
             id: "two".into(),
@@ -1273,9 +1266,9 @@ mod tests {
         }}).await.unwrap();
         let coverage = Coverage {
             source: source.clone(),
-            indexed_through: "1".into(),
-            observed_through: "1".into(),
-            omissions: "0".into(),
+            indexed_through: 1,
+            observed_through: 1,
+            omissions: 0,
             has_more: false,
         };
         let searched = search(&cache, scope, "needle".into(), None, coverage).await;
@@ -1394,9 +1387,9 @@ mod tests {
             .unwrap();
         let coverage = Coverage {
             source,
-            indexed_through: "70".into(),
-            observed_through: "70".into(),
-            omissions: "0".into(),
+            indexed_through: 70,
+            observed_through: 70,
+            omissions: 0,
             has_more: false,
         };
         let mut cursor = None;
@@ -1687,9 +1680,9 @@ mod tests {
                     header_sha256: "b".repeat(64),
                 },
             },
-            indexed_through: "12".into(),
-            observed_through: "12".into(),
-            omissions: "0".into(),
+            indexed_through: 12,
+            observed_through: 12,
+            omissions: 0,
             has_more: false,
         };
         assert_eq!(
@@ -1704,11 +1697,16 @@ mod tests {
                 id: "conv_1".into(),
                 epoch: 7,
             },
-            indexed_through: "3".into(),
-            observed_through: "9".into(),
-            omissions: "1".into(),
+            indexed_through: 3,
+            observed_through: 9,
+            omissions: 1,
             has_more: true,
         };
+        let expected = "v1\no\nacp\nconv_1\n7\n3\n9\n1\n1";
+        assert_eq!(encode_coverage(&obs_cov), expected);
+        for invalid in ["07\n3\n9\n1", "7\n03\n9\n1", "7\n3\n-9\n1", "7\n3\n9\n+1"] {
+            assert!(decode_coverage(&expected.replace("7\n3\n9\n1", invalid)).is_err());
+        }
         assert_eq!(
             decode_coverage(&encode_coverage(&obs_cov)).unwrap(),
             obs_cov

@@ -263,9 +263,9 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             id: "saved-source".into(),
             epoch: 1,
         },
-        indexed_through: "0".into(),
-        observed_through: "0".into(),
-        omissions: "0".into(),
+        indexed_through: 0,
+        observed_through: 0,
+        omissions: 0,
         has_more: false,
     };
     let reply = rsi_history_api::Reply::Coverage { coverage };

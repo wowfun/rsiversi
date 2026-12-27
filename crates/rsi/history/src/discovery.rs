@@ -118,6 +118,7 @@ impl Pass {
 }
 
 struct Metadata {
+    warm: Vec<Option<std::sync::Arc<source::CachedNativeMeta>>>,
     workspaces: BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>,
     heads: BTreeMap<ConversationId, ObservationHead>,
     unavailable: bool,
@@ -251,8 +252,23 @@ impl ProductHistorySearch {
         let mut workspaces = BTreeMap::new();
         let mut unavailable = false;
         let mut observed = Vec::new();
+        let warm = if let Some(epoch) = warm_native_epoch {
+            let cache = self.native_meta.lock().expect("native history metadata");
+            known
+                .iter()
+                .map(|(_, scope, _)| match &scope.conversation {
+                    ConversationIdentity::Native(id) => cache
+                        .get(id)
+                        .filter(|metadata| metadata.observed_epoch == Some(epoch))
+                        .cloned(),
+                    ConversationIdentity::External(_) => None,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut missing = Vec::new();
-        for (_, scope, _) in known {
+        for (i, (_, scope, _)) in known.iter().enumerate() {
             check(stop)?;
             if !workspaces.contains_key(&scope.workspace) {
                 let record = match self.workspaces.find(&scope.workspace).await {
@@ -267,26 +283,15 @@ impl ProductHistorySearch {
             }
             if workspaces[&scope.workspace].is_some() {
                 match &scope.conversation {
-                    ConversationIdentity::Native(id) if !native.contains_key(id) => {
+                    ConversationIdentity::Native(id)
+                        if warm.get(i).is_none_or(Option::is_none) && !native.contains_key(id) =>
+                    {
                         missing.push(id);
                     }
                     ConversationIdentity::External(id) => observed.push(id),
                     ConversationIdentity::Native(_) => {}
                 }
             }
-        }
-        if let Some(epoch) = warm_native_epoch {
-            let cache = self.native_meta.lock().expect("native history metadata");
-            missing.retain(|&id| {
-                let Some(meta) = cache
-                    .get(id)
-                    .filter(|meta| meta.observed_epoch == Some(epoch))
-                else {
-                    return true;
-                };
-                native.insert(id.clone(), std::sync::Arc::clone(meta));
-                false
-            });
         }
         for ids in missing.chunks(MAXIMUM_ACCESS_SESSIONS) {
             check(stop)?;
@@ -315,6 +320,7 @@ impl ProductHistorySearch {
             }
         }
         Ok(Metadata {
+            warm,
             workspaces,
             heads,
             unavailable,
@@ -337,7 +343,7 @@ impl ProductHistorySearch {
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
         let mut owners = Vec::with_capacity(known.len());
         let mut keyed_coverage = Vec::with_capacity(known.len());
-        for (key, scope, cached) in known {
+        for (i, (key, scope, cached)) in known.into_iter().enumerate() {
             check(stop)?;
             let Some(workspace) = metadata
                 .workspaces
@@ -348,7 +354,14 @@ impl ProductHistorySearch {
             };
             let (source, label) = match &scope.conversation {
                 ConversationIdentity::Native(id) => {
-                    let Some(meta) = native.get(id) else { continue };
+                    let Some(meta) = metadata
+                        .warm
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .or_else(|| native.get(id))
+                    else {
+                        continue;
+                    };
                     let Some(source) =
                         visible_source(self.admit_cached_native_meta(access, workspace, id, meta))?
                     else {
@@ -376,9 +389,8 @@ impl ProductHistorySearch {
                 Some(cov) if cov.source == source.identity => cov,
                 _ => cache::initial(source.identity.clone()),
             };
-            let indexed = rsi_history_api::decimal(&coverage.indexed_through)?;
-            coverage.observed_through = source.through.to_string();
-            coverage.has_more = source.through > indexed;
+            coverage.observed_through = source.through;
+            coverage.has_more = source.through > coverage.indexed_through;
             let status = SourceCoverage {
                 label,
                 unavailable: unavailable.contains(&key),
@@ -742,9 +754,7 @@ impl ProductHistorySearch {
                                 };
                                 requests.push((
                                     binding.session_id.clone(),
-                                    rsi_history_api::decimal(
-                                        &sources[next].1.coverage.indexed_through,
-                                    )?,
+                                    sources[next].1.coverage.indexed_through,
                                 ));
                             }
                             windows = self
@@ -775,12 +785,8 @@ impl ProductHistorySearch {
                         }
                     }
                     ReferenceSource::Observed { .. } => {
-                        self.batch(
-                            source_owner,
-                            rsi_history_api::decimal(&previous.indexed_through)?,
-                            stop,
-                        )
-                        .await
+                        self.batch(source_owner, previous.indexed_through, stop)
+                            .await
                     }
                 };
                 let source_key = &sources[idx].0;

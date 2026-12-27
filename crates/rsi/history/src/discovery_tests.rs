@@ -1031,7 +1031,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     assert!(
         sources
             .iter()
-            .all(|source| source.coverage.indexed_through == "0")
+            .all(|source| source.coverage.indexed_through == 0)
     );
     assert_eq!(progress.pending_sources, 64);
     assert_eq!(
@@ -1221,10 +1221,53 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
             .token
             .is_none()
     );
+    assert_partial_metadata_reuse(&owner, &store, &stop).await;
     assert_long_conversation_search(&owner, &store, &stop).await;
     owner.close().await;
     references.close().await;
     assert!(runtime.shutdown().await.is_clean());
+}
+
+async fn assert_partial_metadata_reuse(
+    owner: &ProductHistorySearch,
+    store: &MemoryStore,
+    stop: &CancellationToken,
+) {
+    // Model a completed pass followed by one stale and one evicted cache entry.
+    {
+        let mut metadata = owner.native_meta.lock().unwrap();
+        for (session, row) in &mut *metadata {
+            let epoch = if session.as_str() == "dq-0042" { 6 } else { 7 };
+            Arc::make_mut(row).observed_epoch = Some(epoch);
+        }
+        assert!(
+            metadata
+                .remove(&SessionId::new("dq-0777").unwrap())
+                .is_some()
+        );
+    }
+    let authority = HistoryAuthority::Caller(CallOrigin::Local);
+    let mut access = source::Admissions::new(&authority);
+    let before = store.history_read_counts();
+    let visible = owner
+        .visible(&mut access, &QueryScope::AccessibleHost, &[], Some(7), stop)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.history_read_counts(),
+        (before.0 + 2, before.1, before.2)
+    );
+    assert_eq!(visible.progress().visible_sources, 1000);
+    assert_eq!(visible.progress().pending_sources, 0);
+    for ((_, status), owner) in visible.sources.iter().zip(&visible.owners) {
+        let (ConversationIdentity::Native(id), ReferenceSource::Native { binding }) =
+            (&status.scope.conversation, &owner.identity)
+        else {
+            panic!("native fixture");
+        };
+        assert_eq!(&binding.session_id, id);
+        assert_eq!(status.coverage.source, owner.identity);
+    }
 }
 
 async fn assert_long_conversation_search(
