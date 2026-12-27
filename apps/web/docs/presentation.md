@@ -1977,8 +1977,13 @@ even when the target already had focus. The workspace search box keeps
 Home and End for editing text.
 
 Opening Models shows its section heading, intro, optional default conversation
-model selector, configured provider rows and a full-width dashed add action. It
-reads the provider deployments and requests credential status once for the
+model selector, configured provider rows and a full-width dashed add action. The custom form offers
+OpenAI Responses, Chat Completions, Anthropic Messages and Gemini. Only the
+OpenAI-compatible request shapes have an editable path. Anthropic and Gemini
+use the chosen API root. Gemini exposes its fixed reasoning levels, without
+a custom wire mapping. The default route has more space than its shorter effort
+choice, and long labels end with an ellipsis. Selects show keyboard focus.
+The page reads the provider deployments and requests credential status once for the
 distinct provider and slot pairs on the page. An empty list opens the DeepSeek
 setup card with its default slot while keeping the full-width add action
 available below it. With configured providers, editing a row

@@ -37,18 +37,24 @@ import {
 type AddMode = "catalog" | "custom";
 
 const SAVED_KEY_MASK = "•".repeat(8);
-const PROVIDER_FAMILY_CHOICES: readonly (readonly [ProviderKind, string])[] = [
-  ["deepseek", "DeepSeek"],
-  ["openai", "OpenAI"],
-  ["openai-compatible", "OpenAI-Compatible"],
-];
+const PROVIDER_LABELS = {
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  "openai-compatible": "OpenAI-Compatible",
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+} satisfies Record<ProviderKind, string>;
+const PROVIDER_FAMILY_CHOICES = Object.entries(PROVIDER_LABELS);
+const DEFAULT_KEY = {
+  deepseek: "DEEPSEEK_API_KEY",
+  openai: "OPENAI_API_KEY",
+  "openai-compatible": "RSI_OPENAI_COMPATIBLE_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  gemini: "GEMINI_API_KEY",
+} satisfies Record<ProviderKind, string>;
 
 function providerDisplayTag(provider: ProviderKind): string {
-  switch (provider) {
-    case "deepseek": return "DeepSeek";
-    case "openai": return "OpenAI";
-    case "openai-compatible": return t("settings.models.customTag");
-  }
+  return provider === "openai-compatible" ? t("settings.models.customTag") : PROVIDER_LABELS[provider];
 }
 
 function makeField(
@@ -781,7 +787,7 @@ export function createModelsSettingsController(
     ) => {
       localValidationError = null;
       abortDiscovery();
-      if (d.customRoute && !d.baseDefinition && (nextProvider === "openai" || nextProvider === "openai-compatible")) {
+      if (d.customRoute && !d.baseDefinition) {
         replaceDraft(switchCustomRouteProtocol(d, nextProvider));
         opts.rerender();
         return;
@@ -886,14 +892,7 @@ export function createModelsSettingsController(
         keyHelpBtn.title = t("settings.models.keyHelp", { slot: d.slot });
 
         // Status hint below field
-        const defaultEnvHint =
-          d.slot === "default"
-            ? d.provider === "deepseek"
-              ? "DEEPSEEK_API_KEY"
-              : d.provider === "openai"
-                ? "OPENAI_API_KEY"
-                : ""
-            : "";
+        const defaultEnvHint = d.slot === "default" ? DEFAULT_KEY[d.provider] : "";
         const emptyKeyPlaceholder = () =>
           defaultEnvHint
             ? t("settings.models.keyPlaceholderFallback", { hint: defaultEnvHint })
@@ -1119,6 +1118,8 @@ export function createModelsSettingsController(
           ? ([
               ["openai", t("settings.models.responses")],
               ["openai-compatible", t("settings.models.compatibleChat")],
+              ["anthropic", "Anthropic Messages"],
+              ["gemini", "Google Gemini"],
             ] as const)
           : PROVIDER_FAMILY_CHOICES;
         for (const [val, label] of familyChoices) {
@@ -1184,7 +1185,7 @@ export function createModelsSettingsController(
         void checkKey();
       }, listeners);
 
-      let protocolOrPathField: HTMLElement;
+      let protocolOrPathField: HTMLElement | undefined;
       if (d.provider === "deepseek") {
         const protoSelect = doc.createElement("select");
         protoSelect.className = "rsi-models-input rsi-models-select";
@@ -1210,7 +1211,7 @@ export function createModelsSettingsController(
         protocolOrPathField = makeField(doc, "rsi-prov-protocol", t("settings.models.protocol"), protoSelect, {
           suffix: pathNode,
         });
-      } else {
+      } else if (d.provider === "openai" || d.provider === "openai-compatible") {
         const pathInput = doc.createElement("input");
         pathInput.type = "text";
         pathInput.className = "rsi-models-input";
@@ -1459,14 +1460,12 @@ export function createModelsSettingsController(
       );
 
       if (isCustomAdd) {
-        advFold.body.append(protocolOrPathField);
+        if (protocolOrPathField) advFold.body.append(protocolOrPathField);
       } else {
         const epPair = doc.createElement("div");
         epPair.className = "rsi-models-field-pair";
-        epPair.append(
-          makeField(doc, "rsi-prov-endpoint", t("settings.models.baseUrl"), epInput),
-          protocolOrPathField,
-        );
+        epPair.append(makeField(doc, "rsi-prov-endpoint", t("settings.models.baseUrl"), epInput));
+        if (protocolOrPathField) epPair.append(protocolOrPathField);
         advFold.body.append(epPair);
 
         if (config.providerInHeader) {

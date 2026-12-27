@@ -35,18 +35,22 @@ export type PresetWrite =
   | {action: "edit"; id: string; expected: string; draft: AgentPresetDraft}
   | {action: "delete"; id: string; expected: string};
 
-export type ProviderKind = "deepseek" | "openai" | "openai-compatible";
+export type ProviderKind = "deepseek" | "openai" | "openai-compatible" | "anthropic" | "gemini";
 
 export const PROVIDER_OWNER_BY_KIND: Record<ProviderKind, string> = {
   deepseek: "rsi.ai.provider.deepseek",
   openai: "rsi.ai.provider.openai",
   "openai-compatible": "rsi.ai.provider.openai-compatible",
+  anthropic: "rsi.ai.provider.anthropic",
+  gemini: "rsi.ai.provider.gemini",
 };
 
 export const DEFAULT_ENDPOINT_BY_KIND: Record<ProviderKind, string> = {
   deepseek: "https://api.deepseek.com",
   openai: "https://api.openai.com",
   "openai-compatible": "",
+  anthropic: "https://api.anthropic.com",
+  gemini: "https://generativelanguage.googleapis.com",
 };
 
 export type PermissionMode = "read-only" | "workspace-write" | "danger-full-access";

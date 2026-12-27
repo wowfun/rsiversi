@@ -88,6 +88,7 @@ export type ValidationFailure = {
 };
 
 export const DEEPSEEK_LEVELS = ["off", "low", "high", "max"] as const;
+const GEMINI_LEVELS: readonly string[] = ["minimal", "low", "medium", "high", "xhigh"];
 export const CONFIGURABLE_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export const RETRY_KINDS = [
   "rate_limited",
@@ -389,7 +390,7 @@ export function newProviderDraft(
 
 export function switchCustomRouteProtocol(
   prior: ProviderEditorDraft,
-  nextProvider: "openai" | "openai-compatible",
+  nextProvider: ProviderKind,
 ): ProviderEditorDraft {
   const pathTrim = prior.requestPath.trim();
   const nextPath = nextProvider === "openai-compatible"
@@ -421,7 +422,8 @@ export function buildValidatedProviderDefinition(
   const endpoint = d.endpoint.trim();
   try {
     const parsed = new URL(endpoint);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        ((d.provider === "anthropic" || d.provider === "gemini") && (parsed.search || parsed.hash))) {
       return { error: t("settings.models.endpointInvalid"), section: "advanced" };
     }
   } catch {
@@ -456,7 +458,8 @@ export function buildValidatedProviderDefinition(
 
   const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
   const baseModels = (baseCfg?.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
-  const deepseekAllowed = new Set<string>(DEEPSEEK_LEVELS);
+  const fixedLevels: readonly string[] | undefined = d.provider === "deepseek" ? DEEPSEEK_LEVELS
+    : d.provider === "gemini" ? GEMINI_LEVELS : undefined;
 
   for (let idx = 0; idx < d.rows.length; idx++) {
     const row = d.rows[idx]!;
@@ -534,8 +537,8 @@ export function buildValidatedProviderDefinition(
         if (!EFFORT_ID_PATTERN.test(level)) {
           return { error: t("settings.models.reasoningLevelInvalid", { id, level: level || "?" }), section: "models", rowIndex: idx };
         }
-        if (d.provider === "deepseek" && !deepseekAllowed.has(level)) {
-          return { error: t("settings.models.reasoningLevelDeepSeek", { id }), section: "models", rowIndex: idx };
+        if (fixedLevels && !fixedLevels.includes(level)) {
+          return { error: t(d.provider === "gemini" ? "settings.models.reasoningLevelGemini" : "settings.models.reasoningLevelDeepSeek", { id }), section: "models", rowIndex: idx };
         }
         if (seenLevels.has(level)) {
           return { error: t("settings.models.reasoningLevelDuplicate", { id, level }), section: "models", rowIndex: idx };
@@ -543,7 +546,7 @@ export function buildValidatedProviderDefinition(
         seenLevels.add(level);
         supported.push(level);
 
-        if (d.provider !== "deepseek") {
+        if (!fixedLevels) {
           const trimmedWire = entry.apiValue.trim();
           if (level === "off") {
             if (entry.useProtocolDisable || !trimmedWire) {
@@ -642,7 +645,7 @@ export function buildValidatedProviderDefinition(
   assignOrDelete("reasoning_efforts", reasoningEfforts);
   assignOrDelete("image_input", imageInput);
   assignOrDelete("default_output_tokens", defaultOutputTokens);
-  if (d.provider === "deepseek") delete config.reasoning_values;
+  if (fixedLevels) delete config.reasoning_values;
   else assignOrDelete("reasoning_values", reasoningValues);
 
   if (retryPolicy) config.retry_policy = retryPolicy;
@@ -656,7 +659,7 @@ export function buildValidatedProviderDefinition(
     config.image ??= false;
     if (validatedPath !== undefined) config.path = validatedPath;
     else delete config.path;
-  } else {
+  } else if (d.provider === "openai-compatible") {
     config.path = validatedPath!;
     config.allow_image_input ??= false;
   }
@@ -1238,7 +1241,7 @@ export function mountModelRow(
           note.textContent = t("settings.models.reasoningNone");
           reasoningGroup.append(note);
         } else if (row.reasoning.mode === "custom") {
-          const offered: readonly string[] = d.provider === "deepseek" ? DEEPSEEK_LEVELS : CONFIGURABLE_LEVELS;
+          const offered: readonly string[] = d.provider === "deepseek" ? DEEPSEEK_LEVELS : d.provider === "gemini" ? GEMINI_LEVELS : CONFIGURABLE_LEVELS;
           const used = new Set(row.reasoning.levels.map(item => item.level));
 
           if (row.reasoning.levels.length > 0) {
@@ -1293,7 +1296,11 @@ export function mountModelRow(
             wireInput.type = "text";
             wireInput.className = "rsi-models-input rsi-models-mono-input";
             wireInput.spellcheck = false;
-            if (d.provider === "deepseek") {
+            if (d.provider === "gemini") {
+              wireInput.disabled = true;
+              wireInput.value = levelEntry.level.toUpperCase();
+              wireInput.setAttribute("aria-label", t("settings.models.reasoningApiValue"));
+            } else if (d.provider === "deepseek") {
               wireInput.disabled = true;
               wireInput.dataset.deepseekFixedMapping = levelEntry.level;
               const refreshMapping = () => {

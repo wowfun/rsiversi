@@ -7649,6 +7649,12 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
   gap: 12px;
 }
 
+@media (width > 560px) {
+  .rsi-models-default-card .rsi-models-field-pair {
+    grid-template-columns: minmax(0, 1fr) minmax(7rem, 34%);
+  }
+}
+
 .rsi-models-field-pair select.rsi-models-input {
   max-width: none;
 }
@@ -8457,6 +8463,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
 }
 
 select.rsi-models-input {
+  text-overflow: ellipsis;
   max-width: 240px;
   cursor: pointer;
 }
@@ -8470,8 +8477,9 @@ select.rsi-models-input {
   background-size: 12px 12px;
 }
 
-.rsi-models-input:focus {
-  outline: none;
+.rsi-models-input:focus-visible {
+  outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
+  outline-offset: 1px;
 }
 
 .rsi-models-input[aria-invalid="true"] {

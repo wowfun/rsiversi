@@ -1699,6 +1699,7 @@ window.__E2E__ = {
     await checkPluginDetail(context, serverOrigin, locale);
     await checkPluginTabs(context, serverOrigin, locale);
     await checkProviderSlots(context, serverOrigin, locale);
+    await checkProviderProtocols(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkGeneralChoices(context, serverOrigin, locale);
@@ -8124,6 +8125,55 @@ async function checkSectionFactory(context, origin, locale) {
     assert.equal(await page.locator("dialog.rsi-modal").count(),0);
     assert((await log()).every(([,alive])=>!alive));
     console.info("page mounts",JSON.stringify(mounted));
+  } finally { await page.close(); }
+}
+
+async function checkProviderProtocols(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1280,height:840});
+    await page.goto(origin+"/workbench");
+    await openSettingsPage(page);
+    await page.locator('[data-settings-tab="models"]').click();
+    const defaultRoute = page.locator("#rsi-default-route");
+    await defaultRoute.press("Tab");
+    assert.equal(await page.locator("#rsi-default-effort").evaluate(el=>getComputedStyle(el).outlineStyle),"solid");
+    await page.locator('[data-action="add-provider"]').click();
+    const builtIn = page.locator("#rsi-add-mode-catalog-panel");
+    for (const [kind, endpoint] of [
+      ["anthropic", "https://api.anthropic.com"],
+      ["gemini", "https://generativelanguage.googleapis.com"],
+    ]) {
+      await builtIn.locator("#rsi-prov-family").selectOption(kind);
+      assert.equal(await builtIn.locator("#rsi-prov-endpoint").inputValue(),endpoint);
+      assert.equal(await builtIn.locator("#rsi-prov-path").count(),0);
+    }
+    await page.locator('[data-action="add-custom-route"]').click();
+    const custom = page.locator("#rsi-add-mode-custom-panel");
+    const family = custom.locator("#rsi-prov-family");
+    const endpoint = custom.locator("#rsi-prov-endpoint");
+    assert.deepEqual(await family.locator("option").evaluateAll(nodes=>nodes.map(n=>n.value)),
+      ["openai","openai-compatible","anthropic","gemini"]);
+    await endpoint.fill("https://gateway.invalid");
+    for (const kind of ["anthropic","gemini","openai-compatible"]) {
+      await family.selectOption(kind);
+      assert.equal(await endpoint.inputValue(), "https://gateway.invalid");
+      assert.equal(await custom.locator("#rsi-prov-path").count(),kind==="openai-compatible" ? 1 : 0);
+      if (kind==="gemini" && process.env.RSI_WEB_REPORT) {
+        await mkdir(process.env.RSI_WEB_REPORT,{recursive:true});
+        await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-protocols-${locale}.png`)});
+        await page.setViewportSize({width:390,height:844});
+        await endpoint.evaluate(el=>el.scrollIntoView({block:"center"}));
+        assert(await custom.evaluate(el=>{
+          const card = el.closest(".rsi-models-add-card");
+          const footer = el.querySelector(".rsi-models-editor-footer");
+          const field = el.querySelector("#rsi-prov-endpoint");
+          return card.scrollWidth <= card.clientWidth &&
+            field.getBoundingClientRect().bottom < footer.getBoundingClientRect().top;
+        }));
+        await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-protocols-mobile-${locale}.png`)});
+      }
+    }
   } finally { await page.close(); }
 }
 

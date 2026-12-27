@@ -526,3 +526,34 @@ test("model display names round-trip, validate, render on folded/expanded rows, 
   assert.ok(nameInput?.placeholder && nameInput.placeholder.length > 0);
   rowAbort.abort();
 });
+
+test("Messages and Gemini retain custom deployments, fixed API roots and declared efforts", () => {
+  const openai = newProviderDraft("openai", "2", [], false, {customRoute: true});
+  openai.deployment = "gateway";
+  openai.endpoint = "https://gateway.invalid";
+  openai.rows[0].id = "m";
+  openai.rows[0].reasoning = {mode: "custom", defaultLevel:"high",
+    levels: [{level:"high", apiValue:"enhanced", useProtocolDisable:false}]};
+  for (const provider of ["anthropic", "gemini"]) {
+    const draft = switchCustomRouteProtocol(openai, provider);
+    const built = buildValidatedProviderDefinition(draft);
+    assert(!("error" in built), built.error);
+    const {config} = built.definition;
+    assert.equal(config.deployment,"gateway");
+    assert.equal(config.endpoint,openai.endpoint);
+    assert.equal(config.credential.owner,"rsi.ai.provider." + provider);
+    assert.deepEqual(config.reasoning_efforts.m.supported,["high"]);
+    assert.equal(config.reasoning_values?.m?.high,provider==="anthropic" ? "enhanced" : undefined);
+    assert.equal(config.path,undefined);
+    assert.equal(config.allow_image_input,undefined);
+    const edit = editProviderDraft(built.definition, "3");
+    assert.deepEqual(wire(buildValidatedProviderDefinition(edit).definition), wire(built.definition));
+    edit.endpoint += "?secret=misplaced";
+    assert("error" in buildValidatedProviderDefinition(edit));
+  }
+  const gemini = newProviderDraft("gemini","1",[],false);
+  gemini.rows[0].id = "g";
+  gemini.rows[0].reasoning = {mode:"custom", defaultLevel:null,
+    levels:[{level:"off",apiValue:"",useProtocolDisable:true}]};
+  assert("error" in buildValidatedProviderDefinition(gemini));
+});
