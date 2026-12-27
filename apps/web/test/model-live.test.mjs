@@ -159,9 +159,9 @@ test("only the first page carries the accepted Fact head, including on reconnect
   assert.equal(next.content.text,"AA");
   decoder.resetForReconnect();
   const reconnected = decoder.push(page);
-  assert.notEqual(reconnected.textCursor.streamId,first.textCursor.streamId);
-  assert.deepEqual(reconnected,{...first,textCursor:{...first.textCursor,streamId:reconnected.textCursor.streamId}});
-  assert.deepEqual(next.textCursor,{...first.textCursor,appendSeq:2,appendedFrom:1});
+  assert.notEqual(reconnected.textCursor,first.textCursor);
+  assert.deepEqual(reconnected,first);
+  assert.equal(next.textCursor,first.textCursor);
 });
 
 test("settling an old Turn leaves the new Turn's reply with the same effect in place", () => {
@@ -480,10 +480,9 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const next = decoder.push({...page,revision:2,after_seq:undefined,offset:records.length,events:all.length,
     encoded_bytes:page.encoded_bytes+500,records:suffix});
   assert.deepEqual(next.content,{text:"first middle third second last",reasoning:"why?"});
-  assert.notEqual(next.textCursor.streamId,first.textCursor.streamId);
-  assert.equal(next.textCursor.appendedFrom,0);
+  assert.notEqual(next.textCursor,first.textCursor);
   assert.equal(next.textCursor.blockId,0xffffffff);
-  assert.deepEqual(next.reasoningCursor,{...first.reasoningCursor,appendSeq:all.length,appendedFrom:3});
+  assert.equal(next.reasoningCursor,first.reasoningCursor);
   assert.deepEqual(next.content,decodeSettledAttempt({v:2,records:all}));
   assert.deepEqual(first.content,expected);
 });
@@ -561,7 +560,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   assert.ok(snap2);
   assert.deepEqual(snap1.content,{text:"Hello, world! ",reasoning:"Analyzing invariants..."});
   assert.equal(snap2.reasoningCursor,snap1.reasoningCursor);
-  assert.deepEqual(snap2.textCursor,{...snap1.textCursor,appendedFrom:snap1.content.text.length,appendSeq:snap2.eventCount});
+  assert.equal(snap2.textCursor,snap1.textCursor);
   const expectedFullText = `Hello, world! ${partA}${partB}`;
   reconciler.applyLiveSnapshot(snap2, 0);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
@@ -719,8 +718,7 @@ test("restarting a visible model block cannot reuse an append cursor of the same
       {k:"text",i:1,t0:2,s:["new"]},
     ]});
   assert.equal(second.content.text,"new");
-  assert.equal(second.textCursor.appendedFrom,0);
-  assert.notEqual(second.textCursor.streamId,first.textCursor.streamId);
+  assert.notEqual(second.textCursor,first.textCursor);
 });
 
 test("named calls publish selected labels before dispatch without copying code, bodies or nested labels", () => {

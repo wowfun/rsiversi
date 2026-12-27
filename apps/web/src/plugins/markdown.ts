@@ -500,7 +500,10 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let fallback: HTMLElement | undefined;
   const definition = /(?:^|\n) {0,3}\[[^\]\n]+\]:/;
   const stream: MarkdownStream = (markdown, cursor) => {
-    if (cursor ? cursor === prior : markdown === previous) return;
+    if (markdown === previous) {
+      prior = cursor;
+      return;
+    }
     if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
       previous = markdown;
       prior = cursor;
@@ -525,8 +528,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       return;
     }
     fallback = undefined;
-    const append = prior && cursor && cursor.streamId === prior.streamId && cursor.blockId === prior.blockId
-      && cursor.appendSeq > prior.appendSeq && cursor.appendedFrom === previous.length;
+    const append = prior !== undefined && cursor === prior && markdown.length > previous.length;
     const from = previous.length;
     prior = cursor;
     previous = markdown;

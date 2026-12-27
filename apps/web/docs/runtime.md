@@ -398,13 +398,15 @@ page order and the last complete revision under the
 The decoder checks the declared prefix bound and event offset before publishing
 a complete snapshot. The decoder owns mutable block state. A snapshot
 exposes only the immutable text and reasoning in block index order, using
-the same projection as a settled attempt. Each visible text and reasoning
-append carries a local cursor (`streamId`, `blockId`, `appendSeq`,
-`appendedFrom`). Only the same stream and block, an advancing sequence and
-an exact previous length authorize continuing the Markdown tail. A replaced
-block or snapshot, an edit before the tail, a missed append or divergent
-settlement discards the tail and parses from the beginning. Reference
-definitions can invalidate even earlier blocks. Cursors never cross the wire.
+the same projection as a settled attempt. The decoder gives each text
+and reasoning tail its own cursor. It reuses that object only for contiguous
+growth in the same block. A renderer can therefore consume several appends
+in one frame, starting at its own last rendered length. Changing blocks,
+replacing a block or snapshot, inserting earlier text or reconnecting
+invalidates that identity. A settled answer can extend the visible tail
+only when its text contains the exact rendered prefix. Otherwise reparse
+from the beginning. Reference definitions can invalidate even earlier
+blocks. Cursors never cross the wire.
 The first observation establishes a running reply immediately. The first
 visible text or reasoning, new tool rows and removals are immediate too.
 Publish subsequent cumulative text at most once per animation frame.

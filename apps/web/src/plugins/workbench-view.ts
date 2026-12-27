@@ -3404,19 +3404,9 @@ export function mountWorkbenchApp(
       if (!streaming && needsSettledMarkdown(nextText)) {
         row.needsMarkdown = true;
       } else {
-        const effectiveCursor =
-          entry.textCursor ??
-          (!streaming &&
-          previous.textCursor &&
-          nextText.length > previousText.length &&
-          nextText.startsWith(previousText)
-            ? {
-                ...previous.textCursor,
-                appendSeq: previous.textCursor.appendSeq + 1,
-                appendedFrom: previousText.length,
-              }
-            : undefined);
-        row.stream?.(nextText, effectiveCursor);
+        const continuous = !streaming && previous.textCursor &&
+          nextText.length > previousText.length && nextText.startsWith(previousText);
+        row.stream?.(nextText, entry.textCursor ?? (continuous ? previous.textCursor : undefined));
         if (streaming) {
           if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
           return;

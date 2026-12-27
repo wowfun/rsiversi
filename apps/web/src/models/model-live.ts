@@ -52,11 +52,9 @@ interface Transcript {
   readonly reasoning: string;
 }
 
+/** The decoder reuses this object for uninterrupted growth of one tail only. */
 export interface AppendCursor {
-  readonly streamId: symbol;
   readonly blockId: number;
-  readonly appendSeq: number;
-  readonly appendedFrom: number;
 }
 
 export interface LiveCursors {
@@ -64,11 +62,9 @@ export interface LiveCursors {
   reasoningCursor?: AppendCursor;
 }
 
-function advance(cursor: AppendCursor | undefined, blockId: number, appendSeq: number,
-  previous: string, current: string): AppendCursor | undefined {
-  if (!current) return;
-  if (cursor && previous.length === current.length) return cursor;
-  return {streamId:cursor?.streamId ?? Symbol(), blockId, appendSeq, appendedFrom:cursor ? previous.length : 0};
+function tailCursor(cursor: AppendCursor | undefined, blockId: number, text: string) {
+  if (!text) return;
+  return cursor?.blockId === blockId ? cursor : {blockId};
 }
 
 interface ModelBlock {
@@ -199,7 +195,7 @@ class ModelContent {
     }
   }
 
-  transcript(appendSeq?: number): Transcript {
+  transcript(live = false): Transcript {
     if (!this.#dirty && this.#visible) return this.#visible;
     const blocks = this.#blocks.size < 2
       ? this.#blocks.values()
@@ -216,9 +212,9 @@ class ModelContent {
         reasoningEnd = block.index;
       }
     }
-    if (appendSeq !== undefined) {
-      this.textCursor = advance(this.textCursor, textEnd, appendSeq, this.#visible?.text ?? "", text);
-      this.reasoningCursor = advance(this.reasoningCursor, reasoningEnd, appendSeq, this.#visible?.reasoning ?? "", reasoning);
+    if (live) {
+      this.textCursor = tailCursor(this.textCursor, textEnd, text);
+      this.reasoningCursor = tailCursor(this.reasoningCursor, reasoningEnd, reasoning);
     }
     this.#dirty = false;
     this.#visible = {text, reasoning};
@@ -351,7 +347,7 @@ class PrefixAccumulator {
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return this.content.transcript(expectedEvents);
+    return this.content.transcript(true);
   }
 }
 

@@ -49,6 +49,7 @@ import {
 import { createStore } from "../src/kernel/store.ts";
 import { createTeamMode } from "../src/features/composer/team-mode.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
+import { ModelLiveDecoder } from "../src/models/model-live.ts";
 import { loadMarkdownGrammar, renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
 import { workspaceLabels } from "../src/models/navigation.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
@@ -2940,11 +2941,8 @@ function appendStream(host, copy) {
   const render = streamMarkdown(host, copy);
   let previous = "", cursor;
   return text => {
-    if (text !== previous) {
-      cursor = {blockId:0, streamId:cursor?.streamId ?? Symbol(), appendSeq:(cursor?.appendSeq ?? 0) + 1,
-        appendedFrom:text.startsWith(previous) ? previous.length : 0};
-      previous = text;
-    }
+    if (!cursor || !text.startsWith(previous)) cursor = {blockId:0};
+    previous = text;
     render(text, cursor);
   };
 }
@@ -3395,28 +3393,52 @@ test("the panel retains chosen order and places a new contribution after its reg
     ["tasks","build/run","build/check","logs/details","activity"]);
 });
 
+test("a frame can skip intermediate deltas without rebuilding a frozen Markdown prefix", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const decoder = new ModelLiveDecoder();
+  const emit = (revision, text) => decoder.push({
+    session_id:"s", turn_id:"t", effect_id:"e", purpose:"conversation",
+    status:{state:"streaming"}, revision, index:0, count:1, offset:revision - 1,
+    events:revision, after_seq:revision === 1 ? 0 : undefined,
+    encoded_bytes:5000 + revision * 100,
+    records:[{k:"text", i:0, t0:revision, s:[text]}],
+  });
+  const update = streamMarkdown(host);
+  const first = emit(1, "# Title\n\nFirst\n\nSecond\n\nThird");
+  update(first.content.text, first.textCursor);
+  const title = host.firstChild;
+  emit(2, " with");
+  const latest = emit(3, " more");
+  update(latest.content.text, latest.textCursor);
+  assert(title && host.firstChild === title, "the heading is retained across batched growth");
+  const fresh = doc.createElement("div");
+  renderSafeMarkdown(fresh, latest.content.text);
+  assert.equal(host.textContent, fresh.textContent);
+});
+
 test("only contiguous appends can retain the frozen Markdown prefix", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");
   const update = streamMarkdown(host);
   const start = "# Title\n\nFirst\n\nSecond\n\nThird";
-  let cursor = {streamId:Symbol(),blockId:1,appendSeq:1,appendedFrom:0};
+  const cursor = {blockId:1};
   update(start,cursor);
   const title = host.firstChild;
   let text = start;
   for (const part of [" grows", " more"]) {
-    cursor = {...cursor,appendSeq:cursor.appendSeq+2,appendedFrom:text.length};
     text += part;
     update(text,cursor);
-    assert.equal(host.firstChild,title);
+    assert(host.firstChild === title);
   }
-  for (const change of [{appendSeq:cursor.appendSeq}, {appendedFrom:0}, {appendedFrom:text.length+80},
-    {streamId:Symbol()}, {blockId:2}]) {
+  // Same block number after a reset and a new tail both replace the prefix.
+  const next = {blockId:2};
+  for (const [change, value] of [[{blockId:1}, text + "!"], [next, text + "!!"],
+    [next, start], [next, start.replace("Title", "Other")]]) {
     const first = host.firstChild;
-    cursor = {...cursor,appendSeq:cursor.appendSeq+1,appendedFrom:text.length,...change};
-    text += "!";
-    update(text,cursor);
-    assert.notEqual(host.firstChild,first);
+    text = value;
+    update(text,change);
+    assert(host.firstChild !== first);
     const fresh = doc.createElement("div");
     renderSafeMarkdown(fresh,text);
     assert.equal(host.textContent,fresh.textContent);
