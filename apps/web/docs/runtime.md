@@ -625,9 +625,12 @@ current location, physical parent and single name. On an uncertain result
 show the Host error and let the user reread the parent. Never replay
 creation automatically. A dismissed form cannot adopt a late result.
 
-`Open in` is local only. File and workspace controls share one
-`directory/open-targets/2/read` on demand. Only the launch mutation carries
-a path. Opening a file menu never probes a path on the Host. The first Settings dialog checks `settings-document/1/read` without
+`Open in` is local only. Selecting a Session does not enumerate applications.
+The first local menu, Open locally shortcut or visible file control starts
+one shared `directory/open-targets/2/read`. Menus remain usable during
+discovery. An available submenu appears without changing keyboard focus.
+Only the launch mutation carries a path. Opening a file menu never probes
+a path on the Host. The first Settings dialog checks `settings-document/1/read` without
 enumerating apps. Both reads are shared within the workbench. These reads
 and the `open-app/1`, `reveal/1` and `open-settings/1` mutations
 share [Directory Picker v11](../../../crates/rsi/directory-picker-api/README.md).

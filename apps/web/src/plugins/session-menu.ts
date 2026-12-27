@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import type { WorkbenchController, SessionSummaryItem } from "../models/session-store.ts";
-import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
+import { createContextMenu, isMenuKey, type ContextAction, type ContextCommand } from "../primitives/context-menu.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
@@ -18,9 +18,11 @@ const icons: Record<string, WorkbenchIcon> = {
 };
 type SessionValue = {sessionId: string; displayTitle: string};
 
+export type OpenInCommands = (path: string) => Promise<ContextCommand[]>;
+
 export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
   binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, controller: WorkbenchController,
-  openIn?: (path: string) => ContextAction | undefined) {
+  openIn?: OpenInCommands) {
   const {attention} = controller;
   const doc = root.ownerDocument;
   let menu: ReturnType<typeof createContextMenu> | undefined;
@@ -46,10 +48,9 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
       catch { controller.store.setState(s => ({...s, lastError:t("message.copyFailed")})); }
     }});
     const location = item.workspaceCoordinates ?? workspace;
-    if (location && location.location.kind === "local") {
-      const command = openIn?.(location.path);
-      if (command) actions.push(command);
-    }
+    const apps = location && location.location.kind === "local" ? openIn?.(location.path) : undefined;
+    const submenu = apps && {id:"open-in", label:t("openIn.menu"), children:[] as ContextCommand[]};
+    if (submenu) actions.push(submenu);
     if (archive) actions.push({id:item.archived ? "unarchive" : "archive",
       label:item.archived ? t("nav.unarchive") : t("archive.title"), separatorBefore:true, onSelect:() => archive.click()});
 
@@ -60,6 +61,15 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
       const releases: (() => void)[] = [];
       const glyphs = handles["contextMenu.icon"];
       for (const button of host.querySelectorAll<HTMLButtonElement>("[data-menu-action]")) {
+        if (apps && submenu && button.dataset.menuAction === submenu.id) {
+          button.hidden = button.disabled = true;
+          void apps.then(commands => {
+            if (!button.isConnected) return;
+            if (!commands.length) return button.remove();
+            submenu.children = commands;
+            button.hidden = button.disabled = false;
+          });
+        }
         const key = "workspace." + button.dataset.menuAction;
         const glyph = doc.createElement("span");
         glyph.setAttribute("aria-hidden", "true");

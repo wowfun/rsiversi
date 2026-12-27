@@ -4542,7 +4542,17 @@ Object.assign(window.__E2E__, {
     assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a'});
     const countBeforeMenu = (await appLaunches()).length;
     await moreActions.click();
-    await page.locator('[data-action="session-open-in"]').click();
+    const openSessionIn = page.locator('[data-action="session-open-in"]');
+    await openSessionIn.press("ArrowRight");
+    const appMenu = page.locator('.rsi-inspector-choices .rsi-context-menu:popover-open');
+    assert(await appMenu.evaluate(el => {
+      const parent = el.parentElement.getBoundingClientRect();
+      const child = el.getBoundingClientRect();
+      return el.contains(document.activeElement) && (child.right <= parent.left || child.left >= parent.right);
+    }));
+    await page.keyboard.press("ArrowLeft");
+    assert(await openSessionIn.evaluate(el => el === document.activeElement));
+    await openSessionIn.click();
     await page.locator('[data-menu-action="open-in:vscode"]').click();
     assert.deepEqual((await appLaunches()).slice(countBeforeMenu),[{app_id:'vscode',path:'/repo/a'}]);
     assert.equal(await page.locator('.rsi-inspector-choices:popover-open').count(),0);

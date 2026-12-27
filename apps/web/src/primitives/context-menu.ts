@@ -11,8 +11,8 @@ interface MenuItem {
   readonly separatorBefore?: boolean;
 }
 
-type Command = MenuItem & {readonly onSelect: () => void | Promise<void>};
-export type ContextAction = Command | (MenuItem & {readonly children: readonly Command[]});
+export type ContextCommand = MenuItem & {readonly onSelect: () => void | Promise<void>};
+export type ContextAction = ContextCommand | (MenuItem & {readonly children: readonly ContextCommand[]});
 
 export function isMenuKey(event: KeyboardEvent) {
   return (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)
@@ -61,13 +61,14 @@ export function createContextMenu(doc: Document) {
     popup.style.setProperty("--menu-x", x + "px");
     popup.style.setProperty("--menu-y", y + "px");
   }
+  function adjacentX(box: DOMRect, width: number) {
+    const right = box.right + 4;
+    return right + width <= win.innerWidth - 8 ? right : box.left - width - 4;
+  }
   function placeChild(hover = false) {
     const {popup, parent, back} = child!;
     const box = menu.getBoundingClientRect();
-    const width = popup.offsetWidth;
-    const right = box.right + 4;
-    const left = box.left - width - 4;
-    const x = right + width <= win.innerWidth - 8 ? right : left;
+    const x = adjacentX(box, popup.offsetWidth);
     if (x < 8) {
       if (hover) return hideChild();
       menu.dataset.childPage = "";
@@ -82,6 +83,11 @@ export function createContextMenu(doc: Document) {
   }
   function anchor(trigger: HTMLElement) {
     const rect = trigger.getBoundingClientRect();
+    const host = menu.parentElement!;
+    if (host !== doc.body) {
+      const x = adjacentX(host.getBoundingClientRect(), menu.offsetWidth);
+      if (x >= 8) return position(menu, x, rect.top - 4);
+    }
     position(menu, rect.left, rect.bottom + 4);
   }
   function keepFocusVisible() {
@@ -111,7 +117,8 @@ export function createContextMenu(doc: Document) {
   });
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.key === "Tab" || event.key === "Escape" || event.key === "ArrowLeft" && child) {
+    if (event.key === "Tab" || event.key === "Escape" ||
+        event.key === "ArrowLeft" && (child || menu.parentElement !== doc.body)) {
       if (event.key !== "Tab") event.preventDefault();
       event.stopPropagation();
       if (event.key !== "Tab" && child) hideChild(true);
@@ -150,7 +157,7 @@ export function createContextMenu(doc: Document) {
   const firstCommand = (popup: HTMLElement) =>
     popup.querySelector<HTMLButtonElement>("button:enabled:not([hidden]):not([data-menu-back])") ?? popup;
 
-  function showChild(parent: HTMLButtonElement, commands: readonly Command[], hover: boolean) {
+  function showChild(parent: HTMLButtonElement, commands: readonly ContextCommand[], hover: boolean) {
     clearTimeout(hoverTimer);
     if (child?.parent !== parent) {
       hideChild();

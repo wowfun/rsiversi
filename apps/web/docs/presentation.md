@@ -706,7 +706,9 @@ navigation, action and panel buttons retain 44 pixel targets. Keyboard order
 follows the visible rows.
 More conversation actions groups export formats, an Open in submenu for local
 Session workspaces (when desktop applications are available), feedback, and
-Service extensions. Build the choices when the menu opens. On Desktop both
+Service extensions. Build the choices when the menu opens. Place Open in
+beside the parent when there is room. Left or Escape from the submenu
+returns focus to Open in. On Desktop both
 export formats stay disabled while the single native chooser or save operation
 is pending, even if the menu reopens or the selected conversation changes. The
 first enabled action receives focus when the menu opens. Escape returns focus

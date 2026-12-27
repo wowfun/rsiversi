@@ -1529,9 +1529,9 @@ export function mountWorkbenchApp(
     () => Boolean(panelArea.hidden), slots, composition.handles,
     id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
     {
-      openIn: path => {
-        const children = openInCommands(path);
-        if (children.length) return {id:"open-in", label:t("openIn.menu"), children};
+      openIn: async path => {
+        await localLauncher.load();
+        return openInCommands(path);
       },
       editWorkspace,
       deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
@@ -2601,9 +2601,13 @@ export function mountWorkbenchApp(
   const unpinnedViews = new Set<string>();
   let views: ReturnType<typeof createConversationViews> | undefined;
 
-  function openLocalSessionWorkspace() {
-    const path = controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null;
-    if (!path) return;
+  async function openLocalSessionWorkspace() {
+    const { activeSessionId } = controller.store.getSnapshot();
+    const path = controller.localSessionWorkspace;
+    if (!activeSessionId || !path) return;
+    await localLauncher.load();
+    if (workbenchDisposed || controller.store.getSnapshot().activeSessionId !== activeSessionId ||
+        controller.localSessionWorkspace !== path) return;
     const {apps, choice, busy} = localLauncher.state.getSnapshot();
     if (busy) return;
     const chosen = apps.find(app => app.id === choice) ?? apps[0];
@@ -2828,17 +2832,6 @@ export function mountWorkbenchApp(
     dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
     dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
   });
-  let lastLocalAppsCount = localLauncher.state.getSnapshot().apps.length;
-  const unsubLocalLauncher = localLauncher.state.subscribe(() => {
-    const count = localLauncher.state.getSnapshot().apps.length;
-    if (count === lastLocalAppsCount) return;
-    lastLocalAppsCount = count;
-    if (!dockToggles.firstChild) return;
-    const wasOpen = dockToggles.matches(":popover-open");
-    openInSubmenu?.close();
-    dockToggles.replaceChildren();
-    if (wasOpen) buildChoices();
-  });
 
   function clearChoices() {
     if (!dockToggles.firstChild) return;
@@ -2927,7 +2920,6 @@ export function mountWorkbenchApp(
     tools.setAttribute("aria-label", tools.title);
     tools.replaceChildren(icon(doc, "more"));
     if (state.activeSessionId) {
-      if (controller.localSessionWorkspace) void localLauncher.load();
       renderConversationTitle();
       identity.append(conversationHeading, lineageHost, headerActions, island, headerUtilities, tools, headerCorner);
       topbar.append(identity);
@@ -2965,38 +2957,6 @@ export function mountWorkbenchApp(
     for (const { button, label } of exportActions) {
       button.textContent = `${t("view.export")} (${label})`;
       dockToggles.appendChild(button);
-    }
-
-    const localPath = controller.localSessionWorkspace ?? null;
-    if (localPath) {
-      void localLauncher.load();
-      const { apps, busy } = localLauncher.state.getSnapshot();
-      if (apps.length > 0) {
-        const sep = doc.createElement("hr");
-        sep.className = "rsi-menu-sep";
-        const openInTrigger = doc.createElement("button");
-        openInTrigger.type = "button";
-        openInTrigger.className = "rsi-btn-ghost rsi-menu-submenu-trigger";
-        openInTrigger.dataset.action = "session-open-in";
-        openInTrigger.disabled = busy;
-        openInTrigger.setAttribute("aria-haspopup", "menu");
-        openInTrigger.setAttribute("aria-expanded", "false");
-        const labelSpan = doc.createElement("span");
-        labelSpan.textContent = t("openIn.menu");
-        openInTrigger.append(icon(doc, "open-external"), labelSpan, icon(doc, "chevron-right"));
-        const openApps = () => {
-          const actions = openInCommands(localPath, () => dockToggles.hidePopover());
-          (openInSubmenu ??= createContextMenu(doc)).open(openInTrigger, actions);
-        };
-        openInTrigger.onclick = openApps;
-        openInTrigger.onkeydown = event => {
-          if (event.key === "ArrowRight") {
-            event.preventDefault();
-            openApps();
-          }
-        };
-        dockToggles.append(sep, openInTrigger);
-      }
     }
 
     const sep2 = doc.createElement("hr");
@@ -3040,6 +3000,35 @@ export function mountWorkbenchApp(
       });
     };
     dockToggles.append(sep2, feedback, services);
+
+    const localPath = controller.localSessionWorkspace;
+    if (localPath) void localLauncher.load().then(() => {
+      if (!sep2.isConnected || controller.localSessionWorkspace !== localPath) return;
+      if (!localLauncher.state.getSnapshot().apps.length) return;
+      const sep = doc.createElement("hr");
+      sep.className = "rsi-menu-sep";
+      const openInTrigger = doc.createElement("button");
+      openInTrigger.type = "button";
+      openInTrigger.className = "rsi-btn-ghost rsi-menu-submenu-trigger";
+      openInTrigger.dataset.action = "session-open-in";
+      openInTrigger.setAttribute("aria-haspopup", "menu");
+      openInTrigger.setAttribute("aria-expanded", "false");
+      const labelSpan = doc.createElement("span");
+      labelSpan.textContent = t("openIn.menu");
+      openInTrigger.append(icon(doc, "open-external"), labelSpan, icon(doc, "chevron-right"));
+      const openApps = () => {
+        const actions = openInCommands(localPath, () => dockToggles.hidePopover());
+        (openInSubmenu ??= createContextMenu(doc)).open(openInTrigger, actions);
+      };
+      openInTrigger.onclick = openApps;
+      openInTrigger.onkeydown = event => {
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          openApps();
+        }
+      };
+      sep2.before(sep, openInTrigger);
+    });
   }
 
   const renderSubmission = () => {
@@ -5880,9 +5869,8 @@ export function mountWorkbenchApp(
       if (next.historyLoaded !== prevModel.historyLoaded || next.connected !== prevModel.connected ||
           next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind) syncObservations(next);
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
-      if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
-        if (controller.localSessionWorkspace) void localLauncher.load();
-      }
+      if (next.activeSessionId && (next.activeWorkspace?.path !== prevModel.activeWorkspace?.path ||
+          next.activeWorkspaceId !== prevModel.activeWorkspaceId)) clearChoices();
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
@@ -6727,7 +6715,6 @@ export function mountWorkbenchApp(
       unsubTheme();
       unsubLocale();
       unsubDock();
-      unsubLocalLauncher();
       unsubSetup();
       unsubModel();
       stopOwner();

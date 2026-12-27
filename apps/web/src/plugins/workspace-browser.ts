@@ -3,7 +3,7 @@ import {
   createSlotListRenderer, createSlotRefresh, type RegisteredSlotContribution, type SlotName, type SlotRegistry,
 } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { sessionMenu } from "./session-menu.ts";
+import { sessionMenu, type OpenInCommands } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { conversationTitle, validSessionTitle, searchRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
@@ -30,7 +30,7 @@ import { createVirtualList, type VirtualListAnchor, type VirtualListController }
 export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
 export interface WorkspaceRowMenuCallbacks {
-  openIn?(path: string): ContextAction | undefined;
+  openIn?: OpenInCommands;
   editWorkspace?(workspace: WorkspaceItem): void;
   deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
   archiveWorkspace?(workspaceId: string, name: string): void;

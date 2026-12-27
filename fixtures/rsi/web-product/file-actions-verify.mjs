@@ -129,7 +129,9 @@ try {
   assert(await prompt.evaluate(el => document.activeElement === el && el.selection().end === el.value.length - 6));
   assert(await listing.isHidden());
   await prompt.fill('');
+  assert.equal(appReads, 0, "opening and editing a local conversation must not probe desktop applications");
   await chooseConversationAction(page, '[data-dock-tab="files"]');
+  await waitUntil(() => appReads > 0, "local application menu discovery");
   const nav = page.locator('#rsi-file-navigator');
   const search = nav.getByRole("searchbox");
   const filters = nav.getByRole("button",{name:"Search settings",exact:true});
@@ -335,8 +337,9 @@ try {
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(await previous.evaluate(el => el.isConnected),false);
+  assert.equal(appReads, 1, "the menu and file controls must share one application catalog");
   await writeBrowserResult(join(report, 'result.json'), browser, {
-    ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
+    ok:true, emptyWorkbench, appReads, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
     colors,transfer,cache:{dormantFrames,largeReads,empty:true,reopenReads:1,hiddenRefreshReads:1},
     preview,searchWrites,relativeImage:true,staticReads,linkedReads,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameReset:true},sha256:await paired.sha256(),
   });
