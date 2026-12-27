@@ -1,13 +1,12 @@
-"""Exercise the shipped opaque file viewer through native workbench controls."""
+"""Exercise the active file tab and its nested HTML viewer through WebKitGTK."""
 from contextlib import contextmanager
 import json
 
 
 @contextmanager
 def preview(name, script, click, until, frame):
-    click(f'.rsi-file-entry-btn[title="{name}"]')
-    use_frame = name.endswith(('.html', '.htm', '.xls'))
-    if use_frame:
+    click(f'#rsi-inspector-content .rsi-file-entry-btn[title="{name}"]')
+    if name.endswith(('.html', '.htm', '.xls')):
         element = until(lambda: script("return document.querySelector('.rsi-file-viewer iframe:not([hidden])')"))
         frame(element)
         try:
@@ -24,7 +23,7 @@ def preview(name, script, click, until, frame):
         element = until(lambda: script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview:not([hidden])')"))
         until(lambda: script("return !!document.querySelector('.rsi-file-viewer .rsi-inline-preview .preview-bar')"))
         yield None
-    click('.rsi-file-preview > header > button:last-child')
+    click('#rsi-inspector-content .rsi-file-preview > header > button:last-child')
 
 
 def policy_checks(async_script, report):
@@ -81,7 +80,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         """)
         screenshot(f'preview-{name}.png')
 
-    with open_file('sample.rs') as code_frame:
+    with open_file('sample.rs'):
         assert script("return document.querySelector('pre.code-pre')?.textContent") == code
         highlights = script("return Number(document.querySelector('pre').dataset.highlighted || 0)")
         if script("return Boolean(CSS.highlights && window.Highlight && window.StaticRange)"):
@@ -91,15 +90,10 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         capture('code')
         colors = {}
         for theme in ('dark', 'light', 'system'):
-            frame(None)
             click('textarea[name="prompt"]')
             resolved = appearance(script, click, enter, chord, until, theme)
             background = script('return getComputedStyle(document.body).backgroundColor')
-            if code_frame is not None:
-                frame(code_frame)
-                until(lambda: script('return getComputedStyle(document.body).backgroundColor') == background)
-            else:
-                until(lambda: script("return getComputedStyle(document.querySelector('.rsi-file-viewer .rsi-inline-preview')).backgroundColor") == background)
+            until(lambda: script("return getComputedStyle(document.querySelector('.rsi-file-viewer .rsi-inline-preview')).backgroundColor") == background)
             assert script("return document.querySelector('pre.is-wrapped')?.textContent") == code
             colors[resolved] = background
             if theme != 'system':
@@ -124,13 +118,25 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview img').style.maxWidth") == '100%'
         capture('image')
     with open_file('demo.html') as original:
-        assert script("""
-            const doc = document.querySelector('.html-sandbox-host').shadowRoot;
-            return !window.htmlRan && !doc.querySelector('script,iframe,[href]') &&
-                getComputedStyle(doc.querySelector('h1')).color === 'rgb(11, 93, 83)';
-        """)
-        until(lambda: script("return document.querySelector('.html-sandbox-host').shadowRoot.querySelector('img').naturalWidth === 12"))
+        child = until(lambda: script("return document.querySelector('iframe.html-sandbox-host[data-loaded]')"))
+        assert script("return document.querySelector('.html-sandbox-host').sandbox.length === 0")
         capture('html')
+        frame(child)
+        assert script("""
+            return !window.htmlRan && !window.__RSI_DESKTOP_INVOKE__ && window.origin === "null" &&
+                !document.querySelector('script,iframe,[href]') &&
+                getComputedStyle(document.querySelector('h1')).color === 'rgb(11, 93, 83)';
+        """)
+        until(lambda: script("return document.querySelector('img').naturalWidth === 12"))
+        frame(None)
+        frame(original)
+        click('.preview-bar button:nth-child(2)')
+        scripted = until(lambda: script("return document.querySelector('iframe.html-sandbox-host[data-loaded]')"))
+        assert scripted != child
+        frame(scripted)
+        assert script("return window.htmlRan && !window.__RSI_DESKTOP_INVOKE__ && window.origin === 'null'")
+        frame(None)
+        frame(original)
         click('.preview-bar button:nth-child(3)')
         assert script("return document.querySelector('pre').textContent") == html
         script("""
@@ -150,6 +156,6 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         """))
     assert original not in script("return [...document.querySelectorAll('.rsi-file-viewer iframe')]")
     result = {'formats': list(files), 'colors': colors, 'wrap': True, 'highlights': highlights, 'watch': True,
-              'opaque': True, 'source': True, 'frameRetired': True, 'violations': sorted(violations)}
+              'opaque': True, 'scripted': True, 'source': True, 'frameRetired': True, 'violations': sorted(violations)}
     (report / 'previews.json').write_text(json.dumps(result, indent=2))
     return result
