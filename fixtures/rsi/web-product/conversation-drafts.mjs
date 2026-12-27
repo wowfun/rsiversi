@@ -5,7 +5,7 @@ export async function verifyConversationDrafts(page) {
   const selected = page.locator('.rsi-session-item.is-active');
   const original = await selected.getAttribute('data-session-id');
   assert(original);
-  const prompt = page.locator('textarea[name="prompt"]');
+  const prompt = page.locator('[data-composer-input]');
   const uploadUrl = '**/api/v2/media/publish-file';
   const release = Promise.withResolvers();
   const intercept = async route => {
@@ -37,7 +37,7 @@ export async function verifyConversationDrafts(page) {
       return selected && selected.dataset.sessionId !== id;
     }, original);
     const other = await selected.getAttribute('data-session-id');
-    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await prompt.evaluate(field => field.value), '');
     assert.equal(await quotes.count(), 0);
     await prompt.fill('Independent second draft');
     const response = page.waitForResponse(uploadUrl);
@@ -49,7 +49,7 @@ export async function verifyConversationDrafts(page) {
     assert.equal(await chip.count(), 0);
     await page.locator(`[data-session-id="${original}"]`).click();
     await chip.waitFor();
-    assert.equal(await prompt.inputValue(), 'Draft for the original conversation');
+    assert.equal(await prompt.evaluate(field => field.value), 'Draft for the original conversation');
     assert.equal(await quotes.getAttribute('title'), quoted);
     await quotes.locator('button').click();
     assert.equal(await quotes.count(), 0);
@@ -57,7 +57,7 @@ export async function verifyConversationDrafts(page) {
     assert.equal(await page.locator(`[data-session-id="${other}"]`).count(), 0);
     await page.locator('[data-action="new-session"]').click();
     await page.waitForFunction(id => document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === id, other);
-    assert.equal(await prompt.inputValue(), 'Independent second draft');
+    assert.equal(await prompt.evaluate(field => field.value), 'Independent second draft');
     assert.equal(await chip.count(), 0);
     return {upload_status:receipt.status(), uploaded_bytes:file.bytes, isolated_drafts:2};
   } finally {

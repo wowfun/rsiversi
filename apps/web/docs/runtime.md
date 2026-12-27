@@ -301,11 +301,20 @@ uses one `session/history/11/read` with limit one and the exclusive cursor
 immediately after the indicated Fact. The result stays with the mounted
 detail. A Session change or a different record invalidates a pending read.
 
-While the slash or skill menu is open, the composer reads
+The editable composer projects DOM text and atomic path and skill spans
+onto draft offsets in UTF-16 code units. The original spelling supplies the
+offsets and clipboard text. A command, staged session or selected quote
+adds no characters to the editable body. The editor adds no durable state.
+
+While the slash or unquoted mention menu is open, the composer reads
 `rsi.workspace-skills` with one `session/resource/1/read` List request
 for the attached Session. It displays only the returned human catalog.
 Closing the trigger cancels unfinished work and releases the catalog.
 A command remains usable while discovery is pending or unavailable.
+A source can request a later update through `request.refreshAfter(delayMs)`.
+Schedule once after the source settles. Replacing a query or closing the
+menu cancels its lookups and timers. Sources without this request do no
+polling.
 
 Answer feedback keeps its per-Fact version check. Session feedback uses
 one append to the [Session plugin records](../../../crates/rsi/session-api/README.md)

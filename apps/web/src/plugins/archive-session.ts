@@ -62,7 +62,7 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
   function dismissNotice() { notice?.(); }
   scope.onDispose(dismissNotice);
   function recoverFocus() {
-    if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('textarea[name="prompt"]')?.focus();
+    if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('[data-composer-input]')?.focus();
   }
 
   function archived(target: ConversationLabel, kind: "archived" | "stoppedAndArchived") {

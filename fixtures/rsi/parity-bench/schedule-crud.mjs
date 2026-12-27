@@ -67,7 +67,7 @@ try {
     service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true });
     await connectWithLocalLaunch(page, service.launchUrl);
     await fixtureDefaultWorkspace(page, service.home);
-    await page.locator('textarea[name="prompt"]').fill('Seed schedule CRUD conversation');
+    await page.locator('[data-composer-input]').fill('Seed schedule CRUD conversation');
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
     sourceSession = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');

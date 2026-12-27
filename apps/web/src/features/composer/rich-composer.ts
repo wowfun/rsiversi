@@ -1,4 +1,5 @@
-import {formatMention, inlineMentions, mentionPath} from "./mentions.ts";
+import {referenceIcon, type DraftInput} from "./draft-editor.ts";
+import {formatMention, mentionPath} from "./mentions.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import { workspacePathHex } from "../files/file-path.ts";
@@ -12,7 +13,7 @@ import {
 } from "../../models/session-store.ts";
 import type { WorkspacePathCandidate } from "../../models/workspace-files.ts";
 
-export type TriggerKind = "/" | "@" | "$";
+export type TriggerKind = "/" | "@";
 
 export interface DetectedTrigger {
   trigger: TriggerKind;
@@ -82,7 +83,7 @@ export function detectComposerTrigger(
   const before = text.slice(0, caret);
 
   const at = before.includes("@");
-  if (!at && !before.includes("/") && !before.includes("$")) return null;
+  if (!at && !before.includes("/")) return null;
   if (at && before.includes('"')) {
     const quote = before.lastIndexOf('"');
     const start = quote - 1;
@@ -98,7 +99,7 @@ export function detectComposerTrigger(
 
   // Skip ordinary word and line prefixes. Consume each candidate once,
   // including when tabs or other whitespace separate the remaining words.
-  const token = /(?<=^|[\s([{])([/@$])(\S*)/g;
+  const token = /(?<=^|[\s([{])([/@])(\S*)/g;
   if (before.includes(" ")) token.lastIndex = before.lastIndexOf(" ");
   if (before.includes("\n", token.lastIndex)) token.lastIndex = before.lastIndexOf("\n");
   let match;
@@ -124,7 +125,7 @@ export function detectComposerTrigger(
 }
 
 export interface RichComposerController {
-  readonly tokenBar: HTMLDivElement;
+  readonly tokenBar: HTMLElement;
   isActive(): boolean;
   refresh(text?: string): Promise<void>;
   close(): void;
@@ -138,11 +139,11 @@ export interface RichComposerController {
 
 export interface RichComposerOptions {
   doc: Document;
-  input: HTMLTextAreaElement;
+  input: DraftInput;
   list: HTMLElement;
   launcher: HTMLButtonElement;
   viewport: HTMLElement;
-  lookupFiles: (query: string, signal: AbortSignal) => Promise<WorkspacePathCandidate[]>;
+  lookupFiles: (query: string, request: {signal: AbortSignal; refreshAfter(delayMs:number):void}) => Promise<WorkspacePathCandidate[]>;
   getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId" | "activeWorkspace">;
   lookupCommands: (signal: AbortSignal) => Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }>;
   lookupSkills: (signal: AbortSignal) => Promise<SessionSkillDescriptor[]>;
@@ -174,10 +175,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   launcher.onmousedown = event => event.preventDefault();
   launcher.onclick = toggleCommands;
 
-  const tokenBar = doc.createElement("div");
+  const tokenBar = doc.createElement("span");
   tokenBar.className = "rsi-composer-tokens";
   tokenBar.hidden = true;
 
+  const loadingRow = doc.createElement("div");
+  loadingRow.className = "rsi-trigger-loading";
+  loadingRow.setAttribute("role","status");
+  loadingRow.setAttribute("aria-label",t("workspace.loading"));
+  let updateReferences: (()=>void) | undefined;
+  let fileQuery: AbortController | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let navigated = false;
   let pending: AbortController | undefined;
   let commands: ReturnType<RichComposerOptions["lookupCommands"]> | undefined;
   let skills: ReturnType<RichComposerOptions["lookupSkills"]> | undefined;
@@ -207,7 +216,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     bounds.observe(viewport);
     bounds.observe(input);
     viewport.addEventListener("scroll", fitMenu);
-    input.addEventListener("selectionchange", onSelectionChange);
+    doc.addEventListener("selectionchange", onSelectionChange);
   }
 
   function startLookup() {
@@ -215,8 +224,23 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     return pending.signal;
   }
 
+  function cancelQuery() {
+    updateReferences = undefined;
+    fileQuery?.abort();
+    fileQuery = undefined;
+    clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+    navigated = false;
+  }
+
+  function showLoading() {
+    results.append(loadingRow);
+    if (menu.hidden) openMenu();
+  }
+
   function close(): void {
     if (!activeTrigger) return;
+    cancelQuery();
     pending?.abort();
     pending = undefined;
     commands = undefined;
@@ -232,13 +256,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (menu.hidden) return;
     bounds?.disconnect();
     viewport.removeEventListener("scroll", fitMenu);
-    input.removeEventListener("selectionchange", onSelectionChange);
+    doc.removeEventListener("selectionchange", onSelectionChange);
     menu.hidden = true;
   }
 
   function clearOptions() {
     activeOptions.length = 0;
     optionButtons.length = 0;
+    selectedIndex = 0;
     if (!menu.hidden) {
       list.replaceChildren();
       results.replaceChildren(list);
@@ -248,7 +273,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function highlight(index: number, scroll = true): void {
-    if (index !== selectedIndex) optionButtons[selectedIndex]!.setAttribute("aria-selected", "false");
+    if (index !== selectedIndex) optionButtons[selectedIndex]?.setAttribute("aria-selected", "false");
     selectedIndex = index;
     const btn = optionButtons[selectedIndex]!;
     btn.setAttribute("aria-selected", "true");
@@ -256,45 +281,26 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (scroll) btn.scrollIntoView({ block: "nearest" });
   }
 
-  function removeMention(label: string): void {
-    const text = input.value;
-    for (const mention of inlineMentions(text)) {
-      if (mention.label !== label) continue;
-      let {start, end} = mention;
-      if (text[end] === " ") end++;
-      else if (text[start - 1] === " " && start > 1 && !/\s/.test(text[start - 2]!)) start--;
-      input.setRangeText("", start, end, "end");
-      options.onEdited();
-      syncTokens();
-      break;
-    }
-  }
-
-  function syncTokens(value = input.value): void {
+  function syncTokens(value?: string): void {
+    if (value !== undefined) input.decorate(value,true);
+    updateReferences?.();
     const staged = options.getStagedReferences();
-    if (
-      !commandClaim &&
-      staged.length === 0 &&
-      tokenBar.childElementCount === 0 &&
-      tokenBar.hidden &&
-      !value.includes("@") &&
-      !value.includes("$")
-    ) {
-      return;
-    }
+    if (!commandClaim && !staged.length && tokenBar.hidden) return;
     let index = 0;
-    function show(kind: "command" | "session" | "dir" | "file" | "skill", label: string, ref?: DraftReference) {
+    function show(kind: "command" | "session", label: string, ref?: DraftReference) {
       const sessionId = ref?.sourceSessionId;
       const old = tokenBar.children[index++] as HTMLElement | undefined;
       const caption = ref?.pending ? label + " · " + t("composer.referencePending") : label;
-      if (old?.classList.contains("rsi-token-" + kind) && old.firstChild!.textContent === caption &&
+      if (old?.classList.contains("rsi-token-" + kind) && old.children[kind === "session" ? 1 : 0]!.textContent === caption &&
           old.dataset.sessionRefId === sessionId) return;
       const pill = doc.createElement("span");
       pill.className = "rsi-token-pill rsi-token-" + kind;
       if (kind === "command") pill.dataset.commandPill = label.slice(1);
-      else if (kind === "skill") pill.dataset.skillPill = label.slice(1);
       else pill.dataset.referencePill = kind;
-      if (sessionId) pill.dataset.sessionRefId = sessionId;
+      if (sessionId) {
+        pill.dataset.sessionRefId = sessionId;
+        pill.append(referenceIcon(doc,"session"));
+      }
       const text = doc.createElement("span");
       text.textContent = caption;
       text.title = caption;
@@ -310,7 +316,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         } else if (kind === "command") {
           clearCommandClaim();
           options.onEdited();
-        } else removeMention(label);
+        }
         input.focus();
       };
       pill.append(text, button);
@@ -330,12 +336,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       }
     }
     for (const ref of staged) show("session", "@" + ref.label, ref);
-    for (const {label} of inlineMentions(value)) {
-      const kind = label.startsWith("$") ? "skill" : label.endsWith("/") ? "dir" : "file";
-      show(kind, label);
-    }
     while (tokenBar.childElementCount > index) tokenBar.lastChild!.remove();
     if (tokenBar.hidden !== (index === 0)) tokenBar.hidden = index === 0;
+    input.syncReferenceIcons();
   }
 
   function clearCommandClaim() {
@@ -345,7 +348,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function replaceRange(replacement: string, trigger: DetectedTrigger): void {
-    input.setRangeText(replacement, trigger.start, trigger.end, "end");
+    input.setRangeText(replacement, trigger.start, trigger.end);
   }
 
   function pickOption(option: TriggerOption, mode: "pick" | "drill"): void {
@@ -365,7 +368,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       options.onEdited();
       input.focus();
       close();
-      syncTokens();
+      input.decorate(input.value,true);
       return;
     }
 
@@ -383,7 +386,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       replaceRange(option.replacement + trailing, trigger);
       close();
       options.onEdited();
-      syncTokens();
+      input.decorate(input.value,true);
       input.focus();
       return;
     }
@@ -502,7 +505,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       main.textContent = `@${option.title}`;
       meta.textContent = option.cwd;
     } else if (option.kind === "skill") {
-      main.textContent = option.replacement;
+      main.textContent = activeTrigger?.trigger === "@" ? "@" + option.replacement.slice(1) : option.replacement;
       meta.textContent = option.description;
     } else if (option.kind === "command") {
       const name = "/" + option.name;
@@ -542,13 +545,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   async function refresh(text = input.value, drilled = false): Promise<void> {
-    syncTokens(text);
-    if (!activeTrigger && !text.includes("@") && !text.includes("/") && !text.includes("$")) {
+    const caret = input.decorate(text);
+    if (!activeTrigger && !text.includes("@") && !text.includes("/")) {
       dismissedHit = null;
       return;
     }
-    const pos = input.selectionStart;
-    if (pos !== input.selectionEnd) return close();
+    const {start:pos,end} = caret ?? input.selection();
+    if (pos !== end) return close();
     const detected = detectComposerTrigger(text, pos, {
       hasCommandClaim: commandClaim !== null,
     });
@@ -558,14 +561,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
     if (dismissedHit && sameTrigger(dismissedHit, detected)) return;
     dismissedHit = null;
-    if (pending && activeTrigger && !activeTrigger.launched && sameTrigger(activeTrigger, detected)) return;
-    if (detected.trigger !== "@" && activeTrigger?.trigger === detected.trigger
-      && activeTrigger.start === detected.start && !activeTrigger.launched) {
+    if ((pending || fileQuery) && activeTrigger && !activeTrigger.launched && sameTrigger(activeTrigger, detected)) return updateReferences?.();
+    if (activeTrigger?.trigger === detected.trigger && activeTrigger.start === detected.start && !activeTrigger.launched) {
+      cancelQuery();
       clearOptions();
     } else {
       close();
     }
-    await show(detected, drilled);
+    await show(detected, drilled, pos);
   }
 
   function toggleCommands() {
@@ -573,7 +576,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     close();
     input.focus();
     if (open) return;
-    const {selectionStart: start, selectionEnd: end} = input;
+    const {start,end} = input.selection();
     void show({
       trigger: "/", query: "", quoted: false, start, end, launched: true,
       leading: !/\S/.test(input.value.slice(0, start)),
@@ -588,41 +591,132 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     } satisfies TriggerOption;
   }
 
-  async function show(detected: ActiveTrigger, drilled = false) {
-    caretAtOpen = input.selectionStart;
-    activeTrigger = detected;
-    let fileCount = 0;
-    let commandNames:Set<string> | undefined;
-    if (detected.trigger === "@") {
-      let query = detected.query;
-      if (/^(?:[\\/]|[a-z]:[\\/])/i.test(query)) {
-        query = mentionPath(query, options.getSessionDirectory().activeWorkspace?.path);
-        if (query === ".") query = "";
+  function matchingSkills(matches: SessionSkillDescriptor[], trigger:DetectedTrigger, commandNames?:Set<string>) {
+    const query = trigger.query.toLowerCase();
+    const choices: TriggerOption[] = [];
+    for (const sk of matches) {
+      if (query && !sk.name.toLowerCase().includes(query) && !sk.description.toLowerCase().includes(query)) continue;
+      const slash = trigger.trigger === "/" && trigger.leading;
+      const conflict = sk.name === "skill" || commandNames?.has(sk.name.toLowerCase());
+      choices.push({
+        kind: "skill",
+        replacement: slash ? (conflict ? "/skill " : "/") + sk.name : "$" + sk.name,
+        description: sk.model_readable === false ? t("composer.userOnly")+" · "+sk.description : sk.description,
+      });
+    }
+    return choices;
+  }
+
+  function matchingSessions(query: string) {
+    const references = options.getStagedReferences();
+    const choices: TriggerOption[] = [];
+    if (references.length >= MAXIMUM_MESSAGE_REFERENCES) return choices;
+    const {sessions, activeSessionId} = options.getSessionDirectory();
+    for (const item of sessions) {
+      if (item.sessionId === activeSessionId || item.archived || item.draftKind) continue;
+      if (!canReference(references,item.sessionId)) continue;
+      if (query && !item.title?.toLowerCase().includes(query)) continue;
+      choices.push({kind:"session",sessionId:item.sessionId,title:item.title ?? item.sessionId,cwd:item.cwd});
+      if (choices.length === 6) break;
+    }
+    return choices;
+  }
+
+  async function showMentions(detected:ActiveTrigger, drilled:boolean) {
+    let query = detected.query;
+    if (/^(?:[\\/]|[a-z]:[\\/])/i.test(query)) {
+      query = mentionPath(query, options.getSessionDirectory().activeWorkspace?.path);
+      if (query === ".") query = "";
+    }
+    const pathsOnly = drilled || detected.quoted || query.includes("/");
+    let sessions = pathsOnly ? [] : matchingSessions(query.toLowerCase());
+    const prefix = drilled ? detected.query : "";
+    let skillChoices: TriggerOption[] = [];
+    let files: TriggerOption[] = [];
+    let loadingFiles = true;
+    let loadingSkills = !pathsOnly;
+
+    const paint = () => {
+      const selected = activeOptions[selectedIndex];
+      const loading = loadingSkills || loadingFiles;
+      clearOptions();
+      if (prefix) renderBreadcrumb(detected);
+      const mixed = !!(sessions.length || skillChoices.length);
+      list.setAttribute("aria-label",t(mixed ? "composer.triggerSuggestions" : "composer.fileSuggestions"));
+      const section = (title:string, items:TriggerOption[]) => {
+        if (!items.length) return;
+        if (mixed) appendSectionHeader(title);
+        for (const option of items) {
+          appendOptionButton(option,activeOptions.length,prefix);
+          activeOptions.push(option);
+        }
+      };
+      section(t("composer.section.files"),files);
+      section(t("composer.section.skills"),skillChoices);
+      section(t("composer.section.sessions"),sessions);
+      if (activeOptions.length) {
+        showList();
+        if (selected && navigated) {
+          const retained = activeOptions.findIndex(option => option === selected ||
+            ("mention" in option && "mention" in selected && option.mention === selected.mention) ||
+            (option.kind === "session" && selected.kind === "session" && option.sessionId === selected.sessionId));
+          if (retained >= 0) highlight(retained);
+        }
+      } else if (!loading && !prefix) return hideMenu();
+      else {
+        list.hidden = true;
+        openMenu();
       }
-      const files = await options.lookupFiles(query, startLookup());
-      if (activeTrigger !== detected) return;
-      for (const item of files) {
-        // Only labels with a replacement character might have lost filename bytes.
+      if (loading) results.append(loadingRow);
+      else if (!activeOptions.length) {
+        const empty = doc.createElement("div");
+        empty.setAttribute("role","status");
+        empty.textContent = t("files.noMatches");
+        results.append(empty);
+      }
+    };
+
+    const {signal} = fileQuery = new AbortController();
+    const loadFiles = async () => {
+      let delay:number | undefined;
+      const matches = await options.lookupFiles(query,{signal,refreshAfter(ms) { delay = ms; }});
+      if (signal.aborted) return;
+      files = [];
+      for (const item of matches) {
         if (item.display_path.includes("\uFFFD") && workspacePathHex(item.display_path) !== item.path) continue;
         const dir = item.kind === "directory";
         const displayPath = dir ? item.display_path + "/" : item.display_path;
-        const mention = formatMention(displayPath, detected.quoted);
-        if (mention) activeOptions.push({kind: dir ? "dir" : "file", displayPath, mention});
+        const mention = formatMention(displayPath,detected.quoted);
+        if (mention) files.push({kind:dir ? "dir" : "file", displayPath, mention});
       }
-      fileCount = activeOptions.length;
-      const references = options.getStagedReferences();
-      if (!detected.quoted && references.length < MAXIMUM_MESSAGE_REFERENCES) {
-        const lowerQuery = detected.query.toLowerCase();
-        const { sessions, activeSessionId } = options.getSessionDirectory();
-        for (const item of sessions) {
-          if (item.sessionId === activeSessionId || item.archived || item.draftKind) continue;
-          if (!canReference(references,item.sessionId)) continue;
-          if (lowerQuery && !item.title?.toLowerCase().includes(lowerQuery)) continue;
-          activeOptions.push({kind: "session", sessionId: item.sessionId, title: item.title ?? item.sessionId, cwd: item.cwd});
-          if (activeOptions.length === fileCount + 6) break;
-        }
-      }
-    } else if (detected.trigger === "/") {
+      loadingFiles = false;
+      paint();
+      if (delay !== undefined) refreshTimer = setTimeout(loadFiles,delay);
+    };
+    if (!pathsOnly) updateReferences = () => {
+      sessions = matchingSessions(query.toLowerCase());
+      paint();
+    };
+    const paths = loadFiles();
+    const available = pathsOnly ? undefined : (skills ??= options.lookupSkills(startLookup()));
+    if (sessions.length) paint();
+    else showLoading();
+    if (available) {
+      const matches = await available;
+      if (activeTrigger !== detected) return;
+      skillChoices = matchingSkills(matches,detected);
+      loadingSkills = false;
+      if (skillChoices.length || !loadingFiles) paint();
+    }
+    await paths;
+  }
+
+  async function show(detected: ActiveTrigger, drilled = false, caret = detected.start) {
+    caretAtOpen = caret;
+    activeTrigger = detected;
+    if (detected.trigger === "@") return showMentions(detected,drilled);
+    let commandNames: Set<string>;
+    {
       if (detected.launched) {
         launcher.setAttribute("aria-expanded", "true");
         list.setAttribute("aria-label", t("composer.triggerSuggestions"));
@@ -630,7 +724,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         activeOptions.push(file);
         appendOptionButton(file, 0, "");
         showList();
-      }
+      } else showLoading();
       commands ??= options.lookupCommands(startLookup());
       if (!detected.launched) skills ??= options.lookupSkills(startLookup());
       const hostResult = await commands;
@@ -675,59 +769,27 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         showList();
       }
     }
-    if (detected.trigger !== "@" && !detected.launched) {
-      const matches = await (skills ??= options.lookupSkills(startLookup()));
-      if (activeTrigger !== detected) return;
-      const lowerQuery = detected.query.toLowerCase();
-      for (const sk of matches) {
-        if (lowerQuery && !sk.name.toLowerCase().includes(lowerQuery) && !sk.description.toLowerCase().includes(lowerQuery)) {
-          continue;
-        }
-        const slash = detected.trigger === "/" && detected.leading;
-        const conflict = sk.name === "skill" || commandNames?.has(sk.name.toLowerCase());
-        activeOptions.push({
-          kind: "skill",
-          replacement: slash ? (conflict ? "/skill " : "/") + sk.name : "$" + sk.name,
-          description: sk.model_readable === false ? t("composer.userOnly")+" · "+sk.description : sk.description,
-        });
-      }
-    }
-
-    pending = undefined;
-    const prefix = drilled ? detected.query : "";
-    if (prefix) renderBreadcrumb(detected);
-    if (!activeOptions.length) {
-      if (!prefix) return hideMenu();
-      const empty = doc.createElement("div");
-      empty.setAttribute("role", "status");
-      empty.textContent = t("files.noMatches");
-      results.append(empty);
-      list.hidden = true;
-      openMenu();
-      return;
-    }
-
-    const sessions = detected.trigger === "@" && activeOptions.length > fileCount;
     if (!detected.launched) {
-      list.setAttribute("aria-label", t(detected.trigger === "@" && !sessions ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
+      const matches = await skills!;
+      if (activeTrigger !== detected) return;
+      activeOptions.push(...matchingSkills(matches,detected,commandNames));
     }
-    if (detected.trigger === "@") {
-      if (fileCount && sessions) appendSectionHeader(t("composer.section.files"));
-    } else if (activeOptions.length > optionButtons.length) {
+    pending = undefined;
+    loadingRow.remove();
+    if (!activeOptions.length) return hideMenu();
+    list.setAttribute("aria-label",t("composer.triggerSuggestions"));
+    if (activeOptions.length > optionButtons.length) {
       appendSectionHeader(t("composer.section.skills"));
+      const preserve = optionButtons.length > 0;
+      for (let i=optionButtons.length; i<activeOptions.length; i++) appendOptionButton(activeOptions[i]!,i,"");
+      showList(preserve);
     }
-    const preserve = optionButtons.length > 0;
-    for (let index = optionButtons.length; index < activeOptions.length; index++) {
-      if (sessions && index === fileCount) appendSectionHeader(t("composer.section.sessions"));
-      appendOptionButton(activeOptions[index]!, index, prefix);
-    }
-    showList(preserve);
   }
 
   function showList(preserve = false) {
     list.style.gridRow = "1 / span " + list.childElementCount;
+    list.hidden = false;
     if (menu.hidden) {
-      list.hidden = false;
       openMenu();
     } else if (preserve || activeTrigger?.launched) {
       return;
@@ -737,7 +799,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function caretMoved() {
-    return input.selectionStart !== caretAtOpen || input.selectionEnd !== (activeTrigger?.launched ? activeTrigger.end : caretAtOpen);
+    const {start,end} = input.selection();
+    return start !== caretAtOpen || end !== (activeTrigger?.launched ? activeTrigger.end : caretAtOpen);
   }
   const onSelectionChange = () => {
     if (caretAtOpen >= 0 && caretMoved()) close();
@@ -749,14 +812,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (event.isComposing || event.keyCode === 229) return false;
     if (event.target !== input || event.altKey || event.ctrlKey || event.metaKey) return false;
 
-    if (event.key === "Backspace" && commandClaim && input.value === "" && input.selectionStart === 0) {
+    if (event.key === "Backspace" && commandClaim && input.value === "" && input.selection().start === 0) {
       clearCommandClaim();
       options.onEdited();
       event.preventDefault();
       return true;
     }
 
-    if (event.key === "Escape" && (pending || !menu.hidden)) {
+    if ((event.key === "Escape" || (event.key === "Tab" && event.shiftKey)) && !menu.hidden) {
       dismissedHit = activeTrigger?.launched ? null : activeTrigger;
       close();
       event.preventDefault();
@@ -776,6 +839,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       case "ArrowDown":
       case "ArrowUp": {
         const count = optionButtons.length;
+        navigated = true;
         highlight((selectedIndex + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
         event.preventDefault();
         return true;
@@ -797,7 +861,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     refreshLabels,
     dispose() {
       close();
-      input.removeEventListener("selectionchange", onSelectionChange);
+      doc.removeEventListener("selectionchange", onSelectionChange);
       input.removeEventListener("blur", close);
       input.removeEventListener("compositionstart", close);
       launcher.onmousedown = launcher.onclick = null;

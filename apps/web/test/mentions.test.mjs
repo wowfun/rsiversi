@@ -9,7 +9,7 @@ test("sent path references preserve quoted spelling, line selectors and punctuat
     '@src/a.ts#L9','@"notes/file one.md"#L12-L14','@docs/','@Makefile','@src/a.ts#L9',
   ]);
   assert.deepEqual([...inlineMentions(input)].map(m => m.label), [
-    '@src/a.ts#L9','@notes/file one.md#L12-L14','@docs/','$demo',
+    '@src/a.ts#L9','@notes/file one.md#L12-L14','@docs/','@src/a.ts#L9','$demo',
   ]);
   assert.deepEqual([...pathMentions('x@y.org @"" @"unfinished @ $skill')], []);
 });

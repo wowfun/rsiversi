@@ -80,7 +80,7 @@ MCP_SECRET={kind='literal',value='private-fixture-secret'}
     await selectBlankWorkspace(page, workspace.id);
     await page.locator('button[data-action=new-session]').click();
     await page.locator('[data-action=conversation-actions]').waitFor();
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Please start an external delegation');
     await page.locator('[data-action=send-prompt]').click();
     await page.locator('.rsi-entry-assistant .rsi-entry-body').first().waitFor();

@@ -36,7 +36,7 @@ import {
   createRichComposer,
   detectComposerTrigger,
 } from "../src/features/composer/rich-composer.ts";
-import {formatMention, mentionPath} from "../src/features/composer/mentions.ts";
+import {formatMention, inlineMentions, mentionDeletion, mentionPath} from "../src/features/composer/mentions.ts";
 import {
   createQuotePreviewController,
   splitLeadingBlockquotes,
@@ -1799,12 +1799,20 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
 // 5. Rich Composer, QuotePreview, ModelSelection, PermissionPresets
 // =========================================================================
 
+function triggerInput(doc) {
+  const field = doc.createElement("div");
+  field.decorate = field.syncReferenceIcons = () => {};
+  field.selection = () => ({start:field.selectionStart,end:field.selectionEnd});
+  return field;
+}
+
 test("composer completes quoted directories, preserving the open quote only while drilling", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const queries = [];
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => {
@@ -1846,7 +1854,7 @@ test("completion preserves the earliest eligible boundary, quote and caret span"
   assert.equal(at('@"a b\nmore|'), null);
   assert.equal(at('a@"file name|'), null);
   assert.equal(at('see@not-a-token|'), null);
-  assert.equal(at('first\u3000$field| rest').trigger, "$");
+  assert.equal(at('first\u3000$field| rest'), null);
   assert.equal(at("see @my|.js").end, 7);
   assert.equal(at(' //a|'), null);
   assert.equal(detectComposerTrigger("/plan",5,{hasCommandClaim:true}),null);
@@ -1858,9 +1866,10 @@ test("completion preserves the earliest eligible boundary, quote and caret span"
 
 test("a quoted drill in the middle of the draft preserves later prose, punctuation and references", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => query === "my docs/"
@@ -1888,9 +1897,10 @@ test("a quoted drill in the middle of the draft preserves later prose, punctuati
 
 test("only current choices at the opening caret can edit the composer", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => [{kind: "file", display_path: query + ".txt"}],
@@ -1923,10 +1933,11 @@ test("only current choices at the opening caret can edit the composer", async ()
 
 test("folder controls can leave an empty listing and cannot act on a later menu", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const queries = [];
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => {
@@ -1969,15 +1980,16 @@ test("folder controls can leave an empty listing and cannot act on a later menu"
 
 test("Escape aborts a pending path lookup and dismisses that hit until the user edits it", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   list.hidden = true;
   const deferred = Promise.withResolvers();
   const requests = [];
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
-    lookupFiles: (query, signal) => {
+    lookupFiles: (query, {signal}) => {
       requests.push(signal);
       return deferred.promise;
     },
@@ -1999,12 +2011,64 @@ test("Escape aborts a pending path lookup and dismisses that hit until the user 
   await composer.refresh();
   assert.equal(requests.length, 2);
   assert(!list.hidden);
+  assert(composer.keyDown({key:"Tab",shiftKey:true,target:input,preventDefault() {}}));
+  assert(list.hidden);
+  assert.equal(input.value,"@ab");
+  composer.dispose();
+});
+
+test("mixed references stay selectable while a second source loads and a path refresh is pending", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {doc} = createFakeDoc();
+  const input = triggerInput(doc);
+  const list = doc.createElement("div");
+  const paths = Promise.withResolvers();
+  const skills = Promise.withResolvers();
+  const requests = [];
+  const composer = createRichComposer({
+    doc, input, list, launcher:doc.createElement("button"), viewport:doc.body,
+    getSessionDirectory: () => ({sessions:[{sessionId:"1",title:"Review",cwd:"/docs"}]}),
+    getStagedReferences: () => [],
+    lookupSkills: () => skills.promise,
+    lookupFiles: (query, request) => {
+      requests.push(request);
+      request.refreshAfter(25);
+      return requests.length === 1 ? paths.promise : Promise.resolve([{kind:"file",display_path:"report.md"}]);
+    },
+  });
+  const rows = () => list.querySelectorAll('[role="option"]').map(el => el.firstChild.textContent);
+  const key = key => composer.keyDown({key,target:input,preventDefault() {}});
+  input.value = "@re";
+  input.selectionStart = input.selectionEnd = 3;
+  const loading = composer.refresh();
+  assert.deepEqual(rows(), ["@Review"]);
+  assert(list.querySelector(".rsi-trigger-loading"));
+  skills.resolve([{name:"research",description:"Search"}]);
+  await Promise.resolve();
+  assert.deepEqual(rows(), ["@research","@Review"]);
+  assert(key("ArrowDown"));
+  t.mock.timers.tick(50);
+  assert.equal(requests.length,1);
+  paths.resolve([{kind:"file",display_path:"readme.md"}]);
+  await loading;
+  assert.deepEqual(rows(), ["@readme.md","@research","@Review"]);
+  assert.equal(list.querySelector('[aria-selected="true"]').firstChild.textContent,"@Review");
+  assert.equal(list.querySelector(".rsi-trigger-loading"),null);
+  t.mock.timers.tick(25);
+  await Promise.resolve();
+  assert.deepEqual(rows(), ["@report.md","@research","@Review"]);
+  assert.equal(list.querySelector('[aria-selected="true"]').firstChild.textContent,"@Review");
+  assert(key("Escape"));
+  assert(requests[1].signal.aborted);
+  t.mock.timers.tick(25);
+  assert.equal(requests.length,2);
+  assert(list.hidden);
   composer.dispose();
 });
 
 test("session suggestions stop after the first six eligible matches, following files", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const sessions = [
     { sessionId: "active" }, { archived: true }, { draftKind: "local" }, { draftKind: "shared" },
@@ -2013,6 +2077,7 @@ test("session suggestions stop after the first six eligible matches, following f
   sessions.push({ get title() { assert.fail("scanned beyond the last visible match"); } });
   const references = [];
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async () => [{ kind: "file", display_path: "items.md" }],
@@ -2039,64 +2104,31 @@ test("session suggestions stop after the first six eligible matches, following f
 });
 
 test("removing a mention edits the first exact span and preserves surrounding text", () => {
-  const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
-  const list = doc.createElement("div");
-  const edits = [];
-  const composer = createRichComposer({doc, input, list, launcher: doc.createElement("button"), viewport: doc.body, getStagedReferences: () => [], onEdited: () => edits.push(input.value)});
-  const bar = composer.tokenBar;
-  doc.body.append(bar, input);
   function remove(text, label, expected) {
-    input.value = text;
-    composer.syncTokens();
-    const target = bar.children.find(el => el.firstChild.textContent === label);
-    assert.ok(target, label);
-    target.lastChild.focus();
-    target.lastChild.click();
-    assert.equal(input.value, expected);
-    assert.equal(edits.at(-1), expected);
-    assert.equal(doc.activeElement, input);
+    const match = [...inlineMentions(text)].find(token=>token.label === label);
+    assert(match,label);
+    const {start,end}=mentionDeletion(text,match);
+    assert.equal(text.slice(0,start) + text.slice(end),expected);
   }
   remove("  $lint-fast $lint done", "$lint", "  $lint-fast done");
   remove("  @a.tsx @a.ts \n  after", "@a.ts", "  @a.tsx \n  after");
   remove('  @"src/dir.ts" tail', "@src/dir.ts", "  tail");
   remove('@"src/docs/" next', "@src/docs/", "next");
   remove('@"my $skill @other.ts folder/a.txt" @a.ts', "@a.ts", '@"my $skill @other.ts folder/a.txt"');
-  assert.equal(bar.childElementCount, 1);
   remove("See (@src/foo.ts), @src/foo.ts.", "@src/foo.ts", "See (), @src/foo.ts.");
-  assert.equal(bar.childElementCount, 1);
   remove("See this @src/foo.ts.", "@src/foo.ts", "See this.");
   remove("在此\n  @图.png。", "@图.png", "在此\n  。");
   remove('read @"a.ts" @a.ts again', "@a.ts", "read @a.ts again");
   remove("read @a.ts again", "@a.ts", "read again");
-  assert(bar.hidden);
-  composer.dispose();
-});
-
-test("draft edits keep the same controls and remove the current occurrence after it moves", () => {
-  const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
-  const list = doc.createElement("div");
-  const composer = createRichComposer({doc, input, list, launcher: doc.createElement("button"), viewport: doc.body, getStagedReferences: () => [], onEdited() {}});
-  input.value = "Read $check @src/ @app.ts ";
-  composer.syncTokens();
-  const first = composer.tokenBar.children;
-  const actions = first.map(el => el.lastChild.onclick);
-  assert.deepEqual(first.map(el => el.firstChild.textContent), ["$check", "@src/", "@app.ts"]);
-  input.value = "📝 " + input.value;
-  composer.syncTokens();
-  first.forEach((el, index) => {
-    assert.equal(composer.tokenBar.children[index], el);
-    assert.equal(el.lastChild.onclick, actions[index]);
-  });
-  first[1].lastChild.click();
-  assert.equal(input.value, "📝 Read $check @app.ts ");
-  composer.dispose();
+  const text = "See @a.ts and @a.ts.";
+  const second = [...inlineMentions(text)][1];
+  const {start,end} = mentionDeletion(text,second);
+  assert.equal(text.slice(0,start)+text.slice(end),"See @a.ts and.");
 });
 
 test("a reused conversation label removes the current draft's version", () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const first = {sourceSessionId:"one", label:"Docs", raw:{}};
   const second = {...first, raw:{}};
@@ -2116,9 +2148,10 @@ test("a reused conversation label removes the current draft's version", () => {
 
 test("file suggestions only insert paths that round-trip through the mention grammar", async () => {
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    lookupSkills: async () => [],
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list, getStagedReferences: () => [], onEdited() {},
     getSessionDirectory: () => ({sessions: []}),
@@ -2139,15 +2172,14 @@ test("file suggestions only insert paths that round-trip through the mention gra
     for (let i = 0; i < index; i++) composer.keyDown({key:"ArrowDown", target:input, preventDefault() {}});
     composer.keyDown({key:"Enter", target:input, preventDefault() {}});
     assert.equal(input.value, '@"' + path + '" ');
-    composer.tokenBar.firstChild.lastChild.click();
-    assert.equal(input.value, "");
+
   }
   composer.dispose();
 });
 
 test("command and skill prefixes share one read per catalog until the picker closes", async () => {
   const {doc} = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const commands = Promise.withResolvers();
   const requests = [], skills = [];
@@ -2166,6 +2198,7 @@ test("command and skill prefixes share one read per catalog until the picker clo
       requests.push(signal);
       return result;
     },
+    lookupFiles: async () => [],
     async lookupSkills(signal) {
       skills.push(signal);
       return [{name: "review", description: ""}, {name: "render", description: ""}];
@@ -2202,13 +2235,15 @@ test("command and skill prefixes share one read per catalog until the picker clo
   assert(list.textContent.includes("/review"));
   assert.equal(skills.length,1);
   await edit("$re");
+  assert.equal(list.hidden,true);
+  await edit("@re");
   assert(list.textContent.includes("render"));
-  await edit("$rev");
+  await edit("@rev");
   assert(list.textContent.includes("review"));
   assert(!list.textContent.includes("render"));
   assert.equal(skills.length, 2);
   composer.close();
-  await edit("$rev");
+  await edit("@rev");
   assert.equal(skills.length, 3);
 
   const stale = edit("/");
@@ -2226,7 +2261,7 @@ test("command and skill prefixes share one read per catalog until the picker clo
 
 test("Add keeps the selection and offers files even while command discovery is pending", async () => {
   const {doc} = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   const launcher = doc.createElement("button");
   const catalog = Promise.withResolvers();
@@ -2270,7 +2305,7 @@ test("Add keeps the selection and offers files even while command discovery is p
   await catalog.promise;
   assert(list.textContent.includes("/review"));
   input.selectionEnd = 0;
-  input.dispatchEvent({type:"selectionchange"});
+  doc.dispatchEvent({type:"selectionchange"});
   assert(list.hidden);
   input.value = "/file";
   input.selectionStart = input.selectionEnd = 5;
@@ -2296,7 +2331,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   assert.equal(detectComposerTrigger("See @\"my file.ts\"", 16)?.quoted, true);
 
   const { doc } = createFakeDoc();
-  const input = doc.createElement("textarea");
+  const input = triggerInput(doc);
   const list = doc.createElement("div");
   doc.body.append(input, list);
 
@@ -2394,13 +2429,12 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
     assert.equal(composer.getCommandClaim(),null);
   }
 
-  // 5. $skill pill
-  input.value = "$td";
+  // 5. Unified file and skill completion.
+  input.value = "@td";
   input.selectionStart = input.selectionEnd = 3;
   await composer.refresh();
-  composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
+  list.querySelector('[data-trigger-kind="skill"]').click();
   assert.equal(input.value, "$tdd ");
-  assert.ok(composer.tokenBar.querySelector('[data-skill-pill="tdd"]'));
 
   composer.dispose();
 });
@@ -2564,14 +2598,17 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   const quotes = [];
   const qp = createQuotePreviewController({ doc, stage, scrollPort:stage, transcript, input: quoteInput, quotes });
   doc.body.append(qp.quoteStrip);
-  const range = {getClientRects: () => [{left:100, top:120, width:120, height:20, bottom:140, right:220}]};
   let reads = 0;
+  const range = {getClientRects: () => [{left:100, top:120, width:120, height:20, bottom:140, right:220}],
+    commonAncestorContainer:textNode, startContainer:textNode, endContainer:textNode,
+    startOffset:0, endOffset:textNode.data.length,
+    intersectsNode(node) { reads++; return node === textNode; }};
   win.getSelection = () => ({
     isCollapsed: false,
     rangeCount: 1,
     anchorNode: textNode,
     focusNode: textNode,
-    toString: () => { reads++; return "Important invariant"; },
+    toString: () => assert.fail("must preserve the selected markup"),
     getRangeAt: () => range,
     removeAllRanges() {},
   });

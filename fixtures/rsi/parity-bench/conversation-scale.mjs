@@ -450,7 +450,7 @@ async function measureFolding(page, service) {
 
 async function measureStreaming(page, payloads, folding, verified, corpusChars, service) {
   const native = product === 'native';
-  const editor = page.locator(native ? 'textarea[name="prompt"]' : '[data-composer-input][contenteditable="true"]');
+  const editor = page.locator(native ? '[data-composer-input]' : '[data-composer-input][contenteditable="true"]');
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button', { name: 'Send message', exact: true });
   const stop = native ? '[data-action="stop-turn"]' : 'button[aria-label="Stop generating"]';
   const answer = native ? '.rsi-entry-assistant .rsi-entry-body' : '[data-chat-flow-kind="assistant-step"]:not([hidden])';

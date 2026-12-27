@@ -174,7 +174,7 @@ async function nativeCorpus(page) {
   try {
     await connectWithLocalLaunch(page, service.launchUrl);
     const workspace = await fixtureDefaultWorkspace(page, service.home);
-    const editor = page.locator('textarea[name="prompt"]');
+    const editor = page.locator('[data-composer-input]');
     if (!measureTiming && !measureBlank) await privateDraft(editor, root);
     const fresh = 'sess_storage_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',

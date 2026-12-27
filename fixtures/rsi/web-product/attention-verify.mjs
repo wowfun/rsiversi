@@ -91,7 +91,7 @@ try {
   }, follow);
   await connectWithDeviceReceipt(reader, service.origin, service.register('Reading positions'));
   await fixtureDefaultWorkspace(reader, service.home);
-  await reader.locator('textarea[name="prompt"]').fill('UI Goal hold\n' + 'A line of notes.\n'.repeat(80));
+  await reader.locator('[data-composer-input]').fill('UI Goal hold\n' + 'A line of notes.\n'.repeat(80));
   await reader.locator('[data-action="send-prompt"]').click();
   await status(reader, 'running').waitFor();
   const sid = await row(reader).getAttribute('data-session-id');
@@ -170,7 +170,7 @@ try {
   await menu(reader, 'unread');
   for (const tab of [reader, peer]) await status(tab, 'unread').waitFor();
   await peer.bringToFront();
-  await peer.locator('textarea[name="prompt"]').fill('Keep the manual reminder');
+  await peer.locator('[data-composer-input]').fill('Keep the manual reminder');
   await peer.locator('[data-action="send-prompt"]').click();
   await feed(peer).getByText(/Reviewed: Keep the manual reminder/).waitFor();
   await waitUntil(() => second.marks.length > 0, 'second completion acknowledged');

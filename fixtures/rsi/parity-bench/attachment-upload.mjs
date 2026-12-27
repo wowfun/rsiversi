@@ -92,7 +92,7 @@ try {
     service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true });
     await connectWithLocalLaunch(page, service.launchUrl);
     await fixtureDefaultWorkspace(page, service.home);
-    await page.locator('textarea[name="prompt"]').fill('Seed attachment upload session');
+    await page.locator('[data-composer-input]').fill('Seed attachment upload session');
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
   } else {

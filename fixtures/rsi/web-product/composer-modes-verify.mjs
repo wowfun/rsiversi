@@ -34,7 +34,7 @@ try {
   await selectBlankWorkspace(page, workspace.id);
   await page.locator('button[data-action="new-session"]').click();
   await page.locator('[data-action="conversation-actions"]').waitFor();
-  const prompt = page.locator('textarea[name="prompt"]');
+  const prompt = page.locator('[data-composer-input]');
   const leave = page.getByRole('button', {name:'Leave plan mode'});
   async function enter() {
     await prompt.fill('/plan');

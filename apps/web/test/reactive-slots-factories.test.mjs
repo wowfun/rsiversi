@@ -254,7 +254,7 @@ test("Signal, Computed, selectStore, and MountScope enforce glitch-free memoizat
 
 test("client slots and factories preserve their rendering contracts", () => {
   const clientSlots = Object.entries(CLIENT_SLOT_CATALOG);
-  assert.equal(clientSlots.length, 146);
+  assert.equal(clientSlots.length, 147);
   const nativeSlots = Object.keys(NATIVE_SURFACE_SLOT_CATALOG);
   assert.deepEqual(nativeSlots.sort(), [
     "conversation.composer.toolbar", "main.panel", "settings.navigation.action", "sidebar.right.tab",
@@ -269,13 +269,14 @@ test("client slots and factories preserve their rendering contracts", () => {
     byKind[spec.kind] += 1;
     byScope[spec.scope] += 1;
   }
-  assert.deepEqual(byKind, { single: 51, list: 56, keyed: 30, chain: 5, hoc: 4 });
-  assert.deepEqual(byScope, { root: 72, session: 69, "session-maybe": 5 });
+  assert.deepEqual(byKind, { single: 51, list: 56, keyed: 31, chain: 5, hoc: 4 });
+  assert.deepEqual(byScope, { root: 72, session: 70, "session-maybe": 5 });
 
   assert.deepEqual(CLIENT_SLOT_CATALOG["sidebar.workspaces.header.action"], {kind: "list", scope: "root"});
   assert.deepEqual(CLIENT_SLOT_CATALOG["settings.trigger"], {kind: "single", scope: "root", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.workspace.mark"], {kind: "list", scope: "session", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.headline"], {kind: "hoc", scope: "root", inline: true});
+  assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.input.reference.icon"], {kind:"keyed",scope:"session",inline:true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.input.model.teamIcon"], {kind: "single", scope: "session", inline: true});
   for (const name of ["sidebar.panellist", "sidebar.panellist.trailing", "sidebar.session.row.trailing"]) {
     assert.deepEqual(CLIENT_SLOT_CATALOG[name], {kind: "list", scope: "root", inline: true});

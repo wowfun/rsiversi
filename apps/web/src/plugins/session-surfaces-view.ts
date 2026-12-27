@@ -335,7 +335,7 @@ export function createSessionSurfacesCoordinator(deps: {
         if (typeof doc.querySelector !== "function") return;
         const fallback =
           doc.querySelector<HTMLElement>('.rsi-right-dock [role="tab"][aria-selected="true"]') ??
-          doc.querySelector<HTMLElement>('textarea[name="prompt"]');
+          doc.querySelector<HTMLElement>('[data-composer-input]');
         fallback?.focus();
       });
     };

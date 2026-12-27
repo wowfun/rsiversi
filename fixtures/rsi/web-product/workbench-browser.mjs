@@ -295,7 +295,7 @@ export async function disconnectBrowser(page) {
 export async function verifySignOut(page, retryScreenshot) {
   const path = '**/api/v2/logout';
   const logout = page.locator('[data-action="logout"]');
-  const draft = page.locator('textarea[name="prompt"]');
+  const draft = page.locator('[data-composer-input]');
   const originalUrl = page.url();
   await draft.fill('Keep this unsent draft after a failed sign-out.');
   const confirm = page.locator('[data-action="confirm-logout"]');
@@ -317,7 +317,7 @@ export async function verifySignOut(page, retryScreenshot) {
     await dismiss();
     await confirm.waitFor({state:'detached'});
     assert(await page.locator('[data-action=footer-menu]').evaluate(el => el === document.activeElement));
-    assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
+    assert.equal(await draft.evaluate(field => field.value), 'Keep this unsent draft after a failed sign-out.');
   }
   page.off('request', record);
   assert.deepEqual(attempted, []);
@@ -328,7 +328,7 @@ export async function verifySignOut(page, retryScreenshot) {
       await confirm.click();
       await page.locator('.rsi-sidebar-footer [role="alert"]').waitFor({timeout:5000});
       assert.equal(page.url(), originalUrl);
-      assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
+      assert.equal(await draft.evaluate(field => field.value), 'Keep this unsent draft after a failed sign-out.');
       assert(await logout.isEnabled());
     } finally {
       await page.unroute(path, failure);

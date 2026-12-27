@@ -92,7 +92,7 @@ async function exercise(engine, name, locale) {
     await page.locator('[data-action="new-session"]').click();
     await page.locator(`[data-session-id="${sessionId}"][aria-current="page"]`).waitFor();
     const prompt = 'Open the stock workbook';
-    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-composer-input]').fill(prompt);
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('.rsi-entry-assistant').filter({hasText:prompt}).waitFor();
     await waitUntil(() => isSessionSettled(page, sessionId), 'published Files session');

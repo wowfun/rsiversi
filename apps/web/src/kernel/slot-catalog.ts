@@ -59,6 +59,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "conversation.input.permission": slot("single", "session"),
   "conversation.input.placeholder": slot("chain", "session", true),
   "conversation.input.plan": slot("single", "session"),
+  "conversation.input.reference.icon": slot("keyed", "session", true),
   "conversation.input.right": slot("list", "session"),
   "conversation.plan-review.actions": slot("list", "session"),
   "conversation.session": slot("single", "session"),

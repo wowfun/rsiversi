@@ -58,7 +58,7 @@ try {
   await connectWithLocalLaunch(page,service.launchUrl);
   if (!live) {
     await fixtureDefaultWorkspace(page,service.home);
-    await page.locator('textarea[name="prompt"]').fill("FIXTURE_QUOTA_FAILURE");
+    await page.locator('[data-composer-input]').fill("FIXTURE_QUOTA_FAILURE");
     await page.locator('[data-action="send-prompt"]').click();
     const notice = page.locator('[data-slot="shell.quota-notice"]');
     await notice.waitFor();

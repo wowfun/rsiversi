@@ -57,7 +57,7 @@ export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, na
   root.addEventListener("focusin", event => {
     const from = event.relatedTarget;
     if (from instanceof Node && root.contains(from)) return;
-    editor = from instanceof HTMLElement && from.matches("textarea, input, [contenteditable=true], .rsi-terminal-view") ? from : undefined;
+    editor = from instanceof HTMLElement && from.matches("textarea, input, [contenteditable]:not([contenteditable=false]), .rsi-terminal-view") ? from : undefined;
   });
   edit.onmousedown = event => event.preventDefault();
   edit.onclick = () => {

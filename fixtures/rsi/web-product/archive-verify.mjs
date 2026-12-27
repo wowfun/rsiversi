@@ -18,7 +18,7 @@ async function showFlatSessions(page, id) {
 
 async function configureArchive(page) {
   if (process.platform !== 'linux') return;
-  await page.locator('textarea[name="prompt"]').focus();
+  await page.locator('[data-composer-input]').focus();
   await page.keyboard.press('Control+/');
   const binding = page.locator('dialog.rsi-shortcuts[open] [data-shortcut="archive-session"]');
   await binding.click();
@@ -58,7 +58,7 @@ try {
       const page = await context.newPage();
       await connectWithLocalLaunch(page, service.launchUrl);
       await fixtureDefaultWorkspace(page, service.home);
-      const input = page.locator('textarea[name="prompt"]');
+      const input = page.locator('[data-composer-input]');
       let title = 'Archive fixture ' + locale;
       await configureArchive(page);
       await input.fill(title);
@@ -190,7 +190,7 @@ try {
     const page = await context.newPage();
     await connectWithDeviceReceipt(page, service.origin, service.register('archive peer'));
     await fixtureDefaultWorkspace(page, service.home);
-    const input = page.locator('textarea[name="prompt"]');
+    const input = page.locator('[data-composer-input]');
     await configureArchive(page);
     await input.fill('Paired device conversation');
     await page.locator('[data-action="send-prompt"]').click();

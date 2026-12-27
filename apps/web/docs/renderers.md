@@ -378,6 +378,10 @@ and enforce the complete client composition contract:
   original popover, nested contributions, confirmation and built-in
   launcher entry retire together. A pending permission save still settles.
   Returning to a private draft restores the built-in pickers.
+- `conversation.input.reference.icon` provides a decorative inline icon
+  keyed by `file`, `directory`, `skill` or `session`. Its props identify the
+  source and visible label. The owner keeps text, removal, focus and
+  submission. A missing renderer leaves the native icon in place.
 - `conversation.input.attachments` owns the attachment row for a draft
   with or without a Session. Its read-only `attachments` are ordered
   upload receipts with `id`, `name` and `bytes`. Call

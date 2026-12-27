@@ -113,7 +113,7 @@ export function createRemoteSettingsSection(
       const target = doc.querySelector<HTMLElement>('[data-action="copy-invitation"]') ??
         doc.querySelector<HTMLElement>('dialog[open] [aria-selected="true"]') ??
         shell.querySelector<HTMLElement>('.rsi-sidebar-footer [data-action="open-settings"]') ??
-        shell.querySelector<HTMLElement>('textarea[name="prompt"]');
+        shell.querySelector<HTMLElement>('[data-composer-input]');
       target?.focus();
     };
     bar.append(feedback, close);

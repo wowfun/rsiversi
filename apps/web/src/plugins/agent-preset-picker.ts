@@ -27,7 +27,7 @@ export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<Sessio
 }
 
 export function agentPresetPicker(doc: Document, controller: WorkbenchController,
-  card: HTMLElement, editor: HTMLTextAreaElement, owner?: SlotAuthorityHandle) {
+  card: HTMLElement, editor: HTMLElement & {readonly value:string}, owner?: SlotAuthorityHandle) {
   const composer = doc.createElement("div");
   composer.className = "rsi-composer-preset";
   composer.hidden = true;

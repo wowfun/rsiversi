@@ -1951,6 +1951,7 @@ Object.assign(window.__E2E__, {
     await checkDraftPreviews(context, serverOrigin);
     await checkSessionDrop(context,serverOrigin,locale);
     await checkComposerSubmission(context, serverOrigin, locale);
+    await checkInlineDraftEditor(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
     await checkLiveReasoning(page, locale, false);
@@ -2075,7 +2076,7 @@ Object.assign(window.__E2E__, {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
-      await touchPage.locator('textarea[name=prompt]').fill('Keep this draft.');
+      await touchPage.locator('[data-composer-input]').fill('Keep this draft.');
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       const nav = touchPage.locator('#rsi-navigation');
       await nav.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
@@ -2102,7 +2103,7 @@ Object.assign(window.__E2E__, {
       await touchTargets(warning.getByRole('button'), 2);
       await warning.locator('button[value=cancel]').tap();
       await warning.waitFor({state:'detached'});
-      assert.equal(await touchPage.locator('textarea[name=prompt]').inputValue(), 'Keep this draft.');
+      assert.equal(await touchPage.locator('[data-composer-input]').evaluate(field => field.value), 'Keep this draft.');
       await touchTargets(nav.locator('.rsi-panel-list button:visible'), 4, 32);
       const pin = nav.locator('[data-action=pin-schedules]');
       await pin.tap();
@@ -2254,7 +2255,7 @@ Object.assign(window.__E2E__, {
         assert(rect.width >= 44 && rect.height >= 44);
       }
       await drill.tap();
-      assert.equal(await prompt.inputValue(), 'Review @"my docs/');
+      assert.equal(await prompt.evaluate(field => field.value), 'Review @"my docs/');
       const trail = touchPage.getByRole("navigation", {name:locale === "en" ? "Folder navigation" : "目录导航"});
       const root = trail.getByRole("button", {name:locale === "en" ? "Workspace" : "工作区"});
       await root.waitFor();
@@ -2262,11 +2263,11 @@ Object.assign(window.__E2E__, {
       assert((await root.boundingBox()).height >= 44);
       assert.equal(await trail.evaluate(node => !!node.closest('[role="listbox"]')), false);
       await root.tap();
-      assert.equal(await prompt.inputValue(), 'Review @"');
+      assert.equal(await prompt.evaluate(field => field.value), 'Review @"');
       assert(await prompt.evaluate(el => document.activeElement === el));
       await prompt.fill("Review @my");
       await dir.tap();
-      assert.equal(await prompt.inputValue(), 'Review @"my docs/" ');
+      assert.equal(await prompt.evaluate(field => field.value), 'Review @"my docs/" ');
       await prompt.fill("");
       await toggle.tap();
       await prompt.focus();
@@ -2875,12 +2876,12 @@ Object.assign(window.__E2E__, {
       const oldPreset = await suggested.elementHandle();
       const oldNew = await action('new-reminder').elementHandle();
       await suggested.click();
-      const seeded = await page.locator('textarea[name="prompt"]').inputValue();
+      const seeded = await page.locator('[data-composer-input]').evaluate(field => field.value);
       assert(seeded.includes(locale === 'en' ? 'Weekdays at 9:00' : '工作日 9:00'));
       await oldPreset.evaluate(el => el.click());
       await oldNew.evaluate(el => el.click());
-      assert.equal(await page.locator('textarea[name="prompt"]').inputValue(), seeded, 'retired actions cannot append to the draft');
-      await page.locator('textarea[name="prompt"]').fill('');
+      assert.equal(await page.locator('[data-composer-input]').evaluate(field => field.value), seeded, 'retired actions cannot append to the draft');
+      await page.locator('[data-composer-input]').fill('');
       await left.getByRole('button', {name:automationLabel, exact:true}).click();
       await action('close-schedules').click();
       await left.locator('[data-session-id="sess_a"] .rsi-session-title').click();
@@ -2945,14 +2946,14 @@ Object.assign(window.__E2E__, {
     assert.deepEqual((await queries()).slice(firstLookup), ['my', 'my']);
     await prompt.press('Tab');
     await page.getByRole('option', {name:'@my docs/a.md',selected:true}).waitFor();
-    assert.equal(await prompt.inputValue(), 'Review @"my docs/');
+    assert.equal(await prompt.evaluate(field => field.value), 'Review @"my docs/');
     assert(await prompt.evaluate(el => document.activeElement === el));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'quoted-path-'+locale+'.png')});
     await prompt.press('Enter');
-    assert.equal(await prompt.inputValue(), 'Review @"my docs/a.md" ');
+    assert.equal(await prompt.evaluate(field => field.value), 'Review @"my docs/a.md" ');
     await prompt.fill('Review @cost');
     await page.getByText('@cost-$&.txt', {exact:true}).click();
-    assert.equal(await prompt.inputValue(), 'Review @cost-$&.txt ');
+    assert.equal(await prompt.evaluate(field => field.value), 'Review @cost-$&.txt ');
     await prompt.fill('Review @co later');
     await prompt.evaluate(el => el.setSelectionRange(10, 10));
     await prompt.press('s');
@@ -2965,8 +2966,8 @@ Object.assign(window.__E2E__, {
     await prompt.press('ArrowDown');
     assert.equal(await paths.getByRole('option', {selected:true}).textContent(), '@cost-$$.txt');
     await prompt.press('Tab');
-    assert.equal(await prompt.inputValue(), 'Review @cost-$$.txt later');
-    assert(await prompt.evaluate(el => el === document.activeElement && el.selectionStart === 'Review @cost-$$.txt'.length));
+    assert.equal(await prompt.evaluate(field => field.value), 'Review @cost-$$.txt later');
+    assert(await prompt.evaluate(el => el === document.activeElement && el.selection().start === 'Review @cost-$$.txt'.length));
     await prompt.fill('@pending');
     await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');
     await prompt.press('Escape');
@@ -2983,7 +2984,7 @@ Object.assign(window.__E2E__, {
     await fileAction.waitFor();
     assert.equal(await add.getAttribute('aria-expanded'), 'true');
     assert.equal(await add.getAttribute('aria-controls'), await prompt.getAttribute('aria-controls'));
-    assert(await prompt.evaluate(el => el === document.activeElement && el.selectionStart === 2 && el.selectionEnd === 6));
+    assert(await prompt.evaluate(el => el === document.activeElement && el.selection().start === 2 && el.selection().end === 6));
     await prompt.press('Escape');
     assert.equal(await add.getAttribute('aria-expanded'), 'false');
     await add.focus();
@@ -3010,8 +3011,8 @@ Object.assign(window.__E2E__, {
     assert(await pickerInput.evaluate(el => el.isConnected && el.hidden), 'WebKitGTK needs a mounted file input');
     await pickerInput.evaluate(el => el.dispatchEvent(new Event('cancel')));
     assert(!await pickerInput.evaluate(el => el.isConnected));
-    assert.equal(await prompt.inputValue(), 'Keep draft');
-    assert(await prompt.evaluate(el => el.selectionStart === 2 && el.selectionEnd === 6));
+    assert.equal(await prompt.evaluate(field => field.value), 'Keep draft');
+    assert(await prompt.evaluate(el => el.selection().start === 2 && el.selection().end === 6));
     assert(await fileAction.isHidden());
     await add.click();
     await prompt.dispatchEvent('compositionstart');
@@ -3044,7 +3045,7 @@ Object.assign(window.__E2E__, {
     assert(await page.evaluate(() => window.__E2E__.finishReference()));
     assert(await send.isEnabled());
     assert.equal(await reference.count(), 0);
-    assert.equal(await prompt.inputValue(), 'Keep editing');
+    assert.equal(await prompt.evaluate(field => field.value), 'Keep editing');
     await page.evaluate(() => { delete window.__E2E__.finishFileLookup; });
     await prompt.fill('@pending');
     await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');
@@ -3478,12 +3479,12 @@ Object.assign(window.__E2E__, {
     const sendCommand = page.locator('[data-action="send-prompt"]');
     await sendCommand.click();
     await page.getByText('The command revision changed', {exact:true}).waitFor();
-    assert.equal(await prompt.inputValue(), 'Keep this command');
+    assert.equal(await prompt.evaluate(field => field.value), 'Keep this command');
     assert(await cmdPill.isVisible());
     await page.evaluate(() => { window.__E2E__.rejectCommand = false; window.__E2E__.controller.clearError(); });
     await sendCommand.click();
     await cmdPill.waitFor({state:'hidden'});
-    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await prompt.evaluate(field => field.value), '');
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
@@ -4311,7 +4312,7 @@ Object.assign(window.__E2E__, {
     }, {reads:0, paths:["", "docs"]}, "an abandoned gesture must not open or observe the file");
     await inactiveFile();
     const fileTarget = page.locator(".rsi-composer-input");
-    const draftBeforeDrop = await fileTarget.inputValue();
+    const draftBeforeDrop = await fileTarget.evaluate(field => field.value);
     const dragInfo = await notes.evaluate(button => {
       const dataTransfer = new DataTransfer();
       button.dispatchEvent(new DragEvent("dragstart", {bubbles:true, dataTransfer}));
@@ -4324,9 +4325,9 @@ Object.assign(window.__E2E__, {
       };
     });
     assert.deepEqual(dragInfo, {types:["application/x-rsi-workspace-file"], exposed:false});
-    assert.equal(await fileTarget.inputValue(), draftBeforeDrop);
+    assert.equal(await fileTarget.evaluate(field => field.value), draftBeforeDrop);
     await notes.dragTo(fileTarget);
-    assert((await fileTarget.inputValue()).endsWith("@docs/notes.txt "));
+    assert((await fileTarget.evaluate(field => field.value)).endsWith("@docs/notes.txt "));
     await fileTarget.fill(draftBeforeDrop);
     await inactiveFile();
     await notes.dispatchEvent("pointerdown", {pointerType:"touch", button:0});
@@ -4375,7 +4376,7 @@ Object.assign(window.__E2E__, {
     await page.locator('[data-menu-action="open-in:vscode"]').click();
     assert.deepEqual((await appLaunches()).slice(countBeforeMenu),[{app_id:'vscode',path:'/repo/a'}]);
     assert.equal(await page.locator('.rsi-inspector-choices:popover-open').count(),0);
-    await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
+    await page.locator('[data-composer-input]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');
     assert(await findFile.evaluate(el => document.activeElement === el));
     assert.equal(await fileReads(), firstReads);
@@ -5077,7 +5078,7 @@ Object.assign(window.__E2E__, {
     const query = search.getByRole('searchbox');
     assert.equal(await query.evaluate(el => el === document.activeElement && Boolean(el.closest('#rsi-navigation'))), true);
     assert.equal(await page.locator('.rsi-session-scroll').isVisible(), false);
-    assert.equal(await page.locator('textarea[name="prompt"]').evaluate(el => !el.closest('[inert]')), true);
+    assert.equal(await page.locator('[data-composer-input]').evaluate(el => !el.closest('[inert]')), true);
     await query.fill('EXTRA_B_1');
     await page.keyboard.press('Control+Alt+k');
     assert.equal(await query.inputValue(), 'EXTRA_B_1');
@@ -5266,7 +5267,7 @@ Object.assign(window.__E2E__, {
     assert(await blankWorkspace.evaluate(el => el === document.activeElement));
     assert.equal(await preset.textContent(), locale === 'en' ? 'Default preset' : '默认预设');
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId), null);
-    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await prompt.evaluate(field => field.value), '');
     await prompt.fill('Draft in workspace B');
     await selectBlankWorkspace(page, wsA);
     assert.equal(await preset.textContent(), 'Notebook');
@@ -5276,9 +5277,9 @@ Object.assign(window.__E2E__, {
     await page.keyboard.press('Escape');
     assert(await preset.evaluate(el => el === document.activeElement));
     assert.equal(await presetReads(), 2);
-    assert.equal(await prompt.inputValue(), 'Draft in workspace A');
+    assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace A');
     await selectBlankWorkspace(page, wsB);
-    assert.equal(await prompt.inputValue(), 'Draft in workspace B');
+    assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace B');
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length), beforeCreates);
     await blankWorkspace.press('Enter');
     await page.locator('.rsi-workspace-menu').getByRole('searchbox').press('ArrowDown');
@@ -5347,7 +5348,7 @@ Object.assign(window.__E2E__, {
     await choose.click();
     await picker.getByRole('heading', {name: locale === 'en' ? 'Select Workspace Directory' : '选择工作区目录'}).waitFor();
     await page.keyboard.press('Escape');
-    const compose = page.locator('textarea[name="prompt"]');
+    const compose = page.locator('[data-composer-input]');
     await compose.fill('Keep my text while choosing a workspace');
     await page.locator('[data-action="send-prompt"]').click();
     await picker.locator('.rsi-dir-edit-zone').click();
@@ -5355,7 +5356,7 @@ Object.assign(window.__E2E__, {
     await picker.locator('.rsi-dir-path-input').press('Enter');
     await picker.locator('.rsi-dir-footer-action.rsi-btn-primary:enabled').click();
     await picker.waitFor({state:'detached'});
-    assert.equal(await compose.inputValue(), 'Keep my text while choosing a workspace');
+    assert.equal(await compose.evaluate(field => field.value), 'Keep my text while choosing a workspace');
     assert.equal(await choose.isVisible(), false);
     await page.evaluate(() => window.__E2E__.controller.selectSession("paged-fixture"));
     const earlier = page.getByRole('button', {name:locale === 'en' ? 'Load earlier messages' : '加载更早的消息'});
@@ -5382,7 +5383,7 @@ async function checkComposerControls(context, origin, locale) {
     await page.setViewportSize({width:1440, height:900});
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => Boolean(window.__E2E__));
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     const send = page.locator('[data-action="send-prompt"]');
     await prompt.fill('Unsent draft');
     assert(await send.isEnabled());
@@ -5408,7 +5409,7 @@ async function checkComposerControls(context, origin, locale) {
     await inspect.click();
     assert.equal(await inspect.evaluate(el => el.parentNode.dataset.inspected), 'true');
     assert.deepEqual(await page.evaluate(() => window.__sends), []);
-    assert.equal(await prompt.inputValue(), 'Unsent draft');
+    assert.equal(await prompt.evaluate(field => field.value), 'Unsent draft');
     await inspect.evaluate(el => {
       const field = document.createElement('input');
       field.required = true;
@@ -5479,7 +5480,7 @@ async function checkComposerControls(context, origin, locale) {
       }), 'extensions leave Send reachable at ' + width);
       assert(await page.locator('.rsi-conversation-identity h1').evaluate(el => el.clientWidth >= 40),
         'extensions leave a readable title at ' + width);
-      assert.equal(await prompt.inputValue(), 'Keep editing');
+      assert.equal(await prompt.evaluate(field => field.value), 'Keep editing');
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`composer-controls-${width}-${locale}.png`)});
     }
     assert.deepEqual(await page.evaluate(() => window.__sends), ['Unsent draft','Composed input']);
@@ -5511,7 +5512,7 @@ async function checkContributedViews(context, origin, locale) {
   try {
     await page.setViewportSize({width:1440, height:900});
     await page.goto(origin + '/workbench');
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Unsent notes');
     const chat = page.locator('#rsi-tab-chat');
     const alt = page.getByRole('tab', {name:'Notes', exact:true});
@@ -5578,7 +5579,7 @@ async function checkContributedViews(context, origin, locale) {
     await browse.click();
     await page.locator('#rsi-plugins-title').waitFor({state:"attached"});
     await page.locator('[data-action="close-plugins"]').click();
-    assert.equal(await prompt.inputValue(), "Unsent notes");
+    assert.equal(await prompt.evaluate(field => field.value), "Unsent notes");
     const validTargets = () => page.locator('.rsi-view-navigation [aria-controls]').evaluateAll(controls =>
       controls.every(button => document.getElementById(button.getAttribute('aria-controls')) !== null));
     assert(await validTargets(), 'a hidden view has no mounted panel');
@@ -5592,7 +5593,7 @@ async function checkContributedViews(context, origin, locale) {
     await page.getByRole('button',{name:'Show chat'}).click();
     assert.equal(await notes.count(), 0);
     assert(await page.evaluate(() => !window.__views[0].isActionValid()));
-    assert.equal(await prompt.inputValue(), 'Unsent notes');
+    assert.equal(await prompt.evaluate(field => field.value), 'Unsent notes');
     await page.evaluate(() => {
       const plugin = window.__E2E__.app.slots.forGeneration('pin@1','pin');
       window.__retireMore = plugin.register({
@@ -5643,7 +5644,7 @@ async function checkContributedViews(context, origin, locale) {
     await notes.focus();
     await page.evaluate(() => window.__retireNotes());
     assert(await chat.evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
-    assert.equal(await prompt.inputValue(), 'Unsent notes');
+    assert.equal(await prompt.evaluate(field => field.value), 'Unsent notes');
     await page.getByRole('tab',{name:'Activity'}).click();
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
     assert(await page.locator('.rsi-transcript').isVisible());
@@ -5657,7 +5658,7 @@ async function checkContributedViews(context, origin, locale) {
     await more.click();
     await page.locator('.rsi-view-choices [data-action="draft-plugin"]').click();
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset.id), "creator");
-    assert((await prompt.inputValue()).includes(locale === 'en' ? "conversation view" : "对话视图"));
+    assert((await prompt.evaluate(field => field.value)).includes(locale === 'en' ? "conversation view" : "对话视图"));
     assert(await page.evaluate(() => !window.__titleContext.isActionValid()));
   } finally {
     await page.close();
@@ -6342,14 +6343,14 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await action('close-plugins').click();
     assert(await opener.evaluate(el => !!el.closest('.rsi-topbar')));
     await opener.dispose();
-    const prompt = page.locator('textarea[name="prompt"]');
+    const prompt = page.locator('[data-composer-input]');
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     await prompt.fill('Existing draft');
     await nav.click();
     await more.click();
     await schedule.click();
     await panel.getByRole('button', {name:locale === 'en' ? 'Create in a session' : '在会话中创建', exact:true}).click();
-    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en' ? 'Schedule a task to ' : '请安排一个自动化任务，'));
+    assert.equal(await prompt.evaluate(field => field.value), 'Existing draft\n\n' + (locale === 'en' ? 'Schedule a task to ' : '请安排一个自动化任务，'));
     assert(await focused(prompt));
     await prompt.fill('Existing draft');
     await nav.click();
@@ -6357,7 +6358,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await page.keyboard.press('End');
     await page.keyboard.press('Tab');
     assert(await focused(prompt));
-    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en'
+    assert.equal(await prompt.evaluate(field => field.value), 'Existing draft\n\n' + (locale === 'en'
       ? 'Create an RSIversi workspace plugin for the sidebar.' : '创建一个 RSIversi 工作区侧边栏插件。'));
     await page.reload();
     await page.waitForFunction(() => Boolean(window.__E2E__));
@@ -6505,7 +6506,7 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     await checkHint(search, searchName, 'K');
     await checkHint(add, addName, 'O');
     const savedSearch = await search.elementHandle();
-    const prompt = page.locator('textarea[name="prompt"]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.press('Control+Alt+b');
     const rail = page.locator('#rsi-navigation.is-rail [data-action="search-history"]');
     await checkHint(rail, searchName, 'K');
@@ -6546,7 +6547,7 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     await checkHint(search, locale === 'en' ? '搜索会话' : 'Search sessions');
     await checkHint(add, locale === 'en' ? '添加工作区' : 'Add workspace', 'J');
     assert(await search.evaluate((current, previous) => current === previous, savedSearch));
-    await page.locator('textarea[name="prompt"]').press('Control+Alt+j');
+    await page.locator('[data-composer-input]').press('Control+Alt+j');
     await page.locator('dialog.rsi-workspace-picker[open]').waitFor();
   } finally {
     await page.close();
@@ -8170,14 +8171,14 @@ async function checkOnboarding(context,origin,locale) {
     console.info("automatic onboarding",JSON.stringify(steps));
     assert.deepEqual(steps,[["intro",false,true]]);
     assert.equal(await page.locator("dialog[open]").count(),0);
-    const prompt=page.locator('textarea[name="prompt"]');
+    const prompt=page.locator('[data-composer-input]');
     await prompt.fill("draft");
     await page.evaluate(()=>window.__E2E__.steps.at(-1).props.complete());
     const next=page.locator("[data-next]");
     await next.waitFor();
     assert.deepEqual(await log(),[["intro",false,false],["access",false,true]]);
     await next.click();
-    assert.equal(await prompt.inputValue(),"draft");
+    assert.equal(await prompt.evaluate(field => field.value),"draft");
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.signs[0].props.complete();
@@ -10147,7 +10148,7 @@ async function checkCommandResult(context, origin, locale) {
         },
       });
     },locale);
-    const prompt=page.locator("textarea[name=prompt]");
+    const prompt=page.locator("[data-composer-input]");
     const selectPlan=async()=>{
       await prompt.fill("/plan");
       await page.getByRole("option",{name:/\/plan\b/}).click();
@@ -10387,7 +10388,35 @@ async function checkSelectionActions(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("selection@1"));
     assert(await quote.evaluate(el=>el===document.activeElement));
     await quote.press("Enter");
-    assert.equal(await page.locator(".rsi-quote-chip").getAttribute("title"),selected);
+    assert.equal(await page.locator(".rsi-quote-chip").getAttribute("title"),
+      locale === "en" ? "Check the **second** chart." : "请核对**第二张**图的读数。");
+    await page.evaluate(()=>{
+      const area = document.querySelector('[data-entry-id="select"] .rsi-entry-body');
+      const strong = area.querySelector("strong").firstChild;
+      const next = area.querySelectorAll("p")[1].firstChild;
+      getSelection().setBaseAndExtent(strong,1,next,3);
+      area.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
+    });
+    await quote.click();
+    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),
+      locale === "en" ? "**econd** chart.\n\nThi" : "**二张**图的读数。\n\n这里是");
+    const markdown = "Run `npm test` or [docs](https://example.org/guide).\n\n```ts\nconst tag = '``';\n```";
+    await page.evaluate(text=>{
+      window.__E2E__.controller.store.setState(s=>({...s,entries:[
+        {role:"assistant",id:"sample",text,turnId:"md",factSeq:4},...s.entries,
+      ]}));
+    },markdown);
+    const article = page.locator('[data-entry-id="sample"] .rsi-entry-body');
+    await article.locator("pre code").waitFor();
+    await article.evaluate(el=>{
+      const begin=el.querySelector("p").firstChild;
+      const end=el.querySelector("pre code").lastChild;
+      getSelection().setBaseAndExtent(begin,0,end,end.length);
+      el.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
+    });
+    await quote.click();
+    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),markdown,
+      "copy the selected source with its language but no code controls");
     assert(await page.evaluate(()=>{
       const env=window.__E2E__;
       env.installSelection("contextmenu");
@@ -11265,7 +11294,7 @@ async function checkChatFlow(context, origin, locale) {
     await page.setViewportSize({width:390,height:844});
     await page.goto(origin+"/workbench");
     const chat = page.locator("#rsi-conversation-transcript");
-    const prompt = page.locator("textarea[name=prompt]");
+    const prompt = page.locator("[data-composer-input]");
     const flow = chat.locator('[data-slot="conversation.chat.flow"]');
     await prompt.fill("Do not submit");
     await page.evaluate(()=>{
@@ -11316,7 +11345,7 @@ async function checkChatFlow(context, origin, locale) {
     assert.equal(await flow.locator("p").textContent(),"Part 60");
     assert.equal(await filter.inputValue(),"Today");
     assert(await filter.evaluate(el=>el===document.activeElement));
-    assert.equal(await prompt.inputValue(),"Do not submit");
+    assert.equal(await prompt.evaluate(field => field.value),"Do not submit");
     const counts=()=>page.evaluate(()=>window.__E2E__.flowMounts.map(row=>[row.changes,!!row.bad,row.ctx.isActionValid(),!!row.flow.getSnapshot()]));
     assert.deepEqual(await counts(),[[60,false,true,true]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"chat-flow-"+locale+".png")});
@@ -11996,7 +12025,7 @@ async function checkQuotaNotice(browser, origin, locale) {
     await page.waitForFunction(() => [...(window.__E2E__?.streams.values() ?? [])]
       .some(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7));
     const notice = page.locator('[data-slot="shell.quota-notice"]');
-    const input = page.locator('textarea[name="prompt"]');
+    const input = page.locator('[data-composer-input]');
     await input.focus();
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -12513,7 +12542,7 @@ async function checkQueuedPreset(context, origin, locale) {
     await choice.evaluate(el => el.click());
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       c.path.includes("/session/select-published-preset/")).length),1);
-    assert.equal(await editor.inputValue(),"Keep my draft");
+    assert.equal(await editor.evaluate(field => field.value),"Keep my draft");
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }
 }
@@ -12725,7 +12754,7 @@ async function checkWorkspaceMarks(context, origin, locale) {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => Boolean(window.__E2E__));
     const button = page.locator('.rsi-workspace-chip');
-    const prompt = page.locator('textarea[name="prompt"]');
+    const prompt = page.locator('[data-composer-input]');
     const label = locale === 'en' ? 'Build host' : '构建主机';
     const choose = locale === 'en' ? 'Choose workspace' : '选择工作区';
     assert(await button.isVisible(), 'An empty Session must offer a workspace choice');
@@ -12761,11 +12790,11 @@ async function checkWorkspaceMarks(context, origin, locale) {
     await page.keyboard.press('Escape');
     assert.equal(await button.evaluate(el => el === document.activeElement), true);
     await selectBlankWorkspace(page, '2'.repeat(64));
-    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await prompt.evaluate(field => field.value), '');
     assert.equal(await button.getByText(label).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => ctx.isActionValid())), [false,false]);
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
-    assert.equal(await prompt.inputValue(), 'keep with session');
+    assert.equal(await prompt.evaluate(field => field.value), 'keep with session');
     assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => [ctx.sessionId,ctx.isActionValid()])),
       [['sess_a', false], ['sess_a', false], ['sess_a', true]]);
     const mark = marks.locator('span');
@@ -12809,7 +12838,7 @@ async function checkEmptySessionLayout(context, origin, locale) {
     const bar = page.locator('.rsi-composer');
     const heading = hero.locator('h2');
     const handles = page.locator('.rsi-width-handle:visible');
-    const prompt = bar.locator('textarea[name="prompt"]');
+    const prompt = bar.locator('[data-composer-input]');
     await prompt.fill('keep this draft');
     const original = await prompt.elementHandle();
     const show = phase => page.evaluate(phase => {
@@ -12887,7 +12916,7 @@ async function checkEmptySessionLayout(context, origin, locale) {
     assert.equal(await frame.locator(':scope > .rsi-conversation-body').count(), 1);
     assert.equal(await page.evaluate(() => window.__frames.at(-1).isActionValid()), false);
     assert.deepEqual(await checkSelection(), focused);
-    assert.equal(await prompt.inputValue(), 'keep this draft');
+    assert.equal(await prompt.evaluate(field => field.value), 'keep this draft');
   } finally {
     await page.close();
   }
@@ -13873,7 +13902,7 @@ async function checkAttachmentOutlet(context, origin, locale) {
     });
     const remove = page.locator('.rsi-chip-remove').first();
     const original = await remove.elementHandle();
-    const prompt = page.locator('textarea[name="prompt"]');
+    const prompt = page.locator('[data-composer-input]');
     await remove.focus();
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -13979,7 +14008,7 @@ async function checkSessionDrop(context,origin,locale) {
   try {
     await page.setViewportSize({width:1366,height:850});
     await page.goto(origin+"/workbench");
-    const input = page.locator("textarea[name=prompt]");
+    const input = page.locator("[data-composer-input]");
     const card = page.locator(".rsi-composer");
     const row = page.locator('.rsi-session-item[data-session-id="sess_b"]');
     const reference = page.locator('[data-session-ref-id=sess_b]');
@@ -13991,8 +14020,8 @@ async function checkSessionDrop(context,origin,locale) {
     await input.evaluate(el=>el.setSelectionRange(2,5));
     await row.dragTo(input);
     await reference.waitFor({timeout:4000});
-    assert.equal(await input.inputValue(),"Keep editing");
-    assert.deepEqual(await input.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,5]);
+    assert.equal(await input.evaluate(field => field.value),"Keep editing");
+    assert.deepEqual(await input.evaluate(el=>[el.selection().start,el.selection().end]),[2,5]);
     assert(await page.evaluate(()=>typeof window.__E2E__.finishReference==="function"));
     assert.equal(await page.evaluate(()=>window.__E2E__.finishReference()),false);
     await page.waitForFunction(()=>window.__E2E__.controller.store.getSnapshot().draft.references.getSnapshot()[0]?.raw);
@@ -14003,11 +14032,74 @@ async function checkSessionDrop(context,origin,locale) {
     assert.equal(await reference.count(),0);
     await page.locator('.rsi-session-item[data-session-id="sess_a"]').dragTo(input);
     assert.equal(await page.locator("[data-session-ref-id]").count(),0);
-    assert.equal(await input.inputValue(),"Keep editing");
+    assert.equal(await input.evaluate(field => field.value),"Keep editing");
     if (process.env.RSI_WEB_REPORT) await card.screenshot({path:join(process.env.RSI_WEB_REPORT,"drop-clean-"+locale+".png")});
   } finally {
     await page.close();
   }
+}
+
+async function checkInlineDraftEditor(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
+    const input = page.locator("[data-composer-input]");
+    const cdp = await context.newCDPSession(page);
+    await input.focus();
+    const before = Array.from({length:50}, (_,i) => "@file-" + i + ".txt" + ((i+1)%4 ? " " : "\n")).join("") + "\n编辑 ";
+    await cdp.send("Input.insertText",{text:before});
+    const state = () => input.evaluate(el => [el.value, window.__E2E__.controller.store.getSnapshot().draft.text,
+      el.querySelectorAll("[data-mention]").length,document.querySelectorAll(".rsi-entry-user").length]);
+    assert.deepEqual(await state(),[before,before,50,0]);
+    await input.evaluate(el=>{
+      window.__committed = [];
+      el.addEventListener("compositionend",e=>window.__committed.push(e.data));
+      window.__trustedInputs = 0;
+      el.addEventListener("input",e=>{ if (e.isTrusted && e.data === "你好") window.__trustedInputs++; });
+    });
+    const preedit = text => cdp.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
+    await preedit("ni");
+    await preedit("");
+    assert.deepEqual(await state(),[before,before,50,0]);
+    for (let i=0;i<10;i++) {
+      const text = before + "你好".repeat(i);
+      await preedit("nihao");
+      await input.dispatchEvent("keydown",{key:"Enter",isComposing:true});
+      assert.deepEqual(await state(),[text+"nihao",text,50,0]);
+      await cdp.send("Input.insertText",{text:"你好"});
+    }
+    assert.deepEqual(await page.evaluate(()=>window.__committed),
+      ["",...Array(10).fill("你好")]);
+    assert.equal(await page.evaluate(()=>window.__trustedInputs),10);
+    const final = before + "你好".repeat(10);
+    assert.deepEqual(await state(),[final,final,50,0]);
+    assert.deepEqual(await input.evaluate(el=>el.selection()),{start:final.length,end:final.length});
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"inline-draft-"+locale+".png")});
+      const metrics=await input.evaluate(el=>{
+        const samples=[];
+        for(let i=0;i<200;i++){
+          const start=performance.now();
+          document.execCommand("insertText",false,"字");
+          void el.offsetHeight;
+          samples.push(performance.now()-start);
+        }
+        samples.sort((a,b)=>a-b);
+        return {p50:samples[99],p95:samples[189],mean:samples.reduce((a,b)=>a+b)/samples.length};
+      });
+      console.log("inline draft edit with layout (ms)",locale,metrics);
+      const edited = final + "字".repeat(200);
+      assert.deepEqual(await state(),[edited,edited,50,0]);
+    }
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    assert.equal(await input.evaluate(el=>el.value),"");
+    await input.press("ControlOrMeta+z");
+    assert.deepEqual(await state(),["","",0,0],"Undo must stay in the new conversation");
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_a"));
+    assert((await input.evaluate(el=>el.value)).startsWith(final));
+  } finally { await page.close(); }
 }
 
 async function checkComposerSubmission(context, origin, locale) {
@@ -14015,7 +14107,7 @@ async function checkComposerSubmission(context, origin, locale) {
   try {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
-    const input = page.locator('textarea[name=prompt]');
+    const input = page.locator('[data-composer-input]');
     const alternate = page.locator('[data-action=alternate-send]');
     const primary = page.locator('[data-action=send-prompt]');
     const submissions = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/session/submit/'))
@@ -14023,7 +14115,7 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('first line');
     await input.press('End');
     await input.press('Shift+Enter');
-    assert.equal(await input.inputValue(), 'first line\n');
+    assert.equal(await input.evaluate(field => field.value), 'first line\n');
     await input.dispatchEvent('keydown', {key:'Enter', isComposing:true});
     await input.dispatchEvent('keydown', {key:'Enter', keyCode:229});
     assert.deepEqual(await submissions(), []);
@@ -14072,7 +14164,7 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('changed');
     await input.press('End');
     await input.press('Enter');
-    assert.equal(await input.inputValue(), 'changed\n');
+    assert.equal(await input.evaluate(field => field.value), 'changed\n');
     await input.press('ControlOrMeta+Enter');
     assert.deepEqual((await submissions()).at(-1), ['changed\n','steer']);
     await input.fill('touch again');
@@ -14110,7 +14202,7 @@ async function checkComposerSubmission(context, origin, locale) {
       const before = await submissions();
       await input.press('ControlOrMeta+Enter');
       assert.deepEqual(await submissions(), before);
-      assert.equal(await input.inputValue(),'Both files');
+      assert.equal(await input.evaluate(field => field.value),'Both files');
       await chip.focus();
     } finally { pending.resolve(); }
     await page.locator('.rsi-chip').nth(1).waitFor();
@@ -14148,7 +14240,7 @@ async function checkComposerSubmission(context, origin, locale) {
       bridge.isDesktop = true;
       bridge.readClipboardImage = () => read.promise;
       const paste = (clipboardData = new DataTransfer()) =>
-        document.querySelector('textarea[name=prompt]').dispatchEvent(
+        document.querySelector('[data-composer-input]').dispatchEvent(
           Object.assign(new Event('paste', {bubbles:true, cancelable:true}), {clipboardData}));
       if (paste()) throw new Error('Native paste was ignored');
       await controller.selectSession('sess_b');
@@ -14710,7 +14802,7 @@ async function checkCompactQueue(page, locale, touchTargets) {
       slot_id:'item'+i, accepted_control_seq:2+i, message_id:'ask'+i, preview:'Queue row '+i,
     }))}}));
   });
-  const prompt = page.locator('textarea[name=prompt]');
+  const prompt = page.locator('[data-composer-input]');
   await prompt.fill('Review the draft. '.repeat(40));
   const check = async button => {
     await button.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
@@ -14744,7 +14836,7 @@ async function checkCompactQueue(page, locale, touchTargets) {
 }
 
 async function checkCompactGoal(page, locale, touchTargets) {
-  const prompt = page.locator('textarea[name="prompt"]');
+  const prompt = page.locator('[data-composer-input]');
   await prompt.fill('/goal');
   await page.getByRole('option',{name:/\/goal\b/}).tap();
   const goal = page.getByRole('region',{name:locale === 'en' ? 'Goal' : '目标', exact:true});
@@ -15400,28 +15492,44 @@ async function checkUsageControls(context, origin, locale) {
 }
 
 async function checkDraftLabels(page, locale) {
-  const input = page.locator('textarea[name="prompt"]');
-  const bar = page.locator('.rsi-composer-tokens');
+  const input = page.locator('[data-composer-input]');
+  const chips = input.locator('[data-mention]');
+  const buttons = chips.locator('.rsi-token-remove');
   const paths = Array.from({length:24}, (_, i) => '@src/name-' + i + '.ts');
   await input.fill(paths.join(' ') + ' ');
-  assert.equal(await bar.getByRole('button').count(), paths.length);
-  const first = bar.getByRole('button').first();
+  assert.equal(await buttons.count(), paths.length);
+  const first = buttons.first();
   const target = await first.boundingBox();
   assert(target.width >= 44 && target.height >= 44);
-  const result = await bar.evaluate(el => {
-    const editor = document.querySelector('textarea[name="prompt"]');
-    const observer = new MutationObserver(() => {});
-    observer.observe(el, {attributes:true, childList:true, subtree:true, characterData:true});
-    for (let i=0; i<20; i++) {
-      editor.value += 'x';
-      editor.dispatchEvent(new InputEvent('input', {data:'x', bubbles:true}));
-    }
-    const changes = observer.takeRecords().length;
-    observer.disconnect();
-    return {changes, height:el.offsetHeight, items:el.childElementCount, scrollable:el.scrollWidth > el.clientWidth};
+  const retained = await input.evaluateHandle(el => {
+    const nodes = [...el.querySelectorAll('[data-mention]')];
+    let changes = 0;
+    const observer = new MutationObserver(records => changes += records.length);
+    for (const node of nodes) observer.observe(node, {attributes:true, childList:true, subtree:true, characterData:true});
+    return () => { observer.disconnect(); return {changes,nodes}; };
   });
-  assert.equal(result.changes, 0);
-  assert(result.scrollable && result.height <= 60 && result.items === paths.length);
+  await page.keyboard.type('x'.repeat(20));
+  const result = await input.evaluate((el,read) => {
+    const {changes,nodes} = read();
+    const caret = getSelection().getRangeAt(0).getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return {changes, visible:caret.top >= box.top && caret.bottom <= box.bottom+1,
+      stable:nodes.every(n=>n.isConnected && !n.isContentEditable),
+      bounded:el.clientHeight <= Math.ceil(innerHeight * .4) && el.scrollWidth <= el.clientWidth,
+      scrollable:el.scrollHeight > el.clientHeight};
+  },retained);
+  await retained.dispose();
+  assert.deepEqual(result,{changes:0,visible:true,stable:true,bounded:true,scrollable:true});
+  await page.evaluate(() => {
+    window.removeReferenceIcon = window.__E2E__.app.slots.forGeneration('ref@1','ref').register({
+      slot:'conversation.input.reference.icon', id:'doc', key:'file', order:1,
+      render(host, ctx) { host.dataset.iconLabel = ctx.props.label; },
+    });
+  });
+  assert.equal(await chips.first().locator('[data-icon-label]').getAttribute('data-icon-label'),paths[0]);
+  await page.evaluate(() => window.removeReferenceIcon());
+  assert.equal(await chips.locator('[data-icon-label]').count(),0);
+  assert.equal(await chips.first().locator('[data-icon="file"]').count(),1);
   const send = page.locator('[data-action=send-prompt]');
   for (const control of [input, send]) {
     assert(await control.evaluate(el => {
@@ -15430,29 +15538,32 @@ async function checkDraftLabels(page, locale) {
     }));
   }
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'draft-labels-'+locale+'.png')});
-  await bar.getByRole('button').last().press('Enter');
+  await buttons.last().press('Enter');
   assert(await input.evaluate(el => document.activeElement === el));
-  assert.equal(await input.inputValue(), paths.slice(0,-1).join(' ') + ' ' + 'x'.repeat(20));
+  assert.equal(await input.evaluate(field => field.value), paths.slice(0,-1).join(' ') + ' ' + 'x'.repeat(20));
+  await input.fill('see @readme.md and @readme.md again');
+  await buttons.last().tap();
+  assert.equal(await input.evaluate(el => el.value), 'see @readme.md and again');
   await input.fill('  $lint-fast $lint @"src/a.ts" end');
-  await bar.locator('[data-skill-pill=lint] button').tap();
-  assert.equal(await input.inputValue(), '  $lint-fast @"src/a.ts" end');
-  await bar.locator('[data-reference-pill=file] button').tap();
-  assert.equal(await input.inputValue(), '  $lint-fast end');
+  await input.locator('[data-skill-pill=lint] button').tap();
+  assert.equal(await input.evaluate(field => field.value), '  $lint-fast @"src/a.ts" end');
+  await input.locator('[data-reference-pill=file] button').tap();
+  assert.equal(await input.evaluate(field => field.value), '  $lint-fast end');
 
   await input.fill('');
   await page.evaluate(() => window.__E2E__.bridge.drop({
     phase:'drop', entries:[{path:'src/some name.txt'}, {path:'bad"name.txt'}, {path:'src/second.ts'}],
   }));
-  assert.equal(await input.inputValue(), '@"src/some name.txt" @src/second.ts ');
-  assert.equal(await bar.getByRole('button').count(), 2);
+  assert.equal(await input.evaluate(field => field.value), '@"src/some name.txt" @src/second.ts ');
+  assert.equal(await buttons.count(), 2);
   assert(await page.evaluate(() => Boolean(window.__E2E__.controller.store.getSnapshot().lastError)));
   await page.evaluate(() => window.__E2E__.controller.clearError());
   await input.fill('');
-  assert(await bar.isHidden());
+  assert.equal(await chips.count(),0);
 }
 
 async function checkPromptRecall(page) {
-  const input = page.locator('textarea[name="prompt"]');
+  const input = page.locator('[data-composer-input]');
   await input.fill('');
   const rpcCount = await page.evaluate(() => {
     const {controller,rpcLog} = window.__E2E__;
@@ -15472,41 +15583,41 @@ async function checkPromptRecall(page) {
   await input.dispatchEvent('keydown', {key:'ArrowUp', keyCode:229});
   await input.press('Shift+ArrowUp');
   await input.press('ArrowDown');
-  assert.equal(await input.inputValue(), '');
+  assert.equal(await input.evaluate(field => field.value), '');
   await input.press('ArrowUp');
-  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  assert.equal(await input.evaluate(field => field.value), 'Line 1\nLine 2');
   await input.evaluate(el => el.setSelectionRange(1, 4));
   await input.press('ArrowUp');
-  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  assert.equal(await input.evaluate(field => field.value), 'Line 1\nLine 2');
   await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   await input.press('ArrowUp');
-  assert.equal(await input.inputValue(), 'Oldest @readme.md');
+  assert.equal(await input.evaluate(field => field.value), 'Oldest @readme.md');
   assert.equal(await page.locator('.rsi-token-file').count(), 1);
   await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  assert.equal(await input.evaluate(field => field.value), 'Line 1\nLine 2');
   assert.equal(await page.locator('.rsi-token-file').count(), 0);
   await input.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z');
-  assert.equal(await input.inputValue(), 'Oldest @readme.md');
+  assert.equal(await input.evaluate(field => field.value), 'Oldest @readme.md');
   assert.equal(await page.locator('.rsi-token-file').count(), 1);
   await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  assert.equal(await input.evaluate(field => field.value), 'Line 1\nLine 2');
   await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   await input.press('ArrowDown');
-  assert.equal(await input.inputValue(), 'Line 1\nLine 2', 'undo ends browsing');
+  assert.equal(await input.evaluate(field => field.value), 'Line 1\nLine 2', 'undo ends browsing');
   await input.fill('');
   await input.press('ArrowUp');
   await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
     entries:[...s.entries, {id:'eight', factSeq:8, role:'user', text:'Newly arrived'}],
   })));
   await input.press('ArrowDown');
-  assert.equal(await input.inputValue(), 'Newly arrived');
+  assert.equal(await input.evaluate(field => field.value), 'Newly arrived');
   await input.press('ArrowDown');
-  assert.equal(await input.inputValue(), '');
+  assert.equal(await input.evaluate(field => field.value), '');
   await input.press('ArrowUp');
   await input.press('End');
   await input.press('!');
   await input.press('ArrowUp');
-  assert.equal(await input.inputValue(), 'Newly arrived!');
+  assert.equal(await input.evaluate(field => field.value), 'Newly arrived!');
   const calls = await page.evaluate(start => window.__E2E__.rpcLog.slice(start).map(c=>[c.path.split("/files/")[1],c.req.input]),rpcCount);
   assert.deepEqual(calls, [["presence/1/read",[Buffer.from("readme.md").toString("hex")]]],
     "the displayed reply needs one path check. Draft recall performs no reads");
@@ -15674,7 +15785,7 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await page.evaluate(() => window.__E2E__.copied), text);
   assert.equal(await copy.getAttribute('aria-label'), locale === 'en' ? 'Copied' : '已复制');
   assert(await copy.evaluate(el => el === document.activeElement && !!el.querySelector('[data-icon="check"]')));
-  await page.locator('textarea[name="prompt"]').focus();
+  await page.locator('[data-composer-input]').focus();
 }
 
 async function checkTranscriptAnchor(page) {
@@ -16291,7 +16402,7 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   await dialog.waitFor({state:'detached'});
   assert.equal(await page.evaluate(() => window.__E2E__.feedback.value.note), 'Keep this draft');
   await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
-  await page.locator('textarea[name="prompt"]').focus();
+  await page.locator('[data-composer-input]').focus();
 }
 
 async function checkTeamIndicator(page, locale, compact) {
@@ -16374,7 +16485,7 @@ async function checkTeamIndicator(page, locale, compact) {
   assert(await indicator.isHidden(), 'a receipt alone cannot change the saved mode');
   await command.getByRole("button").press("Enter");
   await command.waitFor({state:"detached"});
-  assert(await page.locator('textarea[name=prompt]').evaluate(el => el === document.activeElement));
+  assert(await page.locator('[data-composer-input]').evaluate(el => el === document.activeElement));
   await page.evaluate(({sessionModelSelection, sessionModelUnavailableReason}) => {
     window.__E2E__.controller.store.setState(s => ({...s, sessionModelSelection, sessionModelUnavailableReason}));
   }, savedState);
@@ -16382,8 +16493,8 @@ async function checkTeamIndicator(page, locale, compact) {
 
 async function checkPlugins(page, locale, compact) {
     await enableDiscover(page);
-    const prompt = page.locator('textarea[name="prompt"]');
-    const previousDraft = await prompt.inputValue();
+    const prompt = page.locator('[data-composer-input]');
+    const previousDraft = await prompt.evaluate(field => field.value);
     await prompt.fill('Draft still on this page');
     const opener = page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -16812,7 +16923,7 @@ async function checkPlugins(page, locale, compact) {
       return rpcLog.slice(start).map(call => call.path);
     }), []);
     await retired.dispose();
-    assert.equal(await prompt.inputValue(), 'Draft still on this page');
+    assert.equal(await prompt.evaluate(field => field.value), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
     if (navigation) {
       assert(await navigation.evaluate(rows => rows[0].isConnected));
@@ -17060,7 +17171,7 @@ async function checkReadingArea(context, origin, locale) {
   try {
     await page.setViewportSize({width:390,height:780});
     await page.goto(origin+"/workbench");
-    const prompt = page.locator("textarea[name=prompt]");
+    const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Notes to keep");
     const transcript = page.locator("#rsi-conversation-transcript");
     const session = page.locator('[data-slot="conversation.session"] button');
@@ -17112,7 +17223,7 @@ async function checkReadingArea(context, origin, locale) {
       return env.flowWrites;
     });
     assert.equal(writes,0);
-    assert.equal(await prompt.inputValue(),"Notes to keep");
+    assert.equal(await prompt.evaluate(field => field.value),"Notes to keep");
     assert(await page.locator('[data-action="conversation-actions"]').isVisible());
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"reading-"+locale+".png")});
     await page.evaluate(()=>{ const env=window.__E2E__;env.removeMain=env.installMain(); });
@@ -17124,7 +17235,7 @@ async function checkReadingArea(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.removeSession());
     assert(await focused(transcript));
     await transcript.getByText("Question 39",{exact:true}).waitFor();
-    assert.equal(await prompt.inputValue(),"Notes to keep");
+    assert.equal(await prompt.evaluate(field => field.value),"Notes to keep");
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.controller.store.setState(s=>({...s,
@@ -17174,7 +17285,7 @@ async function checkHeaderSelection(context, origin, locale) {
   try {
     await page.setViewportSize({width:320,height:700});
     await page.goto(origin+"/workbench");
-    const prompt = page.locator("textarea[name=prompt]");
+    const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Title draft");
     const header = page.locator(".rsi-topbar");
     await header.locator('[data-action="conversation-actions"]').focus();
@@ -17237,7 +17348,7 @@ async function checkHeaderSelection(context, origin, locale) {
     });
     console.info("visible header ring",JSON.stringify(ring));
     assert(ring.every(space=>space>=0));
-    assert.equal(await prompt.inputValue(),"Title draft");
+    assert.equal(await prompt.evaluate(field => field.value),"Title draft");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"session-header-"+locale+".png")});
     await button.focus();
     await page.evaluate(()=>window.__E2E__.replace());
@@ -17280,7 +17391,7 @@ async function checkDecisionControls(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.goto(origin+'/workbench');
-    await page.locator("textarea[name=prompt]").waitFor();
+    await page.locator("[data-composer-input]").waitFor();
     const inspect = locale === "en" ? "Inspect call" : "查看调用";
     const copy = locale === "en" ? "Use plan text" : "使用计划文本";
     const publish = (kind, revision) => page.evaluate(({kind,revision}) => {
@@ -17410,7 +17521,7 @@ async function checkComposerReplacement(context, origin, locale) {
   try {
     await page.setViewportSize({width:390,height:700});
     await page.goto(origin+'/workbench');
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     const draft = 'Keep this text';
     await prompt.fill(draft);
     const greeting = locale === "en" ? "Continue editing" : "继续编辑";
@@ -17465,7 +17576,7 @@ async function checkComposerReplacement(context, origin, locale) {
       send.click();
       controller.store.setState(s=>({...s,lastError:""}));
     });
-    assert.equal(await prompt.inputValue(), draft);
+    assert.equal(await prompt.evaluate(field => field.value), draft);
     assert.deepEqual(await snapshot(),[1,0,session,null]);
     await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
       questions:[{id:"q1",turn_id:"t1",questions:[{id:"which",prompt:"Which folder?",options:[]}]}],
@@ -17494,7 +17605,7 @@ async function checkComposerReplacement(context, origin, locale) {
     assert(await focused(button));
     await button.click();
     assert(await focused(prompt));
-    assert.deepEqual(await prompt.evaluate(el=>[el===window.__E2E__.input,el.value,el.selectionStart,el.selectionEnd]),
+    assert.deepEqual(await prompt.evaluate(el=>[el===window.__E2E__.input,el.value,el.selection().start,el.selection().end]),
       [true,draft,1,7]);
     assert.equal(await page.evaluate(()=>window.__E2E__.composer.isActionValid()),false);
     await page.evaluate(()=> {
@@ -17548,7 +17659,7 @@ async function checkInputHint(context, origin, locale) {
   try {
     await page.setViewportSize({width:390,height:700});
     await page.goto(origin+'/workbench');
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.focus();
     const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
     const normal = await prompt.getAttribute("placeholder");
@@ -17628,7 +17739,7 @@ async function checkInputHint(context, origin, locale) {
     await page.getByRole('option',{name:/\/plan\b/}).click();
     const command = page.locator('[data-command-pill=plan]');
     await command.waitFor();
-    assert.equal(await prompt.inputValue(),"");
+    assert.equal(await prompt.evaluate(field => field.value),"");
     await check("");
     await command.getByRole("button").click();
     await check(guide);
@@ -17654,7 +17765,7 @@ async function checkInputActivity(context, origin, locale) {
   try {
     await page.setViewportSize({width:320,height:640});
     await page.goto(origin + '/workbench');
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Draft');
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -17741,7 +17852,7 @@ async function checkInputActivity(context, origin, locale) {
       env.actions.at(-1).props.onActiveChange(true);
     });
     assert(await prompt.evaluate(el => el === document.activeElement));
-    assert.equal(await prompt.inputValue(),'Draft more');
+    assert.equal(await prompt.evaluate(field => field.value),'Draft more');
     assert(await launcher.isVisible() && await model.isVisible());
     await page.evaluate(() => { window.__E2E__.attach(); });
     await launcher.focus();
@@ -17760,7 +17871,7 @@ async function checkPickerSeats(context, origin, locale) {
   try {
     await page.setViewportSize({width:390, height:844});
     await page.goto(origin + '/workbench');
-    const prompt = page.locator('textarea[name=prompt]');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Draft');
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -17873,7 +17984,7 @@ async function checkPickerSeats(context, origin, locale) {
     await route.focus();
     await page.evaluate(() => window.__E2E__.slots.discardGeneration("selectors@1"));
     assert(await prompt.evaluate(el => document.activeElement === el));
-    assert.equal(await prompt.inputValue(),'Draft');
+    assert.equal(await prompt.evaluate(field => field.value),'Draft');
     assert(await model.isVisible());
     await launcher.click();
     await commands.filter({hasText:'/model'}).click();
@@ -17887,7 +17998,7 @@ async function checkModelExtensions(context, origin, locale) {
   try {
     await page.setViewportSize({width:390, height:844});
     await page.goto(origin + '/workbench');
-    await page.locator('textarea[name=prompt]').fill('Draft');
+    await page.locator('[data-composer-input]').fill('Draft');
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
       const configuredModels = ['lab','lab/vendor'].map(deployment => ({deployment, model:'chat:v1'}));
@@ -18020,7 +18131,7 @@ async function checkModelCatalogRefresh(page) {
     }});
     controller.setup.store.setState(s => ({...s, allowed:true, configuredModels, defaultModel:configuredModels[12]}));
   });
-  const prompt = page.locator('textarea[name=prompt]');
+  const prompt = page.locator('[data-composer-input]');
   await prompt.fill('unsent draft');
   await page.locator('[data-action=model-options]').click();
   const menu = page.locator('.rsi-model-menu:popover-open');
@@ -18051,7 +18162,7 @@ async function checkModelCatalogRefresh(page) {
   assert.deepEqual(await active(), {deployment:'lab-13',hit:true,focused:true});
   await search.fill('no such model');
   await search.press('Enter');
-  assert.equal(await prompt.inputValue(), 'unsent draft');
+  assert.equal(await prompt.evaluate(field => field.value), 'unsent draft');
   await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsB, 'blank'));
   await menu.waitFor({state:'hidden'});
 }
@@ -18139,7 +18250,7 @@ async function checkCompactMacLayout(context, origin, locale) {
     await drawer.locator('[data-action=new-session]').press('Enter');
     assert(await drawer.isHidden());
     await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().activeSessionId);
-    assert(await page.locator('textarea[name=prompt]').evaluate(el => el === document.activeElement));
+    assert(await page.locator('[data-composer-input]').evaluate(el => el === document.activeElement));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length),1);
     assert(await original.evaluate(el => el.closest('.rsi-topbar') && el.clientWidth >= 28));
   } finally {
@@ -18182,7 +18293,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     assert(await newButton.evaluate(el => document.activeElement === el));
     const left = page.locator('.rsi-pane-left');
-    const editor = page.locator('textarea[name=prompt]');
+    const editor = page.locator('[data-composer-input]');
     await page.setViewportSize({width:768,height:844});
     await toggle.click();
     for (const width of [768, 767, 520]) {
@@ -18272,7 +18383,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
       {kind:'menu',menu:'application',x:Math.round(trigger.x),y:Math.round(trigger.y+trigger.height),locale});
     assert.equal(await application.getAttribute('aria-expanded'),'false');
     assert(await application.evaluate(el => el === document.activeElement));
-    const input = page.locator('textarea[name=prompt]');
+    const input = page.locator('[data-composer-input]');
     await input.fill('abc def');
     await input.evaluate(el => el.setSelectionRange(1,5));
     await edit.click();
@@ -18316,7 +18427,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await shortcuts.waitFor({state:'hidden'});
     await choose(null);
     assert.equal(await application.getAttribute('aria-expanded'),'false');
-    assert.equal(await input.inputValue(),'abc def');
+    assert.equal(await input.evaluate(field => field.value),'abc def');
     await start.press('Enter');
     await page.waitForFunction(() => window.__E2E__.rpcLog.some(call => call.path.includes('/session/create/')),null,{timeout:3000});
   } finally {
@@ -18681,7 +18792,7 @@ async function checkConversationKeys(browser, origin, locale, userAgent) {
     await page.addInitScript(() => { window.__DesktopTest = true; });
     await page.goto(origin + "/workbench");
     await page.waitForFunction(() => !!window.__E2E__);
-    const input = page.locator("textarea[name=prompt]");
+    const input = page.locator("[data-composer-input]");
     const calls = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/session/cancel/")).map(call=>call.req));
     await page.evaluate(()=>{
       const controller = window.__E2E__.controller;
@@ -18833,7 +18944,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     page.setDefaultTimeout(5000);
     if (!compact) await page.setViewportSize({width:1440,height:900});
     await page.goto(origin+"/workbench");
-    const prompt = page.locator("textarea[name=prompt]");
+    const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Keep the parent draft");
     await page.evaluate(() => {
       const env=window.__E2E__;
@@ -18899,7 +19010,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await stop.click();
     assert.deepEqual(await lastCall("cancel"),{target:"sess_child_1", input:{target:{kind:"turn",id:"current"},reason:"user"}});
     await pane.getByRole("button",{name:locale==="en"?"Quote in main chat":"引用到主对话"}).click();
-    assert.equal(await prompt.inputValue(), "Keep the parent draft");
+    assert.equal(await prompt.evaluate(field => field.value), "Keep the parent draft");
     assert.match(await page.locator('.rsi-quote-chip').textContent(),/Review \*\*complete\*\*/);
     if (!compact) await pane.locator('.rsi-agent-parent').click();
     await pane.waitFor({state:"detached"});
@@ -18910,7 +19021,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       await switchTo(heading,"second");
       await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().activeSessionId === "second");
       await heading.locator(".rsi-agent-parent").click();
-      assert.equal(await prompt.inputValue(), "Keep the parent draft");
+      assert.equal(await prompt.evaluate(field => field.value), "Keep the parent draft");
     }
   } finally { await page.close(); }
 }

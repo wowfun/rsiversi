@@ -23,7 +23,7 @@ try {
   await fixtureDefaultWorkspace(page, service.home);
 
   phase = 'live turn';
-  const input = page.locator('textarea[name="prompt"]');
+  const input = page.locator('[data-composer-input]');
   await input.fill('What is seventeen times nineteen? Reply with only the integer.');
   await input.press('Enter');
   const answer = page.locator('.rsi-entry-assistant .rsi-entry-body').filter({ hasText: /^\s*323\s*$/ });

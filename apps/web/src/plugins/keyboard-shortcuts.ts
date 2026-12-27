@@ -181,7 +181,7 @@ export function toggleKeyboardShortcuts(
   dialog.addEventListener("pointerdown", event => {
     if (!recording || saving) return;
     const el = event.target instanceof Element ? event.target : null;
-    if (el?.closest("button, input, a, [contenteditable='true'], [data-inline-editor]")) return;
+    if (el?.closest("button, input, a, [contenteditable]:not([contenteditable=false]), [data-inline-editor]")) return;
     event.preventDefault();
     setRecording();
     status.textContent = "";

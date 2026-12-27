@@ -48,7 +48,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await waitForWorkbench(page);
     await selectBlankWorkspace(page, ws.id);
 
-    await page.locator('textarea[name="prompt"]').fill('Export fixture turn');
+    await page.locator('[data-composer-input]').fill('Export fixture turn');
     await page.locator('button[data-action="send-prompt"]').click();
     await waitUntil(async () => {
       const txt = await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '');

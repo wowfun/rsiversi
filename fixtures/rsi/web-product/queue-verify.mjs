@@ -30,7 +30,7 @@ const withdrawn = 'Withdraw this pending input';
 const row = '[data-queue-slot]:not([aria-disabled])';
 const editor = '.rsi-queue-editor textarea';
 const save = '[data-action="queue.save"]';
-const prompt = 'textarea[name=prompt]';
+const prompt = '[data-composer-input]';
 const stop = '[data-action=stop-turn]';
 
 async function send(tab, message) {
@@ -87,7 +87,7 @@ try {
   assert.equal(await original.evaluate(el => el === document.activeElement),true);
   await original.dispose();
   await peer.locator(editor).waitFor({state:'detached'});
-  assert.equal(await peer.locator(prompt).inputValue(), 'Peer note\n\nStale peer edit');
+  assert.equal(await peer.locator(prompt).evaluate(field => field.value), 'Peer note\n\nStale peer edit');
   await focusedRow(peer);
   assert.equal(await peer.locator(row).getAttribute('data-queue-slot'),slot);
   assert.equal(await peer.locator(row).innerText(),changed);
@@ -104,8 +104,8 @@ try {
   await page.locator(editor).dispatchEvent('keydown', {key:'Enter', isComposing:true});
   await page.locator('[data-action="queue.withdraw"]:enabled').click();
   for (const tab of [page,peer]) await tab.locator(editor).waitFor({state:'detached'});
-  assert.equal(await peer.locator(prompt).inputValue(), 'Peer note\n\nStale peer edit\n\nPeer revision');
-  assert.equal(await page.locator(prompt).inputValue(), 'My unsent revision');
+  assert.equal(await peer.locator(prompt).evaluate(field => field.value), 'Peer note\n\nStale peer edit\n\nPeer revision');
+  assert.equal(await page.locator(prompt).evaluate(field => field.value), 'My unsent revision');
   await peer.close();
   await page.locator(prompt).fill(wake);
   const views=[];
@@ -156,7 +156,7 @@ try {
   await page.locator(stop).click();
   await page.locator('.rsi-input-queue strong').filter({hasText:'paused'}).waitFor();
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),[held]);
-  assert.equal(await page.locator(prompt).inputValue(),wake);
+  assert.equal(await page.locator(prompt).evaluate(field => field.value),wake);
   assert.equal(service.provider.requests.length,1);
   const outcomes = () => page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]');
   await outcomes().filter({hasText:'Stopped'}).waitFor({timeout:5000});

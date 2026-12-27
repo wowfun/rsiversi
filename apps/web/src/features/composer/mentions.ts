@@ -41,18 +41,20 @@ function* mentions(text:string, sent:boolean) {
   }
 }
 
-/** Composer pills retain the first occurrence of each label. */
+/** Atomic editor nodes use occurrence offsets, including repeated spellings. */
 export function* inlineMentions(text:string) {
-  if (!text.includes("@") && !text.includes("$")) return;
-  const seen = new Set<string>();
-  for (const token of mentions(text,false)) {
-    if (seen.has(token.label)) continue;
-    seen.add(token.label);
-    yield token;
-  }
+  if (text.includes("@") || text.includes("$")) yield* mentions(text,false);
 }
 
 /** Every original occurrence, including bare names awaiting a Host presence check. */
 export function* pathMentions(text:string) {
   if (text.includes("@")) yield* mentions(text,true);
+}
+
+/** Consume one separator without eating indentation or punctuation. */
+export function mentionDeletion(text:string, token:{start:number;end:number}) {
+  let {start,end} = token;
+  if (text[end] === " ") end++;
+  else if (text[start - 1] === " " && start > 1 && !/\s/.test(text[start - 2]!)) start--;
+  return {start,end};
 }

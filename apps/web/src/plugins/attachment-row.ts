@@ -4,7 +4,7 @@ import { isPublished, type DraftFile, type WorkbenchController, type SessionView
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 
-export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLTextAreaElement,
+export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLElement,
     owner: SlotAuthorityHandle | undefined, attachmentThumbnail: (file: PublishedFileRef, className: string) => HTMLButtonElement | undefined,
     attachFiles: (files: Iterable<File>) => void) {
   const doc = promptInput.ownerDocument;

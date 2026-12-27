@@ -43,7 +43,7 @@ try {
   const sourceText = Array.from({length:6000},(_,i) => "const row" + (i+1) + " = " + i + ";").join("\n");
   await writeFile(join(ws.coordinates.path,"example.ts"),sourceText);
   async function turn(prompt, marker) {
-    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-composer-input]').fill(prompt);
     await page.locator('[data-action=send-prompt]').click();
     const reply = page.locator('.rsi-entry-assistant').filter({hasText:marker}).last();
     await reply.waitFor();
@@ -158,12 +158,12 @@ async function checkSessionFeedback(page) {
   const target = await page.locator(".rsi-session-item.is-active").getAttribute("data-session-id");
   const human = page.locator(".rsi-entry-user");
   const messages = await human.count();
-  const editor = page.locator("textarea[name=prompt]");
+  const editor = page.locator("[data-composer-input]");
   const dialog = page.locator("dialog.rsi-feedback");
   await editor.fill("/feedback");
   await page.locator("[data-trigger-kind=command]").filter({hasText:"/feedback"}).click();
   await dialog.waitFor();
-  assert.equal(await editor.inputValue(),"");
+  assert.equal(await editor.evaluate(field => field.value),"");
   const buttons = dialog.locator('button[aria-pressed]');
   assert.equal(await buttons.count(),7);
   const chip = dialog.locator("button[value=service-stability]");
@@ -191,7 +191,7 @@ async function checkSessionFeedback(page) {
   await dialog.waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({state:"detached"});
-  assert.equal(await editor.inputValue(),"Draft to keep");
+  assert.equal(await editor.evaluate(field => field.value),"Draft to keep");
   await editor.fill("");
   assert.equal(await human.count(),messages);
   return {records:records.length,anchor:records[0].fact_anchor,category:records[0].payload.category,messages};

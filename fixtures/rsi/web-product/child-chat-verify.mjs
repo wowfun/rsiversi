@@ -20,7 +20,7 @@ try {
   page.on('pageerror', error => errors.push(error.name));
   await connectWithLocalLaunch(page,service.launchUrl);
   await fixtureDefaultWorkspace(page,service.home);
-  const prompt = page.locator('textarea[name=prompt]');
+  const prompt = page.locator('[data-composer-input]');
   await prompt.fill('Please inspect a child task');
   await page.locator('[data-action=send-prompt]').click();
   const parent = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
@@ -45,7 +45,7 @@ try {
   await agents.locator('.rsi-open-subagent').first().click();
   const pane = page.locator('.rsi-child-chat');
   await pane.locator('.rsi-quote-answer').first().click();
-  assert.equal(await prompt.inputValue(),'Keep these notes');
+  assert.equal(await prompt.evaluate(field => field.value),'Keep these notes');
   assert.equal(await page.locator('.rsi-quote-chip').count(),1);
   const input = pane.locator('textarea');
   await input.fill('Check the release notes');
@@ -63,7 +63,7 @@ try {
   assert.deepEqual(parentBefore,['Please inspect a child task']);
   assert.deepEqual(human(parentFacts),parentBefore);
   assert.deepEqual(human(await facts(id)),['Check the release notes','Please hold this turn']);
-  assert.equal(await prompt.inputValue(),'Keep these notes');
+  assert.equal(await prompt.evaluate(field => field.value),'Keep these notes');
   assert.equal(await page.evaluate(() => Boolean(window.untrustedExecuted)),false);
   assert.deepEqual(errors,[]);
   await writeBrowserResult(join(report,'result.json'),browser,{

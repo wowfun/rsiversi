@@ -55,7 +55,7 @@ async function openBrowser(ticket) {
   }
 }
 
-function editor() { return page.locator(native ? 'textarea[name="prompt"]' : '[data-composer-input][contenteditable="true"]'); }
+function editor() { return page.locator(native ? '[data-composer-input]' : '[data-composer-input][contenteditable="true"]'); }
 function stop() {
   return native ? page.locator('[data-action="stop-turn"]') : page.getByRole('button',{name:'Stop generating',exact:true});
 }

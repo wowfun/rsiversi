@@ -1,3 +1,4 @@
+import {createDraftInput} from "../features/composer/draft-editor.ts";
 import type { PluginDestination } from "../kernel/module-loader.ts";
 import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
 import type { ScheduleLink } from "../models/schedule.ts";
@@ -485,12 +486,7 @@ export function mountWorkbenchApp(
   const autocompleteBox = doc.createElement("div");
   autocompleteBox.className = "rsi-autocomplete";
 
-  const promptInput = doc.createElement("textarea");
-  promptInput.className = "rsi-composer-input";
-  promptInput.rows = 2;
-  promptInput.name = "prompt";
-  promptInput.spellcheck = false;
-  promptInput.autocomplete = "off";
+  const promptInput = createDraftInput(doc, slots, composition.handles["conversation.input.reference.icon"]);
   let compositionTarget: EventTarget | null = null;
 
   const composerControls = doc.createElement("div");
@@ -974,7 +970,7 @@ export function mountWorkbenchApp(
     list: autocompleteBox,
     launcher: addButton,
     viewport: conversationBody,
-    lookupFiles: (query, signal) => controller.completeFileReferenceItems(query, signal),
+    lookupFiles: (query, {signal}) => controller.completeFileReferenceItems(query, signal),
     getSessionDirectory: () => controller.store.getSnapshot(),
     lookupCommands: signal => controller.listSessionCommands(controller.store.getSnapshot().activeSessionId, signal),
     lookupSkills: signal => controller.listSessionSkills(controller.store.getSnapshot().activeSessionId, signal),
@@ -1025,7 +1021,10 @@ export function mountWorkbenchApp(
   function renderHint() {
     const text = guidance === "session" ? hint.textContent.trim() : "";
     const placeholder = text || (guidance && t(guidance === "session" ? "composer.placeholder" : guidance));
-    if (promptInput.placeholder !== placeholder) promptInput.placeholder = placeholder;
+    if (promptInput.getAttribute("placeholder") !== placeholder) {
+      promptInput.setAttribute("placeholder",placeholder);
+      promptInput.setAttribute("aria-placeholder",placeholder);
+    }
     const description = text || null;
     if (promptInput.ariaDescription !== description) promptInput.ariaDescription = description;
   }
@@ -1041,6 +1040,7 @@ export function mountWorkbenchApp(
       else next = state.connected && !text && state.activeSessionId === slots.activeSessionId
         ? observations?.plan.getSnapshot() ? "composer.planPrompt" : "session" : "composer.placeholder";
     }
+    promptInput.toggleAttribute("data-empty", !text && !blocked);
     if (next === guidance) return;
     const changeOutlet = next === "session" || guidance === "session";
     guidance = next;
@@ -1084,7 +1084,9 @@ export function mountWorkbenchApp(
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
   const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"],
     attachmentThumbnail, attachFiles);
-  for (const row of [attachments.strip, quotePreview.quoteStrip, suggestions.tokenBar]) {
+  promptInput.setPrefix(suggestions.tokenBar,quotePreview.quoteStrip);
+  {
+    const row = attachments.strip;
     row.addEventListener("wheel", event => {
       if (!event.deltaY || event.deltaX || event.ctrlKey || row.scrollWidth <= row.clientWidth) return;
       const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
@@ -1096,8 +1098,6 @@ export function mountWorkbenchApp(
   }
   composerCard.append(
     controls("conversation.input.overlay", promptInput),
-    quotePreview.quoteStrip,
-    suggestions.tokenBar,
     attachments.element,
     autocompleteBox,
     promptInput,
@@ -1356,26 +1356,26 @@ export function mountWorkbenchApp(
     }).catch(() => {});
   });
   promptInput.addEventListener("input", event => {
-    const text = edited();
     const {inputType, isComposing, data} = event as InputEvent;
-    if (isComposing || (inputType === "insertCompositionText" && data === "")) return;
+    if (isComposing || compositionTarget === promptInput || (inputType === "insertCompositionText" && data === "")) return;
+    const text = edited();
     if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
       suggestions.close();
-      suggestions.syncTokens(text);
-    } else if (!suggestions.isActive() && !text.includes("@") && !text.includes("/") && !text.includes("$")) {
-      suggestions.syncTokens(text);
+      promptInput.decorate(text,true);
     } else {
       void suggestions.refresh(text);
     }
   });
   promptInput.addEventListener("compositionend", event => {
-    if (event.data && doc.activeElement === promptInput) void suggestions.refresh();
+    const text = edited();
+    if (event.data && doc.activeElement === promptInput) void suggestions.refresh(text);
   });
   function recallPrompt(older: boolean): boolean {
     const {activeSessionId, draft, entries} = controller.store.getSnapshot();
     const value = promptInput.value;
-    if (!activeSessionId || draft.submitting || promptInput.selectionStart !== value.length ||
-        promptInput.selectionEnd !== value.length || (recalledSeq === undefined && (value !== "" || !older))) return false;
+    if (!activeSessionId || draft.submitting || (recalledSeq === undefined && (value !== "" || !older))) return false;
+    const selection = promptInput.selection();
+    if (selection.start !== value.length || selection.end !== value.length) return false;
     const start = recalledSeq === undefined ? entries.length : entries.findLastIndex(row => row.factSeq === recalledSeq);
     if (start < 0) return false;
     const current = entries.at(start);
@@ -1393,7 +1393,7 @@ export function mountWorkbenchApp(
       break;
     }
     if (older && seq === undefined) return false;
-    // Browser editing commands preserve the textarea's native undo stack.
+    // Browser editing commands preserve the browser's native undo stack.
     promptInput.select();
     replacingPrompt = true;
     try {
@@ -4899,7 +4899,7 @@ export function mountWorkbenchApp(
   const splitSize = createSplitDivider(rightAside,dock.setSplitRatio,inspectorDrag.bind);
   rightAside.addEventListener("keydown", event => {
     if (event.isComposing || event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) ||
-        event.code !== "KeyZ" || (event.target as Element).closest("textarea,input,[contenteditable=true],[data-terminal]")) return;
+        event.code !== "KeyZ" || (event.target as Element).closest("textarea,input,[contenteditable]:not([contenteditable=false]),[data-terminal]")) return;
     if (event.shiftKey ? dock.redo() : dock.undo()) event.preventDefault();
   });
 
@@ -5191,7 +5191,7 @@ export function mountWorkbenchApp(
     const target =
       rightAside.querySelector<HTMLElement>('[data-action="close-inspector"]') ??
       rightAside.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
-      mainArea.querySelector<HTMLElement>('textarea:not([disabled]), [contenteditable="true"], button:not([disabled])') ??
+      mainArea.querySelector<HTMLElement>('textarea:not([disabled]), [contenteditable]:not([contenteditable=false]), button:not([disabled])') ??
       mainArea;
     if (target === mainArea && !mainArea.hasAttribute("tabindex")) {
       mainArea.tabIndex = -1;
@@ -5644,7 +5644,7 @@ export function mountWorkbenchApp(
     const active = takeover ?? customBar;
     const target = active
       ? active.lastElementChild?.querySelector<HTMLElement>(
-        'textarea:enabled, input:enabled:not([type=hidden]), button:enabled, a[href], [tabindex="0"], [contenteditable="true"]')
+        'textarea:enabled, input:enabled:not([type=hidden]), button:enabled, a[href], [tabindex="0"], [contenteditable]:not([contenteditable=false])')
       : promptInput;
     target?.focus({preventScroll:true});
   }
@@ -6527,11 +6527,6 @@ export function mountWorkbenchApp(
         submitPrompt(false);
         return;
       }
-      if (target === promptInput && ev.code === "KeyZ") {
-        const chord = shortcuts.recorded(ev);
-        if ((chord === "Mod+KeyZ" || chord === "Mod+Shift+KeyZ") &&
-            doc.execCommand(ev.shiftKey ? "redo" : "undo")) ev.preventDefault();
-      }
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
@@ -6616,6 +6611,7 @@ export function mountWorkbenchApp(
       sessionPanel.dispose();
       turnOutline.dispose();
       clearCommandView();
+      promptInput.dispose();
       quotePreview.dispose();
       modelActions.dispose();
       searchableModelPicker.dispose();

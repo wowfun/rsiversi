@@ -31,7 +31,7 @@ try {
   phase = 'live proposal';
   const offer = {action:'create_personalized_page', title:'Garden notes', brief:'Keep this planting reminder handy.',
     details:{slot:'sidebar-left', initialContent:'## Spring\n\nCheck the seedlings.'}};
-  const input = page.locator('textarea[name="prompt"]');
+  const input = page.locator('[data-composer-input]');
   await input.fill(['Return exactly the following four lines of Markdown, preserving the tilde fence and JSON.',
     'Do not invoke tools. Start with the line "Here is a page." and include no other explanation.',
     'Here is a page.', '~~~action-card', JSON.stringify(offer), '~~~'].join('\n'));

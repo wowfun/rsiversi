@@ -84,7 +84,7 @@ try {
   const prompt = live
     ? 'Call team_task_create once. Set subject exactly to "Verify the release checklist" and description to "Report the observed result." Leave this task pending. Do not call other tools. Reply TEAM_CREATED after success.'
     : 'Review the shared task board.';
-  await page.locator('textarea[name="prompt"]').fill(prompt);
+  await page.locator('[data-composer-input]').fill(prompt);
   await page.locator('[data-action="send-prompt"]').click();
   const sessionId = await conversation.getAttribute('data-session-id');
   assert(sessionId);

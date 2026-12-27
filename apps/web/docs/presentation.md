@@ -1526,20 +1526,34 @@ occurrences share the same check. A confirmed file opens in Files at its
 requested line, and a confirmed directory has a non-interactive label.
 Copying the message preserves the authored text.
 
+The composer is a multiline, plain-text editable textbox with atomic
+references in the text flow. It accepts plain text from other applications.
+The command, ordered session references and selected quotes share the editor
+with the body. They keep their distinct submission semantics. Inline path
+and skill chips preserve the written spelling, punctuation and line breaks.
+The browser owns preedit, including its marked text and selection. During
+composition only the live text changes. Keep existing chips anchored and
+defer new decoration, completion and submitting until composition ends.
+
 Completion reads the unfinished token at the caret. The first
-`@`, `$` or `/` at the start of the word or immediately after an
+`@` or `/` at the start of a word or immediately after an
 opening parenthesis, bracket or brace owns the token. Whitespace
 ends an unquoted word. A quoted path can span spaces up to a closing
 quote or line break. A command claim suppresses slash completion.
 Slash completion groups commands and user-invocable workspace skills.
-A selected skill at the start of the message inserts `/name`, or
-`/skill name` if it shares a command name. Inside a sentence it inserts
-`$name`, the inline [skill syntax](../../../crates/rsi-agent/workspace-context/README.md).
-A direct `$` trigger limits the list to skills. Selection edits the
-draft and never submits a skill automatically.
-After `@`, workspace paths appear before the first six matching saved
-conversations in the loaded directory. The active, archived, blank and draft
-conversations are excluded. An opening quote restricts completion to paths.
+A selected slash skill at the start of the message inserts `/name`, or
+`/skill name` if it shares a command name. The `@` menu offers files,
+skills and saved conversations. Inline skills use the Host's
+[`$name` spelling](../../../crates/rsi-agent/workspace-context/README.md)
+in submitted text. Typing a dollar sign never opens a menu. Selecting
+a skill edits the draft without submitting. An opening quote or a
+directory trail restricts results to paths. The first six matching saved
+conversations exclude the active, archived, blank and draft conversations.
+Pending lookups show a loading placeholder. A pending source does not
+prevent choosing a result already shown by another source. While the
+query is active, a path provider can request a delayed refresh. A new
+query cancels that refresh. The highlighted item follows its source
+across late results. Shift+Tab dismisses the menu without inserting.
 Arrow keys select a suggestion while the editor keeps focus. Tab or the
 separate Open folder button enters a directory, leaving an open quote for
 the next segment when needed. The resulting folder trail sits outside the
@@ -1573,12 +1587,12 @@ leave the draft text intact and report the error in the originating draft.
 If restored and new choices together exceed the limit, the composer asks
 the user to remove extras before sending.
 
-The composer shows one removable label for each distinct file, directory
-and `$skill` in draft order. An unquoted `@` token is a path when it includes
-a dot or slash. Selecting a file with neither character quotes its name. Removing it edits the first exact occurrence,
-including any quotes and one adjacent separator. Other mentions, punctuation,
-indentation and line breaks stay in place. Focus returns to the editor.
-Repeated mentions keep their label until the last occurrence is removed.
+A removable chip represents each occurrence in place. An unquoted
+`@` token is a path when it includes a dot or slash. Selecting a file
+with neither character quotes its name. The remove button edits only
+that occurrence, including any quotes and one adjacent separator.
+Other mentions, punctuation, indentation and line breaks stay in place.
+Focus returns to the editor.
 Dragging external files over a conversation shows a full-window drop target
 and the per-file limit. File drops outside an active composer or into an
 open dialog cannot navigate the document or change the background draft.
@@ -1591,9 +1605,9 @@ path within the active working directory becomes workspace-relative. Paths
 already relative to that directory keep their spelling. A path with
 a double quote or a control character cannot be represented. Suggestions
 omit it, and dropping it reports the problem while keeping the other paths.
-Long labels truncate visually. The labels and transcript quotes each scroll
-in one row so that the editor and its actions stay in view. Removing a quote
-also returns focus to the editor.
+Long labels truncate visually. References and quotes wrap in the editor,
+which scrolls vertically up to 40% of the viewport height. Its actions
+remain in view. Removing a quote returns focus to the editor.
 
 With an empty composer, Up recalls the most recent human prompt in the
 loaded conversation. At the end of a recalled prompt, Up moves older and
@@ -3119,8 +3133,10 @@ composer. Scrolling dismisses the action. It has a 44 px touch target.
 Text is read when requested. Clearing or replacing the selection
 expires the action. Browser selection and copying remain independent.
 Selected transcript quotes stay in the [current draft](runtime.md) as
-individually removable chips. The strip scrolls to the newest selection,
-including repeated quotes. Only sending turns them into Markdown blockquotes.
+individually removable inline chips. The selection action keeps Markdown
+formatting for just the selected content, excluding action controls. Each
+occurrence has its own removal control, including repeated quotes. Only
+sending turns them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count
 limit. One blank line separates quotes and precedes any body text. At this
 boundary typed line breaks survive, as does whitespace at the end of the body.

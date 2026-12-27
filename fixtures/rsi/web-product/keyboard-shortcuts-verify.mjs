@@ -46,7 +46,7 @@ async function freshPage(context) {
 
 async function openShortcuts(page) {
   await page.waitForFunction(() => window.noShortcutFile);
-  await page.locator('textarea[name="prompt"]').press('Control+/');
+  await page.locator('[data-composer-input]').press('Control+/');
 }
 
 async function verifyOpeningRead(browser, service) {
@@ -97,7 +97,7 @@ async function verifyOpeningRead(browser, service) {
     await binding.locator('kbd').filter({ hasText: CHORD_B.lastKey }).waitFor();
     await reader.locator(`[data-action="new-session"][aria-keyshortcuts="${CHORD_B.aria}"]`).waitFor({ state: 'attached' });
     await reader.evaluate(() => window.releaseShortcutRead());
-    await reader.locator('textarea[name="prompt"]').press('Control+/');
+    await reader.locator('[data-composer-input]').press('Control+/');
     await reader.locator('[data-shortcut="new-session"] kbd').filter({ hasText: CHORD_B.lastKey }).waitFor();
     const committed = (await readFile(writer))['new-session'];
     assert.equal(committed, CHORD_B.stored);
@@ -136,7 +136,7 @@ try {
     try {
       const page = await freshPage(context);
       await connectWithDeviceReceipt(page, service.origin, service.register('shortcuts ' + locale));
-      const prompt = page.locator('textarea[name="prompt"]');
+      const prompt = page.locator('[data-composer-input]');
       await openShortcuts(page);
       const title = locale === 'en' ? 'Keyboard shortcuts' : '快捷键';
       const dialog = page.getByRole('dialog', { name: title, exact: true });
@@ -291,7 +291,7 @@ try {
       if (width < 768) await peer.locator('main [data-action="toggle-navigation"]:visible').click();
       await peer.locator(`[data-action="search-history"][aria-keyshortcuts="${CHORD_A.aria}"]`).waitFor();
       if (width < 768) await peer.keyboard.press('Escape');
-      await peer.locator('textarea[name="prompt"]').press(CHORD_A.press);
+      await peer.locator('[data-composer-input]').press(CHORD_A.press);
       await peer.locator('search.rsi-history-search').waitFor();
       await peer.keyboard.press('Escape');
 
@@ -339,7 +339,7 @@ try {
       await stream.write('{');
       await stream.close();
     });
-    await page.locator('textarea[name="prompt"]').press('Control+/');
+    await page.locator('[data-composer-input]').press('Control+/');
     await page.locator('[data-shortcut="search-history"]').click();
     await page.keyboard.press(CHORD_A.press);
     await page.locator('.rsi-shortcut-status').filter({ hasText: 'Could not save' }).waitFor();

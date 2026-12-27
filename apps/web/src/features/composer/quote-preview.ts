@@ -1,3 +1,4 @@
+import {quoteExclusions, rangeToMarkdown} from "./range-to-markdown.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -44,7 +45,7 @@ export function renderUserContent(
 }
 
 export interface QuotePreviewController {
-  readonly quoteStrip: HTMLDivElement;
+  readonly quoteStrip: HTMLElement;
   readonly floatingAction: HTMLButtonElement;
   showQuotes(quotes: string[]): void;
   addQuote(text: string): void;
@@ -58,7 +59,7 @@ export interface QuotePreviewOptions {
   stage: HTMLElement;
   scrollPort: HTMLElement;
   transcript: HTMLElement;
-  input: HTMLTextAreaElement;
+  input: HTMLElement;
   quotes: string[];
   onQuotesChange?: () => void;
   interaction?(trigger: "selection" | "contextmenu"): SlotAuthorityHandle | undefined;
@@ -88,7 +89,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   const { doc, stage, scrollPort, transcript, input, onQuotesChange } = options;
   let quotes = options.quotes;
 
-  const quoteStrip = doc.createElement("div");
+  const quoteStrip = doc.createElement("span");
   quoteStrip.className = "rsi-composer-quotes";
 
   const floatingAction = doc.createElement("button");
@@ -122,12 +123,12 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     quotes.push(full);
     appendChip(full);
     quoteStrip.hidden = false;
-    quoteStrip.scrollLeft = quoteStrip.scrollWidth;
+    quoteStrip.lastElementChild?.scrollIntoView({block:"nearest",inline:"nearest"});
     onQuotesChange?.();
   }
 
   function appendChip(full: string): void {
-    const chip = doc.createElement("div");
+    const chip = doc.createElement("span");
     chip.className = "rsi-quote-chip";
     chip.dataset.quotePreview = "true";
     chip.title = full;
@@ -155,7 +156,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   function source(node: Node | null) {
     const el = node?.nodeType === 1 ? node as Element : node?.parentElement;
     if (!el || !transcript.contains(el) ||
-        el.closest("button, input, textarea, select, [hidden], [inert], [data-text-interaction-exclude]")) return;
+        el.closest(quoteExclusions)) return;
     return el.closest("[data-text-interaction-source]");
   }
 
@@ -238,7 +239,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   floatingAction.addEventListener("click", () => {
     if (!floatingAction.isConnected) return;
     const selection = selected();
-    const text = selection?.toString().trim();
+    const text = selection && rangeToMarkdown(selection.getRangeAt(0));
     if (text) selection!.removeAllRanges();
     hideFloating();
     if (text) addQuote(text);

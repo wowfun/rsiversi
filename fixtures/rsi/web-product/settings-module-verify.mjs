@@ -311,7 +311,7 @@ createInterface({input: process.stdin}).on('line', line => {
     const panel = dialog.getByRole('tabpanel', {name:title});
     const input = panel.getByRole('textbox', {name:title});
     await input.fill(locale === 'en' ? 'Release notes' : '发布笔记');
-    await page.locator('textarea[name="prompt"]').evaluate(el => el.focus());
+    await page.locator('[data-composer-input]').evaluate(el => el.focus());
     assert(await input.evaluate(el => el === document.activeElement), 'the composer took focus from the Settings editor');
     await input.dispatchEvent('compositionstart');
     await page.keyboard.press('Escape');

@@ -72,7 +72,7 @@ try {
   assert.equal(startup.settings_detail_reads, 0);
   const blankWorkspace = page.getByRole('button', {name:/^Choose workspace · /});
   const firstWorkspace = await blankWorkspace.getAttribute('value');
-  const input=page.locator('textarea[name="prompt"]');
+  const input=page.locator('[data-composer-input]');
   await input.fill('Unsent workspace note');
   const secondDirectory = join(service.workspace, 'second-workspace');
   await mkdir(secondDirectory);
@@ -80,9 +80,9 @@ try {
   await page.locator('.rsi-workspace-menu').getByRole('button', {name:'Add workspace'}).click();
   await pickWorkspaceDirectory(picker, secondDirectory);
   assert.notEqual(await blankWorkspace.getAttribute('value'), firstWorkspace);
-  assert.equal(await input.inputValue(), '');
+  assert.equal(await input.evaluate(field => field.value), '');
   await selectBlankWorkspace(page, firstWorkspace);
-  assert.equal(await input.inputValue(), 'Unsent workspace note');
+  assert.equal(await input.evaluate(field => field.value), 'Unsent workspace note');
   await page.screenshot({path:join(report,'live-blank-workspace.png')});
   await input.fill('');
   await openSidebarSettings(page);
@@ -148,7 +148,7 @@ try {
   assert.equal(await page.getByRole('option', {name:'@references/cost-hidden.txt', exact:true}).count(), 0);
   await page.screenshot({path:join(report,'live-file-reference.png')});
   await input.press('Tab');
-  const completedReference = await input.inputValue();
+  const completedReference = await input.evaluate(field => field.value);
   assert.equal(completedReference, 'Review @' + referencePath + ' ');
   await input.fill('');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);

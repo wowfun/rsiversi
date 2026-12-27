@@ -19,7 +19,7 @@ try {
   await fixtureDefaultWorkspace(page, service.home);
   const foreground = process.argv.includes('--foreground');
   if (foreground) {
-    await page.locator('textarea[name="prompt"]').fill('Observe the active command.');
+    await page.locator('[data-composer-input]').fill('Observe the active command.');
     await page.locator('[data-action="send-prompt"]').click();
     const running = page.locator('.rsi-tool-result[data-phase="running"]');
     const step = page.locator('[data-action="toggle-step-fold"][aria-expanded="false"]');
@@ -46,7 +46,7 @@ try {
     assert.equal(await settled.locator('.rsi-exit-code').count(),0);
     await page.screenshot({path:join(report,'foreground-settled.png')});
   }
-  await page.locator('textarea[name="prompt"]').fill('Please observe background job.');
+  await page.locator('[data-composer-input]').fill('Please observe background job.');
   await page.locator('[data-action="send-prompt"]').click();
   const badge = page.getByRole('button', {name:'Jobs (1)', exact:true});
   await badge.focus();

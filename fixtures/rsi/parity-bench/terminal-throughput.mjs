@@ -295,7 +295,7 @@ async function runNative(page) {
     await connectWithLocalLaunch(page, service.launchUrl);
     await fixtureDefaultWorkspace(page, service.home);
     // Publish session with 1 seed turn so terminal creation is authorized.
-    const editor = page.locator('textarea[name="prompt"]');
+    const editor = page.locator('[data-composer-input]');
     const seedPrompt = 'Storage corpus turn 01';
     await editor.fill(seedPrompt);
     await page.locator('[data-action="send-prompt"]').click();

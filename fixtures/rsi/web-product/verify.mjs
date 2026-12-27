@@ -206,7 +206,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       assert(sizes.every(([width,height]) => width >= 44 && height >= 44), JSON.stringify(sizes));
     };
 
-    await page.locator('textarea[name="prompt"]').fill('Show a Markdown example');
+    await page.locator('[data-composer-input]').fill('Show a Markdown example');
     await page.locator('button[data-action="send-prompt"]').click();
 
     await waitUntil(async () => {
@@ -241,7 +241,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert(originalSession);
 
     // Exercise multi-question `ask_user` interaction card through the mounted DOM!
-    await page.locator('textarea[name="prompt"]').fill('Please ask a question about [same.png]');
+    await page.locator('[data-composer-input]').fill('Please ask a question about [same.png]');
     await page.locator('button[data-action="send-prompt"]').click();
     await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
     await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
@@ -262,7 +262,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('button[data-action="fork-turn"]').first().click();
     await waitUntil(async () => (await page.locator('.rsi-session-item').count()) > sessionsBeforeFork, 'UI fork creation');
 
-    await page.locator('textarea[name="prompt"]').fill('Continue from forked turn');
+    await page.locator('[data-composer-input]').fill('Continue from forked turn');
     await page.locator('button[data-action="send-prompt"]').click();
     await waitUntil(async () => {
       const entries = await page.locator('.rsi-entry-assistant').allTextContents();

@@ -315,7 +315,7 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
       return el;
     },
     querySelector(sel) {
-      return sel === 'textarea[name="prompt"]' ? composerEl : null;
+      return sel === '[data-composer-input]' ? composerEl : null;
     },
   };
 

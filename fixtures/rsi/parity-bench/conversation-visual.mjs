@@ -78,7 +78,7 @@ const todos = [
 async function showChecklist(page, native, first) {
   if (first) {
     if (native) {
-      await page.locator('textarea[name="prompt"]').fill('/plan');
+      await page.locator('[data-composer-input]').fill('/plan');
       await page.getByRole('option', {name:/\/plan\b/}).click();
       await page.locator('[data-command-pill="plan"]').waitFor();
       await page.locator('[data-action="send-prompt"]').click();
@@ -122,7 +122,7 @@ async function publish(page, native, workspace, tool, reply) {
   await writeFile(join(workspace, file), contents, {flag: 'wx'});
   if (native) {
     if (tool?.name === 'team_task_create') await enableTeam(page, true);
-    await page.locator('textarea[name="prompt"]').fill(seed);
+    await page.locator('[data-composer-input]').fill(seed);
     await page.locator('[data-action="send-prompt"]').click();
   } else {
     const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
@@ -378,7 +378,7 @@ export async function startConversation(options) {
           if (isQuestion) {
             await writeFile(join(workspace, file), contents, { flag: 'wx' });
             if (native) {
-              await page.locator('textarea[name="prompt"]').fill(seed);
+              await page.locator('[data-composer-input]').fill(seed);
               await page.locator('[data-action="send-prompt"]').click();
               const approval = page.locator('.rsi-interaction-card[data-approval-id]');
               const question = page.locator('form.rsi-interaction-card[data-question-id]');
