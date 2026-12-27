@@ -51,58 +51,49 @@ function workbenchUrl(page) {
   return origin + pathname;
 }
 
-async function openPlugins(page) {
-  if (native) {
-    await page.locator('[data-action="open-plugins"]').click();
-    const panel = page.locator('[data-plugin-panel]');
-    await panel.locator('#rsi-plugins-installed [data-settings-page="shell"]').waitFor();
-    if (surface === 'plugins') return;
-    if (pluginItem) {
-      await panel.locator(`#rsi-plugins-installed [data-settings-page="${pluginItem.native}"]`).click();
-      await panel.locator(`.rsi-plugin-detail :is(${pluginItem.nativeReady}):visible`).first().waitFor();
-      await panel.locator('.rsi-plugin-detail [role="status"]').filter({hasText:/Loading|正在加载/i}).waitFor({state:'hidden'});
-      return;
-    }
-    if (surface === 'discover') {
-      await panel.locator('[data-plugin-tab="discover"]').click();
-      await panel.locator('#rsi-plugins-discover').getByRole('heading', {name:/^(No plugin indexes yet|还没有插件索引)$/}).waitFor();
-      return;
-    }
-    const toggle = panel.getByRole('switch', {name:/^(Connectors|连接器)$/});
-    if (await toggle.getAttribute('aria-checked') === 'false') await toggle.press('Space');
-    await panel.locator('[data-mine-group="connectors"]')
-      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/}).waitFor();
-    return;
-  }
-  const launcher = page.getByRole('button', {name:/^(Plugins|插件)$/});
+async function openPlugins(page, first, compact) {
+  const launcher = native ? page.locator('[data-action="open-plugins"]')
+    : page.getByRole('button', {name:/^(Plugins|插件)$/});
   await launcher.click();
   const panel = page.locator('[data-plugin-panel]');
-  await panel.getByRole('button', {name:/^(Shell|终端)$/}).waitFor();
+  // The first visual visit loads the plugin catalog on a cold Host.
+  const shellItem = native ? panel.locator('#rsi-plugins-installed [data-settings-page="shell"]')
+    : panel.getByRole('button', {name:/^(Shell|终端)$/});
+  await shellItem.waitFor(first ? {timeout:180_000} : undefined);
   if (surface === 'plugins') return;
   if (pluginItem) {
-    await panel.locator(`[data-plugin-item="${pluginItem.ref}"] button`).first().click();
-    const detail = panel.locator(`[data-plugin-item-detail="${pluginItem.ref}"]`);
-    await detail.locator(`${pluginItem.refReady}:visible`).first().waitFor();
+    const item = native ? `#rsi-plugins-installed [data-settings-page="${pluginItem.native}"]`
+      : `[data-plugin-item="${pluginItem.ref}"] button`;
+    await panel.locator(item).first().click();
+    const detail = panel.locator(native ? '.rsi-plugin-detail' : `[data-plugin-item-detail="${pluginItem.ref}"]`);
+    await detail.locator(`:is(${native ? pluginItem.nativeReady : pluginItem.refReady}):visible`).first().waitFor();
     await detail.locator('[role="status"]').filter({hasText:/Loading|正在加载/i}).waitFor({state:'hidden'});
     return;
   }
   const discover = surface === 'discover';
+  const add = panel.locator('[data-mine-group="connectors"]')
+    .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/});
+  if (!discover && await add.isVisible()) return;
+  const feature = discover ? /Custom plugin indexes|插件索引/ : /^(Connectors|连接器)$/;
+  await panel.getByRole('button', {name:feature}).click();
   const toggle = panel.getByRole('switch', {
-    name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
+    name:native ? feature : discover ? /^(Enable Custom plugin indexes|启用 自定义插件索引)$/ : /^(Enable Connectors|启用 连接器)$/,
   });
-  const enable = await toggle.getAttribute('aria-checked') === 'false';
-  if (enable) await toggle.press('Space');
+  if (await toggle.getAttribute('aria-checked') === 'false') {
+    await toggle.press('Space');
+    await toggle.and(panel.locator('[aria-checked=true]:not([aria-busy=true])')).waitFor();
+  }
   if (discover) {
     await panel.getByRole('tab', {name:/^(Discover|发现)$/}).click();
     await panel.getByText(/^(No plugin indexes yet|还没有插件索引)$/).waitFor();
   } else {
-    const add = panel.locator('[data-mine-group="connectors"]')
-      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/});
-    if (enable) {
-      await add.waitFor();
-      await openIdleWorkbench(page, workbenchUrl(page), false, false);
-      await launcher.click();
+    // Both products must restore the enabled group on a fresh visit.
+    await openIdleWorkbench(page, workbenchUrl(page), native, false);
+    if (compact) {
+      await (native ? page.locator('[data-action="toggle-navigation"]:visible')
+        : page.getByRole('button',{name:/^(Open sidebar|打开侧边栏)$/})).click();
     }
+    await launcher.click();
     await add.waitFor();
   }
 }
@@ -205,7 +196,7 @@ try {
             }
             await overlay.waitFor();
           } else if (plugins) {
-            await openPlugins(page);
+            await openPlugins(page, !views.length, compact);
           } else if (settings) {
             overlay = await openSettings(page, native, locale);
             if (models) {
