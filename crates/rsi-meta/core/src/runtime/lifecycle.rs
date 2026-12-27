@@ -113,7 +113,7 @@ impl Runtime {
                     effects: {
                         let effects = std::mem::take(&mut active.effects);
                         for effect in effects.values() {
-                            effect.claim_retirement();
+                            effect.try_claim();
                         }
                         effects.into_values().collect()
                     },
@@ -244,7 +244,7 @@ impl Runtime {
                 CleanupPhase::RunningEffects;
             while let Some(effect) = effects.pop() {
                 report.extend_bounded(
-                    self.run_effect(&fiber, effect).await,
+                    self.run_effect(effect).await,
                     maximum_entries,
                     maximum_bytes,
                 );

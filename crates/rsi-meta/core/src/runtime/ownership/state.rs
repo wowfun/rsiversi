@@ -1,6 +1,4 @@
-use super::super::{
-    CleanupReport, EffectHandle, EffectRecord, OwnedEffect, Owner, Runtime, RuntimeInner,
-};
+use super::super::{CleanupReport, EffectHandle, EffectRecord, OwnedEffect, Runtime, RuntimeInner};
 use super::RegistrationRemoval;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
@@ -23,20 +21,14 @@ pub(in crate::runtime) enum RegistrationEffect {
 #[derive(Clone)]
 pub(in crate::runtime) struct RegistryEffectHandle {
     runtime: Weak<RuntimeInner>,
-    owner: Owner,
-    id: u64,
     record: Arc<EffectRecord>,
-    executor: crate::Execution,
 }
 
 impl RegistryEffectHandle {
     fn new(effect: &EffectHandle) -> Self {
         Self {
             runtime: Arc::downgrade(&effect.runtime.inner),
-            owner: effect.owner,
-            id: effect.id,
             record: Arc::clone(&effect.record),
-            executor: effect.executor.clone(),
         }
     }
 
@@ -45,10 +37,7 @@ impl RegistryEffectHandle {
             runtime: Runtime {
                 inner: self.runtime.upgrade()?,
             },
-            owner: self.owner,
-            id: self.id,
             record: Arc::clone(&self.record),
-            executor: self.executor.clone(),
         })
     }
 }
