@@ -528,10 +528,14 @@ to assistive technologies. Touch targets are at least 44 px high. The up and
 down arrows, Home and End move between available choices and skip broken
 presets. Escape returns focus to the trigger.
 The workspace's private draft holds the choice until creation, including across
-workspace switches. With Coding Tools off, new choices exclude
+workspace switches. Standard, Chat, PTC, Minimal and Creator use localized
+names and descriptions in the chooser and Settings. Configured and user
+entries keep their supplied text. With Coding Tools off, new choices exclude
 [the built-in coding presets](../../../crates/rsi/core/README.md).
-When disabling it hides the selected default, a configuration editor switches
-that default to the available Standard preset against the observed revision.
+When an accepted change hides the selected default, a configuration
+editor waits for any pending default write, then switches to the available
+Standard preset against the current revision if Coding Tools remains off.
+Loading the initial preference does not read or edit the roster.
 A missing Standard preset or conflicting edit stays visible. Existing Sessions
 keep their fixed preset. The default choice lets the Host resolve its current
 default at creation. A staged choice can be cleared if catalog access
@@ -558,6 +562,12 @@ switching Sessions and retiring the control never submit queued text.
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.
+When the shipped Creator preset is available, the custom group offers
+“Let the agent help me create a preset”. It opens a Creator draft without
+sending a prompt, changing the default or clearing the prior conversation.
+The Linux full edition keeps the dedicated [Deploy Check](../../../crates/rsi/deploy-check/README.md)
+preview preset in its own group after these ordinary choices. The preset
+picker identifies it with the same group heading.
 When cards are replaced or the section closes, the old cards can no longer
 select a preset or open a source or guide. A reader that is already open
 survives a roster refresh.
@@ -569,7 +579,8 @@ pointers show four lines of description and expose clipped text on hover
 or keyboard focus within the card. Touch shows all lines. The checked
 state and default badge identify the current choice. A working built-in card
 with a [shipped guide](../../../crates/rsi/core/README.md) also offers mode
-details and a usage example. They open the requested tab of a local reader.
+details and usage guidance. The local reader renders the shipped Markdown
+and an Example task card on the usage tab.
 Switching tabs uses the arrow keys or Home and End. Escape returns to the
 initiating control. Neither opening nor reading help loads source, writes a
 default or contacts the model. User, configured and broken cards keep the
@@ -580,8 +591,12 @@ write is pending the chosen radio retains focus and the other choices wait.
 Mode help and source actions remain available. A source change during the
 write refreshes the catalog after the selection settles. A conflicting or
 unconfirmed write refreshes the selection for review without closing an open
-reader or retrying the write. Explicit draft choices
-and existing conversations keep their presets. Viewing a card reads just the
+reader or retrying the write. A successful explicit default change also
+updates the editable blank Session shown when the action began if it still
+occupies the main view. A refused switch leaves the saved default intact
+and the refusal visible. Switching views, an already queued prompt, a
+private workspace draft or an existing conversation does not trigger that
+synchronization. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
 The copy action is secondary to reading. On narrow screens the new ID,
@@ -2307,7 +2322,12 @@ disappear, keep keyboard focus in the section. An open invitation updates
 while the panel is visible. Closing the panel releases the view without
 deleting the invitation.
 
-Settings lists root `settings.section` contributions after the built-in tabs.
+Settings renders one ordered root `settings.section` list. General and Models
+register at orders 0 and 10. The owner-only preset editor uses 20 and
+Remote connections uses 30. Other sections participate in the same order.
+The dialog, tab selection and focus are available as soon as the launcher
+reports expanded. Escape during a section load dismisses the dialog and
+cancels placement. Only the selected section loads its editor.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
 Finishing a provider save refreshes the model editor only while Models is

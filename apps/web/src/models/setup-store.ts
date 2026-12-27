@@ -17,6 +17,10 @@ export function requiresCodingTools(row: Pick<AgentPresetRow,"source" | "id">) {
   return row.source === "system" && (row.id === "ptc" || row.id === "minimal");
 }
 
+export function isPreviewPreset(row: Pick<AgentPresetRow,"source" | "id">) {
+  return row.source === "system" && row.id === "deploy-check";
+}
+
 export interface AgentPresetControl {
   id: string;
   plugin: string;
@@ -421,6 +425,7 @@ export class SetupController {
   });
 
   #modelRead?: AbortController;
+  #presetSave?: Promise<PresetSettings>;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
@@ -647,9 +652,26 @@ export class SetupController {
     if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
   }
 
-  setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire, signal?: AbortSignal) {
-    return this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
-      {namespace: "rsi.agent-presets", expected: {scope_id, revision}, fields: {default: id}}, signal);
+  async setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire) {
+    const save = this.#presetSave = this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
+      {namespace: "rsi.agent-presets", expected: {scope_id, revision}, fields: {default: id}});
+    try {
+      return await save;
+    } finally {
+      if (this.#presetSave === save) this.#presetSave = undefined;
+    }
+  }
+
+  async reconcileCodingTools(stillOff: () => boolean) {
+    if (this.#presetSave) await this.#presetSave.catch(() => {});
+    if (!stillOff()) return;
+    const {presets, default: id, version} = await this.readAgentPresets();
+    const selected = presets.find(row => row.id === id);
+    if (!stillOff() || !selected || !requiresCodingTools(selected)) return;
+    if (!presets.some(row => row.id === "standard" && !row.broken)) {
+      throw new Error(t("preset.standardUnavailable"));
+    }
+    await this.setDefaultPreset("standard", version);
   }
 
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {

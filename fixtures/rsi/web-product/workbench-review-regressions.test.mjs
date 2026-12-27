@@ -1809,6 +1809,7 @@ Object.assign(window.__E2E__, {
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
+    await checkDefaultPresetSync(context, serverOrigin);
     await checkQueuedPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
@@ -8190,7 +8191,9 @@ async function checkSettingsLauncher(context,origin,locale) {
     if (await page.evaluate(()=>/Windows/.test(navigator.userAgent))) assert.equal(shortcut,"Control+,");
     await builtin.click();
     assert.equal(await builtin.getAttribute("aria-expanded"),"true");
+    assert.equal(await page.locator('dialog.rsi-modal[open]').count(),1);
     await page.keyboard.press("Escape");
+    assert.equal(await page.locator('dialog.rsi-modal[open]').count(),0);
     await page.evaluate(()=>{const env=window.__E2E__;env.restore=env.replaceLauncher("settings.launcher");});
     const launcher=page.locator('[data-entrance="settings.launcher"]');
     assert.deepEqual(await visible(),[["settings.launcher",true]]);
@@ -8342,8 +8345,13 @@ async function checkSectionFactory(context, origin, locale) {
     });
     await openSettingsPage(page);
     const log=()=>page.evaluate(()=>window.__E2E__.pages.map(ctx=>[ctx.props.id,ctx.isActionValid()]));
-    console.info("section pages",JSON.stringify(await log()));
     assert.deepEqual(await log(),[["general",true]]);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.slots.contributionsFor("settings.section")
+      .filter(row => row.pluginId.startsWith("rsi.")).map(row => [row.id, row.order])),
+      [["general",0],["models",10],["agent-presets",20],["remote-connection",30]]);
+    assert.equal(await page.evaluate(() => performance.getEntriesByType("resource").some(({name}) =>
+      /\/(models-settings|remote-settings|agent-preset-settings)\.js/.test(name))), false,
+      "opening General should not load unrelated editor modules");
     await page.locator('[data-view="general"] .rsi-font-toggle').waitFor();
     await page.locator('[data-settings-tab="notes"]').click();
     const note=page.locator("#page-note");
@@ -11938,6 +11946,35 @@ async function checkQueuedPreset(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkDefaultPresetSync(context, origin) {
+  const page = await context.newPage({viewport:{width:1440,height:900}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    const picker = page.locator('.rsi-preset-trigger');
+    await picker.waitFor();
+    await openSidebarSettings(page);
+    await page.locator('[data-settings-tab=agent-presets]').click();
+    const roster = page.locator('.rsi-preset-roster');
+    const calls = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(c => c.path.includes('/select-published-preset/')).map(c => c.req));
+    await roster.locator('input[value=notes]').check();
+    await page.waitForFunction(() => document.querySelector('.rsi-preset-trigger')?.textContent === 'Notebook');
+    assert.deepEqual(await calls(), [{target:'sess_a',input:{preset_id:'notes',control_seq:5}}]);
+    await page.evaluate(() => { window.__E2E__.defaultWrite = Promise.withResolvers(); });
+    await roster.locator('input[value=standard]').check();
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      await env.controller.selectSession('usage-fixture');
+      env.defaultWrite.resolve(false);
+    });
+    await roster.locator('input[value=notes]:enabled').waitFor();
+    assert.deepEqual(await calls(), [{target:'sess_a',input:{preset_id:'notes',control_seq:5}}],
+      'a pending default change must not follow a different Session');
+  } finally { await page.close(); }
+}
+
 async function checkSessionPreset(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -11973,7 +12010,7 @@ async function checkSessionPreset(context, origin, locale) {
       }});
     },id);
     await report('standard');
-    assert.equal(await label.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    assert.equal(await label.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
     assert(!await label.isVisible());
     await page.setViewportSize({width:1440,height:900});
     await label.waitFor();
@@ -12026,7 +12063,7 @@ async function checkSessionPreset(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await picker.waitFor({timeout:4000});
     assert.deepEqual(await log('agent-presets/list'), catalog);
-    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
     await picker.click();
     await choice.waitFor();
     assert.equal(await page.locator('.rsi-preset-menu [data-preset=""]').count(),0);
@@ -12081,7 +12118,7 @@ async function checkSessionPreset(context, origin, locale) {
     await choice.click();
     await page.evaluate(() => window.__E2E__.presetCommit.reject(new Error('Preset changed elsewhere')));
     await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().lastError === 'Preset changed elsewhere');
-    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard mode' : '标准模式');
     assert(await picker.isEnabled());
     await privateDraft();
     await page.evaluate(async () => {
@@ -12650,6 +12687,7 @@ async function checkSettingsSections(page, name) {
   });
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
+  await cards.first().waitFor();
   assert.equal(await cards.count(), 3);
   const custom = cards.nth(1);
   const choice = custom.getByRole('radio', {name:'Notebook', exact:true});

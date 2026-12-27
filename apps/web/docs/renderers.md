@@ -1044,8 +1044,13 @@ General, Models and contributed sections share this lifetime. Models reads
 providers only when its content is placed. Data refreshes leave its outer
 factory mounted. The factory receives no provider draft or credential data.
 
-The standard Settings sections use `general`, `models`, `agent-presets`
-and `remote-connection`. While Remote connections is selected, `settings.remoteConnection.content`
+The standard `settings.section` entries use `general`, `models`, `agent-presets`
+and `remote-connection`. Every entry participates in the same [navigation and
+focus lifecycle](presentation.md). An optional `icon` and localized `titleKey`
+resolve on the tab. `title` supplies literal text. Entry identity includes its
+owner, so two sections with the same ID keep separate controls, drafts and
+lifetimes. Unmounting invalidates the placement before any lazy editor may
+render or fetch its settings. While Remote connections is selected, `settings.remoteConnection.content`
 can replace device pairing. Only the native body observes devices.
 The ordered list `settings.remoteConnection.extensions` follows either
 body. Changing the list leaves a live invitation and its subscription

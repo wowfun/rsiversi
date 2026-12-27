@@ -76,6 +76,7 @@ export interface RegisteredSlotContribution {
   pluginGenerationId?: string;
   order: number;
   title?: string;
+  titleKey?: string;
   icon?: WorkbenchIcon;
   /** Dispatch key for `keyed` slots or exact-key `hoc` layers (omitted = wildcard for `hoc`). */
   key?: string;

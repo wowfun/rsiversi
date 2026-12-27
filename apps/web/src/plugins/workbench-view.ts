@@ -106,10 +106,10 @@ import {
   type RightDockTab,
   type BuiltinRightDockTab,
 } from "../kernel/dockkit.ts";
-import { deviceLocale, ensureLocaleLoaded, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
-import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
+import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController, type SlotRenderer, type SlotRenderContext } from "../kernel/slots.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 
 let pluginWorkspaceModulePromise: Promise<typeof import("./plugin-workspace.ts")> | undefined;
@@ -137,24 +137,14 @@ function loadTerminalPaneModule() {
   return (terminalPaneModulePromise ??= import("../features/terminal/terminal-pane.ts"));
 }
 
-let remoteSettingsModCache: typeof import("./remote-settings.ts") | undefined;
-let remoteSettingsModulePromise: Promise<typeof import("./remote-settings.ts")> | undefined;
-function loadRemoteSettingsModule() {
-  return (remoteSettingsModulePromise ??= import("./remote-settings.ts").then(mod => {
-    remoteSettingsModCache = mod;
-    return mod;
-  }));
-}
-
-let settingsDialogBundlePromise: Promise<[typeof import("./settings-view.ts"), typeof import("./general-settings.ts")]> | undefined;
-function loadSettingsDialogBundle() {
-  void ensureLocaleLoaded("zh-CN");
-  return (settingsDialogBundlePromise ??= Promise.all([
-    import("./settings-view.ts"),
-    import("./general-settings.ts"),
-    loadRemoteSettingsModule(),
-    loadPresetSettingsModule(),
-  ]).then(([settingsMod, generalMod]) => [settingsMod, generalMod] as [typeof settingsMod, typeof generalMod]));
+function lazySection<T>(load: () => Promise<T>, mount: (module: T, host: HTMLElement, ctx: SlotRenderContext) => void | (() => void)): SlotRenderer {
+  return (host, ctx) => {
+    let release: void | (() => void);
+    void load().then(module => {
+      if (ctx.isActionValid()) release = mount(module, host, ctx);
+    });
+    return () => release?.();
+  };
 }
 
 let toolOutputModCache: typeof import("../features/conversation/tool-output.ts") | undefined;
@@ -202,15 +192,6 @@ function loadSessionSurfacesModule() {
   }));
 }
 
-let presetSettingsModCache: typeof import("./agent-preset-settings.ts") | undefined;
-let presetSettingsModPromise: Promise<typeof import("./agent-preset-settings.ts")> | undefined;
-function loadPresetSettingsModule() {
-  return (presetSettingsModPromise ??= import("./agent-preset-settings.ts").then(mod => {
-    presetSettingsModCache = mod;
-    return mod;
-  }));
-}
-
 if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbench-view.js")) {
   void loadSessionSurfacesModule();
 }
@@ -249,7 +230,7 @@ import { renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
-import type { SettingsDialogController, SettingsTabId } from "./settings-view.ts";
+import { createSettingsDialogController } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
 export interface MountedWorkbench {
@@ -290,6 +271,7 @@ export function mountWorkbenchApp(
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
   let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
   let codingTools = controller.preferences.store.getSnapshot().coding_tools !== false;
+  let preferencesReady = Boolean(controller.preferences.store.getSnapshot().version);
   let cardsEnabled = controller.preferences.store.getSnapshot().action_cards_enabled !== false;
   const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
   const fileTransfers = createFileTransferManager(doc.defaultView!);
@@ -1654,30 +1636,25 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   let removeGeneralSettings: (() => void) | undefined;
+  const removeGeneralSection = slots.forGeneration("rsi.settings", "rsi.settings").register({
+    slot:"settings.section", id:"general", order:0, titleKey:"settings.tab.general", icon:"settings",
+    render:lazySection(() => import("./general-settings.ts"), (mod, host) => {
+      removeGeneralSettings ??= mod.registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller,
+        bridge.isDesktop, () => browserFeatureEnabled);
+      return mod.renderGeneralSettings(host, slots);
+    }),
+  });
   let remoteSectionImpl: ReturnType<typeof import("./remote-settings.ts")["createRemoteSettingsSection"]> | undefined;
   function registerLazyRemoteSettings() {
     const unregister = slots.forGeneration("rsi.remote", "rsi.remote").register({
       slot: "settings.section",
       id: "remote-connection",
       order: 30,
-      title: t("remote.title"),
-      render(host, ctx) {
-        if (!remoteSectionImpl && remoteSettingsModCache) {
-          remoteSectionImpl = remoteSettingsModCache.createRemoteSettingsSection(composition.handles, controller.mux, bridge, shell);
-        }
-        if (remoteSectionImpl) return remoteSectionImpl.render(host, ctx);
-        let active = true;
-        let cleanup: (() => void) | undefined;
-        void loadRemoteSettingsModule().then(({ createRemoteSettingsSection }) => {
-          if (!active || workbenchDisposed) return;
-          remoteSectionImpl ??= createRemoteSettingsSection(composition.handles, controller.mux, bridge, shell);
-          cleanup = remoteSectionImpl.render(host, ctx);
-        });
-        return () => {
-          active = false;
-          cleanup?.();
-        };
-      },
+      titleKey:"remote.title", icon:"remote",
+      render:lazySection(() => import("./remote-settings.ts"), ({createRemoteSettingsSection}, host, ctx) => {
+        remoteSectionImpl ??= createRemoteSettingsSection(composition.handles, controller.mux, bridge, shell);
+        return remoteSectionImpl.render(host, ctx);
+      }),
     });
     return () => {
       remoteSectionImpl?.dispose();
@@ -1687,30 +1664,23 @@ export function mountWorkbenchApp(
   }
   let removeRemoteSettings = registerLazyRemoteSettings();
   function registerLazyPresetSettings() {
-    let cleanupInner: (() => void) | undefined;
-    const unregister = slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
-      slot: "settings.section", id: "agent-presets", order: 20, title: t("preset.settings"),
-      render(host) {
-        if (presetSettingsModCache) {
-          return presetSettingsModCache.mountPresetSettingsSection(host, controller.setup, controller.preferences.store);
-        }
-        let disposed = false;
-        void loadPresetSettingsModule().then(mod => {
-          if (disposed || workbenchDisposed || !host.isConnected) return;
-          cleanupInner = mod.mountPresetSettingsSection(host, controller.setup, controller.preferences.store);
-        });
-        return () => {
-          disposed = true;
-          cleanupInner?.();
-          cleanupInner = undefined;
-        };
+    const actions = {
+      captureBlankSelection: preset.captureBlankSelection,
+      startCreatorDraft() {
+        settingsDialog.close();
+        const workspace = controller.store.getSnapshot().activeWorkspaceId;
+        if (!workspace) return startDraftWith("", true);
+        navigateToConversation();
+        clearHistorySearch();
+        void controller.startNewSession(workspace, {agentPreset:"creator"});
+        promptInput.focus();
       },
-    });
-    return () => {
-      cleanupInner?.();
-      cleanupInner = undefined;
-      unregister();
     };
+    return slots.forGeneration("rsi.agent-presets", "rsi.agent-presets").register({
+      slot:"settings.section", id:"agent-presets", order:20, titleKey:"preset.settings", icon:"presets",
+      render:lazySection(() => import("./agent-preset-settings.ts"), (mod, host) =>
+        mod.mountPresetSettingsSection(host, controller.setup, controller.preferences.store, actions)),
+    });
   }
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
@@ -1732,67 +1702,9 @@ export function mountWorkbenchApp(
     else if (settingsSlot.more.isConnected) settingsSlot.more.focus();
     else focusMain();
   }
-  const warmSettingsBundle = () => { void loadSettingsDialogBundle(); };
-  settingsSlot.button.addEventListener("pointerenter", warmSettingsBundle, { once: true, passive: true });
-  settingsSlot.button.addEventListener("focus", warmSettingsBundle, { once: true, passive: true });
-  let resolvedSettingsDialog: SettingsDialogController | undefined;
-  let settingsDialogClosed = false;
-  let pendingSettingsSection: string | null | undefined;
-  const settingsDialog: SettingsDialogController = {
-    open(section?: string) {
-      settingsDialogClosed = false;
-      if (resolvedSettingsDialog) {
-        resolvedSettingsDialog.open(section);
-        return;
-      }
-      pendingSettingsSection = section ?? "";
-      settingsSlot.button.setAttribute("aria-expanded", "true");
-      void loadSettingsDialogBundle().then(([{ createSettingsDialogController }, { registerGeneralSettings }]) => {
-        if (workbenchDisposed) return;
-        if (!removeGeneralSettings) {
-          removeGeneralSettings = registerGeneralSettings(
-            slots,
-            shortcutButton,
-            toggleShortcuts,
-            controller,
-            localLauncher,
-            bridge.isDesktop,
-            () => browserFeatureEnabled,
-          );
-        }
-        resolvedSettingsDialog ??= createSettingsDialogController(
-          doc, shell, controller, slots, composition.handles, settingsSlot.button, restoreSettingsOpenerFocus,
-        );
-        if (!settingsDialogClosed && pendingSettingsSection !== undefined) {
-          const target = pendingSettingsSection || undefined;
-          pendingSettingsSection = undefined;
-          resolvedSettingsDialog.open(target);
-        }
-      });
-    },
-    close() {
-      settingsDialogClosed = true;
-      const wasPending = pendingSettingsSection !== undefined;
-      pendingSettingsSection = undefined;
-      if (resolvedSettingsDialog) {
-        resolvedSettingsDialog.close();
-      } else if (wasPending) {
-        settingsSlot.button.setAttribute("aria-expanded", "false");
-        restoreSettingsOpenerFocus();
-      }
-    },
-    handleKeyDown(event: KeyboardEvent) {
-      if (resolvedSettingsDialog) {
-        resolvedSettingsDialog.handleKeyDown(event);
-      } else if (pendingSettingsSection !== undefined && event.key === "Escape") {
-        event.preventDefault();
-        settingsDialog.close();
-      }
-    },
-    rerender(tab?: SettingsTabId) {
-      resolvedSettingsDialog?.rerender(tab);
-    },
-  };
+  const settingsDialog = createSettingsDialogController(
+    doc, shell, controller, slots, composition.handles, settingsSlot.button, localLauncher, restoreSettingsOpenerFocus,
+  );
   const quota = createQuotaNotice(bottom.element, composition.handles["shell.quota-notice"], () => {
     settingsOpener = "open-settings";
     settingsDialog.open("models");
@@ -3139,6 +3051,15 @@ export function mountWorkbenchApp(
   const unsubComposer = controller.preferences.store.subscribe(() => {
     const profile = controller.preferences.store.getSnapshot();
     const codingChanged = codingTools !== (profile.coding_tools !== false);
+    const reconcilePresets = preferencesReady && codingChanged && profile.coding_tools === false;
+    preferencesReady = Boolean(profile.version);
+    if (reconcilePresets) {
+      const stillOff = () => !workbenchDisposed && controller.setup.store.getSnapshot().allowed &&
+        controller.preferences.store.getSnapshot().coding_tools === false;
+      void controller.setup.reconcileCodingTools(stillOff).catch(error => {
+        if (stillOff()) controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
+      });
+    }
     if (codingChanged || cardsEnabled !== (profile.action_cards_enabled !== false)) {
       codingTools = profile.coding_tools !== false;
       cardsEnabled = profile.action_cards_enabled !== false;
@@ -6657,7 +6578,7 @@ export function mountWorkbenchApp(
       imageLightbox.dispose();
       preset.dispose();
       suggestions.dispose();
-      settingsDialog.close();
+      settingsDialog.dispose();
       settingsSlot.dispose();
       onboarding.dispose();
       removePluginSettingsLink();
@@ -6666,6 +6587,7 @@ export function mountWorkbenchApp(
       sideChat.close();
       actionCards.reset();
       removeRemoteSettings();
+      removeGeneralSection();
       removeGeneralSettings?.();
       unsubComposer();
       unsubDisplay();

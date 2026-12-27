@@ -1,6 +1,4 @@
-import { requiresCodingTools } from "../models/setup-store.ts";
 import { chatImportRow } from "./chat-import.ts";
-import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type Appearance, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
@@ -25,7 +23,7 @@ function settingLabel(el: HTMLElement, key: string, attribute?: "placeholder" | 
   return el;
 }
 
-export function localizeGeneralSettings(panel: HTMLElement) {
+function localizeGeneralSettings(panel: HTMLElement) {
   for (const el of panel.querySelectorAll<HTMLElement>("[data-setting-label]")) applyLabel(el, el.dataset.settingLabel!);
 }
 
@@ -56,51 +54,15 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
   const groups = doc.createElement("div");
   groups.className = "rsi-settings-groups";
   panel.append(title, groups);
-  return mountList(groups, slots, "settings.general.group");
-}
-
-function documentAction(host: HTMLElement, launcher: LocalLauncher) {
-  const doc = host.ownerDocument;
-  const button = doc.createElement("button");
-  button.type = "button";
-  button.className = "rsi-btn";
-  button.dataset.action = "open-settings-file";
-  const status = doc.createElement("span");
-  status.setAttribute("role", "status");
-  host.className = "rsi-settings-document";
-  host.append(status, button);
-  let error: string | null = null;
-  function localize() {
-    button.textContent = t("settings.openDocument");
-    status.textContent = error ? t(error) : "";
-  }
-  function update() {
-    const {settingsDocument, busy} = launcher.state.getSnapshot();
-    host.hidden = !settingsDocument;
-    button.setAttribute("aria-disabled", String(busy));
-  }
-  button.onclick = async () => {
-    if (launcher.state.getSnapshot().busy) return;
-    error = null;
-    status.textContent = "";
-    error = await launcher.openSettings() ?? null;
-    localize();
-  };
-  localize();
-  update();
-  const stop = launcher.state.subscribe(update);
-  void launcher.loadSettings();
-  const stopLocale = localeStore.subscribe(localize);
-  return () => {
-    button.onclick = null;
-    stop();
-    stopLocale();
-  };
+  panel.className = "rsi-settings-content";
+  const release = mountList(groups, slots, "settings.general.group");
+  const stop = localeStore.subscribe(() => localizeGeneralSettings(panel));
+  return () => { stop(); release(); };
 }
 
 export function registerGeneralSettings(
   slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
-  controller: WorkbenchController, launcher: LocalLauncher, desktop: boolean, browserEnabled: () => boolean,
+  controller: WorkbenchController, desktop: boolean, browserEnabled: () => boolean,
 ) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
@@ -121,7 +83,6 @@ export function registerGeneralSettings(
     }});
   }
   const registrations = [
-    builtins.register({slot:"settings.action", id:"open-settings-file", order:0, render:host => documentAction(host, launcher)}),
     group("preferences", 10, "settings.preferences", "settings.general.item"),
     group("display", 20, "settings.display", "settings.general.group.display.item"),
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
@@ -212,24 +173,6 @@ export function registerGeneralSettings(
       });
     }});
   }
-  async function changeCodingTools(enabled: boolean) {
-    await controller.preferences.setOption("coding_tools", enabled);
-    const stillOff = () => controller.preferences.store.getSnapshot().coding_tools === false &&
-      controller.setup.store.getSnapshot().allowed;
-    if (enabled || !stillOff()) return;
-    try {
-      const catalog = await controller.setup.readAgentPresets();
-      const selected = catalog.presets.find(row => row.id === catalog.default);
-      if (!selected || !requiresCodingTools(selected) || !stillOff()) return;
-      if (!catalog.presets.some(row => row.id === "standard" && !row.broken)) {
-        throw new Error(t("preset.standardUnavailable"));
-      }
-      await controller.setup.setDefaultPreset("standard", catalog.version);
-    } catch (error) {
-      controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
-    }
-  }
-
   function switchSetting(
     slot: SlotName, key: "desktop_tray" | "coding_tools" | "action_cards_enabled",
     order: number, title: string, description?: string,
@@ -258,7 +201,7 @@ export function registerGeneralSettings(
       label.append(text, toggle);
       host.append(label);
       return bindChoice(host, toggle, values => { toggle.checked = values[key] ?? clientDefaults[key]; },
-        () => key === "coding_tools" ? changeCodingTools(toggle.checked) : controller.preferences.setOption(key, toggle.checked));
+        () => controller.preferences.setOption(key, toggle.checked));
     }});
   }
   if (desktop) registrations.push(switchSetting("settings.general.item", "desktop_tray", 15, "settings.desktopTray"));

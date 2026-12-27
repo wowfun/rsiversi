@@ -4497,6 +4497,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-preset-menu button:focus-visible { outline-offset: -2px; }
 .rsi-preset-menu button:disabled { color: var(--rsi-text-muted); cursor: default; }
 .rsi-preset-menu small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--rsi-text-muted); }
+.rsi-preset-menu [role="group"] { display: grid; border-block-start: 1px solid var(--rsi-border); }
+.rsi-preset-menu [role="group"] > small { padding: 6px 12px 0; }
 .rsi-preset-menu [aria-pressed="true"] { background: var(--rsi-surface-muted); }
 [data-slot="conversation.hero.frame"],
 [data-slot="conversation.hero.frame"] > div:not(.rsi-conversation-body) {
@@ -7294,7 +7296,27 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
   flex-wrap: wrap;
 }
 
-.rsi-model-settings { display: contents; }
+.rsi-settings-content, .rsi-model-settings { display: contents; }
+.rsi-schema-form {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 12px;
+}
+.rsi-schema-form .rsi-schema-form {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--rsi-border);
+}
+.rsi-schema-form legend { padding: 0 0 8px; font-weight: 600; }
+.rsi-schema-form label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.rsi-schema-form :is(input:not([type="checkbox"]), select, small) { grid-column: 1 / -1; min-width: 0; }
+.rsi-schema-form :is(small, p) { margin: 0; color: var(--rsi-text-muted); }
+.rsi-schema-form input[type="checkbox"] { accent-color: var(--rsi-accent); }
+@media (pointer: coarse) {
+  .rsi-schema-form :is(label, input:not([type="checkbox"]), select) { min-height: 44px; }
+}
 
 /* Models settings section */
 .rsi-models-section {
@@ -9625,21 +9647,21 @@ select.rsi-models-input {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(268px, 100%), 1fr));
   gap: 12px; padding: 0; margin: 0; list-style: none;
 }
-.rsi-preset-roster ul + h4 { margin-top: 32px; }
+.rsi-preset-roster :is(ul, .rsi-preset-create) + h4 { margin-top: 32px; }
 .rsi-preset-roster li {
   min-width: 0; display: flex; flex-direction: column;
   border: var(--rsi-hairline-width) solid var(--rsi-border-l4); border-radius: var(--rsi-radius-xl);
 }
-.rsi-preset-roster li:has(input:checked) {
+.rsi-preset-roster li.is-default {
   background: var(--rsi-settings-fill); border-color: #adb2b8;
 }
-.rsi-preset-roster li:has(.rsi-preset-broken) { border-color: var(--rsi-danger); }
+.rsi-preset-roster li.is-broken { border-color: var(--rsi-danger); }
 .rsi-preset-roster label {
   position: relative; display: flex; flex: 1; flex-wrap: wrap; gap: 12px 6px; align-items: center; align-content: flex-start;
   padding: 14px 16px 12px; overflow-wrap: anywhere; border-radius: var(--rsi-radius-xl) var(--rsi-radius-xl) 0 0;
 }
-.rsi-preset-roster label:has(input:enabled) { cursor: pointer; }
-.rsi-preset-roster label:has(input:focus-visible) { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
+.rsi-preset-roster input:enabled { cursor: pointer; }
+.rsi-preset-roster label:focus-within { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
 .rsi-preset-roster input {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit;
 }
@@ -9657,7 +9679,7 @@ select.rsi-models-input {
 .rsi-preset-roster input:checked ~ .rsi-preset-builtin { display: none; }
 .rsi-preset-description, .rsi-preset-broken { flex-basis: 100%; font-size: 13px; line-height: 1.55; color: var(--rsi-text-muted); }
 @media (pointer: fine) {
-  .rsi-preset-roster li:not(:has(:focus-visible)) .rsi-preset-description {
+  .rsi-preset-roster li:not(:focus-within) .rsi-preset-description {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
   }
 }
@@ -9670,10 +9692,19 @@ select.rsi-models-input {
   min-width: 44px; min-height: 44px; margin-block: -4px; border-radius: 8px; font-size: 12px; line-height: 22px; color: var(--rsi-text-tertiary);
 }
 .rsi-preset-roster button .rsi-icon { width: 15px; height: 15px; }
-.rsi-preset-roster button:last-child { margin-inline-start: auto; }
-.rsi-preset-roster button:only-child { font-size: 13px; }
+.rsi-preset-roster footer button:last-child { margin-inline-start: auto; }
+.rsi-preset-roster footer button:last-child:not(:only-child) { margin-inline-end: -8px; }
+.rsi-preset-roster footer button:only-child { font-size: 13px; }
+.rsi-preset-roster .rsi-preset-create {
+  margin: 4px 0 0;
+  max-width: 100%;
+  color: var(--rsi-link);
+  font-size: 13px;
+  white-space: normal;
+  text-align: left;
+}
 @media (hover: hover) {
-  .rsi-preset-roster :is(label:has(input:enabled), button):hover { background: var(--rsi-border-l1); }
+  .rsi-preset-roster :is(li:not(.is-broken) label, button:enabled):hover { background: var(--rsi-border-l1); }
 }
 .rsi-preset-document,
 .rsi-feedback {
@@ -9709,10 +9740,13 @@ select.rsi-models-input {
 .rsi-preset-guide { width: min(560px, calc(100% - 32px)); }
 .rsi-preset-guide .rsi-btn { min-width: 44px; min-height: 44px; }
 .rsi-preset-guide section { font-size: 15px; line-height: 1.65; white-space: normal; }
-.rsi-preset-guide blockquote {
-  margin: 16px 0 0; padding: 12px 16px; background: var(--rsi-surface-muted);
+.rsi-preset-guide article {
+  margin-top: 16px; padding: 12px 16px; background: var(--rsi-surface-muted);
   border-radius: 12px; font-size: 14px; user-select: text;
 }
+.rsi-preset-guide article h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.rsi-preset-guide blockquote { margin: 0; }
+.rsi-preset-guide blockquote p { color: inherit; }
 .rsi-preset-body textarea {
   margin: 0; font: max(13px, var(--rsi-code-font-size)) / 1.55 var(--rsi-code-font);
   white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
@@ -9744,26 +9778,18 @@ select.rsi-models-input {
 @media (max-width: 520px) and (height > 400px) {
   .rsi-preset-document form { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
-.rsi-preset-document[open]:has(pre) {
+.rsi-preset-document.is-source {
   width: min(720px, calc(100% - 48px)); max-height: calc(100dvh - 48px);
   padding: 22px 24px 24px; gap: 20px; border: 0; border-radius: var(--rsi-radius-panel);
   background: var(--rsi-surface-layer-2); box-shadow: var(--rsi-elevation-prominent);
 }
 @media (max-height: 400px) {
-  .rsi-preset-document[open]:has(pre) {
+  .rsi-preset-document.is-source {
     width: min(720px, calc(100% - 16px)); max-height: calc(100dvh - 16px);
     padding: 8px 16px 12px; gap: 8px;
   }
 }
-.rsi-preset-document:has(pre) .rsi-preset-body { position: relative; display: flex; min-height: 48px; }
-.rsi-preset-document:has(pre) .rsi-preset-body:not(:has(pre:focus-visible))::after {
-  content: "";
-  position: absolute;
-  inset: var(--rsi-coarse-hairline, 0.5px);
-  border: 11px solid var(--rsi-surface-layer-2);
-  border-radius: calc(12px - var(--rsi-coarse-hairline, 0.5px));
-  pointer-events: none;
-}
+.rsi-preset-document.is-source .rsi-preset-body { position: relative; display: flex; min-height: 48px; }
 .rsi-preset-body pre {
   flex: 1; min-width: 0; box-sizing: content-box; overflow: auto; overscroll-behavior: contain;
   border: 0.5px solid light-dark(#d5d5d5, #565658); border-radius: 12px;
@@ -9776,8 +9802,8 @@ select.rsi-models-input {
   display: grid; place-items: center; padding: 0; flex: none; width: 28px; height: 28px; min-height: 28px; border-radius: var(--rsi-radius-sm);
 }
 .rsi-preset-document header .rsi-btn-ghost .rsi-icon { width: 14px; height: 14px; }
-.rsi-preset-document[open]:has(pre) footer:not([hidden]) { padding-inline-end: 2px; }
-.rsi-preset-document[open]:has(pre) footer .rsi-btn:not(.rsi-btn-primary, .rsi-btn-danger, .rsi-btn-ghost) {
+.rsi-preset-document.is-source footer:not([hidden]) { padding-inline-end: 2px; }
+.rsi-preset-document.is-source footer .rsi-btn:not(.rsi-btn-primary, .rsi-btn-danger, .rsi-btn-ghost) {
   position: relative;
   box-sizing: border-box;
   height: 32px;
@@ -9792,22 +9818,12 @@ select.rsi-models-input {
   line-height: 20px;
   box-shadow: inset 0 0 0 var(--rsi-coarse-hairline, 0.5px) var(--rsi-border-l3);
 }
-.rsi-preset-document button[data-rsi-automatic-focus]:focus-visible { outline: none; }
-.rsi-preset-document[open]:has(pre):has(> header button[data-rsi-automatic-focus]:focus-visible) footer .rsi-btn:not(.rsi-btn-primary, .rsi-btn-danger, .rsi-btn-ghost)::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: calc(var(--rsi-radius-md) + 1px);
-  border: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
-  pointer-events: none;
-}
-
 @media (pointer: coarse), (max-width: 520px) {
   .rsi-preset-body pre { border-block-color: light-dark(#d6d6d6, #565657); }
   .rsi-preset-document button { min-width: 44px; min-height: 44px; }
   .rsi-preset-document header .rsi-btn-ghost { width: 44px; height: 44px; min-width: 44px; min-height: 44px; margin: -16px -8px; }
-  .rsi-preset-document[open]:has(pre) footer:not([hidden]) { padding-inline-end: 2px; }
-.rsi-preset-document[open]:has(pre) footer .rsi-btn:not(.rsi-btn-primary, .rsi-btn-danger, .rsi-btn-ghost) {
+  .rsi-preset-document.is-source footer:not([hidden]) { padding-inline-end: 2px; }
+.rsi-preset-document.is-source footer .rsi-btn:not(.rsi-btn-primary, .rsi-btn-danger, .rsi-btn-ghost) {
     height: 44px;
     border-block: 6px solid transparent;
     border-radius: var(--rsi-radius-md) / calc(var(--rsi-radius-md) + 6px);
@@ -9838,27 +9854,6 @@ select.rsi-models-input {
   top: var(--rsi-window-bar-height, 0px);
   background: light-dark(rgb(0 0 0 / 24%), #00000080);
   overscroll-behavior: contain;
-}
-@media (min-width: 768px) and (max-resolution: 1.5dppx) {
-  :lang(en) .rsi-preset-document[open]:has(pre) {
-    box-shadow: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.024), 0 0 20px 0 rgba(0, 0, 0, 0.03);
-  }
-}
-@media (min-width: 768px) and (max-resolution: 1.5dppx) and (prefers-color-scheme: dark) {
-  :lang(en) .rsi-preset-document[open]:has(pre) {
-    box-shadow: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.022), 0 0 20px 0 rgba(0, 0, 0, 0.027);
-  }
-}
-@media (min-width: 768px) and (max-resolution: 1.5dppx) and (prefers-color-scheme: light) {
-  :lang(en) .rsi-modal[open][data-preset-open]::backdrop {
-    background: transparent;
-  }
-  :lang(en) .rsi-modal[open][data-preset-open] {
-    box-shadow: var(--rsi-elevation-prominent), 0 0 0 100vmax rgb(0 0 0 / 24.4%);
-  }
-  :lang(zh) .rsi-modal[open][data-preset-open] {
-    box-shadow: var(--rsi-elevation-prominent), 0 0 0 100vmax rgb(0 0 0 / 0.1%);
-  }
 }
 .rsi-shortcuts header {
   position: relative;
