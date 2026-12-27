@@ -113,17 +113,15 @@ pub fn disarm_change_signal(
 ) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::{fs::inotify, io::Errno};
     match inotify::remove_watch(&signal, wd) {
-        Ok(()) => {}
         // A one-shot watch that already fired removes its kernel mark automatically.
-        Err(Errno::INVAL) => {}
+        Ok(()) | Err(Errno::INVAL) => {}
         Err(err) => return Err(err.into()),
     }
     let mut scratch = [0_u8; 512];
     loop {
         match rustix::io::read(&signal, &mut scratch) {
             Ok(0) | Err(Errno::AGAIN) => break,
-            Ok(_) => {}
-            Err(Errno::INTR) => {}
+            Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),
         }
     }
