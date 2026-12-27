@@ -61,7 +61,6 @@ mod supplies;
 pub use capabilities::DetachedCapability;
 use capabilities::GenerationCapabilitySet;
 pub(crate) use capabilities::{CapabilityEntry, CapabilityUse};
-use context_api::binding_identities;
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
 use effects::{EffectRecord, EffectRetention, GenerationBudget, OwnedEffect};
@@ -213,7 +212,6 @@ struct FiberData {
     state: FiberState,
     disposed: bool,
     active: Option<GenerationData>,
-    last_attempt: Option<ActivationAttempt>,
 }
 
 struct RetainedConfig {
@@ -233,13 +231,6 @@ impl RetainedConfig {
         self.value.as_ref()
     }
 }
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct BindingIdentities {
-    portable: BTreeMap<ServiceKey, SupplyId>,
-    local: BTreeMap<LocalSlot, LocalSupplyId>,
-}
-type ActivationAttempt = (u64, BindingIdentities);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AttemptStamp {
@@ -711,7 +702,6 @@ impl Runtime {
                 state: FiberState::Pending(PendingReport::default()),
                 disposed: false,
                 active: None,
-                last_attempt: None,
             }),
             watch,
         });

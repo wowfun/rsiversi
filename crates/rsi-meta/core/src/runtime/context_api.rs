@@ -738,7 +738,6 @@ impl FiberHandle {
                     if matches!(data.state, FiberState::Failed(_)) && data.active.is_none() {
                         data.state = FiberState::Pending(PendingReport::default());
                     }
-                    data.last_attempt = None;
                     fiber.publish_snapshot(&data);
                     (retired_desired, retired_attempts)
                 };
@@ -841,22 +840,5 @@ impl FiberData {
             update_mode: self.update_mode,
             state: self.state.clone(),
         }
-    }
-}
-
-pub(super) fn binding_identities(
-    bindings: &BTreeMap<ServiceKey, Arc<ProviderBinding>>,
-    local_bindings: &BTreeMap<TypeId, Arc<LocalBinding>>,
-    fiber: &Fiber,
-) -> BindingIdentities {
-    BindingIdentities {
-        portable: bindings
-            .iter()
-            .map(|(key, binding)| (key.clone(), binding.supply))
-            .collect(),
-        local: local_bindings
-            .iter()
-            .map(|(contract, binding)| (fiber.base_context.local_slot(*contract), binding.supply))
-            .collect(),
     }
 }

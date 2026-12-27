@@ -53,7 +53,6 @@ impl Runtime {
                     fiber.disposal_requested.is_cancelled(),
                 ) {
                     let target_revision = data.target_revision;
-                    let attempt = binding_identities(&bindings, &local_bindings, fiber);
                     let prepared = data
                         .attempt
                         .as_mut()
@@ -97,7 +96,6 @@ impl Runtime {
                         self.install_effect(owner, activation_label, &mut active)
                     });
                     data.active = Some(active);
-                    data.last_attempt = Some((target_revision, attempt));
                     fiber.publish_snapshot(&data);
                     Some((
                         data.factory
@@ -329,7 +327,6 @@ impl Runtime {
             generation,
         )?;
         active.published = true;
-        data.last_attempt = None;
         data.state = FiberState::Active;
         fiber.publish_snapshot(&data);
         let changed = services
@@ -393,7 +390,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn bindings_remain_active(
+    pub(super) fn bindings_remain_active(
         state: &RuntimeState,
         fiber: &Fiber,
         bindings: &BTreeMap<ServiceKey, Arc<ProviderBinding>>,

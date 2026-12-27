@@ -23,7 +23,7 @@ impl PluginFactory for Empty {
 }
 
 #[tokio::test]
-async fn completed_apply_delivers_ownership_without_relocking_the_transition() {
+async fn initial_apply_uses_one_attempt_and_a_completed_ticket_needs_no_lock() {
     let runtime = Runtime::default();
     let root = runtime.root();
     let prepared = runtime
@@ -49,7 +49,19 @@ async fn completed_apply_delivers_ownership_without_relocking_the_transition() {
     let locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
     assert_eq!(fiber.snapshot().state, FiberState::Active);
     assert!(fiber.dispose().await.is_clean());
+    let prepared = runtime
+        .prepare(resolver::resolved(Arc::new(Empty)), Value::Null)
+        .unwrap();
+    rsi_counters::snapshot(true);
+    let fresh = root.apply_prepared(prepared).await.unwrap();
+    let fresh_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    assert_eq!(fresh.snapshot().state, FiberState::Active);
+    assert!(fresh.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
     assert_eq!(locks, 0);
+    assert!(
+        fresh_locks <= 16,
+        "initial application took {fresh_locks} locks"
+    );
 }

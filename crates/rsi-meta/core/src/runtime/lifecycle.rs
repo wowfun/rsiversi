@@ -390,7 +390,6 @@ impl Runtime {
                     data.desired.take(),
                     data.attempt.take(),
                     data.replacement.take(),
-                    data.last_attempt.take(),
                 )
             };
             if let Some(parent) = fiber.parent

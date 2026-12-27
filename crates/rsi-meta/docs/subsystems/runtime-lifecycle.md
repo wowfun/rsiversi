@@ -116,6 +116,11 @@ slots can no longer wake the Fiber. A Fiber's isolation is fixed. Watchers
 follow changes of Portable service keys and nominal Local contract identities.
 Retaining a watcher never reuses a binding decision. Each new attempt resolves
 the exact contract and version, including when only the version changed.
+An Active generation holds the exact bindings of every requirement. A
+reconciliation for that revision compares them directly with the published
+registry. It does not rebuild a second identity map. A failed or cancelled
+activation has consumed its prepared attempt. Any subsequent activation
+requires fresh preparation or a staged replacement.
 
 Apply, supply changes, reconfiguration, disposal, and shutdown converge through
 one Runtime-owned bounded scheduler. A Fiber has at most one active transition
@@ -131,7 +136,9 @@ the rerun. Abandoning a nested claim returns all its waiters to the queue,
 and terminal disposal resolves both groups. Apply and withdrawal need only a
 completion signal. Reconfiguration receives the exact snapshot for its run.
 No caller holds a registry lock while waiting or takes one to consume a
-completed ticket.
+completed ticket. The worker claims ready work up to capacity and decides
+whether it can retire under one registry guard. Polling transitions and
+sending completion notifications occur after releasing that guard.
 
 A transition yields its
 global scheduler slot before joining nested Fiber work, waiting for

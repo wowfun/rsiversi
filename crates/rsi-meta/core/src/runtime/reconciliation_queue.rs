@@ -381,60 +381,45 @@ impl Runtime {
             let active_limit = concurrency
                 .saturating_add(self.inner.paused_reconciliations.load(Ordering::Acquire))
                 .min(self.inner.limits.topology.maximum_fibers);
-            while let Some(fiber) = self.take_scheduled_intent(active_limit) {
-                active.push(async move {
-                    let transition = contain_panic_result(
-                        std::panic::AssertUnwindSafe(self.drive_transition(&fiber))
-                            .catch_unwind()
-                            .await,
-                    );
-                    if transition.is_err() {
-                        self.mark_terminal_owned(format!(
-                            "runtime-owned Fiber {} transition escaped containment",
-                            fiber.id.0
-                        ));
-                    }
-                    fiber
-                });
-            }
-            if active.is_empty() {
-                let should_stop = {
-                    let mut state = self.inner.state.lock().expect("runtime state poisoned");
-                    if state.reconciliations.has_queued() {
-                        false
-                    } else {
-                        state.reconciliation_worker_running = false;
-                        // State serialization keeps the running flag and the
-                        // one-worker ledger at one linearization point.
-                        worker_usage.shrink_to(0);
-                        true
-                    }
-                };
-                if should_stop {
-                    self.inner.scheduler_idle.notify_waiters();
-                    return;
+            let idle = {
+                let mut state = self.inner.state.lock().expect("runtime state poisoned");
+                while let Some(id) = state.reconciliations.take(active_limit) {
+                    active.push(self.run_scheduled_transition(Arc::clone(&state.fibers[&id])));
                 }
-                self.inner.scheduler_wakeup.notified().await;
-                continue;
+                let idle = active.is_empty() && !state.reconciliations.has_queued();
+                if idle {
+                    state.reconciliation_worker_running = false;
+                    worker_usage.shrink_to(0);
+                }
+                idle
+            };
+            if idle {
+                self.inner.scheduler_idle.notify_waiters();
+                return;
             }
 
-            let wakeup = self.inner.scheduler_wakeup.notified();
-            tokio::pin!(wakeup);
-            wakeup.as_mut().enable();
-            let completed = tokio::select! {
-                completed = active.next() => completed,
-                () = wakeup.as_mut() => None,
-            };
-            if let Some(fiber) = completed {
-                self.finish_scheduled_intent(&fiber);
+            // Finishing an intent already causes a fresh pass over the ready queue.
+            tokio::select! {
+                biased;
+                Some(fiber) = active.next(), if !active.is_empty() => self.finish_scheduled_intent(&fiber),
+                () = self.inner.scheduler_wakeup.notified() => {}
             }
         }
     }
 
-    fn take_scheduled_intent(&self, active_limit: usize) -> Option<Arc<Fiber>> {
-        let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        let id = state.reconciliations.take(active_limit)?;
-        Some(Arc::clone(&state.fibers[&id]))
+    async fn run_scheduled_transition(&self, fiber: Arc<Fiber>) -> Arc<Fiber> {
+        let transition = contain_panic_result(
+            std::panic::AssertUnwindSafe(self.drive_transition(&fiber))
+                .catch_unwind()
+                .await,
+        );
+        if transition.is_err() {
+            self.mark_terminal_owned(format!(
+                "runtime-owned Fiber {} transition escaped containment",
+                fiber.id.0
+            ));
+        }
+        fiber
     }
 
     fn finish_scheduled_intent(&self, fiber: &Fiber) {
