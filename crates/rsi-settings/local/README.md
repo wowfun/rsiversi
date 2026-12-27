@@ -27,8 +27,9 @@ This ordinary provider plugin owns one explicit JSON Settings document. A write
 acquires a same-directory cross-process lock, re-reads the complete bounded
 document, compares the target raw section by value, and publishes through a synced
 temporary file and atomic rename. Supporting platforms also sync the parent
-directory. The persistent lock must be a real regular file and preplaced
-symlinks are rejected before permissions are changed. Unloaded namespaces are
+directory. The persistent lock must be a real regular file. Unix opens it
+through the retained publication directory and rejects symbolic and hard
+links before changing permissions. Unloaded namespaces are
 preserved. The writer retains the publication directory through staging, rename
 and synchronization. On Windows the same pinned directory also serves the
 comparison read. A staging collision skips the occupied name, for up to 64
@@ -42,12 +43,13 @@ before reading. FIFOs and other special files are rejected without waiting for
 a writer or stream EOF; existing directory and alias policy is unchanged.
 Newly created path components and files are private on Unix; the provider never
 changes permissions on a caller-supplied directory that already exists.
-Unix writes synchronize the complete parent-directory chain before acquiring the
-writer lock, including pre-existing ancestors from an interrupted creation.
-A synchronization failure prevents document publication and success.
-This requires readable, synchronizable ancestors: an execute-only intermediate
-directory can permit ordinary file access yet still make a write fail. Each
-write pays synchronization cost proportional to directory depth, including retries.
+On Unix the first publication in a directory synchronizes the complete
+parent-directory chain before acquiring the writer lock, including pre-existing
+ancestors from an interrupted creation. The provider retains that directory
+and checks its identity on each write. A missing or replaced parent requires
+fresh acquisition and synchronization. Every publication still synchronizes
+the new document and the directory entry that names it. Failure to synchronize
+an ancestor prevents publication. Ancestors must be readable at acquisition.
 Windows reads use retained no-reparse parent and regular-file handles. Writes
 require a TokenUser-owned protected private parent, retain its namespace pin and
 exclusive no-follow writer lock, and publish a synced atomically private staging

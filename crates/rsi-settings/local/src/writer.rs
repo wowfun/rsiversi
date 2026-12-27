@@ -1,6 +1,6 @@
 //! Keep the writer lock, staging and publication on one retained directory.
 
-use super::{LocalSettingsConfig, decode_document, encode_document};
+use super::{DocumentState, LocalSettingsConfig, decode_document, encode_document};
 use rsi_files_native_fs as native;
 use rsi_settings_protocol::{Result, SettingsError, SettingsSection};
 use std::fs::File;
@@ -19,7 +19,7 @@ pub(super) fn create_empty(config: &LocalSettingsConfig) -> Result<()> {
             "Settings document cannot fit an empty object".into(),
         ));
     }
-    Writer::acquire(&config.path)?.publish(
+    Writer::acquire(&config.path, &mut DocumentState::default())?.publish(
         b"{}",
         false,
         &NEXT_TEMPORARY_SEQUENCE,
@@ -28,12 +28,13 @@ pub(super) fn create_empty(config: &LocalSettingsConfig) -> Result<()> {
 }
 
 pub(super) fn commit(
+    state: &mut DocumentState,
     config: &LocalSettingsConfig,
     namespace: String,
     expected: Option<&SettingsSection>,
     replacement: Option<SettingsSection>,
 ) -> Result<()> {
-    let writer = Writer::acquire(&config.path)?;
+    let writer = Writer::acquire(&config.path, state)?;
     #[cfg(windows)]
     let file = native::open_relative_file_no_follow(&writer.directory, writer.name);
     #[cfg(unix)]
@@ -66,6 +67,9 @@ type Publisher = native::NamespaceLease;
 
 pub(super) struct Writer<'a> {
     file: File,
+    #[cfg(unix)]
+    directory: &'a native::Directory,
+    #[cfg(windows)]
     directory: native::Directory,
     #[cfg(windows)]
     namespace: native::NamespaceLease,
@@ -77,8 +81,41 @@ impl Drop for Writer<'_> {
     }
 }
 
+#[cfg(unix)]
+impl DocumentState {
+    fn publication_directory(&mut self, parent: &Path) -> Result<&native::Directory> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+        let retained = match &self.directory {
+            None => false,
+            Some(directory) => {
+                let opened = directory.dir_metadata().map_err(io_error)?;
+                std::fs::metadata(parent)
+                    .is_ok_and(|named| named.dev() == opened.dev() && named.ino() == opened.ino())
+            }
+        };
+        if !retained {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(io_error)?;
+            native::sync_directory_ancestors(parent).map_err(io_error)?;
+            self.directory = Some(
+                File::open(parent)
+                    .and_then(native::Directory::from_opened_file)
+                    .map_err(io_error)?,
+            );
+        }
+        Ok(self
+            .directory
+            .as_ref()
+            .expect("publication directory acquired"))
+    }
+}
+
 impl<'a> Writer<'a> {
-    pub(super) fn acquire(path: &'a Path) -> Result<Self> {
+    pub(super) fn acquire(path: &'a Path, state: &'a mut DocumentState) -> Result<Self> {
         let parent = path
             .parent()
             .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
@@ -90,6 +127,7 @@ impl<'a> Writer<'a> {
 
         #[cfg(windows)]
         let (file, directory, namespace) = {
+            let _ = state;
             let directory =
                 native::create_absolute_directory_and_sync_no_follow(parent).map_err(io_error)?;
             let namespace = directory.pin_namespace().map_err(io_error)?;
@@ -109,26 +147,11 @@ impl<'a> Writer<'a> {
         #[cfg(unix)]
         let (file, directory) = {
             use std::fs;
-            use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(io_error)?;
-            native::sync_directory_ancestors(parent).map_err(io_error)?;
-            let directory = File::open(parent)
-                .and_then(native::Directory::from_opened_file)
-                .map_err(io_error)?;
-            let lock_path = parent.join(lock_name);
-            let file = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&lock_path)
+            let directory = state.publication_directory(parent)?;
+            let file = directory
+                .open_lock_file(Path::new(&lock_name))
                 .map_err(|e| {
                     if e.raw_os_error() == Some(libc::ELOOP) {
                         SettingsError::InvalidInput(
@@ -138,9 +161,9 @@ impl<'a> Writer<'a> {
                         io_error(e)
                     }
                 })?;
-            let named = fs::symlink_metadata(&lock_path).map_err(io_error)?;
+            let named = fs::symlink_metadata(parent.join(lock_name)).map_err(io_error)?;
             let opened = file.metadata().map_err(io_error)?;
-            if !opened.is_file() || named.dev() != opened.dev() || named.ino() != opened.ino() {
+            if named.dev() != opened.dev() || named.ino() != opened.ino() {
                 return Err(SettingsError::InvalidInput(
                     "Settings writer lock must be the named regular file".into(),
                 ));
@@ -181,7 +204,7 @@ impl<'a> Writer<'a> {
         #[cfg(windows)]
         let publisher = &self.namespace;
         #[cfg(unix)]
-        let publisher = &self.directory;
+        let publisher = self.directory;
 
         let (staging_name, mut file) = self.stage(sequence)?;
         let result = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -198,12 +221,16 @@ impl<'a> Writer<'a> {
     }
 
     fn stage(&self, sequence: &AtomicU64) -> Result<(PathBuf, File)> {
+        #[cfg(unix)]
+        let directory = self.directory;
+        #[cfg(windows)]
+        let directory = &self.directory;
         for _ in 0..64 {
             let value = sequence
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
                 .map_err(|_| SettingsError::Io("Settings staging sequence exhausted".into()))?;
             let name = PathBuf::from(format!(".settings-{}-{value}.tmp", std::process::id()));
-            match native::create_relative_private_file_no_follow(&self.directory, &name) {
+            match native::create_relative_private_file_no_follow(directory, &name) {
                 Ok(file) => return Ok((name, file)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(io_error(e)),
@@ -226,6 +253,24 @@ fn io_error(error: io::Error) -> SettingsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_hard_link_cannot_change_another_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let other = root.path().join("other");
+        std::fs::write(&other, b"keep me").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&other, root.path().join(".settings.json.lock")).unwrap();
+        assert!(Writer::acquire(&path, &mut DocumentState::default()).is_err());
+        assert_eq!(
+            std::fs::metadata(other).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(!path.exists());
+    }
     #[cfg(unix)]
     #[test]
     fn preplaced_temporary_symlink_is_skipped_without_touching_the_link_or_target() {
@@ -238,7 +283,7 @@ mod tests {
             .join(format!(".settings-{}-0.tmp", std::process::id()));
         std::os::unix::fs::symlink(&victim, &link).unwrap();
         let sequence = AtomicU64::new(0);
-        Writer::acquire(&path)
+        Writer::acquire(&path, &mut DocumentState::default())
             .unwrap()
             .publish(b"published", true, &sequence, Publisher::sync_all)
             .unwrap();
@@ -256,7 +301,7 @@ mod tests {
         let stale = parent.join(format!(".settings-{}-0.tmp", std::process::id()));
         std::fs::write(&stale, b"another writer").unwrap();
         let path = parent.join("settings.json");
-        Writer::acquire(&path)
+        Writer::acquire(&path, &mut DocumentState::default())
             .unwrap()
             .publish(
                 b"new document",
@@ -285,7 +330,7 @@ mod tests {
         std::fs::write(&path, b"old document").unwrap();
         let sequence = AtomicU64::new(0);
         assert!(
-            Writer::acquire(&path)
+            Writer::acquire(&path, &mut DocumentState::default())
                 .unwrap()
                 .publish(b"new document", true, &sequence, Publisher::sync_all)
                 .is_err()
@@ -321,7 +366,8 @@ mod tests {
     fn preparing_an_empty_file_cannot_replace_a_concurrent_creator() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("config/settings.json");
-        let lock = Writer::acquire(&path).unwrap();
+        let mut state = DocumentState::default();
+        let lock = Writer::acquire(&path, &mut state).unwrap();
         std::fs::write(&path, b"concurrent").unwrap();
         let sequence = AtomicU64::new(0);
         assert!(
@@ -340,7 +386,8 @@ mod tests {
     fn final_sync_failure_is_unknown_and_the_new_document_is_visible() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state/settings.json");
-        let lock = Writer::acquire(&path).unwrap();
+        let mut state = DocumentState::default();
+        let lock = Writer::acquire(&path, &mut state).unwrap();
         std::fs::write(&path, b"old").unwrap();
         let result = lock.publish(b"new", true, &AtomicU64::new(0), |_| {
             Err(io::Error::other("injected final sync EIO"))

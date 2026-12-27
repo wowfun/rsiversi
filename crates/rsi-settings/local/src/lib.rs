@@ -63,9 +63,16 @@ impl LocalSettingsConfig {
     }
 }
 
+#[derive(Default)]
+struct DocumentState {
+    initial: Option<SettingsDocument>,
+    #[cfg(unix)]
+    directory: Option<rsi_files_native_fs::Directory>,
+}
+
 struct LocalProvider {
     config: LocalSettingsConfig,
-    gate: Arc<tokio::sync::Mutex<Option<SettingsDocument>>>,
+    gate: Arc<tokio::sync::Mutex<DocumentState>>,
 }
 
 impl std::fmt::Debug for LocalProvider {
@@ -82,7 +89,11 @@ impl LocalProvider {
             let document = read_document(&config)?;
             Ok(Self {
                 config,
-                gate: Arc::new(tokio::sync::Mutex::new(Some(document))),
+                gate: Arc::new(tokio::sync::Mutex::new(DocumentState {
+                    initial: Some(document),
+                    #[cfg(unix)]
+                    directory: None,
+                })),
             })
         })
         .await
@@ -91,7 +102,7 @@ impl LocalProvider {
 
     async fn read(&self, initial: bool) -> Result<SettingsDocument> {
         let mut gate = self.gate.clone().lock_owned().await;
-        if let Some(document) = gate.take()
+        if let Some(document) = gate.initial.take()
             && initial
         {
             return Ok(document);
@@ -147,8 +158,14 @@ impl SettingsProvider for LocalProvider {
         let namespace = namespace.to_owned();
         let mut gate = self.gate.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
-            gate.take();
-            writer::commit(&config, namespace, expected.as_ref(), replacement)
+            gate.initial.take();
+            writer::commit(
+                &mut gate,
+                &config,
+                namespace,
+                expected.as_ref(),
+                replacement,
+            )
         })
         .await
         .map_err(|error| {
@@ -173,7 +190,7 @@ impl SettingsFile for LocalProvider {
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                writer::create_empty(&self.config)?
+                writer::create_empty(&self.config)?;
             }
             Err(error) => return Err(SettingsError::Io(error.to_string())),
         }
@@ -372,6 +389,7 @@ mod encoding_tests {
             std::fs::write(&path, previous).unwrap();
             assert!(matches!(
                 writer::commit(
+                    &mut DocumentState::default(),
                     &LocalSettingsConfig {
                         path: path.clone(),
                         maximum_document_bytes: maximum
@@ -404,6 +422,50 @@ fn join_error(error: &tokio::task::JoinError) -> SettingsError {
 mod publication_tests {
     use super::*;
     #[tokio::test]
+    async fn repeated_settings_edits_follow_the_selected_parent_and_preserve_external_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("cfg");
+        let retired = root.path().join("retired");
+        let path = parent.join("settings.json");
+        let provider = LocalProvider::open(LocalSettingsConfig {
+            path: path.clone(),
+            maximum_document_bytes: 4096,
+        })
+        .await
+        .unwrap();
+        let value = |number: u32| {
+            Some(SettingsSection::try_from(serde_json::json!({"value":number})).unwrap())
+        };
+        provider
+            .compare_and_set("test", None, value(1))
+            .await
+            .unwrap();
+        provider
+            .compare_and_set("test", value(1), value(2))
+            .await
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::rename(&parent, &retired).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        let external = br#"{"test":{"value":7}}"#;
+        std::fs::write(&path, external).unwrap();
+        assert!(matches!(
+            provider.compare_and_set("test", value(2), value(3)).await,
+            Err(SettingsError::ConcurrentDocumentChange)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        provider
+            .compare_and_set("test", value(7), value(8))
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.load().await.unwrap().get("test"),
+            value(8).as_ref()
+        );
+        assert_eq!(std::fs::read(retired.join("settings.json")).unwrap(), bytes);
+    }
+
+    #[tokio::test]
     async fn readback_cannot_overtake_an_abandoned_write_worker() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
@@ -415,7 +477,8 @@ mod publication_tests {
             gate: Arc::default(),
         });
         // Hold the native writer lock so the actual CAS worker must wait after dispatch.
-        let lock = writer::Writer::acquire(&path).unwrap();
+        let mut state = DocumentState::default();
+        let lock = writer::Writer::acquire(&path, &mut state).unwrap();
         let write = tokio::spawn({
             let provider = provider.clone();
             async move {
