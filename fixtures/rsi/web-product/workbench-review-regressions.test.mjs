@@ -573,6 +573,15 @@ async function checkPreviewRace(browser, origin, locale) {
     await fileTab.click();
     await frame.getByText("Draft 6").waitFor();
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),6);
+    const jump = await page.evaluate(() => {
+      const env = window.__E2E__, dock = env.app.dock;
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.querySelector("#rsi-inspector-content"),{attributes:true});
+      const {rightTab,documents} = dock.store.getSnapshot();
+      dock.openDocument({...documents.find(doc => doc.id === rightTab.id),line:1});
+      return {reads:env.reads,changes:observer.takeRecords().map(change => change.attributeName)};
+    });
+    assert.deepEqual(jump,{reads:6,changes:[]});
     const back = await page.evaluate(() => {
       const {store} = window.__E2E__.app.dock;
       const updates = [];
@@ -9304,6 +9313,33 @@ async function checkInspectorLayoutReload(context, origin) {
     await page.reload();
     await page.waitForFunction(() => !!window.__E2E__);
     assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().rightOpen),false);
+    const visible = await page.evaluate(async () => {
+      const dock = window.__E2E__.app.dock;
+      const files = {kind:"builtin",tab:"files"};
+      dock.selectRightTab(files);
+      for (let seq=1;seq<=5;seq++) {
+        dock.openDocument({id:"plan-"+seq,type:"plan",seq},{mode:"background-lazy"});
+      }
+      async function inView() {
+        await new Promise(requestAnimationFrame);
+        const selected = document.getElementById("rsi-inspector-selected");
+        const tab = selected.getBoundingClientRect();
+        const strip = selected.closest(".rsi-dock-tablist").getBoundingClientRect();
+        return tab.width > 0 && tab.left >= strip.left-1 && tab.right <= strip.right+1;
+      }
+      dock.moveTab(files,dock.store.getSnapshot().openTabs.at(-1));
+      const moved = await inView();
+      const strip = document.querySelector(".rsi-dock-tablist");
+      strip.scrollLeft = 0;
+      dock.openDocument({id:"plan-6",type:"plan",seq:6},{mode:"background-lazy"});
+      await new Promise(requestAnimationFrame);
+      const background = strip.scrollLeft;
+      dock.undo();
+      const undo = await inView();
+      dock.redo();
+      return {moved,background,undo,redo:await inView()};
+    });
+    assert.deepEqual(visible,{moved:true,background:0,undo:true,redo:true});
   } finally { await page.close(); }
 }
 

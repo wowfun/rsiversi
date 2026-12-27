@@ -6040,8 +6040,8 @@ export function mountWorkbenchApp(
     const compactChanged = next.isCompactViewport !== previous.isCompactViewport;
     const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
     const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
-    const tabsChanged = next.openTabs !== previous.openTabs ||
-      next.chatTabs !== previous.chatTabs || next.documents !== previous.documents ||
+    const orderChanged = next.openTabs !== previous.openTabs;
+    const tabsChanged = orderChanged || next.chatTabs !== previous.chatTabs ||
       (next.browserTabs !== previous.browserTabs &&
         next.browserTabs.some((tab, i) => tab.target?.title !== previous.browserTabs[i]?.target?.title));
     if (sidebarChanged || compactChanged || next.rightOpen !== previous.rightOpen) syncColumns();
@@ -6065,6 +6065,8 @@ export function mountWorkbenchApp(
     if (hidden || rightbar?.covered) return;
     const splitChanged = next.secondaryTab !== previous.secondaryTab;
     const floatChanged = next.floating !== previous.floating;
+    const file = next.documents !== previous.documents ? selectedDocument(next) : undefined;
+    const existing = file && primaryHost();
     if (primaryChanged || splitChanged || compactChanged || next.fullscreen !== previous.fullscreen) {
       inspectorDrag.cancel();
       renderDrawerScrim();
@@ -6073,13 +6075,11 @@ export function mountWorkbenchApp(
     if (tabsChanged || primaryChanged || splitChanged || compactChanged || next.guidePinned !== previous.guidePinned ||
         next.fullscreen !== previous.fullscreen || next.eagerTab !== previous.eagerTab ||
         (floatChanged && next.floating.length !== previous.floating.length)) {
-      const existing = primaryHost();
       syncInspectorPanes(next);
-      const doc = next.documents !== previous.documents && selectedDocument(next);
-      if (existing && doc && doc.type === "file" && doc !== selectedDocument(previous)) {
-        existing.controls?.openFile?.(doc.line);
+      if (primaryChanged || splitChanged ||
+          (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
+        revealSelectedTab();
       }
-      if (primaryChanged || splitChanged) revealSelectedTab();
       if (splitChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
         void controller.loadDiffReview();
       }
@@ -6089,6 +6089,7 @@ export function mountWorkbenchApp(
         if (host) positionFloat(host.element,rect);
       }
     }
+    if (file?.type === "file" && file !== selectedDocument(previous)) existing?.controls?.openFile?.(file.line);
     if (next.splitRatio !== previous.splitRatio && next.secondaryTab) splitSize.sync(next.splitRatio);
   });
 

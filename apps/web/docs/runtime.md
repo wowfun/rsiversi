@@ -678,7 +678,8 @@ of only its main file.
 
 A line target is presentation state on the selected file, never part of
 its identity or read. A new target while the file is loading replaces the
-pending target. The loaded viewer can reveal another line in place.
+pending target. The loaded viewer reveals another line in place without
+rebuilding the tab strip or reassigning pane labels.
 Find runs directly inside the active viewer container (or inside the opaque
 sandboxed frame when previewing HTML).
 
