@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {WorkbenchController} from "../src/models/session-store.ts";
+import {requestStage} from "../src/models/model-requests.ts";
+
+test("a paged request joins its live silent Tool call and reads exact evidence only on demand", async () => {
+  let observe;
+  const reads = [];
+  const head = {turn_id:"one",effect_id:"call"};
+  const intent = {...head, seq:11, timestamp_ms:100, intent_seq:11, purpose:"conversation", model:"fixture"};
+  const start = {...head, seq:12, timestamp_ms:101, started_seq:12};
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, _, handlers) {
+      if (path.includes("/session/surface-observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+    async call(path,{target,input}={}) {
+      if (path.includes("/session/conversation-history/")) {
+        return {target,body:{entries:[],durable_seq:12,durable_control_seq:1,
+          ...(input.before ? {model_requests:[intent]} : {model_requests:[start],next_before_seq:12})}};
+      }
+      if (path.includes("/session/evidence/1/read")) {
+        reads.push(input);
+        return {target,body:{intent_seq:11,section:input.section,content:{availability:"available",text:"exact",more:false,start:0,total_bytes:5}}};
+      }
+      return {body:[]};
+    },
+  });
+  try {
+    await controller.selectSession("s");
+    const rows = () => controller.store.getSnapshot().modelRequests;
+    assert.deepEqual(rows(),[start]);
+    const emit = fact => observe({source:"history",target:"s",body:{kind:"fact",durable_fact_seq:fact.seq,fact}});
+    emit({...head,seq:13,timestamp_ms:133,type:"model_attempt_settled",purpose:"conversation",
+      attempt:{v:2,records:[
+        {k:"tool_args",i:0,t0:7,s:['{"path":"test"}']},
+        {k:"event",t:31,e:{type:"usage",usage:{input_tokens:21,output_tokens:8}}},
+        {k:"event",t:32,e:{type:"finished",reason:"tool_calls"}},
+      ]}});
+    assert.equal(controller.store.getSnapshot().entries.length,0);
+    await controller.loadEarlierHistory();
+    assert.deepEqual(rows(),[{...intent,started_seq:12,settled_seq:13,first_output_ms:7,elapsed_ms:32,
+      finish_reason:"tool_calls",tokens:{input_tokens:21,output_tokens:8}}]);
+    const prepared = {type:"model_intent",turn_id:"two",effect_id:"call",seq:14,timestamp_ms:140,
+      purpose:{kind:"conversation"},snapshot:{deployment_id:"second",model:"fixture"},
+      evidence:{availability:"available",system:{text:"private instruction"}}};
+    emit(prepared);
+    emit({type:"model_started",turn_id:"two",effect_id:"call",seq:15,timestamp_ms:141});
+    emit({type:"model_attempt_settled",turn_id:"two",effect_id:"call",purpose:"conversation",seq:16,timestamp_ms:149,
+      attempt:{v:2,scheduled_retry:{effect_id:"next",number:1,delay_ms:500},records:[
+        {k:"event",t:8,e:{type:"failed",error:{kind:"timeout",safe_summary:"Timed out",provider_code:"private detail"}}},
+      ]}});
+    assert.equal(rows().length,2);
+    assert.equal(rows()[1].intent_seq,14);
+    assert.equal(rows()[1].first_output_ms,undefined);
+    assert.equal(rows()[1].failure.safe_summary,"Timed out");
+    assert.deepEqual(rows()[1].retry,{effect_id:"next",number:1,delay_ms:500});
+    assert.doesNotMatch(JSON.stringify(rows()),/private/);
+    assert.deepEqual(reads,[]);
+    const signal = new AbortController().signal;
+    assert.equal((await controller.requestEvidence(11,"system",signal)).text,"exact");
+    assert.deepEqual(reads,[{intent_seq:11,section:"system",tool_summary:false,offset:0,maximum_bytes:262144}]);
+    await assert.rejects(controller.requestEvidence(14,"system",signal));
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("manual compaction carries its real trigger without fabricating a Turn or saving source spans", () => {
+  const row = requestStage({type:"manual_compaction",effect_id:"summary",event:{
+    stage:"prepared",snapshot:{deployment_id:"offline",model:"fixture"},evidence:{availability:"unavailable",reason:"budget"},
+    plan:{trigger:{kind:"manual"},original_bytes:2012,through_seq:48,sources:["omitted"]},
+  }},49,200);
+  assert.equal(row.intent_seq,49);
+  assert.equal(row.turn_id,undefined);
+  assert.equal(row.purpose,"context_compaction");
+  assert.equal(row.unavailable,"budget");
+  assert.deepEqual(row.compaction,{trigger:{kind:"manual"},original_bytes:2012,through_seq:48});
+  assert.equal(requestStage({type:"manual_compaction",effect_id:"summary",event:{stage:"installed"}},52,220),undefined);
+});
