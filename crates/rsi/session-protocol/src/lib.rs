@@ -1006,6 +1006,10 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
                 .into(),
         )
     }
+    /// Opens the optional Agent terminal source for the caller's Session surface.
+    async fn observe_agent_terminals(&self) -> Result<terminal::AgentTerminalStream> {
+        Err(SessionError::NotFound("Agent terminals".into()))
+    }
     /// Waits until the caller's exact terminal key no longer identifies a live binding.
     async fn wait_terminal_closed(&self, key: &str) -> Result<()> {
         let _ = key;
