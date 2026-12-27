@@ -100,8 +100,10 @@ try {
       }
       await action('reminder-options').click();
       await action('manual-reminder').click();
-      const editor = page.locator('dialog.rsi-schedule-editor[open]');
-      await editor.locator('textarea').fill(prompt);
+      const editor = page.locator('aside .rsi-schedule-editor');
+      await editor.locator('[name=title]').fill(prompt);
+      await editor.locator('[name=task]').fill(prompt);
+      await editor.locator('[name=delivery]').selectOption('linked');
       await editor.locator('[name=destination]').selectOption(sourceSession);
       await editor.locator('[name=frequency]').selectOption('interval');
       await editor.locator('[name=minutes]').fill('1440');
@@ -111,6 +113,7 @@ try {
       const createMs = await page.evaluate(() => window.__scheduleSample);
       const row = page.locator('[data-action="select-reminder"]').filter({ hasText: prompt });
       await row.click();
+      await action('reminder-actions').click();
       await action('delete-reminder').click();
       const confirm = page.locator('[data-action="confirm-delete-reminder"]:visible').first();
       await confirm.waitFor();
@@ -118,7 +121,7 @@ try {
         .some(el => el.textContent?.includes(text)), prompt);
       await confirm.click();
       const deleteMs = await page.evaluate(() => window.__scheduleSample);
-      const catalog = await rsiApi(page, protocols.session, 'session', 'scheduled-tasks', 5, 'read', null);
+      const catalog = await rsiApi(page, protocols.session, 'session', 'scheduled-tasks', 6, 'read', null);
       const stillPresent = catalog.body.sessions.some(group => group.reminders.some(item => item.rule.prompt === prompt));
       const ok = catalog.status === 200 && !stillPresent;
       if (round >= WARMUP) {

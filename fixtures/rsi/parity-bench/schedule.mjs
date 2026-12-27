@@ -44,47 +44,44 @@ export async function referenceReminder(page, source) {
   return {target:targetSessionId, message:messageId, deliveries:records.length, history_reopened:true};
 }
 
-async function nativeRead(page, operation, version, request) {
-  const result = await rsiApi(page, protocols.session, 'session', operation, version, 'read', request);
-  assert.equal(result.status, 200, operation);
-  return result.body;
-}
-
 export async function nativeReminder(page, source, screenshots) {
   const action = name => page.locator('[data-action="' + name + '"]:visible').first();
   await action('open-schedules').click();
   await action('reminder-options').click();
   await action('manual-reminder').click();
-  const editor = page.locator('dialog.rsi-schedule-editor[open]');
-  await editor.locator('textarea').fill(prompt);
-  await editor.locator('[name=destination]').selectOption(source);
-  await editor.locator('[name=delivery]').selectOption('fresh');
+  const editor = page.locator('aside .rsi-schedule-editor');
+  await editor.locator('[name=title]').fill(prompt);
+  await editor.locator('[name=task]').fill(prompt);
+  await editor.locator('[name=delivery]').selectOption('new');
   await editor.locator('[name=frequency]').selectOption('interval');
   await editor.locator('[name=minutes]').fill('1440');
   await action('save-reminder').click();
   const row = page.locator('[data-action=select-reminder]').filter({hasText:prompt});
   await row.click();
-  const catalog = await nativeRead(page, 'scheduled-tasks', 5, null);
-  const group = catalog.sessions.find(item=>item.position.session_id === source);
-  const rule = group.reminders.find(item=>item.rule.prompt === prompt).rule;
-  assert.equal(rule.new_session_interval_secs, 60);
-  const address = {session_id:source, id:rule.id};
-  await action('run-reminder').click();
-  await page.locator('.rsi-delivery-history summary').click();
-  await action('open-delivery').waitFor();
-  const read = () => nativeRead(page, 'scheduled-task-history', 1, address);
-  const {deliveries} = await read();
-  assert.equal(deliveries.length, 1);
-  const [{target_session_id:target, message_id:message}] = deliveries;
+  const id = await row.evaluate(el => el.closest("li").dataset.taskId);
+  assert(id);
+  await action("reminder-actions").click();
+  await action("run-reminder").click();
+  await page.locator("#rsi-task-records-tab").click();
+  await action("open-delivery").waitFor();
+  const read = async () => {
+    const reply = await rsiApi(page, protocols.schedule, 'schedule', 'history', 1, 'read', {id});
+    assert.equal(reply.status, 200);
+    return reply.body;
+  };
+  const {records:deliveries,prompt:saved} = await read();
+  assert.equal(deliveries.length,1);
+  assert.equal(saved,prompt);
+  const [{delivery:{target_session_id:target,message_id:message}}] = deliveries;
   assert(target && target !== source && message);
   await waitUntil(() => isSessionSettled(page, target), 'native scheduled reply');
   await page.reload();
   await waitForWorkbench(page);
   if (!await row.isVisible()) await action('open-schedules').click();
   await row.click();
-  await page.locator('.rsi-delivery-history summary').click();
+  await page.locator('#rsi-task-records-tab').click();
   await action('open-delivery').waitFor();
-  assert.deepEqual((await read()).deliveries, deliveries);
+  assert.deepEqual((await read()).records, deliveries);
   if (screenshots) await page.screenshot({path:join(screenshots,'saved-schedule.png')});
   await action('open-delivery').click();
   await page.locator('.rsi-entry-assistant').last().waitFor();
