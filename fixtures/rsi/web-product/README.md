@@ -131,6 +131,8 @@ itself negotiates the service connection.
   optional file containing the full output.
   Reload the newer value before saving the timeout against it.
   The MCP shortcut and Connectors must share the same server editor.
+  Check the Installed search label and Add MCP server touch targets, then
+  open the empty editor from the Connectors group on a phone.
   Import synthetic Codex and Claude Code files there. Verify local review,
   retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves
   and the saved HTTP fields without triggering server discovery.

@@ -13553,7 +13553,7 @@ button.rsi-history-notice { cursor: pointer; }
     border-block-width: 10px;
     margin-block: -12px;
   }
-  .rsi-plugins .rsi-mine-group-action { width: 36px; min-width: 36px; height: 36px; min-height: 36px; margin: -4.5px -1px; }
+  .rsi-plugins .rsi-mine-group-action { width: 44px; min-width: 44px; margin: -4.5px -5px; }
   .rsi-plugins .rsi-discover-empty > button.rsi-btn {
     box-sizing: border-box;
     height: 44px;

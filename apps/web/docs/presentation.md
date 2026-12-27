@@ -2664,7 +2664,9 @@ artwork icon, title and an update dot or enabled switch only when supported) gro
 action and configured server entries), and `"experimental"` (official
 enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
 the left rail matches names, package IDs, and English setting keys locally without
-fetching Host data. Escape clears a nonempty filter and Enter opens the first
+fetching Host data. The padded search label focuses the field. On touch devices
+the search label and the Add MCP server action each provide at least 44 × 44
+CSS pixels of hit area. Escape clears a nonempty filter and Enter opens the first
 match outside text composition. With no item selected, the right detail pane
 (`padding: 44px 40px 40px`, inner `max-width: 960px`) displays a centered
 theme-adaptive inline SVG empty-state illustration and prompt; selecting an entry

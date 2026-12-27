@@ -24,7 +24,7 @@ const phone = {width:390,height:780};
 const shots = [];
 async function exercise(locale) {
   const zh = locale === 'zh-CN';
-  const page = await browser.newPage({locale,viewport:desktop,ignoreHTTPSErrors:true});
+  const page = await browser.newPage({locale,viewport:desktop,hasTouch:true,ignoreHTTPSErrors:true});
   page.setDefaultTimeout(12_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
@@ -324,6 +324,20 @@ async function exercise(locale) {
   await button(zh ? '移除服务器':'Remove server').click();
   await add.waitFor();
   assert.deepEqual((await serverSettings(page)).servers,[]);
+  phase = locale + ' Installed filter and Add MCP server';
+  await servers.locator('.rsi-plugin-back').tap();
+  const search = shortcuts.getByRole('searchbox');
+  const label = shortcuts.locator('label:has(input[type=search])');
+  const quickAdd = shortcuts.locator('[data-action=add-mcp-server]');
+  for (const target of [label,quickAdd]) {
+    const {width,height} = await target.boundingBox();
+    assert(width >= 44 && height >= 44, 'The filter and Add MCP server need separate touch targets');
+  }
+  await label.tap({position:{x:10,y:3}});
+  assert(await search.evaluate(el => el === document.activeElement));
+  await quickAdd.tap();
+  await input('id').waitFor();
+  assert.equal(await input('id').inputValue(),'');
   await page.setViewportSize(desktop);
   await servers.locator('.rsi-plugin-back').click();
   await open('diagnostics');

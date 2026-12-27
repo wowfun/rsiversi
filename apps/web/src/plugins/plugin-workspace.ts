@@ -255,8 +255,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let installedItemCount = 0;
 
   const rail = element("nav", "", "rsi-mine-rail");
-  const searchWrap = element("div", "", "rsi-mine-search-wrap");
-  const field = element("label", "", "rsi-mine-search");
+  const searchWrap = element("label", "", "rsi-mine-search-wrap");
+  const field = element("span", "", "rsi-mine-search");
   const filter = element("input");
   filter.type = "search";
   field.append(icon(doc, "search-sm"), filter);
