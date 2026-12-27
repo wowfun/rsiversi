@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled"]
+
 [dependencies]
+rsi-counters.workspace = true
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-execution = { path = "../../rsi-execution/core" }

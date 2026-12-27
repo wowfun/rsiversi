@@ -360,7 +360,7 @@ impl DomainCatalogBuilder {
         let Err(index) = self.index(id) else {
             return Err(DomainError::Duplicate(id.into()));
         };
-        if self.definitions.len() >= MAXIMUM_SESSION_DOMAINS {
+        if rsi_counters::observe!(Budgets, self.definitions.len() >= MAXIMUM_SESSION_DOMAINS) {
             return Err(DomainError::Capacity);
         }
         let binding = DomainBinding {
@@ -386,6 +386,7 @@ impl DomainCatalogBuilder {
     /// # Errors
     /// Returns `Capacity` when the combined baseline exceeds its encoded byte limit.
     pub fn finish(self) -> Result<DomainCatalog> {
+        rsi_counters::observe!(Budgets);
         let mut bytes = 0_usize;
         let mut baseline = Vec::with_capacity(self.definitions.len());
         for binding in &self.definitions {
@@ -473,6 +474,7 @@ impl DomainCatalog {
     }
 
     fn validate_value(binding: Option<&DomainBinding>, snapshot: &DomainSnapshot) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let identity = snapshot.identity();
         match binding {
             Some(binding) if binding.identity() == identity => {
@@ -503,6 +505,8 @@ impl DomainCatalog {
         states: impl IntoIterator<Item = &'a DomainSnapshot, IntoIter: ExactSizeIterator>,
     ) -> Result<()> {
         let states = states.into_iter();
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if states.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
@@ -544,6 +548,7 @@ impl DomainCatalog {
         &self,
         proposal: &'a ValidatedDomainProposal,
     ) -> Result<&'a DomainStateValue> {
+        rsi_counters::observe!(Verification);
         if self
             .binding(proposal.snapshot.identity().id())
             .is_some_and(|owner| Arc::ptr_eq(&owner.entry, &proposal.binding.entry))
@@ -655,7 +660,7 @@ impl DomainBaseline {
         if proposals.is_empty() {
             return Ok(());
         }
-        if proposals.len() > MAXIMUM_SESSION_DOMAINS {
+        if rsi_counters::observe!(Budgets, proposals.len() > MAXIMUM_SESSION_DOMAINS) {
             return Err(DomainError::Capacity);
         }
         let mut updates = self.updates().to_vec();
@@ -724,6 +729,7 @@ impl DomainBaseline {
         if inherited.is_empty() && transformed.is_empty() {
             return Ok(());
         }
+        rsi_counters::observe!(Budgets);
         if inherited.len() > MAXIMUM_SESSION_DOMAINS || transformed.len() > MAXIMUM_SESSION_DOMAINS
         {
             return Err(DomainError::Capacity);

@@ -256,6 +256,8 @@ impl AgentCompositionPin {
         self.binding
             .catalog_admission
             .get_or_init(|| {
+                rsi_counters::observe!(Counting);
+                rsi_counters::observe!(Budgets);
                 let mut count = 0usize;
                 let mut schema_bytes = 0usize;
                 self.binding.tools.visit_definitions(&mut |definition| {

@@ -134,7 +134,7 @@ impl CommandInput {
         if inputs.is_empty() {
             return Ok(());
         }
-        if inputs.len() > MAXIMUM_COMMAND_INPUTS - batch.len() {
+        if rsi_counters::observe!(Budgets, inputs.len() > MAXIMUM_COMMAND_INPUTS - batch.len()) {
             return Err(ContributionError::Capacity);
         }
         let digest = invocation

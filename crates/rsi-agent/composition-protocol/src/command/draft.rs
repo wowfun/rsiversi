@@ -93,9 +93,16 @@ impl PreparedDraftCommand {
             .execute(&self.context, &self.invocation.arguments, cancellation)
             .await?;
         drop(self.context);
+        rsi_counters::observe!(Verification);
         if (output.domains.is_empty() && output.inputs.is_empty())
-            || output.domains.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_DOMAINS
-            || output.publications.len() > crate::MAXIMUM_AGENT_CONTRIBUTIONS
+            || rsi_counters::observe!(
+                Budgets,
+                output.domains.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_DOMAINS
+            )
+            || rsi_counters::observe!(
+                Budgets,
+                output.publications.len() > crate::MAXIMUM_AGENT_CONTRIBUTIONS
+            )
         {
             self.outcome.rejected();
             for publication in &mut output.publications {
@@ -274,7 +281,10 @@ impl AgentSessionDraft {
             return Ok(DraftCommandPreparation::Completed(receipt));
         }
         self.check_command_revision(&invocation)?;
-        if self.command_receipts.len() >= MAXIMUM_DRAFT_COMMAND_RECEIPTS {
+        if rsi_counters::observe!(
+            Budgets,
+            self.command_receipts.len() >= MAXIMUM_DRAFT_COMMAND_RECEIPTS
+        ) {
             return Err(DraftCommandError::Capacity);
         }
         let command = self
@@ -359,7 +369,10 @@ impl AgentSessionDraft {
             return Ok(receipt);
         }
         self.check_command_revision(&mutation.invocation)?;
-        if self.command_receipts.len() >= MAXIMUM_DRAFT_COMMAND_RECEIPTS {
+        if rsi_counters::observe!(
+            Budgets,
+            self.command_receipts.len() >= MAXIMUM_DRAFT_COMMAND_RECEIPTS
+        ) {
             return Err(DraftCommandError::Capacity);
         }
         let mut baseline = self.baseline.clone();

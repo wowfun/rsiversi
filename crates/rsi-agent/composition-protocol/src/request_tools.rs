@@ -283,6 +283,7 @@ impl AgentCompositionPin {
             .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
             Some(instruction)
         };
+        rsi_counters::observe!(Verification);
         let mut bindings = Vec::new();
         let mut owners = BTreeSet::new();
         let mut bind = |definition: &ToolDefinition| -> Result<()> {
@@ -354,6 +355,7 @@ impl AgentCompositionPin {
     /// Records that the selected application could not supply a view.
     #[must_use]
     pub fn with_unavailable_request_tools(mut self, reason: &str) -> Self {
+        rsi_counters::observe!(Budgets);
         let mut bounded = String::new();
         for c in reason.chars().filter(|c| !c.is_control()) {
             if bounded.len() + c.len_utf8() > 512 {

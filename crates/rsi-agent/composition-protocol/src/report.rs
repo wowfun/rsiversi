@@ -1,15 +1,13 @@
 //! Pure reporting Tool with resident-Turn-owned exact retained results.
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{OutputContract, REPORT_RESULT_TOOL};
+use rsi_counters::Mutex;
 use rsi_tools_protocol::{
     PreparedToolCall, RetainedToolResult, ToolDefinition, ToolError, ToolInvocation, ToolResult,
     ToolResultIdentity, ToolRuntime, ToolStart,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -38,6 +36,8 @@ impl ReportTools {
         let definition = ToolDefinition::new(REPORT_RESULT_TOOL,
             "Submit the required structured result and finish this activation. A valid submission ends execution immediately. Correct validation errors and retry within the current budget.", contract.schema().clone())
             .map_err(|error| super::AgentCompositionError::InvalidInput(error.to_string()))?;
+        rsi_counters::observe!(Fingerprinting);
+        rsi_counters::observe!(Hashing);
         Ok(Self {
             inner,
             report: Arc::new(Report {
@@ -104,7 +104,7 @@ impl PreparedToolCall for PreparedReport {
         }
         // Report calls are exclusive; at most one unsettled result is expected.
         // The defensive finite admission also covers direct Runtime consumers.
-        if retained.len() >= 8 {
+        if rsi_counters::observe!(Budgets, retained.len() >= 8) {
             return Err(ToolError::Capacity);
         }
         let result = match self.report.contract.validate_value(&self.arguments) {
@@ -176,7 +176,7 @@ impl ToolRuntime for ReportTools {
         &self,
         identity: &ToolResultIdentity,
     ) -> rsi_tools_protocol::Result<RetainedToolResult> {
-        if identity.owner_id() != self.report.owner {
+        if rsi_counters::observe!(Verification, identity.owner_id() != self.report.owner) {
             return self.inner.query(identity);
         }
         Ok(self
@@ -193,14 +193,14 @@ impl ToolRuntime for ReportTools {
         identity: &ToolResultIdentity,
         cancellation: CancellationToken,
     ) -> rsi_tools_protocol::Result<RetainedToolResult> {
-        if identity.owner_id() != self.report.owner {
+        if rsi_counters::observe!(Verification, identity.owner_id() != self.report.owner) {
             return self.inner.wait(identity, cancellation).await;
         }
         // No await occurs inside start: its result is either absent or settled.
         self.query(identity)
     }
     fn commit(&self, identity: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
-        if identity.owner_id() != self.report.owner {
+        if rsi_counters::observe!(Verification, identity.owner_id() != self.report.owner) {
             return self.inner.commit(identity);
         }
         self.report

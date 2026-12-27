@@ -44,7 +44,10 @@ pub fn prompt_literals<'a, 'n>(
                 "external prompt section order must be finite".into(),
             ));
         }
-        if section.text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES {
+        if rsi_counters::observe!(
+            Budgets,
+            section.text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
+        ) {
             return Err(Invalid("prompt section exceeds 256 KiB".into()));
         }
         let id = section_id(&section.name)?;

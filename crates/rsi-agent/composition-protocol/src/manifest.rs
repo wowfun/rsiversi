@@ -38,6 +38,8 @@ impl CompositionManifest {
                 && s.len() <= 256
                 && !s.chars().any(|c| c.is_control() || c.is_whitespace())
         };
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if instances.len() > 8192 {
             return Err(crate::AgentCompositionError::InvalidInput(
                 "composition manifest exceeds 8192 entries".into(),

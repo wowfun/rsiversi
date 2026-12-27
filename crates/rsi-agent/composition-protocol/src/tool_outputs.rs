@@ -79,7 +79,7 @@ impl ToolOutputCatalog {
 
     fn saved_value(snapshot: &DomainSnapshot) -> Result<&serde_json::Value> {
         let identity = Self::identity();
-        if snapshot.identity() != &identity {
+        if rsi_counters::observe!(Verification, snapshot.identity() != &identity) {
             return Err(AgentCompositionError::UnsupportedSeedCodec {
                 stored: snapshot.identity().clone(),
                 expected: identity,
@@ -116,6 +116,8 @@ impl ToolOutputCatalog {
     /// # Errors
     /// Rejects invalid names and aggregate count or encoded-byte overflow.
     pub fn validate(&self) -> std::result::Result<(), String> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.0.len() > MAXIMUM_REGISTERED_TOOLS {
             return Err("too many tool output declarations".into());
         }

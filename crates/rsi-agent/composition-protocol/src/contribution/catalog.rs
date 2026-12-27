@@ -123,7 +123,7 @@ impl ContributionCatalog {
     pub fn freeze(
         mut entries: Vec<(ContributionRegistration, RegistrationPosition)>,
     ) -> ContributionResult<Self> {
-        if entries.len() > MAXIMUM_AGENT_CONTRIBUTIONS {
+        if rsi_counters::observe!(Budgets, entries.len() > MAXIMUM_AGENT_CONTRIBUTIONS) {
             return Err(ContributionError::Capacity);
         }
         entries.retain(|(_, position)| position.is_admitting());

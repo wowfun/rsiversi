@@ -4955,6 +4955,7 @@ dependencies = [
  "rsi-agent-session-protocol",
  "rsi-agent-testkit",
  "rsi-ai-protocol",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-media-protocol",

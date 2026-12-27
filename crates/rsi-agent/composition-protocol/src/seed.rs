@@ -17,6 +17,8 @@ struct Seed {
 impl Default for AgentGenerationSeed {
     fn default() -> Self {
         static EMPTY: LazyLock<Arc<Seed>> = LazyLock::new(|| {
+            rsi_counters::observe!(Fingerprinting);
+            rsi_counters::observe!(Hashing);
             Arc::new(Seed {
                 states: Vec::new(),
                 sha256: Sha256::digest(b"[]").into(),
@@ -45,6 +47,8 @@ impl AgentGenerationSeed {
                 "Generation seed requires at most 128 sorted unique domains".into(),
             )
         };
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if states.len() > 2 * MAXIMUM_SESSION_DOMAINS {
             return Err(invalid());
         }
@@ -63,6 +67,9 @@ impl AgentGenerationSeed {
                 ));
             }
         }
+        rsi_counters::observe!(Fingerprinting);
+        rsi_counters::observe!(Hashing);
+        rsi_counters::observe!(Serialization);
         let mut writer = Sha256::new();
         serde_json::to_writer(&mut writer, &states)
             .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
@@ -121,7 +128,7 @@ impl AgentGenerationInputs {
             .seed
             .by_name(expected.id())
             .ok_or_else(|| DomainError::MissingState(expected.clone()))?;
-        if state.identity() != expected {
+        if rsi_counters::observe!(Verification, state.identity() != expected) {
             let stored = state.identity().clone();
             let _first_mismatch = self.codec_mismatch.set((stored.clone(), expected.clone()));
             return Err(AgentCompositionError::UnsupportedSeedCodec {

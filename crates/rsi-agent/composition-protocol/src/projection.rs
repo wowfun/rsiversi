@@ -28,6 +28,8 @@ impl SessionProjectionContext {
         cursor: ProjectionCursor,
         domains: Arc<[DomainStateView]>,
     ) -> ContributionResult<Self> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if domains.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(ContributionError::Capacity);
         }

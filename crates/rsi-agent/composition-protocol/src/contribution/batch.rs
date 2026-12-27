@@ -86,6 +86,8 @@ impl ContributionBatch {
         step: &StepId,
         output: ContributionOutput,
     ) -> ContributionResult<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if output.inputs.len() > MAXIMUM_CONTRIBUTION_INPUTS.saturating_sub(self.facts.len())
             || output.domains.len() > MAXIMUM_SESSION_DOMAINS.saturating_sub(self.domains.len())
         {
