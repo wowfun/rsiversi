@@ -26,9 +26,9 @@ beside the workbench modules and the release build emits a lazy ESM chunk
 loaded only when rendering a pairing invitation QR canvas.
 A blank document and single lines of plain prose need no Markdown parser.
 On the first formatted message or Markdown preview, the browser loads
-the local Marked GFM lexer with CJK emphasis. It decodes character
-references consistently from the first render. Only a
-complete formula in settled content imports the separate KaTeX module,
+one shared parser module with the local Marked GFM lexer and CJK emphasis.
+It decodes character references consistently from the first render. Only
+a complete formula in settled content imports the separate KaTeX module,
 external HTTP links lazily import the site-glyph chunk, and browser documents
 lazily import the multi-gradient code-file artwork table on first code-file
 icon render.

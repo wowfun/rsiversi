@@ -1,5 +1,7 @@
-import {parseMarkdownFile,decodeHtmlEntities} from "../src/plugins/markdown-grammar.ts";
 import {languageFromPath} from "../src/primitives/syntax-highlight.ts";
+
+// Keep one lazy parser entry for both Chat and document previews.
+const {parseMarkdownFile, decodeHtmlEntities} = await import("../src/plugins/markdown-grammar.ts");
 
 /** Keep aliases, collections and non-string scalar spelling intact. Never expand aliases. */
 export async function frontmatterFields(source) {

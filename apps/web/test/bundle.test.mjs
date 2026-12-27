@@ -86,6 +86,10 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
   const viewer = JSON.parse(files.get(`${inlinePreview}.map`));
   assert.ok(!viewer.sources.some(path => /dompurify\/|preview-frame\.js$/.test(path)));
+  const parser = chunkAssets.find(path => path.startsWith("assets/chunks/markdown-grammar-"));
+  const grammar = JSON.parse(files.get(`${parser}.map`));
+  assert.ok(grammar.sources.some(path => path.includes("marked/")), "the parser entry carries the lexer in a single request");
+  assert.ok(!shell.sources.some(path => /(?:marked|entities)\//.test(path)));
   const katexChunk = chunkAssets.find(path => path.startsWith("assets/chunks/katex-"));
   const math = JSON.parse(files.get(`${katexChunk}.map`));
   assert.ok(math.sources.some(path => path.includes("katex/")));
