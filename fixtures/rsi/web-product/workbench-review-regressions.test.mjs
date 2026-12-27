@@ -20543,6 +20543,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         item.reminder.consumed=consumed;
         source.handlers.onItem([item]);
       };
+      window.replayWorkspaceCatalog=()=>{
+        const observer=new MutationObserver(()=>{});
+        observer.observe(document.querySelector(".rsi-schedules"),{attributes:true,childList:true,subtree:true,characterData:true});
+        source.handlers.onItem(task ? [structuredClone(task)] : []);
+        const writes=observer.takeRecords().length;
+        observer.disconnect();
+        return writes;
+      };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
       window.atRunBoundary=offset=>{Date.now=()=>delivery.available_ms+offset;};
@@ -20622,6 +20630,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
     const command=action=>page.locator('#rsi-reminder-detail [data-action="'+action+'"]');
     await field("title").focus();
+    assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"repeated task snapshots must not rewrite the panel");
     for(const running of [false,true,false]) {
       await page.evaluate(value=>window.refreshWorkspaceTask(value),running);
       assert(await field("title").evaluate(input=>input===document.activeElement),"catalog refresh retains editor focus");
@@ -20692,6 +20701,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await deletedTask.isVisible(),"a pending deletion must retain the last confirmed view");
     await page.evaluate(()=>window.releaseWorkspaceSave());
     assert.equal(await deletedTask.count(),0,"a durable Workspace delete must retire the row before the catalog catches up");
+    assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"the deletion echo must not rewrite the panel");
     assert(await query.evaluate(field=>field===document.activeElement),"return focus to Search after deletion");
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),
       undefined,"the deleted task cannot leave a stale clock mark");

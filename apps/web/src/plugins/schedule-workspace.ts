@@ -668,7 +668,17 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     try {
       if(!workspaceReady) stopWorkspace=mux.subscribe<WorkspaceTask[]>(workspaceSchedule+"observe/1/stream",{},{
-        onItem(tasks){workspaceTasks=tasks;workspaceReady=true;received();},
+        onItem(tasks) {
+          // A durable deletion receipt may have already applied this list.
+          if (workspaceReady && tasks.length === workspaceTasks.length && tasks.every((task, index) => {
+            const previous = workspaceTasks[index]!;
+            return task.reminder.id === previous.reminder.id &&
+              task.revision === previous.revision && task.running === previous.running;
+          })) return;
+          workspaceTasks = tasks;
+          workspaceReady = true;
+          received();
+        },
         onError:error=>failed(error.message),
         onEnd:()=>failed(t("schedule.disconnected")),
       });

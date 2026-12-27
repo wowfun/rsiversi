@@ -1922,7 +1922,9 @@ The linked Session catalog publishes changed pages together on completion.
 A Workspace catalog adds tasks with creating destinations. Both subscriptions
 close when the user leaves.
 Unrelated page updates and reselecting the current filter keep the selected
-reminder, text and keyboard focus intact. Refreshing the Workspace catalog
+reminder, text and keyboard focus intact. An unchanged Workspace list,
+including confirmation of an already applied deletion, leaves both the
+task panel and the sidebar untouched. Refreshing the Workspace catalog
 or changing execution status leaves the selected editor mounted while the
 task revision is unchanged.
 Reuse the current language's recommendation grid when returning to an

@@ -110,7 +110,8 @@ itself negotiates the service connection.
   setup, the selected target, preservation of the original schedule on a
   text-only edit, and command identity across a lost acknowledgement. It
   also checks draft ownership on row changes through delayed saves and
-  failures, keyboard focus through execution updates, restoring the
+  failures, unchanged catalog echoes after creation and deletion,
+  keyboard focus through execution updates, restoring the
   original values, Run now becoming available
   in an open menu and retaining the list and detail while disconnected.
   Filtering and catalog removal leave retired task and template controls
