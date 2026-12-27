@@ -2540,8 +2540,10 @@ Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
 Remote connection shows address reachability above Access address and
-Pairing requests. Copy address and Create QR code share an action row beside
-the selected origin, wrapping below it together on compact screens. Copy
+Pairing requests. A single origin remains selectable and shows its full
+address on hover if it overflows. Copy address and Create QR code share an
+action row beside the selected origin. On compact screens, place both
+actions below it with equal space and separate touch targets. Copy
 address writes only the selected Web origin. A loopback address can invite
 another browser on this host, so keep both actions alongside its warning.
 A single click creates a locally rendered QR invitation. Copy invitation
@@ -2553,9 +2555,11 @@ that it matches before approving the corresponding row. Pairing requests
 and the owner's QR invitation remain independent. The requesting browser
 supplies the automatic family and platform label. No sign-in credential
 appears in either link.
-The named device management list identifies the current local device (with its
-platform/browser label, live status badge, and current-device badge) separately
-from paired browser registrations. Only paired registrations offer revocation.
+The named device management list identifies the current local device separately
+from paired browser registrations. Use the same browser family and platform
+as Device information, including Chrome on iOS and in headless sessions.
+Keep the live status and current-device badges aligned
+with the name even when the line wraps. Only paired registrations offer revocation.
 The local owner row needs no space for sign-in history. No history is stored.
 When another client removes the focused device, return keyboard focus to
 the section heading.

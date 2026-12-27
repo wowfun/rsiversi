@@ -64,15 +64,18 @@ async function exercise(locale, width, height, colorScheme) {
   await mkdir(dir, {recursive:true});
   const service = await startService({binary:paired.binary, assets:paired.assets, report:dir, localWeb:true});
   const contexts = [];
-  async function open() {
-    const context = await browser.newContext({viewport:{width,height}, hasTouch:width < 500, locale, colorScheme});
+  async function open(userAgent) {
+    const context = await browser.newContext({viewport:{width,height}, hasTouch:width < 500, locale, colorScheme, userAgent});
     contexts.push(context);
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     return page;
   }
   try {
-    const [owner, first, second] = await Promise.all([open(), open(), open()]);
+    const phone = width < 500
+      ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 CriOS/137.0.7151.79 Mobile/15E148 Safari/604.1'
+      : undefined;
+    const [owner, first, second] = await Promise.all([open(phone), open(), open()]);
     let observation;
     let subscribed = 0;
     let closed = 0;
@@ -117,6 +120,13 @@ async function exercise(locale, width, height, colorScheme) {
       copyBox.y === inviteBox.y && copyBox.x + copyBox.width <= inviteBox.x &&
       [copyBox, inviteBox].every(rect => rect.width >= 44 && rect.height >= 44 && rect.x + rect.width <= 390),
     JSON.stringify({originBox, copyBox, inviteBox}));
+    await owner.setViewportSize({width:280, height:480});
+    assert(await panel.locator('.rsi-remote-address button').evaluateAll(([copy, invite]) => {
+      const a = copy.getBoundingClientRect();
+      const b = invite.getBoundingClientRect();
+      return a.y === b.y && a.right <= b.left && b.right <= innerWidth &&
+        [copy,invite].every(button => button.clientWidth >= button.scrollWidth && button.clientHeight >= button.scrollHeight);
+    }), 'Compact address actions must remain legible on one row');
     await owner.setViewportSize({width, height});
     const loopback = panel.getByRole('note');
     assert(await loopback.isVisible());
@@ -126,6 +136,11 @@ async function exercise(locale, width, height, colorScheme) {
     const devices = panel.getByRole('list', {name:/^(Device management|设备管理)$/});
     const local = devices.getByRole('listitem').filter({hasText:/This device|当前设备/});
     assert(await local.isVisible());
+    if (phone) {
+      const name = await local.locator('.rsi-remote-device-name').innerText();
+      assert.match(name, /iOS/);
+      assert.match(name, /Chrome/);
+    }
     assert.equal(await panel.getByRole('button', {name:/^(Refresh|刷新)$/}).count(), 0);
     assert.equal(await local.getByRole('button').count(), 0);
     const copyAddress = async () => {

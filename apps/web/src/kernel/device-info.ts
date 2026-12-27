@@ -10,7 +10,7 @@ const browsers = [
   ["Opera", /\bOP(?:R|iOS)\/([\d.]+)/],
   ["Firefox", /\b(?:Firefox|FxiOS)\/([\d.]+)/],
   ["Chromium", /\bChromium\/([\d.]+)/],
-  ["Chrome", /\b(?:Chrome|CriOS)\/([\d.]+)/],
+  ["Chrome", /\b(?:Chrome|CriOS|HeadlessChrome)\/([\d.]+)/],
   ["Safari", /\bVersion\/([\d.]+).*Safari\//],
 ] as const;
 

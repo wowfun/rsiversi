@@ -27,3 +27,13 @@ test("desktop-mode tablets require matching browser features", () => {
   assert.equal(tablet.browserName,"Safari");
   assert.equal(tablet.missing.osVersion,"unavailable");
 });
+
+test("browser family recognizes Chrome on iOS and headless installations", () => {
+  const phone = getClientInfo({userAgent:"iPhone OS 18_5 like Mac OS X CriOS/137.0.7151.79 Mobile/15E148 Safari/604.1"});
+  assert.equal(phone.browserName, "Chrome");
+  assert.equal(phone.platform, "iOS");
+  const desktop = getClientInfo({userAgent:"Linux x86_64 HeadlessChrome/153.0.0.0 Safari/537.36"});
+  assert.equal(desktop.browserName, "Chrome");
+  assert.equal(desktop.browserVersion, "153");
+  assert.equal(desktop.evidence.browserName, "user-agent");
+});

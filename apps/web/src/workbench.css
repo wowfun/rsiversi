@@ -9778,6 +9778,7 @@ select.rsi-models-input {
   width: 100%;
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font: 13px/20px var(--rsi-code-font);
   padding: 0;
@@ -9790,11 +9791,10 @@ select.rsi-models-input {
   flex: none;
   box-sizing: border-box;
   min-width: 44px;
-  height: 44px;
   min-height: 44px;
   padding: 0 10px;
-  border-inline: 0;
-  border-block: 8px solid transparent;
+  border-inline: var(--rsi-hairline-width) solid transparent;
+  border-block: calc(8px + var(--rsi-hairline-width)) solid transparent;
   border-radius: var(--rsi-radius-sm) / calc(var(--rsi-radius-sm) + 8px);
   font-size: 12px;
   line-height: 18px;
@@ -9873,8 +9873,9 @@ select.rsi-models-input {
 }
 .rsi-remote canvas { max-width: 100%; height: auto; image-rendering: pixelated; }
 .rsi-remote ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
-.rsi-remote-owner { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
-.rsi-remote-owner .rsi-icon { width: 16px; height: 16px; margin-inline-end: 2px; color: var(--rsi-text); }
+.rsi-remote-owner { display: grid; grid-template-columns: 26px minmax(0, 1fr); }
+.rsi-remote-owner > div { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
+.rsi-remote-owner .rsi-icon { width: 16px; height: 16px; margin-block-start: 3px; color: var(--rsi-text); }
 .rsi-remote .rsi-remote-device-name {
   font-size: 14px;
   line-height: 22px;
@@ -9902,7 +9903,7 @@ select.rsi-models-input {
   background: currentColor;
 }
 .rsi-remote .rsi-remote-presence[data-live="true"] {
-  color: color-mix(in srgb, var(--rsi-success) 48%, var(--rsi-text));
+  color: color-mix(in srgb, var(--rsi-success-dot) 48%, var(--rsi-text));
   background: light-dark(rgb(230, 250, 237), rgb(35, 60, 44));
 }
 .rsi-remote .rsi-remote-current {
@@ -9917,9 +9918,9 @@ select.rsi-models-input {
   .rsi-remote-address { flex-wrap: wrap; row-gap: 8px; }
   .rsi-remote-address :is(.rsi-remote-link-preview, select) { flex-basis: 100%; }
   .rsi-remote .rsi-remote-address select { margin-block: 0; }
-  .rsi-remote .rsi-remote-address button { flex: auto; }
-  .rsi-remote ul > li { padding-inline: 11px; }
-  .rsi-remote-owner .rsi-icon { margin-inline-end: 0; }
+  .rsi-remote .rsi-remote-address button { flex: 1; padding-inline: 4px; white-space: normal; }
+  .rsi-remote ul > li { padding-inline: 12px; }
+  .rsi-remote-owner { grid-template-columns: 23px minmax(0, 1fr); }
 }
 .rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: light-dark(#64686f, #adb2b8); }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-tertiary); font-size: 14px; line-height: 22px; }

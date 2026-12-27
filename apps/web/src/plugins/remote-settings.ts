@@ -1,4 +1,5 @@
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
+import { getClientInfo } from "../kernel/device-info.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { DEVICE_API } from "../kernel/wire-contracts.ts";
@@ -151,25 +152,9 @@ export function createRemoteSettingsSection(
 
 
 function localDeviceName(doc: Document, isDesktop: boolean): string {
-  const ua = doc.defaultView?.navigator.userAgent ?? "";
-  const platform = /Mac OS X|Macintosh/i.test(ua) ? "macOS"
-    : /Windows/i.test(ua) ? "Windows"
-    : /Android/i.test(ua) ? "Android"
-    : /iPhone|iPad/i.test(ua) ? "iOS"
-    : /CrOS/i.test(ua) ? "Chrome OS"
-    : /Linux/i.test(ua) ? "Linux"
-    : "";
-  if (isDesktop) {
-    const kind = t("remote.localDesktop");
-    return platform ? t("remote.browserOnPlatform", { browser: kind, platform }) : kind;
-  }
-  const browser = /Edg\//.test(ua) ? "Edge"
-    : /Firefox\//.test(ua) ? "Firefox"
-    : /Chrome\/|Chromium\//.test(ua) ? "Chrome"
-    : /Safari\//.test(ua) ? "Safari"
-    : "";
-  if (browser && platform) return t("remote.browserOnPlatform", { browser, platform });
-  return browser || t("remote.localBrowser");
+  const {browserName, platform} = getClientInfo(doc.defaultView?.navigator);
+  const browser = isDesktop ? t("remote.localDesktop") : browserName ?? t("remote.localBrowser");
+  return platform ? t("remote.browserOnPlatform", { browser, platform }) : browser;
 }
 
 function renderCaution(box: HTMLElement, doc: Document, message: string) {
@@ -275,11 +260,13 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   devices.setAttribute("aria-label", t("remote.devices"));
   const local = element("li");
   const owner = element("div", "", "rsi-remote-owner");
+  const identity = element("div");
   const ownerName = element("span", localDeviceName(doc, bridge.isDesktop), "rsi-remote-device-name");
   const ownerLive = element("span", t("remote.online"), "rsi-remote-presence");
   ownerLive.dataset.live = "true";
   const ownerCurrent = element("span", t("remote.ownerLabel"), "rsi-remote-current");
-  owner.append(icon(doc, bridge.isDesktop ? "system" : "globe"), ownerName, ownerLive, ownerCurrent);
+  identity.append(ownerName, ownerLive, ownerCurrent);
+  owner.append(icon(doc, bridge.isDesktop ? "system" : "globe"), identity);
   local.append(owner);
   devices.append(local);
   const guidance = element("p");
@@ -297,7 +284,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   let current: AbortController | undefined;
   let listeners: Listener[] = [];
   const rows = new Map<string, ReturnType<typeof deviceRow>>();
-  const clock = new Intl.DateTimeFormat(localeStore.getSnapshot(), {dateStyle:"short", timeStyle:"short"});
+  let clock: Intl.DateTimeFormat | undefined;
 
   function deviceRow({ id, label, browser }: Device) {
     const item = element("li", "", "rsi-remote-row");
@@ -318,7 +305,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     revoke.setAttribute("aria-label", t("remote.revokeNamed", { label: label + " " + suffix }));
     item.append(info, revoke);
     devices.append(item);
-    return { item, state, detail, since: browser?.since_ms };
+    return { item, state, detail, suffix, since: browser?.since_ms };
   }
 
   function renderDevices(records: Device[]) {
@@ -333,12 +320,18 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
       }
       row.since = peer?.since_ms;
       row.state.dataset.connected = String(!!peer);
-      row.state.textContent = peer ? [
+      if (!peer) {
+        row.state.textContent = t("remote.noBrowser");
+        row.detail.textContent = row.suffix;
+        continue;
+      }
+      row.state.textContent = [
         t("remote.connected"), [peer.name, peer.major].filter(Boolean).join(" "), peer.platform,
         peer.form_factor && t("remote." + peer.form_factor),
-      ].filter(Boolean).join(" · ") : t("remote.noBrowser");
-      row.detail.textContent = [peer && t("remote.since", { time: clock.format(peer.since_ms) }),
-        peer && (peer.secure ? "HTTPS" : "HTTP"), record.id.slice(-8)].filter(Boolean).join(" · ");
+      ].filter(Boolean).join(" · ");
+      clock ??= new Intl.DateTimeFormat(localeStore.getSnapshot(), {dateStyle:"short", timeStyle:"short"});
+      row.detail.textContent = [t("remote.since", { time: clock.format(peer.since_ms) }),
+        peer.secure ? "HTTPS" : "HTTP", row.suffix].join(" · ");
     }
     if (rows.size === records.length) return;
     const keep = new Set(records.map(record => record.id));
@@ -463,7 +456,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
         origins.replaceChildren(...listeners.map(row => new Option(row.origin, String(row.id))));
         origins.value = String(listener.id);
       } else {
-        endpoint.textContent = listener.origin;
+        endpoint.textContent = endpoint.title = listener.origin;
       }
     }
     renderDevices(result.devices);

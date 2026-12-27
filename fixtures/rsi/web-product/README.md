@@ -153,7 +153,8 @@ itself negotiates the service connection.
   before and during an invitation. The compact settings check keeps the
   standard labels and Plugins in view at 390 CSS pixels. It checks that
   Copy address and Create QR code retain separate touch targets below the
-  origin and that the device list has an accessible name. The local owner
+  origin and that the device list has an accessible name. An emulated iPhone
+  user agent checks the local browser and platform labels. The local owner
   has no revoke action. Revocation outside the active form restores focus
   from a removed row to the section heading. A scanned fragment
   is scrubbed before a deliberate claim. Two
