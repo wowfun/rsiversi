@@ -45,7 +45,6 @@ rsi-files-native-fs = { path = "../../crates/rsi-files/native-fs" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "=0.18.2"
-libc.workspace = true
 libloading.workspace = true
 webkit2gtk = "=2.0.2"
 

@@ -208,7 +208,7 @@ pub(super) async fn source(
             reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .read_timeout(std::time::Duration::from_secs(60))
+                .read_timeout(std::time::Duration::from_mins(1))
                 .build()
         });
     let client = CLIENT.as_ref().map_err(crate::error)?;

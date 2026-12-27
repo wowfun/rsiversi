@@ -83,8 +83,6 @@ fn run() -> Result<i32, String> {
     root.set_fragment(None);
     let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone(), package));
     let app = create_window(root, launch, data, owner.clone())?;
-    #[cfg(target_os = "linux")]
-    webkit::schedule_post_startup_memory_trim();
     let cleanup = runtime.spawn(supervise(owner.clone(), app.handle().clone(), stream));
     let parent_thread = managed
         .then(|| {
@@ -104,45 +102,32 @@ fn run() -> Result<i32, String> {
     let events = owner.clone();
     let mut fullscreen = false;
     let exit = app.run_return(move |app, event| match event {
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::Resized(_),
-            ..
-        } if label == "main" => {
-            if let Some(window) = app.get_webview_window("main")
-                && let Ok(now) = window.is_fullscreen()
-                && now != fullscreen
-            {
-                fullscreen = now;
-                let _ = window.eval(format!(
-                    "document.documentElement.toggleAttribute('data-fullscreen',{now})"
-                ));
+        tauri::RunEvent::WindowEvent { label, event, .. } if label == "main" => match event {
+            tauri::WindowEvent::Resized(_) => {
+                if let Some(window) = app.get_webview_window("main")
+                    && let Ok(now) = window.is_fullscreen()
+                    && now != fullscreen
+                {
+                    fullscreen = now;
+                    let _ = window.eval(format!(
+                        "document.documentElement.toggleAttribute('data-fullscreen',{now})"
+                    ));
+                }
             }
-        }
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::CloseRequested { api, .. },
-            ..
-        } if label == "main" && !events.finished.is_cancelled() => {
-            api.prevent_close();
-            tray::close_window(app, &events);
-        }
+            tauri::WindowEvent::CloseRequested { api, .. } if !events.finished.is_cancelled() => {
+                api.prevent_close();
+                tray::close_window(app, &events);
+            }
+            tauri::WindowEvent::DragDrop(drop) if !events.finished.is_cancelled() => {
+                native_bridge::dispatch_file_drop(&events, app, &drop);
+            }
+            tauri::WindowEvent::Destroyed => events.stop.cancel(),
+            _ => {}
+        },
         tauri::RunEvent::ExitRequested { api, .. } if !events.finished.is_cancelled() => {
             api.prevent_exit();
             events.request_close(app);
         }
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::DragDrop(drag_event),
-            ..
-        } if label == "main" && !events.finished.is_cancelled() => {
-            native_bridge::dispatch_file_drop(&events, app, &drag_event);
-        }
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::Destroyed,
-            ..
-        } if label == "main" => events.stop.cancel(),
         _ => {}
     });
     owner.stop.cancel();

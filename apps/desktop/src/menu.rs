@@ -39,120 +39,123 @@ const ALL: Labels = [
     "Selecionar tudo",
 ];
 
+const APPLICATION: &[Item] = &[
+    (
+        "new",
+        [
+            "New Session",
+            "新建会话",
+            "新規セッション",
+            "Nueva sesión",
+            "Nouvelle session",
+            "Neue Sitzung",
+            "Новый сеанс",
+            "Nova sessão",
+        ],
+    ),
+    (
+        "settings",
+        [
+            "Settings",
+            "设置",
+            "設定",
+            "Configuración",
+            "Paramètres",
+            "Einstellungen",
+            "Настройки",
+            "Configurações",
+        ],
+    ),
+    (
+        "shortcuts",
+        [
+            "Keyboard shortcuts",
+            "快捷键",
+            "キーボードショートカット",
+            "Atajos de teclado",
+            "Raccourcis clavier",
+            "Tastenkürzel",
+            "Сочетания клавиш",
+            "Atalhos de teclado",
+        ],
+    ),
+    (
+        "quit",
+        [
+            "Quit",
+            "退出",
+            "終了",
+            "Salir",
+            "Quitter",
+            "Beenden",
+            "Выйти",
+            "Sair",
+        ],
+    ),
+];
+const EDIT: &[Item] = &[
+    (
+        "Undo",
+        [
+            "Undo",
+            "撤销",
+            "元に戻す",
+            "Deshacer",
+            "Annuler",
+            "Rückgängig",
+            "Отменить",
+            "Desfazer",
+        ],
+    ),
+    (
+        "Redo",
+        [
+            "Redo",
+            "重做",
+            "やり直す",
+            "Rehacer",
+            "Rétablir",
+            "Wiederholen",
+            "Повторить",
+            "Refazer",
+        ],
+    ),
+    (
+        "Cut",
+        [
+            "Cut",
+            "剪切",
+            "切り取り",
+            "Cortar",
+            "Couper",
+            "Ausschneiden",
+            "Вырезать",
+            "Recortar",
+        ],
+    ),
+    ("Copy", COPY),
+    ("Paste", PASTE),
+    (
+        "Delete",
+        [
+            "Delete",
+            "删除",
+            "削除",
+            "Eliminar",
+            "Supprimer",
+            "Löschen",
+            "Удалить",
+            "Excluir",
+        ],
+    ),
+    ("SelectAll", ALL),
+];
+
 fn items(kind: MenuKind) -> &'static [Item] {
     match kind {
-        MenuKind::Application => &[
-            (
-                "new",
-                [
-                    "New Session",
-                    "新建会话",
-                    "新規セッション",
-                    "Nueva sesión",
-                    "Nouvelle session",
-                    "Neue Sitzung",
-                    "Новый сеанс",
-                    "Nova sessão",
-                ],
-            ),
-            (
-                "settings",
-                [
-                    "Settings",
-                    "设置",
-                    "設定",
-                    "Configuración",
-                    "Paramètres",
-                    "Einstellungen",
-                    "Настройки",
-                    "Configurações",
-                ],
-            ),
-            (
-                "shortcuts",
-                [
-                    "Keyboard shortcuts",
-                    "快捷键",
-                    "キーボードショートカット",
-                    "Atajos de teclado",
-                    "Raccourcis clavier",
-                    "Tastenkürzel",
-                    "Сочетания клавиш",
-                    "Atalhos de teclado",
-                ],
-            ),
-            (
-                "quit",
-                [
-                    "Quit",
-                    "退出",
-                    "終了",
-                    "Salir",
-                    "Quitter",
-                    "Beenden",
-                    "Выйти",
-                    "Sair",
-                ],
-            ),
-        ],
+        MenuKind::Application => APPLICATION,
         MenuKind::Terminal => &[("copy", COPY), ("paste", PASTE), ("select_all", ALL)],
-        MenuKind::Edit => &[
-            (
-                "Undo",
-                [
-                    "Undo",
-                    "撤销",
-                    "元に戻す",
-                    "Deshacer",
-                    "Annuler",
-                    "Rückgängig",
-                    "Отменить",
-                    "Desfazer",
-                ],
-            ),
-            (
-                "Redo",
-                [
-                    "Redo",
-                    "重做",
-                    "やり直す",
-                    "Rehacer",
-                    "Rétablir",
-                    "Wiederholen",
-                    "Повторить",
-                    "Refazer",
-                ],
-            ),
-            (
-                "Cut",
-                [
-                    "Cut",
-                    "剪切",
-                    "切り取り",
-                    "Cortar",
-                    "Couper",
-                    "Ausschneiden",
-                    "Вырезать",
-                    "Recortar",
-                ],
-            ),
-            ("Copy", COPY),
-            ("Paste", PASTE),
-            (
-                "Delete",
-                [
-                    "Delete",
-                    "删除",
-                    "削除",
-                    "Eliminar",
-                    "Supprimer",
-                    "Löschen",
-                    "Удалить",
-                    "Excluir",
-                ],
-            ),
-            ("SelectAll", ALL),
-        ],
+        MenuKind::Edit => EDIT,
     }
 }
 
