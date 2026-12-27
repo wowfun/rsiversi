@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 /// Hard ceiling for any deadline accepted by core.
 pub const MAXIMUM_OPERATION_DEADLINE: Duration = Duration::from_hours(24);
@@ -393,7 +393,7 @@ pub struct RuntimeResourceSnapshot {
 }
 
 pub(super) struct RuntimeResources {
-    pub(super) preparations: Arc<ResourceLedger>,
+    pub(super) preparations: ExecutionSlots,
     pub(super) fibers: Arc<ResourceLedger>,
     pub(super) retained_plugin_bytes: Arc<ResourceLedger>,
     pub(super) dependency_edges: Arc<ResourceLedger>,
@@ -406,20 +406,15 @@ pub(super) struct RuntimeResources {
     pub(super) service_calls: Arc<ResourceLedger>,
     pub(super) buffered_message_bytes: Arc<ResourceLedger>,
     pub(super) pending_message_sends: Arc<ResourceLedger>,
-    pub(super) reconciliations: Arc<ResourceLedger>,
+    pub(super) reconciliations: ExecutionSlots,
     pub(super) scheduler_workers: Arc<ResourceLedger>,
     pub(super) cleanup_runs: Arc<ResourceLedger>,
 }
 
 impl RuntimeResources {
     pub(super) fn new(limits: &RuntimeLimits) -> Self {
-        // Semaphores own fail-fast or asynchronous admission; these ledgers
-        // mirror the same validated limits to retain current, peak, rejection,
-        // and shutdown-drain evidence after a permit changes hands.
         Self {
-            preparations: Arc::new(ResourceLedger::new(
-                limits.execution.maximum_concurrent_preparations,
-            )),
+            preparations: ExecutionSlots::new(limits.execution.maximum_concurrent_preparations),
             fibers: Arc::new(ResourceLedger::new(limits.topology.maximum_fibers)),
             retained_plugin_bytes: Arc::new(ResourceLedger::new(
                 limits.payloads.maximum_retained_plugin_bytes,
@@ -448,9 +443,9 @@ impl RuntimeResources {
             pending_message_sends: Arc::new(ResourceLedger::new(
                 limits.execution.maximum_pending_message_sends,
             )),
-            reconciliations: Arc::new(ResourceLedger::new(
+            reconciliations: ExecutionSlots::new(
                 limits.execution.maximum_concurrent_reconciliations,
-            )),
+            ),
             scheduler_workers: Arc::new(ResourceLedger::new(1)),
             cleanup_runs: Arc::new(ResourceLedger::new(limits.topology.maximum_fibers)),
         }
@@ -478,8 +473,9 @@ impl RuntimeResources {
     }
 
     pub(super) async fn wait_zero(&self) {
+        // Preparation slots drain with Runtime admission. Reconciliation
+        // slots belong to the scheduler worker or an owned cleanup run.
         tokio::join!(
-            self.preparations.wait_zero(),
             self.fibers.wait_zero(),
             self.retained_plugin_bytes.wait_zero(),
             self.dependency_edges.wait_zero(),
@@ -492,10 +488,85 @@ impl RuntimeResources {
             self.service_calls.wait_zero(),
             self.buffered_message_bytes.wait_zero(),
             self.pending_message_sends.wait_zero(),
-            self.reconciliations.wait_zero(),
             self.scheduler_workers.wait_zero(),
             self.cleanup_runs.wait_zero(),
         );
+    }
+}
+
+#[derive(Debug, Default)]
+struct ResourceHistory {
+    high_watermark: AtomicUsize,
+    rejected: AtomicU64,
+}
+
+impl ResourceHistory {
+    fn observe(&self, current: usize) {
+        if current > self.high_watermark.load(Ordering::Relaxed) {
+            self.high_watermark.fetch_max(current, Ordering::Relaxed);
+        }
+    }
+
+    fn reject(&self) {
+        let _ = self
+            .rejected
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_add(1))
+            });
+    }
+
+    fn snapshot(&self, current: usize, limit: usize) -> ResourceUsageSnapshot {
+        ResourceUsageSnapshot {
+            current,
+            limit,
+            high_watermark: self.high_watermark.load(Ordering::Relaxed).max(current),
+            rejected: self.rejected.load(Ordering::Relaxed),
+        }
+    }
+}
+
+pub(super) struct ExecutionSlots {
+    limit: usize,
+    permits: Arc<Semaphore>,
+    history: ResourceHistory,
+}
+
+impl ExecutionSlots {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            permits: Arc::new(Semaphore::new(limit)),
+            history: ResourceHistory::default(),
+        }
+    }
+
+    fn current(&self) -> usize {
+        self.limit - self.permits.available_permits()
+    }
+
+    pub(super) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        rsi_counters::observe!(Budgets);
+        if let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() {
+            self.history.observe(self.current());
+            Some(permit)
+        } else {
+            self.history.reject();
+            None
+        }
+    }
+
+    pub(super) async fn acquire(&self) -> OwnedSemaphorePermit {
+        rsi_counters::observe!(Budgets);
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .expect("Runtime execution slots are never closed");
+        self.history.observe(self.current());
+        permit
+    }
+
+    fn snapshot(&self) -> ResourceUsageSnapshot {
+        self.history.snapshot(self.current(), self.limit)
     }
 }
 
@@ -503,8 +574,7 @@ impl RuntimeResources {
 pub(crate) struct ResourceLedger {
     limit: usize,
     current: AtomicUsize,
-    high_watermark: AtomicUsize,
-    rejected: AtomicU64,
+    history: ResourceHistory,
     zero: Notify,
 }
 
@@ -513,8 +583,7 @@ impl ResourceLedger {
         Self {
             limit,
             current: AtomicUsize::new(0),
-            high_watermark: AtomicUsize::new(0),
-            rejected: AtomicU64::new(0),
+            history: ResourceHistory::default(),
             zero: Notify::new(),
         }
     }
@@ -538,9 +607,7 @@ impl ResourceLedger {
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
-                    if next > self.high_watermark.load(Ordering::Relaxed) {
-                        self.high_watermark.fetch_max(next, Ordering::AcqRel);
-                    }
+                    self.history.observe(next);
                     return Some(ResourceReservation {
                         ledger: Arc::clone(self),
                         amount,
@@ -552,11 +619,7 @@ impl ResourceLedger {
     }
 
     pub(crate) fn record_rejection(&self) {
-        let _ = self
-            .rejected
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                Some(value.saturating_add(1))
-            });
+        self.history.reject();
     }
 
     fn release(&self, amount: usize) {
@@ -583,12 +646,8 @@ impl ResourceLedger {
     }
 
     fn snapshot(&self) -> ResourceUsageSnapshot {
-        ResourceUsageSnapshot {
-            current: self.current.load(Ordering::Acquire),
-            limit: self.limit,
-            high_watermark: self.high_watermark.load(Ordering::Acquire),
-            rejected: self.rejected.load(Ordering::Acquire),
-        }
+        self.history
+            .snapshot(self.current.load(Ordering::Acquire), self.limit)
     }
 }
 

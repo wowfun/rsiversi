@@ -1,0 +1,57 @@
+#![cfg(feature = "parity-counters")]
+
+use async_trait::async_trait;
+use rsi_meta::{
+    ActivationPlan, MetaError, PluginFactory, PreparedActivation, Result, Runtime, RuntimeLimits,
+    TopologyLimits,
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+#[path = "support/resolver.rs"]
+mod resolver;
+
+#[derive(Debug)]
+struct Empty;
+
+#[async_trait]
+impl PluginFactory for Empty {
+    fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
+    }
+
+    async fn activate(&self, _: ActivationPlan) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation() {
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: TopologyLimits {
+            maximum_fibers: 1,
+            maximum_fiber_depth: 1,
+            ..TopologyLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let prepare = || runtime.prepare(resolver::resolved(Arc::new(Empty)), Value::Null);
+    let ready = prepare().unwrap();
+
+    rsi_counters::snapshot(true);
+    assert!(matches!(
+        prepare(),
+        Err(MetaError::CapacityExhausted { resource: "fibers" })
+    ));
+    let budgets = rsi_counters::snapshot(true)[rsi_counters::Category::Budgets as usize];
+    let at_capacity = runtime.resource_snapshot();
+    assert_eq!(at_capacity.fibers.rejected, 1);
+    assert_eq!(at_capacity.preparations.current, 0);
+    assert_eq!(at_capacity.preparations.rejected, 0);
+    assert_eq!(at_capacity.preparations.high_watermark, 1);
+
+    drop(ready);
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(budgets, 2);
+}

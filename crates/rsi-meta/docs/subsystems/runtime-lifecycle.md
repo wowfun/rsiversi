@@ -131,6 +131,11 @@ before local mutation. External
 preparation remains fail-fast, while an already-admitted Runtime reconciliation
 waits for transient preparation pressure rather than terminalizing a healthy
 generation or spinning a retry intent.
+Preparation and reconciliation each use one semaphore for admission and current
+occupancy. A permit assigned to a queued operation stays occupied through
+handoff. Snapshots retain observed peak usage and nonblocking refusals. All
+preparation permits retire before their Runtime admission. Reconciliation
+permits retire within their scheduler or cleanup runs.
 Caller cancellation or deadline expiry detaches only the waiter; admitted
 preparation, activation rollback, retirement, and shutdown remain owned and
 joinable.

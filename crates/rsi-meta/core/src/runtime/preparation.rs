@@ -122,25 +122,15 @@ pub(super) struct AttemptReservations {
 }
 
 pub(super) struct PreparationAdmission {
+    // Return the slot before the final Runtime admission can drain.
+    _permit: tokio::sync::OwnedSemaphorePermit,
     runtime: LeaseGuard,
-    preparation: PreparationPermit,
-}
-
-pub(super) struct PreparationPermit {
-    _usage: ResourceReservation,
-    _admission: tokio::sync::OwnedSemaphorePermit,
 }
 
 pub(super) struct PluginPreparation {
     admission: PreparationAdmission,
     fiber_reservation: FiberReservation,
     attempt_reservations: AttemptReservations,
-}
-
-impl PreparationAdmission {
-    pub(super) fn into_parts(self) -> (LeaseGuard, PreparationPermit) {
-        (self.runtime, self.preparation)
-    }
 }
 
 impl FiberReservation {
@@ -216,49 +206,26 @@ impl Runtime {
 
     pub(super) fn begin_preparation(&self) -> Result<PreparationAdmission> {
         let runtime = self.begin_admission()?;
-        rsi_counters::observe!(Budgets);
-        let admission = Arc::clone(&self.inner.preparation_admission)
-            .try_acquire_owned()
-            .map_err(|_| {
-                self.inner.resources.preparations.record_rejection();
-                MetaError::Busy {
-                    operation: "plugin preparation",
-                }
-            })?;
-        let usage = self
+        let permit = self
             .inner
             .resources
             .preparations
-            .try_reserve(1)
-            .expect("preparation semaphore and resource ledger stay synchronized");
+            .try_acquire()
+            .ok_or(MetaError::Busy {
+                operation: "plugin preparation",
+            })?;
         Ok(PreparationAdmission {
+            _permit: permit,
             runtime,
-            preparation: PreparationPermit {
-                _usage: usage,
-                _admission: admission,
-            },
         })
     }
 
     async fn wait_for_preparation(&self) -> Result<PreparationAdmission> {
         let runtime = self.begin_admission()?;
-        rsi_counters::observe!(Budgets);
-        let admission = Arc::clone(&self.inner.preparation_admission)
-            .acquire_owned()
-            .await
-            .expect("the Runtime never closes preparation admission");
-        let usage = self
-            .inner
-            .resources
-            .preparations
-            .try_reserve(1)
-            .expect("preparation semaphore and resource ledger stay synchronized");
+        let permit = self.inner.resources.preparations.acquire().await;
         Ok(PreparationAdmission {
+            _permit: permit,
             runtime,
-            preparation: PreparationPermit {
-                _usage: usage,
-                _admission: admission,
-            },
         })
     }
 
@@ -334,7 +301,6 @@ impl Runtime {
             mut fiber_reservation,
             attempt_reservations,
         } = preparation;
-        let (runtime_admission, _preparation) = admission.into_parts();
         let desired = self.retain_desired_config(config, 1)?;
         let identity_bytes =
             validate_factory_identity(&identity, payloads.maximum_identifier_bytes)?;
@@ -347,7 +313,7 @@ impl Runtime {
         )?;
         Ok(PreparedPlugin {
             runtime: Arc::downgrade(&self.inner),
-            admission: runtime_admission,
+            admission: admission.runtime,
             identity,
             update_mode,
             factory,
@@ -362,14 +328,12 @@ impl Runtime {
         factory: &RetainedFactory,
         desired: configuration::OwnedJsonValue,
         desired_revision: u64,
-        admission: PreparationAdmission,
+        _admission: PreparationAdmission,
         reservations: AttemptReservations,
     ) -> Result<(DesiredConfig, PreparedAttempt)> {
-        let (runtime_admission, _preparation) = admission.into_parts();
         let desired = self.retain_desired_config(desired, desired_revision)?;
         let attempt =
             self.prepare_attempt(factory, &desired.value, desired_revision, reservations)?;
-        drop(runtime_admission);
         Ok((desired, attempt))
     }
 
@@ -378,13 +342,10 @@ impl Runtime {
         factory: &RetainedFactory,
         desired: &Arc<RetainedConfig>,
         desired_revision: u64,
-        admission: PreparationAdmission,
+        _admission: PreparationAdmission,
         reservations: AttemptReservations,
     ) -> Result<PreparedAttempt> {
-        let (runtime_admission, _preparation) = admission.into_parts();
-        let attempt = self.prepare_attempt(factory, desired, desired_revision, reservations)?;
-        drop(runtime_admission);
-        Ok(attempt)
+        self.prepare_attempt(factory, desired, desired_revision, reservations)
     }
 
     fn prepare_attempt(

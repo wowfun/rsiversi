@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
-use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 mod activation_driver;
@@ -146,8 +146,6 @@ struct RuntimeInner {
     scheduler_idle: Notify,
     scheduler_wakeup: Notify,
     paused_reconciliations: AtomicUsize,
-    preparation_admission: Arc<Semaphore>,
-    reconciliation_admission: Arc<Semaphore>,
     message_admission: Arc<BufferedMessageAdmission>,
     next_fiber: AtomicU64,
     next_generation: AtomicU64,
@@ -493,12 +491,6 @@ impl Runtime {
 
     fn from_validated(limits: ValidatedRuntimeLimits, execution: crate::Execution) -> Self {
         let resources = RuntimeResources::new(&limits);
-        let preparation_admission = Arc::new(Semaphore::new(
-            limits.execution.maximum_concurrent_preparations,
-        ));
-        let reconciliation_admission = Arc::new(Semaphore::new(
-            limits.execution.maximum_concurrent_reconciliations,
-        ));
         let message_admission = Arc::new(BufferedMessageAdmission::new(
             limits.payloads.maximum_buffered_message_bytes,
             limits.topology.maximum_queued_capability_references,
@@ -536,8 +528,6 @@ impl Runtime {
                 scheduler_idle: Notify::new(),
                 scheduler_wakeup: Notify::new(),
                 paused_reconciliations: AtomicUsize::new(0),
-                preparation_admission,
-                reconciliation_admission,
                 message_admission,
                 next_fiber: AtomicU64::new(0),
                 next_generation: AtomicU64::new(0),

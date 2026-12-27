@@ -2,11 +2,6 @@
 
 use super::*;
 
-struct ReconciliationSlot {
-    _usage: ResourceReservation,
-    _admission: tokio::sync::OwnedSemaphorePermit,
-}
-
 struct PausedReconciliation {
     inner: Arc<RuntimeInner>,
 }
@@ -225,7 +220,7 @@ tokio::task_local! {
     /// The one scheduler slot held by the current Fiber transition. Nested
     /// apply and dependent barriers temporarily transfer this slot instead of
     /// blocking behind their own parent.
-    static RECONCILIATION_SLOT: std::cell::RefCell<Option<ReconciliationSlot>>;
+    static RECONCILIATION_SLOT: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
 }
 
 impl Fiber {
@@ -502,7 +497,7 @@ impl Runtime {
         // Reinstall the slot before an unwind reaches the enclosing
         // reconciliation catch boundary, so rollback cannot bypass admission.
         let output = std::panic::AssertUnwindSafe(operation).catch_unwind().await;
-        let permit = self.acquire_reconciliation_slot().await;
+        let permit = self.inner.resources.reconciliations.acquire().await;
         RECONCILIATION_SLOT.with(|slot| {
             let previous = slot.borrow_mut().replace(permit);
             debug_assert!(previous.is_none());
@@ -518,28 +513,10 @@ impl Runtime {
     where
         F: std::future::Future<Output = T>,
     {
-        let permit = self.acquire_reconciliation_slot().await;
+        let permit = self.inner.resources.reconciliations.acquire().await;
         RECONCILIATION_SLOT
             .scope(std::cell::RefCell::new(Some(permit)), operation)
             .await
-    }
-
-    async fn acquire_reconciliation_slot(&self) -> ReconciliationSlot {
-        rsi_counters::observe!(Budgets);
-        let admission = Arc::clone(&self.inner.reconciliation_admission)
-            .acquire_owned()
-            .await
-            .expect("the Runtime never closes reconciliation admission");
-        let usage = self
-            .inner
-            .resources
-            .reconciliations
-            .try_reserve(1)
-            .expect("reconciliation semaphore and resource ledger stay synchronized");
-        ReconciliationSlot {
-            _usage: usage,
-            _admission: admission,
-        }
     }
 
     pub(super) fn notify_service_appearances(
@@ -719,28 +696,26 @@ impl Runtime {
             .limits
             .execution
             .maximum_concurrent_reconciliations;
-        let mut active =
-            futures_util::stream::FuturesUnordered::<BoxFuture<'static, FiberId>>::new();
+        let mut active = futures_util::stream::FuturesUnordered::new();
         loop {
             let active_limit = concurrency
                 .saturating_add(self.inner.paused_reconciliations.load(Ordering::Acquire))
                 .min(self.inner.limits.topology.maximum_fibers);
             while let Some(id) = self.take_scheduled_intent(active_limit) {
-                let runtime = self.clone();
-                active.push(Box::pin(async move {
+                active.push(async move {
                     let transition = contain_panic_result(
-                        std::panic::AssertUnwindSafe(runtime.drive_transition(id))
+                        std::panic::AssertUnwindSafe(self.drive_transition(id))
                             .catch_unwind()
                             .await,
                     );
                     if transition.is_err() {
-                        runtime.mark_terminal_owned(format!(
+                        self.mark_terminal_owned(format!(
                             "runtime-owned Fiber {} transition escaped containment",
                             id.0
                         ));
                     }
                     id
-                }));
+                });
             }
             if active.is_empty() {
                 let should_stop = {
