@@ -69,7 +69,11 @@ pub(super) const LOGIN_PROVIDERS: &[(&str, ProviderKind, &str)] = &[
 ];
 
 pub(super) fn command(text: &str) -> Option<Command> {
-    if let Some(args) = text.trim_start().strip_prefix("/export")
+    let candidate = text.trim_start();
+    if !candidate.starts_with('/') {
+        return None;
+    }
+    if let Some(args) = candidate.strip_prefix("/export")
         && (args.is_empty() || args.starts_with(char::is_whitespace))
     {
         return Some(
@@ -2290,7 +2294,7 @@ mod tests {
         {
             Ok(rsi_ai_protocol::LanguageModelPage {
                 models: vec![],
-                display_names: Default::default(),
+                display_names: std::collections::BTreeMap::new(),
                 has_more: false,
             })
         }
@@ -2329,7 +2333,13 @@ mod tests {
         assert!(command("/markdown\nexample").is_none());
         assert!(matches!(command("/compact"), Some(Command::Compact)));
         assert!(matches!(command("/compact now"), Some(Command::Invalid)));
-        for text in ["/models", "/model-extra", "/compaction", "ordinary message"] {
+        for text in [
+            "/models",
+            "/model-extra",
+            "/compaction",
+            "ordinary message",
+            "  ordinary message /login",
+        ] {
             assert!(command(text).is_none());
         }
     }

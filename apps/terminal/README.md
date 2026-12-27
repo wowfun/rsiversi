@@ -175,6 +175,11 @@ workers. Home and attached Sessions use the same render job. Each loop admits
 one job at a time; cancellation and attachment/presentation/revision checks keep
 obsolete results from replacing the acknowledged frame. Blocking work already
 running may finish after cancellation, but cannot publish its result.
+Home throttles pending frames only. It reads current terminal dimensions
+on initial render and on subsequent redraws. Unix `SIGWINCH` and Windows
+console resize events wake the input loop when dimensions change. Unix arms
+the 50 ms escape timeout only while an escape sequence is incomplete.
+Resize does not reset this deadline or interrupt a bracketed paste.
 
 The [interaction design](docs/tui-design.md) owns attached layout, transcript,
 model selection, navigation and information visibility contracts.
@@ -190,7 +195,15 @@ Resume uses the durable
 Session's frozen settings. Home Ctrl+C exits, including when a draft is present.
 If configuration disappears after the startup check, a typed `SetupRequired`
 from Session creation also returns to home. Other creation and resume errors keep
-their error classifications.
+their error classifications. The Home menu and typed commands share the same
+actions. History and deployment choices carry their Session, continuation
+or request directly, independently of display text. Starting a deployment
+control operation and leaving its menu retains that operation until its
+receipt arrives. A pending attachment waits for that receipt. Home keeps
+the draft when a command needs an attached Session and points to model
+selection or resume. Home completion and help show only commands available
+before attachment. Ctrl+P lists actions and Ctrl+C exits from the editor.
+Home and attached Sessions parse only slash-prefixed drafts after leading whitespace.
 Application commands are `/help`, `/login [deepseek|openai|openai-compatible|anthropic|gemini]`,
 `/model`, `/effort`, `/markdown [on|off]`, `/new [preset-id]`, `/resume [session_id]`, `/quit` and its `/exit` alias. They
 bypass message submission, prompt recall and Session command receipts, and shadow
@@ -205,6 +218,10 @@ It uses the Host default unless a preset is supplied. If that default requires a
 application, use `/new <native-preset-id>` in the SSH workspace.
 Incomplete metrics retain their progress until the next inspection or explicit
 refresh; receiving an incomplete result does not immediately issue another read.
+Completion tracks a slash command or a possible reference at the cursor.
+An ordinary draft stays in the editor without a second copy for completion.
+The [reference parser](../../crates/rsi-agent/workspace-context/README.md)
+owns skill and agent eligibility.
 `@name` opens Agent completion. Ctrl+P → “@ Workspace file · browse and insert
 path” opens the separate file picker on all supported key decoders. A decoded
 Alt+@ is an additional shortcut; whether a terminal emits it depends on its

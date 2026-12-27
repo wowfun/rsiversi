@@ -286,15 +286,7 @@ fn read_console(
         }
         for record in &records[..count as usize] {
             if u32::from(record.EventType) == WINDOW_BUFFER_SIZE_EVENT {
-                let (columns, rows) = super::terminal::size();
-                if !send(Input::Terminal(termina::Event::WindowResized(
-                    termina::WindowSize {
-                        cols: columns,
-                        rows,
-                        pixel_width: None,
-                        pixel_height: None,
-                    },
-                ))) {
+                if !send(Input::resized()) {
                     return;
                 }
             } else if u32::from(record.EventType) == KEY_EVENT {

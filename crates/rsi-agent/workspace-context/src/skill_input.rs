@@ -2,16 +2,16 @@
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 use std::ops::Range;
 
-/// A dollar token in prose. An empty name is useful while completing `$`.
+/// A skill or agent token in prose. An empty name is useful during completion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillToken<'a> {
-    /// Original UTF-8 byte range, including the dollar sign.
+    /// Original UTF-8 byte range, including the sigil.
     pub range: Range<usize>,
     /// Exact name, without the sigil.
     pub name: &'a str,
 }
 
-fn name_byte(byte: u8) -> bool {
+pub(super) fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
 }
 
@@ -44,12 +44,24 @@ pub fn at_tokens(text: &str) -> impl Iterator<Item = SkillToken<'_>> {
         })
 }
 
-/// Agent token at the current cursor for completion.
-pub fn at_token_at(text: &str, cursor: usize) -> Option<SkillToken<'_>> {
-    if !text.is_char_boundary(cursor) {
-        return None;
+/// A possible reference prefix at the cursor. Only the full parser admits a match.
+pub fn completion_sigil(text: &str, cursor: usize) -> Option<char> {
+    let byte = text
+        .get(..cursor)?
+        .bytes()
+        .rev()
+        .take(super::MAX_SKILL_NAME + 1)
+        .find(|byte| !name_byte(*byte))?;
+    matches!(byte, b'$' | b'@').then_some(char::from(byte))
+}
+
+/// Returns the eligible skill or agent token containing the cursor, including its suffix.
+pub fn completion_token_at(text: &str, cursor: usize) -> Option<SkillToken<'_>> {
+    let contains = |token: &SkillToken<'_>| token.range.start < cursor && cursor <= token.range.end;
+    match completion_sigil(text, cursor)? {
+        '$' => dollar_tokens(text).find(contains),
+        _ => at_tokens(text).find(contains),
     }
-    at_tokens(text).find(|token| token.range.start < cursor && cursor <= token.range.end)
 }
 
 fn prose_tokens(text: &str, sigil: char) -> impl Iterator<Item = SkillToken<'_>> {
@@ -103,14 +115,6 @@ fn prose_tokens(text: &str, sigil: char) -> impl Iterator<Item = SkillToken<'_>>
         })
 }
 
-/// Returns only the eligible token containing the cursor, including its suffix.
-pub fn dollar_token_at(text: &str, cursor: usize) -> Option<SkillToken<'_>> {
-    if !text.is_char_boundary(cursor) {
-        return None;
-    }
-    dollar_tokens(text).find(|token| token.range.start < cursor && cursor <= token.range.end)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,16 +133,37 @@ mod tests {
     }
 
     #[test]
+    fn cursor_lookup_matches_prose_streams_at_all_byte_offsets() {
+        let text = format!(
+            "中文 $a-b @a.b @path_hex:abcdef `@$bad` \\$esc [@helper](https://host/@url) @a/b \n\
+            @@team @ $ ${} @{} @last: ",
+            "x".repeat(super::super::MAX_SKILL_NAME),
+            "a".repeat(super::super::MAX_SKILL_NAME + 1),
+        );
+        let tokens: Vec<_> = dollar_tokens(&text).chain(at_tokens(&text)).collect();
+        for cursor in 0..=text.len() + 1 {
+            let expected = tokens
+                .iter()
+                .find(|token| token.range.start < cursor && cursor <= token.range.end);
+            assert_eq!(
+                completion_token_at(&text, cursor).as_ref(),
+                expected,
+                "cursor {cursor}"
+            );
+        }
+    }
+
+    #[test]
     fn completion_keeps_suffix_and_rejects_code_and_escapes() {
         assert_eq!(
-            dollar_token_at("中文 $review end", 10).unwrap().range,
+            completion_token_at("中文 $review end", 10).unwrap().range,
             7..14
         );
-        assert_eq!(dollar_token_at("text $", 6).unwrap().name, "");
-        assert!(dollar_token_at("`$review`", 5).is_none());
-        assert!(dollar_token_at("\\$review", 5).is_none());
-        assert!(dollar_token_at("$$review", 5).is_none());
-        assert!(dollar_token_at("${review}", 5).is_none());
+        assert_eq!(completion_token_at("text $", 6).unwrap().name, "");
+        assert!(completion_token_at("`$review`", 5).is_none());
+        assert!(completion_token_at("\\$review", 5).is_none());
+        assert!(completion_token_at("$$review", 5).is_none());
+        assert!(completion_token_at("${review}", 5).is_none());
     }
 }
 
@@ -150,10 +175,12 @@ mod agent_tests {
         let names: Vec<_> = super::at_tokens(input).map(|token| token.name).collect();
         assert_eq!(names, ["review", "second", "third", "last"]);
         assert_eq!(
-            super::at_token_at("@review: please", 7).unwrap().name,
+            super::completion_token_at("@review: please", 7)
+                .unwrap()
+                .name,
             "review"
         );
-        assert!(super::at_token_at("界 @review", 1).is_none());
+        assert!(super::completion_token_at("界 @review", 1).is_none());
     }
 
     #[test]

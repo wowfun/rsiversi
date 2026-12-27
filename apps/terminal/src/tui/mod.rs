@@ -1897,23 +1897,23 @@ async fn run_inner(
     let mut markdown = true;
     let mut external = external::Ui::new(&context);
     let mut profiles = profiles::Ui::new(&context);
-    let startup = home::run(
-        &context,
-        &application,
-        &workspace,
-        selection,
-        &mut setup,
-        &mut external,
-        &mut profiles,
-        &mut terminal,
-        &mut presentation,
-        &mut input,
-        &stopped,
-        &mut terminate,
-        model_catalog.as_ref(),
-        &mut markdown,
-        |text| Box::pin(clipboard::copy(text)),
-    )
+    let startup = home::Home {
+        context: &context,
+        application: &application,
+        workspace: &workspace,
+        setup: &mut setup,
+        external: &mut external,
+        profiles: &mut profiles,
+        terminal: &mut terminal,
+        presentation: &presentation,
+        input: &mut input,
+        stop: &stopped,
+        catalog: model_catalog.as_ref(),
+        markdown: &mut markdown,
+    }
+    .run(selection, &mut terminate, |text| {
+        Box::pin(clipboard::copy(text))
+    })
     .await;
     let (attached, draft) = match startup {
         Ok(Some(attached)) => attached,

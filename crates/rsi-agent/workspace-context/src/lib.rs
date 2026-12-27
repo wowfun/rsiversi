@@ -831,13 +831,13 @@ fn selected_skill_invocation(
     })
 }
 
+const MAX_SKILL_NAME: usize = 64;
+
 fn valid_skill_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 64
+        && name.len() <= MAX_SKILL_NAME
         && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && name.bytes().all(skill_input::name_byte)
 }
 
 fn render_skill_catalog(skills: &[SelectedSkill]) -> Option<String> {

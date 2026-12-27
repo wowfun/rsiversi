@@ -1,6 +1,7 @@
 //! Application command display snapshots, separate from invocation authority.
 use super::*;
 use futures_util::future::BoxFuture;
+use rsi_client::CompletionGroup;
 use rsi_terminal_ui::scene::{ApplicationScene, Completion, Draft, Scene};
 use termina::event::KeyEvent;
 
@@ -91,6 +92,16 @@ struct Entry {
     description: Arc<str>,
     application: bool,
     skill: Option<Arc<rsi_client::InputCompletion>>,
+}
+impl Entry {
+    fn application(name: &str, description: &str) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            application: true,
+            skill: None,
+        }
+    }
 }
 fn catalog_entry(entry: rsi_client::InputCompletion, remaining: &mut usize) -> Option<Entry> {
     let resource = entry.group != rsi_client::CompletionGroup::Command;
@@ -272,22 +283,7 @@ impl Ui {
                 (generation, result)
             }));
         }
-        let changed = self.observed != editor.text() || self.cursor != editor.cursor();
-        if changed && self.failed {
-            self.invalidate();
-        }
-        if changed {
-            self.observed = editor.text().into();
-            self.cursor = editor.cursor();
-            self.dismissed = false;
-        }
-        let was_open = self.token.is_some() && !self.dismissed;
-        if changed {
-            self.rebuild();
-        }
-        if !was_open && self.token.is_some() && !self.dismissed {
-            self.invalidate();
-        }
+        self.observe(editor);
         if self.refresh
             && self.pending.is_none()
             && let Some(controller) = controller
@@ -360,109 +356,95 @@ impl Ui {
         }
         self.rebuild();
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Cursor-local commands, skills, and agents share one mutually exclusive popup decision"
-    )]
+    fn observe(&mut self, editor: &editor::Editor) {
+        let text = editor.text();
+        let (text, cursor) = if text.starts_with('/')
+            || rsi_agent_workspace_context::skill_input::completion_sigil(text, editor.cursor())
+                .is_some()
+        {
+            (text, editor.cursor())
+        } else {
+            ("", 0)
+        };
+        let text_changed = self.observed != text;
+        if !text_changed && self.cursor == cursor {
+            return;
+        }
+        let was_open = self.token.is_some();
+        if self.failed {
+            self.invalidate();
+        }
+        if text.is_empty() {
+            self.observed = String::new();
+        } else if text_changed {
+            text.clone_into(&mut self.observed);
+        }
+        self.cursor = cursor;
+        self.dismissed = false;
+        self.rebuild();
+        if !was_open && self.token.is_some() {
+            self.invalidate();
+        }
+    }
+
     fn rebuild(&mut self) {
         self.token = None;
-        let dollar =
-            rsi_agent_workspace_context::skill_input::dollar_token_at(&self.observed, self.cursor);
-        let agent =
-            rsi_agent_workspace_context::skill_input::at_token_at(&self.observed, self.cursor);
-        if self.help
-            || self.dismissed
-            || (dollar.is_none()
-                && agent.is_none()
-                && (!self.observed.starts_with('/')
-                    || self.observed.starts_with("//")
-                    || self.observed.contains(['\n', '\r'])))
+        if self.help || self.dismissed {
+            self.popup = None;
+            return;
+        }
+        let mention = rsi_agent_workspace_context::skill_input::completion_token_at(
+            &self.observed,
+            self.cursor,
+        );
+        if mention.is_none()
+            && (!self.observed.starts_with('/')
+                || self.observed.starts_with("//")
+                || self.observed.contains(['\n', '\r']))
         {
             self.popup = None;
             return;
         }
-        let end = self
-            .observed
-            .find(char::is_whitespace)
-            .unwrap_or(self.observed.len());
-        let providers = dollar.is_none()
-            && agent.is_none()
-            && self.observed.starts_with("/login ")
-            && self.cursor >= 7;
-        let range = if let Some(token) = agent.as_ref().or(dollar.as_ref()) {
-            token.range.clone()
+        let group =
+            mention
+                .as_ref()
+                .map(|token| match self.observed.as_bytes()[token.range.start] {
+                    b'@' => CompletionGroup::Agent,
+                    _ => CompletionGroup::Skill,
+                });
+        let providers =
+            mention.is_none() && self.observed.starts_with("/login ") && self.cursor >= 7;
+        let range = if let Some(token) = mention {
+            token.range
         } else if providers {
             let start = self.observed[..self.cursor]
-                .rfind(char::is_whitespace)
-                .map_or(7, |i| i + 1);
+                .rsplit_once(char::is_whitespace)
+                .map_or(7, |(_, suffix)| self.cursor - suffix.len());
             let end = self.observed[self.cursor..]
                 .find(char::is_whitespace)
                 .map_or(self.observed.len(), |i| self.cursor + i);
             start..end
         } else {
+            let end = self
+                .observed
+                .find(char::is_whitespace)
+                .unwrap_or(self.observed.len());
             if self.cursor > end {
                 self.popup = None;
                 return;
             }
             0..end
         };
-        if self.cursor < range.start {
-            self.popup = None;
-            return;
-        }
         let filter = self.observed[range.clone()].trim_start_matches(['/', '$', '@']);
-        let entries = if providers {
-            super::setup::LOGIN_PROVIDERS
-                .iter()
-                .map(|(name, ..)| Entry {
-                    name: (*name).into(),
-                    description: "Provider".into(),
-                    application: true,
-                    skill: None,
-                })
-                .collect::<Vec<_>>()
-        } else {
-            self.all()
-                .into_iter()
-                .filter(|entry| {
-                    let group = entry.skill.as_ref().map(|entry| entry.group);
-                    if agent.is_some() {
-                        group == Some(rsi_client::CompletionGroup::Agent)
-                    } else if dollar.is_some() {
-                        group == Some(rsi_client::CompletionGroup::Skill)
-                    } else {
-                        group != Some(rsi_client::CompletionGroup::Agent)
-                    }
-                })
-                .collect()
+        let entries = self.ranked_entries(filter, providers, group);
+        let items = completion_items(&entries, providers, group == Some(CompletionGroup::Skill));
+        let selected = match &self.popup {
+            Some(previous) if previous.items == items => previous.selected,
+            _ => {
+                self.revision += 1;
+                0
+            }
         };
-        let mut ranked: Vec<(u8, Entry)> = entries
-            .into_iter()
-            .filter_map(|entry| {
-                if filter.is_empty() && entry.name.as_ref() == "exit" {
-                    return None;
-                }
-                let rank = rsi_client::completion_rank(&entry.name, filter)?;
-                Some((rank, entry))
-            })
-            .collect();
-        if !filter.is_empty() {
-            ranked.sort_by(|(left_rank, left), (right_rank, right)| {
-                (left.skill.is_some(), *left_rank)
-                    .cmp(&(right.skill.is_some(), *right_rank))
-                    .then_with(|| left.name.cmp(&right.name))
-            });
-        }
-        let entries: Vec<Entry> = ranked.into_iter().map(|(_, entry)| entry).collect();
-        let items = completion_items(&entries, providers, dollar.is_some());
-        let selected = self
-            .popup
-            .as_ref()
-            .filter(|p| p.items == items)
-            .map_or(0, |p| p.selected);
-        if self.popup.as_ref().is_none_or(|p| p.items != items) {
-            self.revision += 1;
-        }
         self.popup = (!items.is_empty()).then_some(Completion {
             revision: self.revision,
             items,
@@ -471,18 +453,64 @@ impl Ui {
         self.entries = entries;
         self.token = Some(range);
     }
-    fn all(&self) -> Vec<Entry> {
-        BUILTINS
-            .iter()
-            .filter(|(name, _)| self.deploy_check_available || *name != "deploy-check")
-            .map(|(name, description)| Entry {
-                name: (*name).into(),
-                description: (*description).into(),
-                application: true,
-                skill: None,
-            })
-            .chain(self.catalog.iter().cloned())
-            .collect()
+    fn builtins(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        BUILTINS.iter().copied().filter(|(name, _)| match *name {
+            "deploy-check" => self.deploy_check_available,
+            "compact" | "export" | "history" | "plugins" | "reference" | "effort" | "new" => {
+                self.session.is_some()
+            }
+            _ => true,
+        })
+    }
+
+    fn ranked_entries(
+        &self,
+        filter: &str,
+        providers: bool,
+        group: Option<CompletionGroup>,
+    ) -> Vec<Entry> {
+        let score = |name: &str| {
+            if filter.is_empty() {
+                (name != "exit").then_some(0)
+            } else {
+                rsi_client::completion_rank(name, filter)
+            }
+        };
+        let mut ranked = Vec::new();
+        let mut command = |name: &str, description: &str| {
+            if let Some(rank) = score(name) {
+                ranked.push((rank, Entry::application(name, description)));
+            }
+        };
+        if providers {
+            for (name, ..) in super::setup::LOGIN_PROVIDERS {
+                command(name, "Provider");
+            }
+        } else {
+            if group.is_none() {
+                for (name, description) in self.builtins() {
+                    command(name, description);
+                }
+            }
+            for entry in &self.catalog {
+                let kind = entry.skill.as_ref().map(|entry| entry.group);
+                let eligible = match group {
+                    Some(required) => kind == Some(required),
+                    None => kind != Some(CompletionGroup::Agent),
+                };
+                if eligible && let Some(rank) = score(&entry.name) {
+                    ranked.push((rank, entry.clone()));
+                }
+            }
+        }
+        if !filter.is_empty() {
+            ranked.sort_by(|(left_rank, left), (right_rank, right)| {
+                (left.skill.is_some(), *left_rank)
+                    .cmp(&(right.skill.is_some(), *right_rank))
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+        }
+        ranked.into_iter().map(|(_, entry)| entry).collect()
     }
     /// Returns true when the key was consumed. Enter may leave submission to caller.
     #[expect(
@@ -645,9 +673,16 @@ impl Ui {
         self.invalidate();
     }
     fn help_entries(&self) -> Vec<Entry> {
-        self.all()
-            .into_iter()
-            .filter(|e| e.name.contains(self.help_filter.text()))
+        let query = self.help_filter.text();
+        self.builtins()
+            .filter(|(name, _)| name.contains(query))
+            .map(|(name, description)| Entry::application(name, description))
+            .chain(
+                self.catalog
+                    .iter()
+                    .filter(|entry| entry.name.contains(query))
+                    .cloned(),
+            )
             .collect()
     }
     pub fn scene(&self) -> std::result::Result<Scene, &'static str> {
@@ -658,17 +693,41 @@ impl Ui {
                 .unwrap_or_default()
                 .to_owned()
         });
+        let explanation = if self.previewing {
+            "Preview only · Esc returns to your draft"
+        } else if self.session.is_some() {
+            "Enter sends · Shift+Enter / Ctrl+J line · Ctrl+P actions · Ctrl+R recall · Ctrl+Y copy ID · Ctrl+C cancel turn"
+        } else {
+            "Enter command · Ctrl+J line · Ctrl+P actions · Ctrl+C exits from Home"
+        };
         Ok(Scene::from(ApplicationScene {
-            revision:self.revision,
-            title:if self.previewing {format!("RSIversi · {} · page {}",self.preview_kind,self.page+1)} else if detail.is_some() {format!("RSIversi · Help · page {}",self.page+1)} else {"RSIversi · Help".into()},
-            explanation:if self.previewing {"Preview only · Esc returns to your draft"} else {"Enter sends · Shift+Enter / Ctrl+J line · Ctrl+P actions · Ctrl+R recall · Ctrl+Y copy ID · Ctrl+C cancel turn"}.into(),
-            items:if detail.is_some() {vec![]} else {self.help_entries().iter().map(|e|format!("/{} · {}",e.name,bounded(&e.description,256))).collect()},
-            selected:if detail.is_some() {0} else {self.selected},
-            field:detail.is_none().then(||"Filter commands · Enter detail".into()),
-            detail, detail_offset:self.offset,
-            input:Draft::capture(&self.help_filter)?,
-            hint:"Esc back · ↑/↓ scroll · PgUp/Dn page".into(),
-            status:self.diagnostic.clone(), ..ApplicationScene::default()
+            revision: self.revision,
+            title: if self.previewing {
+                format!("RSIversi · {} · page {}", self.preview_kind, self.page + 1)
+            } else if detail.is_some() {
+                format!("RSIversi · Help · page {}", self.page + 1)
+            } else {
+                "RSIversi · Help".into()
+            },
+            explanation: explanation.into(),
+            items: if detail.is_some() {
+                vec![]
+            } else {
+                self.help_entries()
+                    .iter()
+                    .map(|e| format!("/{} · {}", e.name, bounded(&e.description, 256)))
+                    .collect()
+            },
+            selected: if detail.is_some() { 0 } else { self.selected },
+            field: detail
+                .is_none()
+                .then(|| "Filter commands · Enter detail".into()),
+            detail,
+            detail_offset: self.offset,
+            input: Draft::capture(&self.help_filter)?,
+            hint: "Esc back · ↑/↓ scroll · PgUp/Dn page".into(),
+            status: self.diagnostic.clone(),
+            ..ApplicationScene::default()
         }))
     }
     pub fn mouse(
@@ -739,6 +798,9 @@ mod tests {
     #[test]
     fn completion_and_help_preserve_shared_catalog_and_dedicated_model_controls() {
         let mut ui = Ui {
+            session: Some(rsi_agent_session_protocol::SessionId::new("attached").unwrap()),
+            observed: "/".into(),
+            cursor: 1,
             catalog: ["plan"]
                 .into_iter()
                 .map(|name| Entry {
@@ -751,7 +813,7 @@ mod tests {
                 .collect(),
             ..Ui::default()
         };
-        ui.update(&editor::Editor::with_text("/".into(), 1024), None);
+        ui.rebuild();
         assert!(
             ui.entries
                 .iter()
@@ -916,6 +978,43 @@ mod tests {
         ));
     }
     #[test]
+    fn completion_releases_a_pasted_draft_when_the_cursor_leaves_the_reference() {
+        let mut ui = Ui::default();
+        let mut editor = editor::Editor::with_text("text ".repeat(12_000), 65_536);
+        ui.update(&editor, None);
+        assert_eq!(ui.observed.capacity(), 0);
+        editor.insert("$help").unwrap();
+        ui.update(&editor, None);
+        assert!(ui.token.is_some());
+        editor.insert(" ").unwrap();
+        ui.update(&editor, None);
+        assert!(ui.token.is_none());
+        assert_eq!(ui.observed.capacity(), 0);
+    }
+
+    #[test]
+    fn home_commands_and_help_exclude_attached_actions() {
+        let mut ui = Ui::default();
+        ui.update(&editor::Editor::with_text("/".into(), 1024), None);
+        assert!(ui.popup.is_some());
+        ui.open_help();
+        for entry in ui.help_entries() {
+            assert!(matches!(
+                entry.name.as_ref(),
+                "login"
+                    | "model"
+                    | "help"
+                    | "markdown"
+                    | "attention"
+                    | "profiles"
+                    | "external"
+                    | "resume"
+                    | "quit"
+                    | "exit"
+            ));
+        }
+    }
+    #[test]
     fn empty_query_starts_with_help_and_the_exit_alias_remains_searchable() {
         let mut ui = Ui::default();
         let editor = editor::Editor::with_text("/".into(), 1024);
@@ -970,7 +1069,10 @@ mod tests {
         ));
         ui.next().await;
         assert!(ui.diagnostic.contains("read denied"));
-        assert_eq!(ui.popup.as_ref().unwrap().items.len(), ui.all().len() - 1);
+        assert_eq!(
+            ui.popup.as_ref().unwrap().items.len(),
+            ui.help_entries().len() - 1
+        );
         assert!(
             !ui.popup
                 .as_ref()
@@ -1023,7 +1125,7 @@ mod tests {
             .unwrap()
             .render(42, 12)
             .unwrap();
-        assert_eq!(ui.selected, ui.all().len() - 1);
+        assert_eq!(ui.selected, ui.help_entries().len() - 1);
         assert!(ui.diagnostic.contains("permission revoked"));
     }
     #[tokio::test]
@@ -1129,6 +1231,19 @@ mod tests {
     }
 
     #[test]
+    fn login_completion_respects_multibyte_whitespace() {
+        let mut ui = Ui::default();
+        let mut editor = editor::Editor::with_text("/login 　dee".into(), 1024);
+        ui.update(&editor, None);
+        assert!(ui.key(KeyCode::Tab.into(), &mut editor));
+        assert_eq!(editor.text(), "/login 　deepseek");
+        assert!(matches!(
+            setup::command(editor.text()),
+            Some(setup::Command::Login(Some(_)))
+        ));
+    }
+
+    #[test]
     fn help_paste_preserves_composer_and_provider_completion_never_submits_on_tab() {
         let mut ui = Ui::default();
         let mut editor = editor::Editor::with_text("/login d".into(), 1024);
@@ -1146,7 +1261,10 @@ mod tests {
         let mut ui = Ui::default();
         let mut editor = editor::Editor::with_text("/".into(), 1024);
         ui.update(&editor, None);
-        assert_eq!(ui.popup.as_ref().unwrap().items.len(), ui.all().len() - 1);
+        assert_eq!(
+            ui.popup.as_ref().unwrap().items.len(),
+            ui.help_entries().len() - 1
+        );
         editor.replace_text("/log deepseek").unwrap();
         for _ in 0..9 {
             editor.key(KeyCode::Left.into()).unwrap();

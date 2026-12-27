@@ -104,7 +104,10 @@ The first nonempty line accepts `/name` and `/skill name`. Direct Human text als
 accepts `$name` anywhere outside code, escaped text and link destinations. Names
 use the existing skill-name grammar; unknown names remain ordinary text. References
 are deduplicated in source order. The pure reference/token parser is also used by
-terminal completion; parsing alone grants no invocation authority.
+terminal completion. The editor checks the name prefix at the cursor before
+parsing prose. A possible `$` or `@` reference is resolved by the corresponding
+full token stream, including any suffix past the cursor. Parsing alone
+grants no invocation authority.
 
 Cancellation of an async waiter does not release a running job's lane. The
 blocking job and any unclaimed result own that lane until dropped. Withdrawal

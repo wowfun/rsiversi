@@ -35,6 +35,19 @@ pub(super) enum Input {
 }
 
 #[cfg(any(unix, windows, test))]
+impl Input {
+    pub(super) fn resized() -> Self {
+        let (cols, rows) = super::terminal::size();
+        Self::Terminal(Event::WindowResized(termina::WindowSize {
+            cols,
+            rows,
+            pixel_width: None,
+            pixel_height: None,
+        }))
+    }
+}
+
+#[cfg(any(unix, windows, test))]
 #[derive(Debug, Default)]
 pub(super) struct Framer {
     frame: Vec<u8>,
@@ -152,13 +165,17 @@ impl Framer {
         None
     }
 
+    fn escape_pending(&self) -> bool {
+        self.frame.first() == Some(&27)
+    }
+
     pub(super) fn flush_escape(&mut self) -> Option<Input> {
         if self.frame == [27] {
             self.frame.clear();
             Some(Input::Terminal(Event::Key(
                 termina::event::KeyCode::Escape.into(),
             )))
-        } else if self.frame.first() == Some(&27) {
+        } else if self.escape_pending() {
             self.frame.clear();
             Some(Input::Rejected(
                 "Incomplete terminal escape sequence discarded",
@@ -175,6 +192,9 @@ pub(super) fn spawn(
     tasks: &tokio_util::task::TaskTracker,
 ) -> std::io::Result<mpsc::Receiver<Input>> {
     use std::io::Read as _;
+    use tokio::signal::unix::{SignalKind, signal};
+    use tokio::time::{Instant, sleep_until};
+    let mut resized = signal(SignalKind::window_change())?;
     let tty = tokio::io::unix::AsyncFd::with_interest(
         super::terminal::tty(true)?,
         tokio::io::Interest::READABLE,
@@ -182,18 +202,24 @@ pub(super) fn spawn(
     .map_err(|error| super::terminal::io_stage("register terminal input", &error))?;
     let (sender, receiver) = mpsc::channel(8);
     tasks.spawn(async move {
+        let emit = |input| async {
+            tokio::select! {
+                () = stop.cancelled() => false,
+                result = sender.send(input) => result.is_ok(),
+            }
+        };
+        let mut escape_deadline = Instant::now();
         let mut framer = Framer::default();
         let mut bytes = [0; 4096];
         loop {
             let read_result = tokio::select! {
                 () = stop.cancelled() => return,
-                () = tokio::time::sleep(Duration::from_millis(50)) => {
-                    if let Some(event) = framer.flush_escape() {
-                        tokio::select! {
-                            () = stop.cancelled() => return,
-                            result = sender.send(event) => if result.is_err() { return; },
-                        }
-                    }
+                Some(()) = resized.recv() => {
+                    if !emit(Input::resized()).await { return; }
+                    continue;
+                },
+                () = sleep_until(escape_deadline), if framer.escape_pending() => {
+                    if let Some(event) = framer.flush_escape() && !emit(event).await { return; }
                     continue;
                 },
                 ready = tty.readable() => match ready {
@@ -211,18 +237,17 @@ pub(super) fn spawn(
                 break;
             }
             for byte in &bytes[..count] {
-                if let Some(event) = framer.advance(*byte) {
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        result = sender.send(event) => if result.is_err() { return; },
-                    }
+                if let Some(event) = framer.advance(*byte)
+                    && !emit(event).await
+                {
+                    return;
                 }
             }
+            if framer.escape_pending() {
+                escape_deadline = Instant::now() + Duration::from_millis(50);
+            }
         }
-        tokio::select! {
-            () = stop.cancelled() => {},
-            _ = sender.send(Input::Closed) => {},
-        }
+        emit(Input::Closed).await;
     });
     Ok(receiver)
 }
@@ -272,13 +297,16 @@ mod tests {
         ] {
             let mut framer = Framer::default();
             assert!(feed(&mut framer, prefix).is_empty());
+            assert!(framer.escape_pending());
             assert!(matches!(framer.flush_escape(), Some(Input::Rejected(_))));
+            assert!(!framer.escape_pending());
             assert!(
                 matches!(framer.advance(b'x'), Some(Input::Terminal(Event::Key(key))) if key.code == KeyCode::Char('x'))
             );
         }
         let mut framer = Framer::default();
         feed(&mut framer, b"\x1b[200~half");
+        assert!(!framer.escape_pending());
         assert!(framer.flush_escape().is_none());
         let events = feed(&mut framer, b" paste\x1b[201~");
         assert!(matches!(&events[0], Input::Terminal(Event::Paste(text)) if text == "half paste"));
