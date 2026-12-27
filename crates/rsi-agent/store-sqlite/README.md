@@ -24,9 +24,17 @@ One outline read resolves an ordinal through the hot or paged index, then
 examines only the chosen Turn in bounded frame batches. There is no durable
 outline copy, separate count table or catalog-wide log scan.
 
-Live summary and access reads select the Header and check retirement in the
-same indexed statement. An access batch reuses that statement inside one
-snapshot and keeps each selected Header's decode result in its own slot.
+Live summary and access reads select the Header and check retirement in
+one indexed statement. Access batches reuse that statement in one snapshot
+and keep each Header's decode result in its own slot. After a successful
+access read, an existing canonical validation proof may also remember that
+the Session has started, runs locally and has no protection scope. Those
+properties cannot change. A batch consisting entirely of such proofs needs
+only the Store's availability check. It observes the retirement flag after
+reading the proofs. Opening a catalog with any tombstone or starting the
+first retirement before its writer commit disables this shortcut. Any miss
+uses the complete batch query. Access reads never create, pin or promote
+validation proofs.
 `StoreActivityRow` projects `protected` directly from `sessions.meta_json` (`p`),
 and `list_history_sources` / `history_sources_by_id` batch up to 256 live
 `(SessionHeader, durable_fact_seq)` rows in one reader snapshot without adding
@@ -561,9 +569,9 @@ Batch receipts read observational free-page and CAS-count statistics after the
 writer transaction commits; these statistics do not extend the deletion lock.
 Header and model-intent reads check retirement in the same SQLite read snapshot
 as their result, so a concurrent tombstone cannot split admission from observation.
-All Session data reads enforce availability in their data snapshot. Cached
-validation proofs establish canonical integrity, not continued availability;
-ordinary warm reads do not dispatch a separate retirement query. Standalone
+All Session data reads enforce availability in their data snapshot. A cached
+proof of canonical integrity also requires fresh availability evidence.
+Ordinary warm reads do not dispatch a separate retirement query. Standalone
 validation and preparation still check availability before returning a lease.
 Indexed model-intent, creator, queue-slot and queue-count reads select the live
 Session row directly. Checkpoint publication checks that row in its writer

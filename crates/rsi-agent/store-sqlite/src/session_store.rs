@@ -868,8 +868,27 @@ impl SessionStore for SqliteStore {
         &self,
         sessions: &[SessionId],
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreSessionAccess>>> {
+        use rsi_agent_session_protocol::ExecutionLocation;
         use rsi_agent_store_protocol::StoreSessionAccess;
         rsi_agent_store_protocol::validate_access_selection(sessions)?;
+        if self.inner.validated_sessions.lock().is_ok_and(|cache| {
+            sessions
+                .iter()
+                .all(|id| cache.proofs.peek(id) == Some(&true))
+        }) && !self.inner.retirement_started.load(Ordering::Acquire)
+        {
+            return Ok(sessions
+                .iter()
+                .map(|id| {
+                    Ok(StoreSessionAccess {
+                        session_id: id.clone(),
+                        location: ExecutionLocation::Local,
+                        protection: None,
+                        before_first_turn: false,
+                    })
+                })
+                .collect());
+        }
         if let Some(blanks) = self.compact_selection(sessions.iter()) {
             return Ok(sessions
                 .iter()
@@ -887,7 +906,7 @@ impl SessionStore for SqliteStore {
             let transaction = crate::read_snapshot(connection)?;
             let mut statement = validation::live_headers(&transaction)?;
             let blanks = owner.blanks.view();
-            let result = sessions
+            let result: Vec<_> = sessions
                 .iter()
                 .map(|id| {
                     if let Some(header) = blanks.get(id) {
@@ -900,6 +919,23 @@ impl SessionStore for SqliteStore {
             drop(blanks);
             drop(statement);
             transaction.commit().map_err(sql_error)?;
+            if !owner.retirement_started.load(Ordering::Acquire)
+                && let Ok(mut cache) = owner.validated_sessions.lock()
+            {
+                for (id, slot) in sessions.iter().zip(&result) {
+                    if let Some(started_local) = cache.proofs.peek_mut(id) {
+                        *started_local = matches!(
+                            slot,
+                            Ok(StoreSessionAccess {
+                                location: ExecutionLocation::Local,
+                                protection: None,
+                                before_first_turn: false,
+                                ..
+                            })
+                        );
+                    }
+                }
+            }
             Ok(result)
         })
         .await

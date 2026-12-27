@@ -199,7 +199,9 @@ async fn warm_access_and_cut_batches_have_three_measured_reader_operations() {
         ids.push(seed_session(&store, &format!("batch-{index}")).await);
     }
     store.begin_store_measurements();
-    assert_eq!(store.session_access(&ids).await.unwrap().len(), 128);
+    let access = store.session_access(&ids).await.unwrap();
+    assert_eq!(access.len(), 128);
+    assert_eq!(store.session_access(&ids).await.unwrap(), access);
     let hits = store.cold_validation_metrics().cache_hits;
     for batch in ids.chunks(64) {
         assert_eq!(store.session_activity_cuts(batch).await.unwrap().len(), 64);
@@ -219,6 +221,85 @@ async fn warm_access_and_cut_batches_have_three_measured_reader_operations() {
             StoreOperation::ActivityCuts
         ]
     );
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn access_only_reuses_existing_started_local_proofs() {
+    use rsi_agent_session_protocol::{
+        ExecutionCoordinates, ExecutionLocation, ExecutionTargetId, SessionProtectionScope,
+    };
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let local = seed_session(&store, "proof-local").await;
+    let protected = test_header("proof-protected")
+        .with_protection(SessionProtectionScope::new("fixture", "owner").unwrap())
+        .unwrap();
+    let ssh = ExecutionLocation::Ssh {
+        target: ExecutionTargetId::parse("e".repeat(32)).unwrap(),
+    };
+    let remote = SessionHeader::new(
+        SessionId::new("proof-ssh").unwrap(),
+        1,
+        ExecutionCoordinates::new(ssh.clone(), "/workspace").unwrap(),
+        protected.agent_preset_id().clone(),
+        protected.settings().clone(),
+    )
+    .unwrap();
+    for header in [&protected, &remote] {
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header.clone()),
+                facts: vec![Arc::new(test_fact(1))],
+            })
+            .await
+            .unwrap();
+    }
+    let ids = [
+        local.clone(),
+        protected.session_id().clone(),
+        remote.session_id().clone(),
+    ];
+    store.begin_store_measurements();
+    let access = store.session_access(&ids).await.unwrap();
+    assert_eq!(
+        access[1].as_ref().unwrap().protection.as_ref(),
+        protected.protection()
+    );
+    assert_eq!(access[2].as_ref().unwrap().location, ssh);
+    for (id, expected) in ids.iter().zip(&access) {
+        assert_eq!(
+            &store
+                .session_access(std::slice::from_ref(id))
+                .await
+                .unwrap()[0],
+            expected
+        );
+    }
+    assert_eq!(store.take_store_measurements().reader.len(), 3);
+
+    assert!(
+        store
+            .inner
+            .validated_sessions
+            .lock()
+            .unwrap()
+            .proofs
+            .remove(&local)
+            .is_some()
+    );
+    store.begin_store_measurements();
+    for _ in 0..2 {
+        let rows = store
+            .session_access(std::slice::from_ref(&local))
+            .await
+            .unwrap();
+        assert_eq!(rows[0], access[0]);
+    }
+    assert_eq!(store.take_store_measurements().reader.len(), 2);
+    assert!(!store.inner.touch_validated_session(&local));
 }
 
 #[cfg(feature = "test-support")]

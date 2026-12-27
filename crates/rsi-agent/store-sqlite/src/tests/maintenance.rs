@@ -256,6 +256,9 @@ async fn access_batch_keeps_retiring_and_purged_errors_in_selection_order() {
             .effective_turns,
         1,
     );
+    let live_rows = store.session_access(&selection).await.unwrap();
+    assert!(live_rows.iter().all(Result::is_ok));
+    assert_eq!(store.session_access(&selection).await.unwrap(), live_rows);
     store.begin_purge(retired.clone()).await.unwrap().unwrap();
     for purged in [false, true] {
         if purged {

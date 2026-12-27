@@ -24,6 +24,16 @@ lineage and activity, with mechanical proofs for uncached descendants in that
 same snapshot. Quiescence checks every strict descendant after applying all
 appends, before committing; newly obtained proofs are cached only after commit.
 
+Repeated reminder checks need a small part of a Header. A started Local
+Session with no protection scope can never regain a before-first-Turn state,
+change its execution machine or acquire a scope. A successful Header read can
+annotate an existing proof with that single fact without retaining another
+identity or extending the proof's lifetime. Reusing it for a complete batch
+still requires fresh availability. The exclusive writer announces retirement
+before the first tombstone commit. Once that happens, a single indexed snapshot
+checks the whole batch again. This keeps the proof independent of purge order
+and avoids a second invalidation mechanism.
+
 The [Serve application history contract](../../../../apps/serve/README.md)
 uses the caller-authorized [Session summary](../../../../crates/rsi/session-protocol/README.md)
 for metadata-only requests. Its Header, activity time and Fact/control watermarks

@@ -83,7 +83,7 @@ const VALIDATED_SESSION_CACHE_BYTES: usize = 2 * 1024 * 1024;
 // table buckets and pin bookkeeping. Include the entry inserted before LRU eviction.
 const _: () = {
     let per_key = rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES
-        + size_of::<SessionId>()
+        + size_of::<(SessionId, bool)>()
         + 20 * size_of::<usize>();
     assert!(
         size_of::<ValidatedSessionCache>()
@@ -647,7 +647,8 @@ fn run_connection<T>(
 
 #[derive(Debug)]
 struct ValidatedSessionCache {
-    proofs: hashlink::LruCache<SessionId, ()>,
+    // True after a full access read confirms an unprotected, started Local Session.
+    proofs: hashlink::LruCache<SessionId, bool>,
     pins: BTreeMap<SessionId, std::sync::Weak<()>>,
     #[cfg(test)]
     pin_entries_examined: usize,
@@ -683,7 +684,7 @@ impl ValidatedSessionCache {
     }
 
     fn insert(&mut self, session_id: SessionId) {
-        self.proofs.insert(session_id, ());
+        self.proofs.insert(session_id, false);
     }
 }
 
