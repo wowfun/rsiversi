@@ -45,7 +45,7 @@ fn body(
     let stream = async_stream::try_stream! {
         let mut offset = range.start;
         while offset < range.end {
-            let count = (range.end - offset).min(CHUNK as u64) as usize;
+            let count = usize::try_from(range.end - offset).unwrap_or(CHUNK).min(CHUNK);
             let page = tokio::select! {
                 biased;
                 () = revoked.cancelled() => Err(io::Error::from(io::ErrorKind::PermissionDenied)),

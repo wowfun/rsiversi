@@ -21,7 +21,7 @@ pub(super) fn review_paths(patch: &str) -> Option<Vec<String>> {
     for op in parse_patch(patch).ok()? {
         match op {
             ParsedOperation::Add { path, .. } | ParsedOperation::Delete { path } => {
-                paths.push(path.text)
+                paths.push(path.text);
             }
             ParsedOperation::Update {
                 path, move_path, ..

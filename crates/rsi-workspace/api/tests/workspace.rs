@@ -237,12 +237,11 @@ async fn server_setup(
     (server, endpoint, config, connection)
 }
 
-async fn exercise_workspace(
+async fn edit_folders(
     workspace: &dyn rsi_workspace_protocol::WorkspaceRegistry,
-    api: &dyn ApiClient,
     first: &std::path::Path,
     second: &std::path::Path,
-) {
+) -> rsi_workspace_protocol::WorkspaceRecord {
     let one = workspace.get_or_create(first).await.unwrap();
     let one = workspace
         .update(
@@ -268,6 +267,16 @@ async fn exercise_workspace(
             .unwrap(),
         [WorkspaceStatus::Ok, WorkspaceStatus::Ok]
     );
+    one
+}
+
+async fn exercise_workspace(
+    workspace: &dyn rsi_workspace_protocol::WorkspaceRegistry,
+    api: &dyn ApiClient,
+    first: &std::path::Path,
+    second: &std::path::Path,
+) {
+    let one = edit_folders(workspace, first, second).await;
     let two = workspace.get_or_create(second).await.unwrap();
     assert_display_moves(workspace, &one.id, &two.id).await;
     let listed = rsi_api_protocol::call_json::<_, Value, Value>(

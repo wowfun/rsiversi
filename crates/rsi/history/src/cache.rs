@@ -40,6 +40,7 @@ pub(super) struct Cache {
     inner: Arc<Mutex<Option<LeasedCache>>>,
 }
 pub(super) fn key(scope: &Scope) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let (tag, id) = match &scope.conversation {
         rsi_history_api::ConversationIdentity::Native(id) => ('n', id.as_str()),
         rsi_history_api::ConversationIdentity::External(id) => ('e', id.as_str()),
@@ -48,7 +49,6 @@ pub(super) fn key(scope: &Scope) -> String {
     let mut encoded = String::with_capacity(1 + workspace.len() + id.len() * 2);
     encoded.push(tag);
     encoded.push_str(workspace);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     for byte in id.as_bytes() {
         encoded.push(HEX[(byte >> 4) as usize] as char);
         encoded.push(HEX[(byte & 0x0f) as usize] as char);
@@ -873,7 +873,7 @@ fn insert_text(
         kind: ReferenceContentKind::Human,
         content_index: 0,
     };
-    let document = super::source::document(source, record, text, seq, text.len() + 128)?;
+    let document = super::source::document(source, &record, text, seq, text.len() + 128);
     db.connection
         .execute(
             "INSERT INTO documents(body,source,metadata) VALUES(?1,?2,?3)",
@@ -1192,7 +1192,7 @@ mod tests {
         let short = "a".repeat(4096);
         let field = crate::source::document(
             &source,
-            rsi_agent_session_protocol::ReferenceRecord {
+            &rsi_agent_session_protocol::ReferenceRecord {
                 sequence: 2,
                 kind: rsi_agent_session_protocol::ReferenceContentKind::Assistant,
                 content_index: 1,
@@ -1200,8 +1200,7 @@ mod tests {
             &short,
             3,
             4567,
-        )
-        .unwrap();
+        );
         let digest = hex::encode(Sha256::digest(short.as_bytes()));
         assert!(!field.metadata_json.contains(&digest));
         let (_, selected) =

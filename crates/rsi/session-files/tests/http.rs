@@ -1122,7 +1122,7 @@ impl Harness {
         path: &[u8],
     ) -> reqwest::RequestBuilder {
         let scope = self.origin.strip_prefix("http://").unwrap();
-        let cookie = format!("{}={TOKEN}",rsi_api_http::browser_cookie_name(scope));
+        let cookie = format!("{}={TOKEN}", rsi_api_http::browser_cookie_name(scope));
         let selector = serde_json::json!({
             "target":self.target(), "input":{"path":hex::encode(path),"location":{"kind":"local"}}
         });
@@ -1188,7 +1188,7 @@ async fn session_file_http_checks_origin_cookie_device_pin_and_one_version_range
             format!("bytes {start}-{}/12", start + expected.len() - 1)
         );
         assert_eq!(reply.headers()["x-content-type-options"], "nosniff");
-        assert!(reply.bytes().await.unwrap().as_ref() == expected);
+        assert_eq!(reply.bytes().await.unwrap().as_ref(), expected);
     }
     let invalid = get().header("range", "bytes=12-").send().await.unwrap();
     assert_eq!(invalid.status(), 416);

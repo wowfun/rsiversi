@@ -739,6 +739,8 @@ async fn catalog_case(case: CatalogCase) {
     reason = "End-to-end 1,000-session test exercises fixture seeding, cold batched indexing, warm query, and post-revocation invisibility in one flow."
 )]
 async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_invisibility() {
+    use futures_util::StreamExt as _;
+    use rsi_api_protocol::{ApiContext, ApiHandler, ApiOutput, ApiResponseCapacity, ByteBudget};
     let runtime = rsi_meta::Runtime::default();
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(MemoryStore::new());
@@ -945,8 +947,6 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         assert!(matches!(frames.next(), Some(Err(ApiError::Unauthorized))));
         assert!(frames.next().is_none());
     }
-    use futures_util::StreamExt as _;
-    use rsi_api_protocol::{ApiContext, ApiHandler, ApiOutput, ApiResponseCapacity, ByteBudget};
     let handler = crate::stream::SearchHandler(owner.clone());
     let request = rsi_history_api::SearchRequest {
         scope: range.clone(),
@@ -964,7 +964,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
             ByteBudget::default().encode(&request, 16384).unwrap(),
             ApiResponseCapacity::Subscription {
                 budget: ByteBudget::default(),
-                maximum: 262144,
+                maximum: 262_144,
             },
         )
         .await

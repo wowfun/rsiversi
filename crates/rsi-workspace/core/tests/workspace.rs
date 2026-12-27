@@ -41,14 +41,7 @@ async fn storage_runtime(path: &std::path::Path) -> Runtime {
     runtime
 }
 
-#[tokio::test]
-async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_titles() {
-    use rsi_api_protocol::CallOrigin;
-    use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract, WorkspaceName};
-    let temp = tempfile::tempdir().unwrap();
-    let root = rsi_workspace_protocol::canonical_native_path(temp.path().canonicalize().unwrap());
-    let state = root.join("state");
-    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+async fn workspace_runtime(state: &std::path::Path) -> Runtime {
     let runtime = storage_runtime(&state.join("store.sqlite3")).await;
     runtime
         .root()
@@ -58,6 +51,18 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
         )
         .await
         .unwrap();
+    runtime
+}
+
+#[tokio::test]
+async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_titles() {
+    use rsi_api_protocol::CallOrigin;
+    use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract, WorkspaceName};
+    let temp = tempfile::tempdir().unwrap();
+    let root = rsi_workspace_protocol::canonical_native_path(temp.path().canonicalize().unwrap());
+    let state = root.join("state");
+    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let runtime = workspace_runtime(&state).await;
     let ingress = runtime
         .root()
         .lookup_local::<WorkspaceIngressContract>()
@@ -137,15 +142,7 @@ async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_t
     drop(ingress);
     drop(registry);
     assert!(runtime.shutdown().await.is_clean());
-    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
-    runtime
-        .root()
-        .apply(
-            linked("workspace", Arc::new(WorkspaceFactory)),
-            json!({"backend":"sqlite"}),
-        )
-        .await
-        .unwrap();
+    let runtime = workspace_runtime(&state).await;
     let reopened = runtime
         .root()
         .lookup_local::<WorkspaceRegistryContract>()
@@ -1314,7 +1311,7 @@ async fn version_seven_uses_the_real_consolidated_store_and_is_refused_without_r
         .unwrap();
     let state = refused.snapshot().state;
     assert!(
-        matches!(&state,rsi_meta::FiberState::Failed(error) if error.to_string().contains("version 7, expected 8")),
+        matches!(&state,rsi_meta::FiberState::Failed(error) if error.contains("version 7, expected 8")),
         "{state:?}"
     );
     assert!(

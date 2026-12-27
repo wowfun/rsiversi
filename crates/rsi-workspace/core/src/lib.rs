@@ -1037,7 +1037,7 @@ fn reject_prior_payload(_path: &Path, version: u32) {
     let descriptor = rsi_storage::UnitDescriptor::new(
         DOMAIN_ID.into(),
         WORKSPACE_STORAGE_VERSION,
-        Default::default(),
+        std::collections::BTreeSet::default(),
         BTreeMap::from([(RECORDS.into(), rsi_storage::RecordPolicy::Reject)]),
         true,
         rsi_storage::Layout::Single,

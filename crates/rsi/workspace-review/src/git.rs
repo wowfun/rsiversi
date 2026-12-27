@@ -376,10 +376,6 @@ impl Git {
         .await?;
         Ok(scratch)
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one bounded capture keeps admission, reads and exclusions in order"
-    )]
     pub async fn capture(
         &self,
         workspace: &Path,
@@ -681,7 +677,7 @@ fn comparison(bytes: &[u8]) -> Result<Option<Comparison>> {
             (name.to_owned(), None)
         };
         let end = ends.next().ok_or(OmissionKind::Git)?;
-        let patch = &text[start..end];
+        let diff = &text[start..end];
         start = end;
         if added == "-" && removed == "-" {
             omitted += 1;
@@ -695,7 +691,7 @@ fn comparison(bytes: &[u8]) -> Result<Option<Comparison>> {
         };
         file.validate().map_err(|_| OmissionKind::Git)?;
         files.push(file);
-        patches.push(patch.to_owned());
+        patches.push(diff.to_owned());
     }
     if ends.next().is_some() {
         return Err(OmissionKind::Git);

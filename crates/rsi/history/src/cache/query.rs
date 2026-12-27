@@ -4,7 +4,7 @@ use rsi_agent_session_protocol::MAXIMUM_REFERENCE_TEXT_BYTES;
 use rsi_history_api::{Highlight, Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rusqlite::Row;
 
-fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
+fn compute_visibility(sources: &[(String, SourceCoverage)]) -> String {
     rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     hasher.update((sources.len() as u64).to_le_bytes());
@@ -29,7 +29,7 @@ fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
         }
         hasher.update([u8::from(source.reference_allowed)]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    hex::encode(hasher.finalize())
 }
 
 fn excerpt(text: &str, at: usize) -> (&str, usize) {
@@ -407,7 +407,7 @@ impl Cache {
                 if cursor.generation != db.meta.generation
                     || cursor.revision != revision.to_string()
                     || cursor.caller != caller.digest()
-                    || cursor.visibility != compute_visibility(&sources)?
+                    || cursor.visibility != compute_visibility(&sources)
                 {
                     return Ok(Reply::Stale {
                         reason: "History content or visibility changed; search again".into(),
@@ -455,7 +455,7 @@ impl Cache {
                 }
                 let (caller, visibility) = match after {
                     Some(cursor) => (cursor.caller, cursor.visibility),
-                    None => (caller.digest(), compute_visibility(&sources)?),
+                    None => (caller.digest(), compute_visibility(&sources)),
                 };
                 Some(QueryCursor {
                     generation: db.meta.generation.clone(),

@@ -32,7 +32,7 @@ fn summary(reference: &WorkspaceReviewRef) -> Result<Summary> {
 }
 
 fn validate(
-    reference: &Option<WorkspaceReviewRef>,
+    reference: Option<&WorkspaceReviewRef>,
     output: Option<&mut ReferenceCollector>,
 ) -> std::result::Result<(), String> {
     if let Some(reference) = reference {
@@ -45,7 +45,9 @@ pub(super) fn definition() -> DomainDefinition<Option<WorkspaceReviewRef>> {
     DomainDefinition::new(
         WorkspaceReviewRef::identity(),
         &None,
-        DomainValidation::WithReferences(validate),
+        DomainValidation::WithReferences(|reference: &Option<WorkspaceReviewRef>, output| {
+            validate(reference.as_ref(), output)
+        }),
     )
     .expect("empty workspace review")
     .with_fork_policy(DomainForkPolicy::ResetToInitial)

@@ -48,7 +48,7 @@ where
     StreamBody::new(stream.map(|item| item.map(Frame::data))).boxed_unsync()
 }
 
-/// Native HTTP prefixes reserved exclusively for RSIversi; plugin hosts cannot shadow or mount under them.
+/// Native HTTP prefixes reserved for `RSIversi`. Plugin hosts cannot shadow or mount under them.
 pub const RESERVED_NATIVE_PREFIXES: &[&str] = &[
     "/api",
     "/document",

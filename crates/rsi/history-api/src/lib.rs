@@ -243,6 +243,10 @@ pub const SEARCH_BATCH: usize = 8;
 /// Streamed search candidates or the terminal outcome for the page.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Each frame is encoded once and sent directly. Boxing the terminal cursor would allocate on every page."
+)]
 pub enum SearchFrame {
     /// Authorized results in stable query order.
     Matches {

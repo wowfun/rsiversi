@@ -201,15 +201,6 @@ impl WorkspaceReview {
     ///
     /// # Panics
     /// Panics if an earlier failure poisoned owner state.
-    pub async fn read(
-        self: &Arc<Self>,
-        request: Request,
-        admission: ExecutionOperation,
-        cancellation: CancellationToken,
-    ) -> Result<Reply> {
-        let _admission = admission;
-        self.current(&request, &cancellation)
-    }
     pub(super) fn current(
         &self,
         request: &Request,
@@ -497,6 +488,9 @@ impl Interval {
             (summary.clone(), bundle)
         };
         drop(inner);
+        self.persist(summary, bundle).await;
+    }
+    async fn persist(&self, summary: Summary, bundle: Arc<[u8]>) {
         let (ConversationIdentity::Native(session), Some(turn)) =
             (&summary.scope.conversation, &summary.turn)
         else {

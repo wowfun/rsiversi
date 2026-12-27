@@ -160,13 +160,13 @@ impl PluginFactory for WorkspaceReviewApiFactory {
                                         }
                                     }
                                     ConversationIdentity::External(id) => {
-                                        let admission=execution.admit(&context.origin,workspace.coordinates.location())?;
+                                        let _admission=execution.admit(&context.origin,workspace.coordinates.location())?;
                                         let coordinates=rsi_workspace_protocol::ExecutionCoordinates::new(
                                             rsi_workspace_protocol::ExecutionLocation::Local,
                                             external.view(id).await.map_err(|_| ApiError::Unavailable)?.snapshot.cwd,
                                         ).map_err(|_| ApiError::Unavailable)?;
                                         if workspace.coordinates!=coordinates{return Err(ApiError::Invalid("review source outside workspace".into()));}
-                                        owner.read(request,admission,context.retiring).await
+                                        owner.current(&request,&context.retiring)
                                     }
                                 }
                                     .map(Ok::<_, Never>)

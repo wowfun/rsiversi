@@ -146,7 +146,7 @@ impl Batch {
                 omissions += 1;
                 continue;
             }
-            let document = document(source, record, text, self.horizon, encoded)?;
+            let document = document(source, &record, text, self.horizon, encoded);
             bytes += document.metadata_json.len() + document.text.len() + 128;
             self.documents.push(document);
         }
@@ -168,10 +168,11 @@ fn visible_tool_text(text: &str) -> bool {
     // Only explicit display text can be indexed. A serialized payload in that
     // field is still a Tool envelope, even if an adapter labeled it as prose.
     let trimmed = text.trim();
-    !trimmed.is_empty()
-        && !text.bytes().any(|b| matches!(b,0..=8|11..=12|14..=31|127))
-        && !(trimmed.starts_with(['{', '['])
-            && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok())
+    if trimmed.is_empty() || text.bytes().any(|b| matches!(b,0..=8|11..=12|14..=31|127)) {
+        return false;
+    }
+    !trimmed.starts_with(['{', '['])
+        || serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_err()
 }
 
 fn text_digest(text: &str) -> String {
@@ -201,11 +202,11 @@ fn decode_kind(tag: &str) -> Result<ReferenceContentKind> {
 
 pub(super) fn document(
     source: &ReferenceSource,
-    record: ReferenceRecord,
+    record: &ReferenceRecord,
     text: impl Into<String>,
     through: u64,
     encoded: usize,
-) -> Result<Document> {
+) -> Document {
     let text = text.into();
     let digest = (text.len() > 4096).then(|| text_digest(&text));
     let digest_str = digest.as_deref().unwrap_or("");
@@ -237,10 +238,10 @@ pub(super) fn document(
             digest_str,
         ),
     };
-    Ok(Document {
+    Document {
         metadata_json,
         text,
-    })
+    }
 }
 
 pub(super) fn indexed_selection(

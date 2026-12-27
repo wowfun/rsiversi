@@ -167,17 +167,15 @@ async fn independent_sessions_release_scratch_and_retain_ready_diffs() {
             .clone();
         assert_eq!((summary.phase, summary.changed_files), (Phase::Complete, 1));
         let reply = owner
-            .read(
-                Request::Diff {
+            .current(
+                &Request::Diff {
                     scope: summary.scope,
                     id: interval.id.clone(),
                     path: "note.txt".into(),
                     offset: 0,
                 },
-                ExecutionOperation::new(()),
-                stop.clone(),
+                &stop,
             )
-            .await
             .unwrap();
         assert!(
             matches!(reply, Reply::Diff { text, .. } if text.contains("-before\n") && text.contains(&format!("+after{i}\n")))
@@ -295,7 +293,7 @@ async fn non_git_summary_expires_after_one_page_of_newer_summary_only_outcomes()
         offset: 0,
     };
     assert!(matches!(
-        owner.read(files, ExecutionOperation::new(()), stop).await.unwrap(),
+        owner.current(&files, &stop).unwrap(),
         Reply::Expired {id} if id == first.id
     ));
     assert!(markers.0.lock().unwrap().is_empty());
@@ -321,14 +319,13 @@ async fn three_devices_can_list_live_summaries_together() {
         .summary
         .scope
         .clone();
-    let list = || {
-        owner.read(
-            Request::List {
+    let list = || async {
+        owner.current(
+            &Request::List {
                 scope: scope.clone(),
                 after: None,
             },
-            ExecutionOperation::new(()),
-            CancellationToken::new(),
+            &CancellationToken::new(),
         )
     };
     let (a, b, c) = tokio::join!(list(), list(), list());
@@ -387,28 +384,20 @@ async fn check_concurrent_diff_shutdown(
         offset: 0,
     };
 
-    let diff = || {
-        owner.read(
-            request.clone(),
-            ExecutionOperation::new(()),
-            CancellationToken::new(),
-        )
-    };
+    let diff = || async { owner.current(&request, &CancellationToken::new()) };
     let (first, second, third) = tokio::join!(diff(), diff(), diff());
     for reply in [first, second, third] {
         assert!(matches!(reply.unwrap(), Reply::Diff { .. }));
     }
     let files = owner
-        .read(
-            Request::Files {
+        .current(
+            &Request::Files {
                 id: summary.id.clone(),
                 scope: summary.scope.clone(),
                 offset: 0,
             },
-            ExecutionOperation::new(()),
-            CancellationToken::new(),
+            &CancellationToken::new(),
         )
-        .await
         .unwrap();
     assert!(matches!(files, Reply::Files { files, .. } if files == changes.files));
     owner.close().await;
@@ -463,13 +452,13 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
         .clone();
     let request = Request::List { scope, after: None };
     assert!(matches!(
-        owner.read(request.clone(), ExecutionOperation::new(()), CancellationToken::new()).await.unwrap(),
+        owner.current(&request, &CancellationToken::new()).unwrap(),
         Reply::Summaries { items, .. } if items.is_empty()
     ));
     interval.first_tool(CancellationToken::new()).await;
     assert!(markers.0.lock().unwrap().is_empty());
     assert!(matches!(
-        owner.read(request.clone(), ExecutionOperation::new(()), CancellationToken::new()).await.unwrap(),
+        owner.current(&request, &CancellationToken::new()).unwrap(),
         Reply::Summaries { items, .. } if items.len() == 1 && items[0].phase == Phase::Pending
     ));
     assert_eq!(std::fs::read_dir(&owner.root.path).unwrap().count(), 1);
@@ -512,27 +501,13 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
         has_more,
         ..
     } = owner
-        .read(
-            request(0),
-            ExecutionOperation::new(()),
-            CancellationToken::new(),
-        )
-        .await
+        .current(&request(0), &CancellationToken::new())
         .unwrap()
     else {
         panic!("diff")
     };
     assert!(has_more);
-    let mut cached = Box::pin(owner.read(
-        request(next_offset),
-        ExecutionOperation::new(()),
-        CancellationToken::new(),
-    ));
-    let std::task::Poll::Ready(next) = futures_util::poll!(cached.as_mut()) else {
-        panic!("a cached page must not need a worker task")
-    };
-    drop(cached);
-
+    let next = owner.current(&request(next_offset), &CancellationToken::new());
     let Reply::Diff { offset, text, .. } = next.unwrap() else {
         panic!("cached diff")
     };
@@ -577,7 +552,7 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
         offset: 0,
     };
     assert!(matches!(
-        owner.read(files, ExecutionOperation::new(()), CancellationToken::new()).await.unwrap(),
+        owner.current(&files, &CancellationToken::new()).unwrap(),
         Reply::Files {files, has_more:false, ..} if files.is_empty()
     ));
     assert_eq!(
