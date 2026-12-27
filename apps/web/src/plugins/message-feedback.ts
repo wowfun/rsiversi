@@ -1,25 +1,95 @@
 import { t } from "../kernel/i18n.ts";
 import {
   feedbackCategories, type AnswerFeedback, type ConversationEntry,
-  type FeedbackRating, type SavedAnswerFeedback, type WorkbenchController,
+  type FeedbackRating, type WorkbenchController,
 } from "../models/session-store.ts";
 
-function acknowledge(root:HTMLElement, removed:boolean) {
+function acknowledge(root:HTMLElement, message:string) {
   root.querySelector(".rsi-feedback-toast")?.remove();
   const notice = root.ownerDocument.createElement("div");
   notice.className = "rsi-feedback-toast";
   notice.setAttribute("role","status");
   (root.querySelector(".rsi-composer") ?? root).append(notice);
-  notice.textContent = t(removed ? "feedback.retracted" : "feedback.sent");
+  notice.textContent = message;
   setTimeout(()=>notice.remove(),2800);
 }
 
+type FeedbackEditor = NonNullable<ReturnType<WorkbenchController["feedbackFor"]>>;
+type FeedbackHead = ReturnType<FeedbackEditor["current"]>;
+
+function ratingLabel(head:FeedbackHead) {
+  return t(!head ? "feedback.unrated" : head.rating === "positive" ? "feedback.helpful" : "feedback.unhelpful");
+}
+
+export function messageFeedbackActions(
+  root:HTMLElement, controller:WorkbenchController, entry:ConversationEntry,
+  action:(glyph:"thumb-up" | "thumb-down", label:string, choose:()=>void) => HTMLButtonElement,
+) {
+  const editor = controller.feedbackFor(entry);
+  if (!editor) return [];
+  let reading: Promise<void> | undefined;
+  let busy = false;
+  const buttons = (["positive","negative"] as const).map(rating => {
+    const positive = rating === "positive";
+    const button = action(positive ? "thumb-up" : "thumb-down",
+      t(positive ? "feedback.helpful" : "feedback.unhelpful"), () => void choose(rating,button));
+    button.addEventListener("pointerenter", seed);
+    button.addEventListener("focus", seed);
+    return button;
+  });
+  function paint() {
+    const head = editor?.current();
+    for (const [i,button] of buttons.entries()) {
+      const active = head?.rating === (i === 0 ? "positive" : "negative");
+      button.setAttribute("aria-pressed", String(active));
+      button.title = active ? t(i === 0 ? "feedback.removeHelpful" : "feedback.removeUnhelpful")
+        : button.getAttribute("aria-label")!;
+    }
+  }
+  function ensure() {
+    if (editor && editor.current() === undefined) {
+      reading ??= editor.read().then(paint).finally(() => { reading = undefined; });
+    }
+    return reading;
+  }
+  function seed() {
+    // A failed hover read can be retried by the next explicit activation.
+    void ensure()?.catch(() => {});
+  }
+  async function choose(rating:FeedbackRating, button:HTMLButtonElement) {
+    if (!editor || busy || !editor.currentSession()) return;
+    busy = true;
+    button.setAttribute("aria-busy","true");
+    const current = () => button.isConnected && editor.currentSession();
+    try {
+      await ensure();
+      if (!current()) return;
+      const head = editor.current();
+      if (head?.rating !== rating) {
+        openFeedback(root,controller,button,{editor,paint,rating});
+        return;
+      }
+      const result = await editor.change(head,null);
+      if (!result || !current()) return;
+      paint();
+      acknowledge(root,result.status === "saved" ? t("feedback.retracted")
+        : t("feedback.changed",{rating:ratingLabel(result.current)}));
+    } catch {
+      if (current()) acknowledge(root,t(editor.current() === undefined ? "feedback.readError" : "feedback.unconfirmed"));
+    } finally {
+      busy = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+  paint();
+  return buttons;
+}
+
 export function openFeedback(root:HTMLElement, controller:WorkbenchController, opener:HTMLElement,
-  answer?:{entry:ConversationEntry; rating:FeedbackRating}) {
+  answer?:{editor:FeedbackEditor; paint:()=>void; rating:FeedbackRating}) {
   const session = controller.store.getSnapshot().activeSessionId;
-  const editor = answer && controller.feedbackFor(answer.entry);
-  if (!session || answer && !editor) return;
-  const current = () => editor ? editor.currentSession() : controller.store.getSnapshot().activeSessionId === session;
+  if (!session) return;
+  const current = () => answer ? answer.editor.currentSession() : controller.store.getSnapshot().activeSessionId === session;
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-feedback";
@@ -102,54 +172,36 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
   dialog.append(form);
   root.append(dialog);
 
-  let loaded = !answer;
-  let head: SavedAnswerFeedback | null = null;
   function busy(pending:boolean) {
-    fields.disabled = pending || !loaded;
+    fields.disabled = pending;
     submit.disabled = pending;
     dialog.setAttribute("aria-busy",String(pending));
   }
-  function done(removed = false) {
+  function done() {
     if (!dialog.open || !current()) return;
     dialog.close();
-    acknowledge(root,removed);
+    acknowledge(root,t("feedback.sent"));
   }
   async function update() {
     if (submit.disabled) return;
     busy(true);
     status.textContent = "";
     try {
-      if (!answer || !editor) {
+      if (!answer) {
         send ??= controller.prepareSessionFeedback(session!,selected,note.value);
         await send();
         done();
         return;
       }
-      const {entry,rating} = answer;
-      let value:AnswerFeedback | null = null;
-      if (!loaded) {
-        head = await editor.read();
-        if (!dialog.open || !current()) return;
-        loaded = true;
-        submit.textContent = t("feedback.submit");
-        if (head?.value.rating !== rating) return;
-        choose(head.value.category);
-        note.value = head.value.note ?? "";
-        if (entry.rating !== rating || entry.feedbackVersion !== head.version) return;
-      } else {
-        value = {rating,...(selected && {category:selected}),...(note.value.trim() && {note:note.value})};
-      }
-      const result = await editor.change(head,value);
-      if (!dialog.open || !result) return;
-      head = result.current;
-      if (result.status === "saved") done(!value);
-      else {
-        const key = head ? (head.value.rating === "positive" ? "feedback.helpful" : "feedback.unhelpful") : "feedback.unrated";
-        status.textContent = t("feedback.conflict",{rating:t(key)});
-      }
+      const {editor,rating} = answer;
+      const result = await editor.change(editor.current() ?? null,
+        {rating,...(selected && {category:selected}),...(note.value.trim() && {note:note.value})});
+      if (!dialog.open || !result || !current()) return;
+      answer.paint();
+      if (result.status === "saved") done();
+      else status.textContent = t("feedback.conflict",{rating:ratingLabel(result.current)});
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
-      if (!loaded) submit.textContent = t("feedback.retry");
     } finally {
       busy(false);
     }
@@ -162,12 +214,7 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
     unsubscribe();
     dialog.remove();
     if (!current()) return;
-    if (!answer) opener.focus({preventScroll:true});
-    else {
-      const glyph = answer.rating === "positive" ? "thumb-up" : "thumb-down";
-      opener.querySelector<HTMLElement>(`[data-message-action="${glyph}"]`)?.focus();
-    }
+    opener.focus({preventScroll:true});
   },{once:true});
   dialog.showModal();
-  if (answer) void update();
 }

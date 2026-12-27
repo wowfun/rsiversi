@@ -25,8 +25,10 @@ try {
     if (/\/chunks\/katex-[\w-]+\.js$/.test(new URL(request.url()).pathname)) imports++;
   });
   let documentReads = 0;
+  let ratingReads = 0;
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
     if (typeof payload === "string" && payload.includes("/files/read-lines/1/read")) documentReads++;
+    if (typeof payload === "string" && payload.includes("/session/message-feedback/1/read")) ratingReads++;
   }));
   await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
   const ws = await fixtureDefaultWorkspace(page, service.home);
@@ -72,6 +74,9 @@ try {
   assert.equal(await formulas.locator('mfrac').count(), 1);
   assert.equal(imports, 1);
   await page.screenshot({path:join(report, 'formulas.png')});
+  assert.equal(ratingReads,0);
+  await checkColdRetraction(page, formulas);
+  assert.equal(ratingReads,1);
   const sessionFeedback = await checkSessionFeedback(page);
   const links = ordinary.locator('button.rsi-md-file');
   const reads = documentReads;
@@ -100,10 +105,29 @@ try {
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', sessionFeedback, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', sessionFeedback, coldRetraction:true, ratingReads, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }
+}
+
+async function checkColdRetraction(page, answer) {
+  const target = await page.locator(".rsi-session-item.is-active").getAttribute("data-session-id");
+  const history = await rsiApi(page, protocols.session, "session", "conversation-history", 15, "read",
+    {target,input:{before:null,limit:32,include_inherited:false}});
+  const message_seq = history.body.body.entries.findLast(row => row.role === "assistant").fact_seq;
+  const seeded = await rsiApi(page, protocols.session, "session", "change-message-feedback",1,"mutation",
+    {target,input:{message_seq,if_version:null,value:{rating:"positive"}}});
+  assert.equal(seeded.body.body.status, "saved");
+  const helpful = answer.getByRole("button", {name:"Helpful",exact:true});
+  assert.equal(await helpful.getAttribute("aria-pressed"), "false");
+  await helpful.evaluate(button => button.click());
+  await page.locator(".rsi-feedback-toast").waitFor();
+  assert.equal(await page.locator("dialog.rsi-feedback").count(), 0);
+  assert.equal(await helpful.getAttribute("aria-pressed"), "false");
+  const removed = await rsiApi(page, protocols.session,"session","message-feedback",1,"read",{target,input:message_seq});
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.body, null);
 }
 
 async function checkSessionFeedback(page) {
