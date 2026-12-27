@@ -51,6 +51,3 @@ texts in `preview-sheet-LICENSE.txt`. [saxes 6.0.0 license](https://github.com/l
 
 The chat import worker uses unzipit (MIT). Its license text ships in
 `chat-import-LICENSE.txt`.
-
-The MCP import worker reads Codex configuration with smol-toml
-(BSD-3-Clause). Its license text ships in `mcp-import-LICENSE.txt`.
