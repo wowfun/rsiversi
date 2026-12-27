@@ -1,7 +1,7 @@
 use crate::{
     HttpConfig,
     access::Access,
-    delivery::{Delivery, Flush, FlushIo},
+    delivery::{Delivery, FlushIo},
     policy::{ListenerConfig, Policy, one},
 };
 use bytes::Bytes;
@@ -377,10 +377,9 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
 ) {
     let diagnostics = state.diagnostics.clone();
     let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
-    let flush = Flush::new(&activity);
     let socket = FlushIo::new(
         crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
-        flush.clone(),
+        activity.clone(),
     );
     let requests = activity.clone();
     let upgraded: Arc<rsi_counters::Mutex<Option<PendingUpgrade>>> =
@@ -390,8 +389,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
     let service = service_fn(move |request| {
         let state = state.clone();
         let pending = pending.clone();
-        let flush = flush.clone();
-        let delivery = Delivery::for_stream(&requests, flush.clone());
+        let delivery = requests.start();
         async move {
             let response = if let Some(delivery) = delivery {
                 let application_route = state
@@ -421,7 +419,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                     state.response(request, &delivery, peer).await
                 };
                 if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-                    flush.retain_until_close(delivery);
+                    delivery.upgraded();
                     response
                 } else {
                     if !keep_alive {
@@ -429,13 +427,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                             .headers_mut()
                             .insert("connection", http::HeaderValue::from_static("close"));
                     }
-                    delivery.begin_body(
-                        response
-                            .headers()
-                            .get(http::header::CONTENT_TYPE)
-                            .is_some_and(|value| value == "text/event-stream"),
-                    );
-                    response.map(|body| delivery.body(body))
+                    delivery.response(response)
                 }
             } else {
                 let mut response =
@@ -487,10 +479,9 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 ) {
     let diagnostics = state.diagnostics.clone();
     let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
-    let flush = Flush::new(&activity);
     let socket = FlushIo::new(
         crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
-        flush.clone(),
+        activity.clone(),
     );
     let tasks = crate::h2_tasks::Tasks::new(state.execution.clone());
     let requests = activity.clone();
@@ -498,7 +489,7 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let service = service_fn(move |request: Request<Incoming>| {
         let state = state.clone();
         let stop_stream = stop_for_streams.clone();
-        let delivery = Delivery::for_stream(&requests, flush.clone());
+        let delivery = requests.start();
         async move {
             let response = if let Some(delivery) = delivery {
                 let application_route = state
@@ -517,19 +508,12 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         Ok(response) => state.decorate(response, http::Version::HTTP_2),
                         Err(error) => {
                             let response = state.decorate(failure(error), http::Version::HTTP_2);
-                            delivery.begin_body(false);
-                            response.map(|body| delivery.body(body))
+                            delivery.response(response)
                         }
                     }
                 } else {
                     let response = state.response(request, &delivery, Some(peer)).await;
-                    delivery.begin_body(
-                        response
-                            .headers()
-                            .get(http::header::CONTENT_TYPE)
-                            .is_some_and(|value| value == "text/event-stream"),
-                    );
-                    response.map(|body| delivery.body(body))
+                    delivery.response(response)
                 }
             } else {
                 state.decorate(failure(ApiError::Capacity), http::Version::HTTP_2)

@@ -136,7 +136,7 @@ async fn prepare_mux(
     });
     let protocol = headers[http::header::SEC_WEBSOCKET_PROTOCOL].clone();
     let scratch = state.socket_scratch.reserve(MUX_SCRATCH_BYTES)?;
-    delivery.admit(ApiAdmission::new(Arc::new(())));
+    delivery.admit_mux();
     Ok((
         PendingMux {
             upgrade: hyper::upgrade::on(request),

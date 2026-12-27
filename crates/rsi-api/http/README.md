@@ -56,10 +56,17 @@ pass the public Host/Origin policy and the resource's own authorization rules.
 A browser credential is never copied to the application process.
 WebSocket upgrades require the listener's exact Origin and device cookie.
 If the client sends Fetch Metadata, its site must also be same-origin.
-Each connection binds its flush state to one activity owner at creation.
-A stream keeps its activity lease through body delivery, so frame and deadline
-updates only lock the connection state. Final delivery moves that lease and
-the admission into the same flush queue.
+One connection owner holds stream admissions and deadlines until transport
+flush. A finite response retains the same admission and deadline across all
+its body slices. Only subscriptions count outstanding frames to distinguish
+a stalled batch from an idle wait. A completed unclassified response can
+hand its permit directly back to the idle connection. Transport close
+releases completed admissions, including upgrades. Escaped frames keep their
+admissions until the last reader drops them. Operation leases are released
+outside the connection lock. A successfully authenticated multiplexed socket
+has its own scratch reservation. Releasing the handshake slot there requires
+no additional operation lease. Individual calls still take their declared
+operation admissions.
 
 After authentication and application callback admission, delivery replaces its
 unclassified permit with the callback lease before waiting for endpoint publication

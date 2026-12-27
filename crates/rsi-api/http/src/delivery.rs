@@ -24,99 +24,112 @@ pub(crate) fn reserve_slot(
         .map_err(|_| rsi_api_protocol::ApiError::Capacity)
 }
 
-// Admission and connection activity survive codec buffering together. The permit
-// drops first so the last active stream can transfer it back to idle ownership.
-struct Retained {
-    _admission: Admission,
-    _activity: Option<ActivityLease>,
-}
+// The connection owns each stream until both the last codec slice and the
+// following flush have finished. An upgrade stays admitted until socket close.
 enum Admission {
-    Handshake { _permit: OwnedSemaphorePermit },
-    Operation { _lease: ApiAdmission },
+    Handshake(OwnedSemaphorePermit),
+    Operation(ApiAdmission),
+    Mux,
 }
+
 pub(crate) struct Delivery {
-    admission: Mutex<Option<Admission>>,
-    activity: Option<ActivityLease>,
-    flush: Option<Arc<Flush>>,
+    activity: Arc<Activity>,
+    id: u64,
 }
+
 impl Delivery {
-    #[cfg(test)]
-    pub fn new(permit: OwnedSemaphorePermit, flush: Option<Arc<Flush>>) -> Arc<Self> {
-        Arc::new(Self {
-            admission: Mutex::new(Some(Admission::Handshake { _permit: permit })),
-            activity: None,
-            flush,
-        })
-    }
-    pub fn for_stream(activity: &Arc<Activity>, flush: Arc<Flush>) -> Option<Arc<Self>> {
-        let (permit, lease) = activity.start()?;
-        Some(Arc::new(Self {
-            admission: Mutex::new(Some(Admission::Handshake { _permit: permit })),
-            activity: Some(lease),
-            flush: Some(flush),
-        }))
-    }
     pub fn admit(&self, admission: ApiAdmission) {
-        *self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Admission::Operation { _lease: admission });
+        self.replace_admission(Admission::Operation(admission));
     }
-    pub fn begin_body(&self, streaming: bool) {
-        self.update_activity(|stream| {
-            stream.streaming = streaming;
-            stream.deadline =
-                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30));
-        });
+
+    pub fn admit_mux(&self) {
+        self.replace_admission(Admission::Mux);
     }
-    fn update_activity(&self, change: impl FnOnce(&mut StreamDelivery)) {
-        if let Some(lease) = &self.activity {
-            lease.update(change);
+
+    fn replace_admission(&self, admission: Admission) {
+        let previous = self.update(|stream| std::mem::replace(&mut stream.admission, admission));
+        drop(previous);
+    }
+
+    pub fn upgraded(&self) {
+        self.update(|stream| stream.upgraded = true);
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut StreamDelivery) -> T) -> T {
+        let mut state = self.activity.lock();
+        let stream = state
+            .active
+            .get_mut(&self.id)
+            .expect("delivery owns its stream");
+        let previous = stream.deadline;
+        let result = change(stream);
+        if stream.deadline != previous {
+            self.activity.publish_deadline(&state);
         }
+        result
     }
-    pub fn body(self: &Arc<Self>, body: Body) -> Body {
-        let delivery = self.clone();
-        body.map_frame(move |frame| {
-            frame.map_data(|bytes| {
-                delivery.update_activity(|stream| {
-                    stream.frames += 1;
-                    stream.saw_frame = true;
-                    stream.deadline.get_or_insert_with(|| {
-                        tokio::time::Instant::now() + std::time::Duration::from_secs(30)
-                    });
-                });
-                Bytes::from_owner(FrameOwner {
-                    bytes,
-                    delivery: delivery.clone(),
+
+    pub fn response(self: Arc<Self>, response: http::Response<Body>) -> http::Response<Body> {
+        let streaming = response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .is_some_and(|value| value == "text/event-stream");
+        self.update(|stream| stream.deadline = Some(delivery_deadline()));
+        response.map(|body| {
+            body.map_frame(move |frame| {
+                frame.map_data(|bytes| {
+                    if streaming {
+                        self.update(|stream| {
+                            *stream.frames.get_or_insert(0) += 1;
+                            stream.deadline.get_or_insert_with(delivery_deadline);
+                        });
+                    }
+                    Bytes::from_owner(FrameOwner {
+                        bytes,
+                        delivery: self.clone(),
+                        streaming,
+                    })
                 })
             })
+            .boxed_unsync()
         })
-        .boxed_unsync()
     }
 }
+
+fn delivery_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+}
+
 impl Drop for Delivery {
     fn drop(&mut self) {
-        let admission = self
-            .admission
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let (Some(flush), Some(admission)) = (&self.flush, admission) {
-            flush.defer(Retained {
-                _admission: admission,
-                _activity: self.activity.take(),
-            });
+        let mut state = self.activity.lock();
+        if state.socket_closed {
+            let retired = state.active.remove(&self.id);
+            drop(state);
+            drop(retired);
+        } else {
+            state
+                .active
+                .get_mut(&self.id)
+                .expect("delivery owns its stream")
+                .finished = true;
+            drop(state);
+            self.activity.changed.wake();
         }
     }
 }
+
 struct FrameOwner {
     bytes: Bytes,
     delivery: Arc<Delivery>,
+    streaming: bool,
 }
 impl Drop for FrameOwner {
     fn drop(&mut self) {
-        self.delivery.update_activity(|stream| stream.frames -= 1);
+        if self.streaming {
+            self.delivery
+                .update(|stream| *stream.frames.as_mut().expect("queued frame") -= 1);
+        }
     }
 }
 impl AsRef<[u8]> for FrameOwner {
@@ -125,70 +138,12 @@ impl AsRef<[u8]> for FrameOwner {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Flush {
-    state: Mutex<FlushState>,
-    changed: AtomicWaker,
-    activity: std::sync::Weak<Activity>,
-}
-#[derive(Default)]
-struct FlushState {
-    closed: bool,
-    pending: Vec<Retained>,
-    upgraded: Option<Arc<Delivery>>,
-}
-impl Flush {
-    pub fn new(activity: &Arc<Activity>) -> Arc<Self> {
-        Arc::new(Self {
-            activity: Arc::downgrade(activity),
-            ..Self::default()
-        })
-    }
-    pub fn retain_until_close(&self, delivery: Arc<Delivery>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.closed {
-            state.upgraded = Some(delivery);
-        }
-    }
-    fn defer(&self, admission: Retained) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.closed {
-            // Every element retains a previously acquired global admission or
-            // unclassified slot. The queue cannot exceed those existing bounds.
-            state.pending.push(admission);
-            drop(state);
-            self.changed.wake();
-        }
-    }
-    fn release(&self, close: bool) {
-        let (pending, upgraded) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.closed |= close;
-            let upgraded = if close { state.upgraded.take() } else { None };
-            (std::mem::take(&mut state.pending), upgraded)
-        };
-        drop((pending, upgraded));
-        if !close && let Some(activity) = self.activity.upgrade() {
-            activity.flushed();
-        }
-    }
-}
-
 pub(crate) struct FlushIo<T> {
     inner: T,
-    flush: Arc<Flush>,
+    flush: Arc<Activity>,
 }
 impl<T> FlushIo<T> {
-    pub fn new(inner: T, flush: Arc<Flush>) -> Self {
+    pub fn new(inner: T, flush: Arc<Activity>) -> Self {
         Self { inner, flush }
     }
 }
@@ -241,53 +196,64 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for FlushIo<T> {
     }
 }
 
-/// Connection activity ends only after its last response has left codec/transport
-/// retention. Idle sockets remain under the same global unclassified bound.
 pub(crate) struct Activity {
     slots: Arc<Semaphore>,
     state: Mutex<ActivityState>,
     idle: watch::Sender<Option<tokio::time::Instant>>,
     closed: tokio_util::sync::CancellationToken,
+    changed: AtomicWaker,
 }
 struct ActivityState {
     active: std::collections::BTreeMap<u64, StreamDelivery>,
     next: u64,
     idle: Option<OwnedSemaphorePermit>,
-    idle_deadline: Option<tokio::time::Instant>,
+    socket_closed: bool,
 }
-#[derive(Default)]
 struct StreamDelivery {
-    streaming: bool,
-    saw_frame: bool,
-    frames: usize,
+    admission: Admission,
     deadline: Option<tokio::time::Instant>,
+    // None covers finite replies and subscriptions awaiting their first frame.
+    frames: Option<usize>,
+    finished: bool,
+    upgraded: bool,
 }
-struct ActivityLease {
-    activity: Arc<Activity>,
-    id: u64,
+
+fn idle_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(10)
 }
+
 impl Activity {
     pub fn new(slots: Arc<Semaphore>, permit: OwnedSemaphorePermit) -> Arc<Self> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         Arc::new(Self {
             slots,
             state: Mutex::new(ActivityState {
                 active: std::collections::BTreeMap::new(),
                 next: 0,
                 idle: Some(permit),
-                idle_deadline: Some(deadline),
+                socket_closed: false,
             }),
-            idle: watch::channel(Some(deadline)).0,
+            idle: watch::channel(Some(idle_deadline())).0,
             closed: tokio_util::sync::CancellationToken::new(),
+            changed: AtomicWaker::new(),
         })
     }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ActivityState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn publish_deadline(&self, state: &ActivityState) {
-        let earliest = state
-            .active
-            .values()
-            .filter_map(|stream| stream.deadline)
-            .chain(state.idle_deadline)
-            .min();
+        let earliest = if state.idle.is_some() {
+            Some(idle_deadline())
+        } else {
+            state
+                .active
+                .values()
+                .filter_map(|stream| stream.deadline)
+                .min()
+        };
         self.idle.send_if_modified(|deadline| {
             if *deadline == earliest {
                 return false;
@@ -296,113 +262,95 @@ impl Activity {
             true
         });
     }
-    fn flushed(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut changed = false;
-        for stream in state.active.values_mut() {
-            if stream.streaming && stream.saw_frame && stream.frames == 0 {
-                changed |= stream.deadline.take().is_some();
-            }
-        }
-        if changed {
-            self.publish_deadline(&state);
-        }
-    }
-    fn start(self: &Arc<Self>) -> Option<(OwnedSemaphorePermit, ActivityLease)> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    pub fn start(self: &Arc<Self>) -> Option<Arc<Delivery>> {
+        let mut state = self.lock();
         if self.closed.is_cancelled() {
             return None;
         }
-        let id = state.next;
-        let Some(next) = id.checked_add(1) else {
-            self.closed.cancel();
-            return None;
-        };
         let permit = state.idle.take().or_else(|| reserve_slot(&self.slots).ok());
         let Some(permit) = permit else {
             self.closed.cancel();
             return None;
         };
-        state.next = next;
-        state.active.insert(id, StreamDelivery::default());
-        state.idle_deadline = None;
-        self.publish_deadline(&state);
-        Some((
-            permit,
-            ActivityLease {
-                activity: self.clone(),
-                id,
+        let id = state.next;
+        state.next += 1;
+        state.active.insert(
+            id,
+            StreamDelivery {
+                admission: Admission::Handshake(permit),
+                deadline: None,
+                frames: None,
+                finished: false,
+                upgraded: false,
             },
-        ))
+        );
+        if state.active.len() == 1 {
+            self.publish_deadline(&state);
+        }
+        Some(Arc::new(Delivery {
+            activity: self.clone(),
+            id,
+        }))
     }
+
+    fn release(&self, close: bool) {
+        // A lease may run application code on drop, outside the connection lock.
+        let mut released = Vec::new();
+        let mut state = self.lock();
+        if state.socket_closed {
+            return;
+        }
+        if close {
+            state.socket_closed = true;
+            self.closed.cancel();
+            state.idle = None;
+        }
+        let mut permit = None;
+        let mut changed = false;
+        for (_, stream) in state.active.extract_if(.., |_, stream| {
+            if stream.finished && (close || !stream.upgraded) {
+                changed = true;
+                return true;
+            }
+            if stream.frames == Some(0) {
+                changed |= stream.deadline.take().is_some();
+            }
+            false
+        }) {
+            match stream.admission {
+                Admission::Handshake(slot) => permit = Some(slot),
+                Admission::Operation(lease) => released.push(lease),
+                Admission::Mux => {}
+            }
+        }
+        if changed && !close {
+            if state.active.is_empty() {
+                state.idle = permit.or_else(|| reserve_slot(&self.slots).ok());
+                if state.idle.is_none() {
+                    self.closed.cancel();
+                }
+            }
+            self.publish_deadline(&state);
+        }
+    }
+
     pub async fn expired(&self) {
         let mut deadlines = self.idle.subscribe();
         loop {
             let deadline = *deadlines.borrow_and_update();
-            if deadline.is_some_and(|at| at <= tokio::time::Instant::now()) {
-                let _state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *self.idle.borrow() == deadline {
-                    return;
-                }
-            }
             tokio::select! { biased;
                 () = self.closed.cancelled() => return,
-                result = deadlines.changed() => { if result.is_err() { return; } },
+                _ = deadlines.changed() => {},
                 () = async {
                     if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
                     else { std::future::pending::<()>().await; }
                 } => {
-                    let _state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _guard = self.lock();
                     if *self.idle.borrow() == deadline { return; }
                 }
             }
         }
-    }
-}
-impl ActivityLease {
-    fn update(&self, change: impl FnOnce(&mut StreamDelivery)) {
-        let mut state = self
-            .activity
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stream = state
-            .active
-            .get_mut(&self.id)
-            .expect("live delivery owns its entry");
-        let previous = stream.deadline;
-        change(stream);
-        if stream.deadline != previous {
-            self.activity.publish_deadline(&state);
-        }
-    }
-}
-impl Drop for ActivityLease {
-    fn drop(&mut self) {
-        let mut state = self
-            .activity
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.active.remove(&self.id);
-        if state.active.is_empty() {
-            state.idle = reserve_slot(&self.activity.slots).ok();
-            if state.idle.is_none() {
-                self.activity.closed.cancel();
-            }
-            state.idle_deadline =
-                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10));
-        }
-        self.activity.publish_deadline(&state);
     }
 }
 
@@ -439,8 +387,7 @@ mod tests {
     async fn active_delivery_has_no_idle_deadline_and_flush_restarts_idle_ownership() {
         let slots = Arc::new(Semaphore::new(1));
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
-        let flush = Arc::new(Flush::default());
-        let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
+        let delivery = activity.start().unwrap();
         tokio::time::advance(std::time::Duration::from_secs(11)).await;
         assert!(activity.expired().now_or_never().is_none());
         drop(delivery);
@@ -450,7 +397,8 @@ mod tests {
         );
         let gate = Gate::default();
         gate.0.store(true, Ordering::Release);
-        FlushIo::new(gate, flush).flush().await.unwrap();
+        let mut io = FlushIo::new(gate, activity.clone());
+        io.flush().await.unwrap();
         assert_eq!(
             slots.available_permits(),
             0,
@@ -459,25 +407,28 @@ mod tests {
         assert!(activity.expired().now_or_never().is_none());
         tokio::time::advance(std::time::Duration::from_secs(10)).await;
         assert!(activity.expired().now_or_never().is_some());
-        drop(activity);
+        drop((io, activity));
         assert_eq!(slots.available_permits(), 1);
     }
 
     #[tokio::test]
     async fn last_queued_frame_keeps_its_admission_until_transport_flush() {
         let slots = Arc::new(Semaphore::new(1));
-        let flush = Arc::new(Flush::default());
-        let delivery = Delivery::new(
-            slots.clone().try_acquire_owned().unwrap(),
-            Some(flush.clone()),
+        let connections = Arc::new(Semaphore::new(1));
+        let flush = Activity::new(
+            connections.clone(),
+            connections.clone().try_acquire_owned().unwrap(),
         );
+        let delivery = flush.start().unwrap();
+        delivery.admit(ApiAdmission::new(Arc::new(
+            slots.clone().try_acquire_owned().unwrap(),
+        )));
         let body = http_body_util::Full::new(Bytes::from_static(b"frame"))
             .map_err(|never| match never {})
             .boxed_unsync();
-        let mut body = delivery.body(body);
+        let mut body = delivery.response(http::Response::new(body)).into_body();
         let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
         let slice = bytes.slice(1..);
-        drop(delivery);
         drop(body);
         drop(bytes);
         assert_eq!(slots.available_permits(), 0);
@@ -498,17 +449,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unclassified_delivery_transfers_the_same_permit_back_on_flush() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let delivery = activity.start().unwrap();
+        let waiter = slots.acquire();
+        tokio::pin!(waiter);
+        assert!(waiter.as_mut().now_or_never().is_none());
+        drop(delivery);
+        activity.release(false);
+        assert!(waiter.as_mut().now_or_never().is_none());
+        assert!(activity.start().is_some());
+        activity.release(true);
+        assert!(waiter.now_or_never().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_flushed_upgrade_keeps_its_lease_until_socket_close() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let lease = Arc::new(());
+        let delivery = activity.start().unwrap();
+        delivery.admit(ApiAdmission::new(lease.clone()));
+        delivery.upgraded();
+        drop(delivery);
+        activity.release(false);
+        assert_eq!(Arc::strong_count(&lease), 2);
+        assert_eq!(slots.available_permits(), 1);
+        activity.release(true);
+        assert_eq!(Arc::strong_count(&lease), 1);
+        assert!(activity.start().is_none());
+    }
+
+    #[tokio::test]
     async fn socket_disposal_releases_queued_and_later_dropped_frames() {
         let slots = Arc::new(Semaphore::new(2));
-        let flush = Arc::new(Flush::default());
-        let first = Delivery::new(
-            slots.clone().try_acquire_owned().unwrap(),
-            Some(flush.clone()),
-        );
-        let second = Delivery::new(
-            slots.clone().try_acquire_owned().unwrap(),
-            Some(flush.clone()),
-        );
+        let flush = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let first = flush.start().unwrap();
+        let second = flush.start().unwrap();
         drop(first);
         assert_eq!(slots.available_permits(), 0);
         drop(FlushIo::new(Gate::default(), flush));
@@ -520,9 +498,8 @@ mod tests {
     async fn unpublished_bytes_and_idle_subscriptions_have_distinct_deadlines() {
         let slots = Arc::new(Semaphore::new(2));
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
-        let flush = Flush::new(&activity);
-        let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
-        delivery.begin_body(true);
+        let delivery = activity.start().unwrap();
+        let flush = activity.clone();
         let mut deadlines = activity.idle.subscribe();
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
         let body = http_body_util::StreamBody::new(futures_util::stream::unfold(
@@ -537,10 +514,19 @@ mod tests {
             },
         ))
         .boxed_unsync();
-        let mut body = delivery.body(body);
+        let mut body = delivery
+            .response(
+                http::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(body)
+                    .unwrap(),
+            )
+            .into_body();
         let gate = Gate::default();
         gate.0.store(true, Ordering::Release);
         let mut io = FlushIo::new(gate, flush);
+        assert!(deadlines.has_changed().unwrap());
+        assert_eq!(*deadlines.borrow_and_update(), Some(delivery_deadline()));
         let mut duplicate_notifications = 0;
         for _ in 0..32 {
             sender.send(Bytes::from_static(b"data: batch\n\n")).unwrap();
@@ -571,7 +557,7 @@ mod tests {
         io.flush().await.unwrap();
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         assert!(activity.expired().now_or_never().is_some());
-        drop((frame, body, delivery, io, activity));
+        drop((frame, body, io, activity));
         assert_eq!(slots.available_permits(), 2);
     }
 
@@ -580,8 +566,21 @@ mod tests {
         for streaming in [false, true] {
             let slots = Arc::new(Semaphore::new(1));
             let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
-            let delivery = Delivery::for_stream(&activity, Arc::new(Flush::default())).unwrap();
-            delivery.begin_body(streaming);
+            let delivery = activity.start().unwrap();
+            let body = http_body_util::Full::new(Bytes::from_static(b"data"))
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            let mime = if streaming {
+                "text/event-stream"
+            } else {
+                "text/plain"
+            };
+            let _response = delivery.response(
+                http::Response::builder()
+                    .header("content-type", mime)
+                    .body(body)
+                    .unwrap(),
+            );
             tokio::time::advance(std::time::Duration::from_secs(30)).await;
             assert!(activity.expired().now_or_never().is_some());
         }
