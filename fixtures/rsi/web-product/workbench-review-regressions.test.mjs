@@ -2243,7 +2243,8 @@ Object.assign(window.__E2E__, {
       const dialog = touchPage.locator('dialog.rsi-shortcuts[open]');
       const search = dialog.getByRole('searchbox');
       await search.fill('a');
-      await touchTargets(dialog.locator('.rsi-shortcuts-close, .rsi-shortcut-clear, input'), 3);
+      await touchTargets(dialog.locator('.rsi-shortcuts-close, .rsi-shortcut-clear, input, footer button'), 4);
+      assert.equal(await dialog.locator('footer').evaluate(el => el.clientHeight), 52);
       await dialog.locator('.rsi-shortcut-clear').tap();
       assert.equal(await search.inputValue(), '');
       const bindings = dialog.locator("button.rsi-shortcut-keys");

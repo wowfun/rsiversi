@@ -10307,6 +10307,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-shortcut-status { margin: 0 24px 12px; color: var(--rsi-text-muted); font-size: 12px; line-height: 18px; }
 .rsi-shortcut-status:empty { display: none; }
 .rsi-shortcuts > footer {
+  box-sizing: content-box;
   flex: none;
   display: flex;
   align-items: center;

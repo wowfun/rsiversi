@@ -2174,7 +2174,8 @@ Choosing anywhere on an editable command row opens the inline shortcut editor
 edit icon marks editable rows on touch/coarse-pointer devices, on hover, and on
 keyboard focus. On coarse pointers the dialog's close and clear controls
 have separate 44 × 44 CSS pixel targets. Search, recording controls and footer actions
-are at least 44 CSS pixels tall. Each editable command fills its 42 CSS pixel
+are at least 44 CSS pixels tall. The footer keeps 52 CSS pixels for its
+controls below the divider. Each editable command fills its 42 CSS pixel
 row up to the boundary with the next command. Keycaps stay compact.
 Escape dismisses an open navigation drawer while the browser is still reading
 custom shortcuts. An open modal keeps keyboard priority even if a disabled or
