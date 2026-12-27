@@ -161,6 +161,18 @@ fn browser_authority_uses_the_bound_socket_or_the_validated_frontend() {
     }
 }
 
+/// Host and port specific cookie name used by browser listeners and native clients.
+pub fn browser_cookie_name(authority: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "rsi-device-{}",
+        hex::encode(rsi_counters::observe!(
+            Hashing,
+            Sha256::digest(authority.as_bytes())
+        ))
+    )
+}
+
 impl Policy {
     pub(crate) fn loopback(address: SocketAddr, frontend: Option<&LoopbackFrontend>) -> Self {
         if let Some(LoopbackFrontend::Proxy(origin)) = frontend {
@@ -175,7 +187,6 @@ impl Policy {
     }
 
     pub(crate) fn new(authority: &str, secure: bool, webview: bool) -> Self {
-        use sha2::{Digest, Sha256};
         Self {
             origin: std::sync::Arc::new(crate::AssetOrigin::admitted(
                 format!("{}://{authority}", if secure { "https" } else { "http" }),
@@ -183,13 +194,7 @@ impl Policy {
             )),
             authority: authority.into(),
             secure,
-            cookie_name: format!(
-                "rsi-device-{}",
-                hex::encode(rsi_counters::observe!(
-                    Hashing,
-                    Sha256::digest(authority.as_bytes())
-                ))
-            ),
+            cookie_name: browser_cookie_name(authority),
         }
     }
 

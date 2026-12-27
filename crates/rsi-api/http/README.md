@@ -447,3 +447,17 @@ User-Agent header once per connection. Unrecognized or reduced headers never
 prevent access. Only named browser and platform families, a numeric major
 version and device class cross into the directory. Drop the connection lease
 on every mux exit, including cancellation and revocation.
+
+## Session file delivery
+
+`GET` and `HEAD /api/v2/session-file?device=…&file=…` require same-origin
+Fetch Metadata, the normal browser device cookie and the exact device ID.
+An Origin header, if present, must match the listener origin. The percent-
+encoded file selector belongs to [Session Files](../../rsi/session-files/README.md).
+The device pin is an identity check, never a bearer credential.
+Responses are private, unsniffable and sandboxed. The route supports a
+single byte range including open and suffix forms, returns 416 with the
+current length for unsatisfied ranges, and ignores Range when If-Range differs
+from the quoted version ETag. HEAD never reads file contents. Disconnect,
+device revocation and domain retirement cancel pending reads. HTTP pulls
+one bounded page when the transport can accept it.

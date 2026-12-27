@@ -139,6 +139,7 @@ async fn verify() {
         browser_session_bootstrap: None,
         browser_owner: None,
         fallback_browser_principal,
+        streaming_download: None,
         streaming_upload: None,
         upload_quotas: Arc::default(),
         asset_deliveries: Arc::new(Semaphore::new(8)),

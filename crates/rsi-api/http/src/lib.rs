@@ -28,6 +28,7 @@ mod browser_stream;
 #[cfg(any(unix, windows))]
 mod local;
 mod mux_stream;
+mod streaming_download;
 mod streaming_upload;
 #[cfg(any(unix, windows))]
 pub use local::LocalHttpService;
@@ -44,5 +45,7 @@ mod tls;
 pub use plugin::{
     HttpFactory, HttpListener, HttpListenerContract, LocalBrowserHttpFactory, StaticHttpFactory,
 };
-pub use policy::{HttpConfig, LoopbackBrowserOrigin, LoopbackFrontend, TlsFiles};
+pub use policy::{
+    HttpConfig, LoopbackBrowserOrigin, LoopbackFrontend, TlsFiles, browser_cookie_name,
+};
 pub use server::{HttpServer, HttpServices};

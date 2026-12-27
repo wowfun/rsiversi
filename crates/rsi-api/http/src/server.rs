@@ -77,6 +77,7 @@ pub(crate) struct State {
     pub browser_session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
     pub browser_owner: Option<Arc<dyn crate::BrowserOwner>>,
     pub fallback_browser_principal: rsi_api_protocol::DeviceId,
+    pub streaming_download: Option<Arc<dyn rsi_api_protocol::StreamingDownloadHandler>>,
     pub streaming_upload: Option<Arc<dyn rsi_api_protocol::StreamingUploadHandler>>,
     pub upload_quotas: Arc<crate::streaming_upload::UploadQuotas>,
     pub asset_deliveries: Arc<Semaphore>,
@@ -212,6 +213,7 @@ impl HttpServer {
                 browser_session_bootstrap: None,
                 browser_owner: None,
                 fallback_browser_principal,
+                streaming_download: None,
                 streaming_upload: None,
                 upload_quotas: Arc::default(),
                 asset_deliveries: Arc::new(Semaphore::new(8)),
@@ -253,6 +255,16 @@ impl HttpServer {
         {
             self.state.pairing = Some(service.listen(policy.origin.as_str().to_owned()));
         }
+    }
+
+    /// Enables revocable browser file reads on `/api/v2/session-file`.
+    #[must_use]
+    pub fn with_streaming_download(
+        mut self,
+        handler: Arc<dyn rsi_api_protocol::StreamingDownloadHandler>,
+    ) -> Self {
+        self.state.streaming_download = Some(handler);
+        self
     }
 
     /// Enables streaming verbatim file publication on `POST /api/v2/media/publish-file`.
@@ -391,8 +403,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                 {
                     match crate::mux_stream::prepare_h1(&state, request, &delivery).await {
                         Ok((response, socket)) => {
-                            *(pending.lock())
-                                .expect("upgrade slot poisoned") =
+                            *(pending.lock()).expect("upgrade slot poisoned") =
                                 Some(PendingUpgrade::Mux(socket));
                             state.decorate(response, http::Version::HTTP_11)
                         }
@@ -401,8 +412,7 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                 } else if !application_route && crate::browser_stream::is_upgrade(&request) {
                     match crate::browser_stream::prepare(&state, request, &delivery).await {
                         Ok((response, socket)) => {
-                            *(pending.lock())
-                                .expect("upgrade slot poisoned") =
+                            *(pending.lock()).expect("upgrade slot poisoned") =
                                 Some(PendingUpgrade::BrowserStream(socket));
                             state.decorate(response, http::Version::HTTP_11)
                         }
@@ -609,6 +619,9 @@ impl State {
         peer: Option<SocketAddr>,
     ) -> Result<Response<Body>> {
         self.access.fence(&request)?;
+        if request.uri().path() == "/api/v2/session-file" {
+            return crate::streaming_download::handle(self, request, connection).await;
+        }
         if let Some(upstream) = self.upstream.as_ref().map(|routes| routes.current())
             && upstream.owns(request.uri().path())
         {

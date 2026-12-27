@@ -231,6 +231,12 @@ async fn activate(mut plan: ActivationPlan, options: ActivateOptions<'_>) -> rsi
         plan.context()
             .lookup_local::<crate::BrowserSessionBootstrapContract>()
     }));
+    if let Some(handler) = plan
+        .context()
+        .lookup_local::<rsi_api_protocol::StreamingDownloadContract>()
+    {
+        server = server.with_streaming_download(handler);
+    }
     server.set_streaming_upload(
         plan.context()
             .lookup_local::<rsi_api_protocol::StreamingUploadContract>(),
@@ -373,8 +379,7 @@ impl PluginFactory for LocalBrowserHttpFactory {
         )
         .await
         .inspect_err(|error| {
-            *(self.diagnostic.lock())
-                .expect("HTTP diagnostic poisoned") = Some(error.to_string());
+            *(self.diagnostic.lock()).expect("HTTP diagnostic poisoned") = Some(error.to_string());
         })
     }
 }
