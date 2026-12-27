@@ -154,13 +154,12 @@ export function mountPresetSettingsSection(
     radio.value = row.id;
     radio.disabled = Boolean(row.broken);
     radio.checked = selected;
-    card.classList.toggle("is-default", selected);
     radio.onchange = () => {
       if (!host.contains(radio)) return;
-      roster.querySelector(".is-default")?.classList.remove("is-default");
-      card.classList.add("is-default");
       selection = choose(row);
     };
+    const identity = doc.createElement("span");
+    identity.className = "rsi-preset-identity";
     const title = doc.createElement("strong");
     title.textContent = name;
     const active = doc.createElement("span");
@@ -168,34 +167,42 @@ export function mountPresetSettingsSection(
     active.textContent = t("preset.active");
     active.setAttribute("aria-hidden", "true");
     radio.setAttribute("aria-label", name);
-    label.append(radio, title, active);
+    identity.append(title, active);
+    label.append(radio, identity);
     if (row.source === "system" && !row.broken) {
       const builtinTag = doc.createElement("span");
       builtinTag.className = "rsi-preset-builtin";
       builtinTag.textContent = t("preset.builtin");
       builtinTag.setAttribute("aria-hidden", "true");
-      label.append(builtinTag);
+      identity.append(builtinTag);
     }
     const details: string[] = [];
-    function describe(element: HTMLElement, kind: string) {
+    function describe(element: HTMLElement, kind: string, container: HTMLElement = label) {
       element.id = "rsi-preset-" + kind + "-" + row.id;
       details.push(element.id);
-      label.append(element);
+      container.append(element);
     }
+    let id: HTMLElement | undefined;
     if (name !== row.id) {
-      const id = doc.createElement("code");
+      id = doc.createElement("code");
       id.textContent = row.id;
-      describe(id, "id");
+      describe(id, "id", identity);
     }
+    let info: HTMLElement | undefined;
     if (row.description) {
-      const info = doc.createElement("span");
+      info = doc.createElement("span");
       info.className = "rsi-preset-description";
       info.textContent = row.description;
       describe(info, "description");
-      radio.onpointerenter = () => {
-        radio.title = info.scrollHeight > info.clientHeight ? info.textContent! : "";
-      };
     }
+    radio.onpointerenter = () => {
+      let hint = "";
+      if (title.scrollWidth > title.clientWidth || id && id.scrollWidth > id.clientWidth) {
+        hint = id ? name + " · " + row.id : name;
+      }
+      if (info && info.scrollHeight > info.clientHeight) hint += (hint ? "\n" : "") + row.description;
+      radio.title = hint;
+    };
     let diagnostic: HTMLSpanElement | undefined;
     if (row.broken) {
       card.classList.add("is-broken");

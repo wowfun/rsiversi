@@ -273,7 +273,9 @@ export function openPresetEditor(
         else text.setAttribute("aria-labelledby", title.id);
         text.textContent = source.content;
         body.append(text);
-        actions.append(button(t("preset.copy"), copy));
+        const done = button(t("settings.close"), leave);
+        actions.append(button(t("preset.copy"), copy, "rsi-btn-ghost"), done);
+        if (doc.activeElement === close) done.focus();
       } else {
         edit(source, source.revision);
       }

@@ -66,6 +66,15 @@ try {
     assert.deepEqual(await roster.locator('input').evaluateAll(nodes => nodes.map(node => node.value)),
       ['standard','chat','ptc','minimal','creator','notes','deploy-check']);
     const cards = roster.getByRole('listitem');
+    const creator = roster.locator('[data-action="create-agent-preset"]');
+    assert(await creator.evaluate(button => {
+      const row = button.getBoundingClientRect();
+      const group = button.previousElementSibling.getBoundingClientRect();
+      return row.width === group.width && row.height >= 44 && row.top >= group.bottom;
+    }), 'The Creator action follows the user cards and spans their grid');
+    await choice.focus();
+    assert(await cards.first().locator('strong').evaluate(label => label.scrollWidth <= label.clientWidth),
+      'Keyboard focus reveals the complete selected preset name');
     const chat = cards.nth(1);
     const details = chat.getByRole('button',{name:/Mode details|模式说明/});
     const usage = chat.getByRole('button',{name:/How to use|如何使用/});

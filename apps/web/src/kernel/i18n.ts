@@ -161,7 +161,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "preset.standard.name": "Standard mode",
     "preset.standard.description": "Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.",
     "preset.chat.name": "Chat mode",
-    "preset.chat.description": "A conversation close to DeepSeek Chat on the web. It searches the web and reads links when enabled, and does not read or change files or run commands.",
+    "preset.chat.description": "A conversation close to DeepSeek Chat on the web. It searches the web and reads links if enabled, and does not read or change files or run commands.",
     "preset.ptc.name": "PTC mode",
     "preset.creator.name": "Creator mode",
     "preset.ptc.description": "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.",

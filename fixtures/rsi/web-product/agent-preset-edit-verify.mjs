@@ -71,11 +71,15 @@ try {
   assert.equal(await first.remove.count(), 0);
   await first.capture('readonly');
   const readonly = first.dialog.getByRole('region', {name:/Standard.*TOML/i});
-  const close = first.dialog.getByRole('button', {name:'Close', exact:true});
+  const close = first.dialog.locator('header').getByRole('button', {name:'Close', exact:true});
+  const done = first.dialog.locator('footer').getByRole('button', {name:'Close', exact:true});
   const copy = first.dialog.getByRole('button', {name:'Make a copy'});
-  assert(await close.evaluate(b => b === document.activeElement));
+  assert(await done.count() && await done.evaluate(b => b === document.activeElement),
+    'Read-only source opens with Close as the default footer action');
   await first.page.keyboard.press('Shift+Tab');
   assert(await copy.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('Tab');
+  assert(await done.evaluate(b => b === document.activeElement));
   await first.page.keyboard.press('Tab');
   assert(await close.evaluate(b => b === document.activeElement));
   await first.page.setViewportSize({width:390,height:844});
@@ -101,6 +105,8 @@ try {
   await first.page.keyboard.press('Tab');
   assert(await copy.evaluate(b => b === document.activeElement));
   await first.page.keyboard.press('Enter');
+  assert.equal(await done.count(), 0);
+  assert(await close.isVisible());
   const id = first.dialog.getByRole('textbox', {name:'New preset ID'});
   await id.fill('../bad');
   assert.equal(await id.evaluate(input => input.validity.valid), false);

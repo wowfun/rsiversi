@@ -609,7 +609,8 @@ Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.
 When the shipped Creator preset is available, the custom group offers
-“Let the agent help me create a preset”. It opens a Creator draft without
+“Let the agent help me create a preset” in a full-width dashed row below
+the user cards. It opens a Creator draft without
 sending a prompt, changing the default or clearing the prior conversation.
 The Linux full edition keeps the dedicated [Deploy Check](../../../crates/rsi/deploy-check/README.md)
 preview preset in its own group after these ordinary choices. The preset
@@ -620,9 +621,11 @@ survives a roster refresh.
 Each card has a radio for the default used by future conversations and an
 independent source action. The whole card body selects its radio. Its
 accessible name is the displayed name. The separate description includes
-the ID when distinct, the complete description and any diagnostic. Fine
-pointers show four lines of description and expose clipped text on hover
-or keyboard focus within the card. Touch shows all lines. The checked
+the ID when distinct, the complete description and any diagnostic. The
+name uses the space left by the badge and ID, with at most 35% of the
+heading reserved for the ID. Fine pointers show four lines of description
+and expose clipped text on hover or keyboard focus within the card.
+Touch shows all lines. The checked
 state and default badge identify the current choice. A working built-in card
 with a [shipped guide](../../../crates/rsi/core/README.md) also offers mode
 details and usage guidance. The local reader renders the shipped Markdown
@@ -645,8 +648,11 @@ private workspace draft or an existing conversation does not trigger that
 synchronization. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
-The Close button keeps initial focus and its ring stays clear of that
-heading even when the touch target expands.
+The read-only view puts initial focus on Close beside Make a copy when
+the source arrives. Loading never moves focus away from a control the
+reader has chosen. The header Close button remains available when the
+footer turns into a copy form. Its ring stays clear of the heading even
+when the touch target expands.
 The copy action is secondary to reading. On narrow screens the new ID,
 its hint and submission stack in that order. Short screens keep submission
 beside the ID to leave room for a readable line in the source.
