@@ -174,11 +174,9 @@ export function mountSidebarBrowserPane(
 
   let currentFrame: HTMLIFrameElement | undefined;
   let currentFrameSandboxed = sandboxed;
-  let activeRevision = 0;
 
-  function mountFrame(target: BrowserTarget, revision: number) {
-    activeRevision = revision;
-    if (currentFrame && currentFrame.parentNode === viewport && currentFrameSandboxed === sandboxed) {
+  function mountFrame(target: BrowserTarget, replaceFrame: boolean) {
+    if (!replaceFrame && currentFrame && currentFrameSandboxed === sandboxed) {
       if (currentFrame.title !== target.title) currentFrame.title = target.title;
       currentFrame.src = target.url;
       return;
@@ -193,12 +191,12 @@ export function mountSidebarBrowserPane(
       frame.setAttribute("sandbox", WEB_BROWSER_SANDBOX);
     }
     frame.addEventListener("load", () => {
-      if (frame !== currentFrame || frame.parentNode !== viewport) return;
-      nav.frameLoaded(activeRevision);
+      if (frame !== currentFrame) return;
+      nav.frameLoaded();
       syncUi();
     });
     frame.addEventListener("error", () => {
-      if (frame !== currentFrame || frame.parentNode !== viewport) return;
+      if (frame !== currentFrame) return;
       loadFailed = true;
       syncUi();
     });
@@ -209,10 +207,9 @@ export function mountSidebarBrowserPane(
   }
 
   function syncUi() {
-    const snap = nav.snapshot;
-    const status = snap.navigation.status;
+    const status = nav.status;
     const unknown = status === "unknown";
-    const target = page ?? BrowserNavigation.current(snap);
+    const target = page ?? nav.current;
     const nextBackDisabled = !(native ? canBack : nav.canGoBack);
     if (backBtn.disabled !== nextBackDisabled) backBtn.disabled = nextBackDisabled;
     const nextForwardDisabled = !(native ? canForward : nav.canGoForward);
@@ -264,9 +261,9 @@ export function mountSidebarBrowserPane(
     addressFailure = undefined;
     loadFailed = false;
     if (addressInput.value !== request.target.url) addressInput.value = request.target.url;
-    mountFrame(request.target, request.revision);
+    mountFrame(request.target, request.replaceFrame);
     syncUi();
-    queueMicrotask(() => onNavigate(request.target));
+    onNavigate(request.target);
   }
 
   function loadUrl(value: string) {
@@ -289,9 +286,7 @@ export function mountSidebarBrowserPane(
       syncUi();
       return;
     }
-    const current = BrowserNavigation.current(nav.snapshot);
-    const req = current?.url === parsed.target.url ? nav.reload() : nav.navigate(parsed.target);
-    executeRequest(req);
+    executeRequest(nav.navigate(parsed.target));
   }
 
   function reload() {
@@ -313,13 +308,13 @@ export function mountSidebarBrowserPane(
   forwardBtn.addEventListener("click", () => native ? native.history("forward") : executeRequest(nav.forward()));
   reloadBtn.addEventListener("click", reload);
   externalBtn.addEventListener("click", () => {
-    const target = page ?? BrowserNavigation.current(nav.snapshot) ?? restoreTarget;
+    const target = page ?? nav.current ?? restoreTarget;
     if (native && target) return native.external(target.url);
     if (target) doc.defaultView?.open(target.url, "_blank", "noopener,noreferrer");
   });
   sandboxBtn.addEventListener("click", () => {
     sandboxed = !sandboxed;
-    if (BrowserNavigation.current(nav.snapshot)) executeRequest(nav.reload());
+    if (nav.current) executeRequest(nav.reload());
     else syncUi();
   });
 
@@ -334,6 +329,7 @@ export function mountSidebarBrowserPane(
     },
     dispose() {
       native?.dispose();
+      currentFrame = undefined;
       viewport.replaceChildren();
     },
   };

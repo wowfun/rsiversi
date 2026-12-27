@@ -6,116 +6,48 @@ export const MAX_BROWSER_HISTORY = 100;
 export const MAX_BROWSER_CHECKPOINTS = 24;
 export const BROWSER_CHECKPOINT_STORAGE_KEY = "rsi.sidebarBrowser.tabs.v1";
 
-export type BrowserNavigationStatus =
-  | { readonly status: "empty" }
-  | { readonly status: "loading"; readonly revision: number }
-  | { readonly status: "known"; readonly revision: number }
-  | { readonly status: "unknown"; readonly revision: number };
-
-export interface BrowserNavigationRequest {
-  readonly revision: number;
-  readonly target: BrowserTarget;
-}
-
-export interface BrowserNavigationState {
-  readonly entries: readonly BrowserTarget[];
-  readonly index: number;
-  readonly request: BrowserNavigationRequest | undefined;
-  readonly navigation: BrowserNavigationStatus;
-}
-
 export class BrowserNavigation {
-  #state: BrowserNavigationState;
+  readonly #entries: BrowserTarget[] = [];
+  #index = -1;
+  #status: "empty" | "loading" | "known" | "unknown" = "empty";
 
-  constructor(initial: BrowserNavigationState = BrowserNavigation.empty()) {
-    this.#state = initial;
-  }
+  get current() { return this.#entries[this.#index]; }
+  get status() { return this.#status; }
+  get canGoBack() { return this.#status !== "unknown" && this.#index > 0; }
+  get canGoForward() { return this.#status !== "unknown" && this.#index < this.#entries.length - 1; }
 
-  static empty(): BrowserNavigationState {
-    return {
-      entries: [],
-      index: -1,
-      request: undefined,
-      navigation: { status: "empty" },
-    };
-  }
-
-  static current(state: BrowserNavigationState | undefined): BrowserTarget | undefined {
-    if (!state || state.index < 0 || state.index >= state.entries.length) return undefined;
-    return state.entries[state.index];
-  }
-
-  static canGoBack(state: BrowserNavigationState): boolean {
-    return state.navigation.status !== "unknown" && state.index > 0;
-  }
-
-  static canGoForward(state: BrowserNavigationState): boolean {
-    return (
-      state.navigation.status !== "unknown" &&
-      state.index >= 0 &&
-      state.index < state.entries.length - 1
-    );
-  }
-
-  get snapshot(): BrowserNavigationState {
-    return this.#state;
-  }
-
-  get canGoBack(): boolean {
-    return BrowserNavigation.canGoBack(this.#state);
-  }
-
-  get canGoForward(): boolean {
-    return BrowserNavigation.canGoForward(this.#state);
-  }
-
-  navigate(target: BrowserTarget): BrowserNavigationRequest {
-    const end = this.#state.index + 1;
-    const entries = this.#state.entries.slice(Math.max(0, end + 1 - MAX_BROWSER_HISTORY), end);
-    entries.push(target);
-    return this.#request(target, { ...this.#state, entries, index: entries.length - 1 });
-  }
-
-  back(): BrowserNavigationRequest | undefined {
-    if (!this.canGoBack) return undefined;
-    const index = this.#state.index - 1;
-    const target = this.#state.entries[index]!;
-    return this.#request(target, { ...this.#state, index });
-  }
-
-  forward(): BrowserNavigationRequest | undefined {
-    if (!this.canGoForward) return undefined;
-    const index = this.#state.index + 1;
-    const target = this.#state.entries[index]!;
-    return this.#request(target, { ...this.#state, index });
-  }
-
-  reload(): BrowserNavigationRequest | undefined {
-    const target = BrowserNavigation.current(this.#state);
-    return target ? this.#request(target, this.#state) : undefined;
-  }
-
-  frameLoaded(revision: number): void {
-    const nav = this.#state.navigation;
-    if (nav.status === "empty" || nav.revision !== revision) return;
-    if (nav.status === "loading") {
-      this.#state = { ...this.#state, navigation: { status: "known", revision } };
-    } else if (nav.status === "known") {
-      this.#state = { ...this.#state, navigation: { status: "unknown", revision } };
+  navigate(target: BrowserTarget) {
+    if (target.url !== this.current?.url) {
+      this.#entries.length = this.#index + 1;
+      if (this.#entries.length === MAX_BROWSER_HISTORY) this.#entries.shift();
+      this.#index = this.#entries.push(target) - 1;
     }
+    return this.#load(target);
   }
 
-  #request(target: BrowserTarget, basis: BrowserNavigationState): BrowserNavigationRequest {
-    const request: BrowserNavigationRequest = {
-      revision: (this.#state.request?.revision ?? 0) + 1,
-      target,
-    };
-    this.#state = {
-      ...basis,
-      request,
-      navigation: { status: "loading", revision: request.revision },
-    };
-    return request;
+  back() {
+    if (this.canGoBack) return this.#load(this.#entries[--this.#index]!);
+  }
+
+  forward() {
+    if (this.canGoForward) return this.#load(this.#entries[++this.#index]!);
+  }
+
+  reload() {
+    const target = this.current;
+    if (target) return this.#load(target);
+  }
+
+  frameLoaded() {
+    if (this.#status === "loading") this.#status = "known";
+    else if (this.#status === "known") this.#status = "unknown";
+  }
+
+  #load(target: BrowserTarget) {
+    // The iframe load event has no request identifier.
+    const replaceFrame = this.#status === "loading";
+    this.#status = "loading";
+    return {target, replaceFrame};
   }
 }
 

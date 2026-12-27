@@ -52,42 +52,61 @@ test("parseBrowserAddress enforces HTTP(S) allowlist, rejects credentials/scheme
 
 test("BrowserNavigation transitions loading -> known -> unknown and bounds history", () => {
   const nav = new BrowserNavigation();
-  assert.equal(nav.snapshot.navigation.status, "empty");
+  assert.equal(nav.status, "empty");
   assert.equal(nav.canGoBack, false);
   assert.equal(nav.canGoForward, false);
 
   const r1 = nav.navigate({ kind: "https", url: "https://one.example/", title: "one.example" });
-  assert.equal(nav.snapshot.navigation.status, "loading");
-  nav.frameLoaded(r1.revision);
-  assert.equal(nav.snapshot.navigation.status, "known");
+  assert.equal(nav.status, "loading");
+  assert.equal(r1.replaceFrame, false);
+  nav.frameLoaded();
+  assert.equal(nav.status, "known");
 
-  const r2 = nav.navigate({ kind: "https", url: "https://two.example/", title: "two.example" });
-  nav.frameLoaded(r2.revision);
+  nav.navigate({ kind: "https", url: "https://two.example/", title: "two.example" });
+  nav.frameLoaded();
   assert.equal(nav.canGoBack, true);
   assert.equal(nav.canGoForward, false);
 
   // Second load on same revision signals cross-origin navigation to unreadable URL.
-  nav.frameLoaded(r2.revision);
-  assert.equal(nav.snapshot.navigation.status, "unknown");
+  nav.frameLoaded();
+  assert.equal(nav.status, "unknown");
   assert.equal(nav.canGoBack, false);
   assert.equal(nav.canGoForward, false);
 
   // Reload returns to the last controlled URL.
   const r3 = nav.reload();
   assert.equal(r3?.target.url, "https://two.example/");
-  nav.frameLoaded(r3.revision);
-  assert.equal(nav.snapshot.navigation.status, "known");
+  nav.frameLoaded();
+  assert.equal(nav.status, "known");
   assert.equal(nav.canGoBack, true);
 
   const backReq = nav.back();
   assert.equal(backReq?.target.url, "https://one.example/");
-  nav.frameLoaded(backReq.revision);
+  nav.frameLoaded();
   assert.equal(nav.canGoForward, true);
 
   for (let i = 0; i < MAX_BROWSER_HISTORY + 15; i++) {
     nav.navigate({ kind: "https", url: `https://page-${i}.example/`, title: `page-${i}.example` });
   }
-  assert.equal(nav.snapshot.entries.length, MAX_BROWSER_HISTORY);
+  assert.equal(nav.canGoForward, false);
+  for (let i = 1; i < MAX_BROWSER_HISTORY; i++) assert.ok(nav.back());
+  assert.equal(nav.current.url, "https://page-15.example/");
+  assert.equal(nav.back(), undefined);
+});
+
+test("A later navigation supersedes exactly the frame whose load is still pending", () => {
+  const nav = new BrowserNavigation();
+  const target = {kind:"https",url:"https://one.example/first",title:"one.example"};
+  assert.equal(nav.navigate(target).replaceFrame,false);
+  assert.equal(nav.reload().replaceFrame,true);
+  nav.frameLoaded();
+  assert.equal(nav.navigate({...target,url:"https://one.example/second"}).replaceFrame,false);
+  assert.equal(nav.back().replaceFrame,true);
+  assert.equal(nav.current,target);
+  nav.frameLoaded();
+  nav.navigate(target);
+  assert.equal(nav.canGoBack,false);
+  assert.equal(nav.canGoForward,true);
 });
 
 test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoints", () => {
